@@ -6,6 +6,30 @@ use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
 
 use nix::fcntl::{FcntlArg, fcntl};
 
+/// Closes the descriptors from `first` to `last`.
+///
+/// Fails on kernels older than 5.9.
+///
+/// # Safety
+///
+/// Nothing in this process may own one of them.
+pub unsafe fn close_range(first: u32, last: u32) -> io::Result<()> {
+    // SAFETY: the call takes three integers; the caller vouches for what it closes.
+    match unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Marks one descriptor to be closed by `exec`. A number that is not open is an error.
+pub fn set_close_on_exec(fd: i32) -> io::Result<()> {
+    // SAFETY: it changes a flag of the descriptor and nothing else.
+    match unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 /// Marks the open descriptors from `first` to `last` to be closed by `exec`. Async-signal-safe.
 ///
 /// Fails on kernels older than 5.11.

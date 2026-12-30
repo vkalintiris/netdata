@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The system calls that have no safe wrapper. Everything unsafe of the daemon is here, but the call that installs the crash handlers.
+//! What the daemon asks of the system in places where it has to be careful: copying the process, its environment, what it
+//! inherited, and its signals. The `unsafe` code of the daemon is here, but the call that installs the crash handlers
+//! (`status.rs`). The calls that are sound anywhere are those of `nd-sys`.
 
 use std::ffi::{CStr, CString, OsStr, c_int, c_void};
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
-use nix::unistd::ForkResult;
+use nix::fcntl::{OFlag, open};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, raise, sigaction};
+use nix::sys::stat::Mode;
+use nix::unistd::{ForkResult, SysconfVar, alarm, sysconf, write};
+
+pub use nd_sys::{allocator, nice_level, priorities, scheduler, set_scheduler, trim_malloc};
 
 /// What a handler learns about a deadly signal.
 pub struct Deadly<'a> {
@@ -70,8 +77,7 @@ pub fn set_environment(name: &str, value: &OsStr) -> bool {
 /// Ends the process at once, without the exit handlers of C libraries: they could wait for threads that still run.
 pub fn exit_now(code: i32) -> ! {
     nd_log::flush();
-    // SAFETY: always safe to call.
-    unsafe { libc::_exit(code) }
+    nd_sys::exit_now(code)
 }
 
 /// Closes what the parent of the daemon left open, above stderr. `kept` stays open, but not for plugins.
@@ -80,12 +86,12 @@ pub fn close_inherited_files(kept: Option<c_int>) {
     let kept = kept.and_then(|fd| libc::c_uint::try_from(fd).ok());
     let close = |first: libc::c_uint, last: libc::c_uint| {
         // SAFETY: called first in main(), when nothing in this process owns a descriptor above stderr.
-        first > last || unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) } == 0
+        first > last || unsafe { nd_sys::close_range(first, last) }.is_ok()
     };
     let closed = match kept.filter(|fd| *fd >= first) {
         Some(fd) => {
-            // SAFETY: it changes a flag; a number that is not open gives EBADF.
-            unsafe { libc::fcntl(fd as c_int, libc::F_SETFD, libc::FD_CLOEXEC) };
+            // a number that is not open gives EBADF, which changes nothing
+            let _ = nd_sys::set_close_on_exec(fd as c_int);
             close(first, fd - 1) && close(fd.saturating_add(1), libc::c_uint::MAX)
         }
         None => close(first, libc::c_uint::MAX),
@@ -101,79 +107,19 @@ pub fn close_inherited_files(kept: Option<c_int>) {
         .filter(|fd| *fd > libc::STDERR_FILENO && kept != libc::c_uint::try_from(*fd).ok())
         .collect();
     for fd in open {
-        // SAFETY: as above; the descriptor of the listing itself is closed already, which gives EBADF.
-        unsafe { libc::close(fd) };
+        // as above; the descriptor of the listing itself is closed already, which gives EBADF
+        let _ = nix::unistd::close(fd);
     }
 }
 
 /// Larger buffers are mapped, and given back at once. glibc raises its limit of 128 KiB by itself, but no longer when the trim
 /// threshold is set, and then each answer of some MB is a new mapping: half the answers per second. A higher value than this
 /// brings no more speed; memory of an idle daemon stays the same.
-#[cfg(target_env = "gnu")]
 const MMAP_THRESHOLD: usize = 4 << 20;
 
 /// Limits the arenas of glibc and when it gives memory back. Zero keeps its default.
 pub fn tune_malloc(arenas: usize, trim_threshold: usize) {
-    #[cfg(target_env = "gnu")]
-    for (option, value) in [
-        (libc::M_ARENA_MAX, arenas),
-        (libc::M_TRIM_THRESHOLD, trim_threshold),
-        (libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD),
-    ] {
-        if let Ok(value) = c_int::try_from(value)
-            && value > 0
-        {
-            // SAFETY: always safe to call.
-            unsafe { libc::mallopt(option, value) };
-        }
-    }
-    #[cfg(not(target_env = "gnu"))]
-    let _ = (arenas, trim_threshold);
-}
-
-/// Bytes that the allocator holds.
-pub struct Allocator {
-    /// In arenas, used or free.
-    pub arenas: usize,
-    /// Free in arenas.
-    pub free: usize,
-    /// Free at the top, so that it could be given back.
-    pub releasable: usize,
-    /// Mapped for large buffers.
-    pub mapped: usize,
-}
-
-/// `None` with another allocator than that of glibc, or when it does not tell.
-pub fn allocator() -> Option<Allocator> {
-    #[cfg(target_env = "gnu")]
-    {
-        // SAFETY: always safe to call; it takes the locks of the arenas itself.
-        let info = unsafe { libc::mallinfo2() };
-        (info.hblkhd > 0 || info.fordblks > 0).then_some(Allocator {
-            arenas: info.arena,
-            free: info.fordblks,
-            releasable: info.keepcost,
-            mapped: info.hblkhd,
-        })
-    }
-    #[cfg(not(target_env = "gnu"))]
-    None
-}
-
-/// Bytes that SQLite has allocated and not freed, for all databases of the process.
-pub fn sqlite_memory() -> u64 {
-    // SAFETY: a counter of the library, which may be read at any time.
-    let used = unsafe { libsqlite3_sys::sqlite3_memory_used() };
-    u64::try_from(used).unwrap_or(0)
-}
-
-/// Gives back the free pages of all arenas, also those between used ones.
-pub fn trim_malloc() {
-    #[cfg(target_env = "gnu")]
-    // SAFETY: always safe to call; it takes the locks of the arenas itself.
-    unsafe {
-        libc::malloc_trim(0);
-    }
+    nd_sys::tune_malloc(arenas, trim_threshold, MMAP_THRESHOLD);
 }
 
 /// Bytes in memory that belong to no file.
@@ -181,64 +127,13 @@ pub fn anonymous_memory() -> Option<usize> {
     let pages = std::fs::read_to_string("/proc/self/statm").ok()?;
     let mut pages = pages.split_whitespace().skip(1).map(str::parse::<usize>);
     let (resident, shared) = (pages.next()?.ok()?, pages.next()?.ok()?);
-    // SAFETY: always safe to call.
-    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    let size = usize::try_from(sysconf(SysconfVar::PAGE_SIZE).ok()??).ok()?;
     Some(resident.saturating_sub(shared) * size)
-}
-
-fn check(result: c_int) -> io::Result<c_int> {
-    if result == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(result)
-    }
-}
-
-fn scheduling(priority: c_int) -> libc::sched_param {
-    // SAFETY: plain numbers, for which zero is valid. musl has more of them than glibc.
-    let mut param: libc::sched_param = unsafe { std::mem::zeroed() };
-    param.sched_priority = priority;
-    param
-}
-
-/// The policy of the process and its priority.
-pub fn scheduler() -> io::Result<(c_int, c_int)> {
-    let mut param = scheduling(0);
-    // SAFETY: `param` is valid for the call to write.
-    let policy = unsafe {
-        check(libc::sched_getparam(0, &mut param))?;
-        check(libc::sched_getscheduler(0))?
-    };
-    Ok((policy, param.sched_priority))
-}
-
-/// The lowest and highest priority of a policy.
-pub fn priorities(policy: c_int) -> (c_int, c_int) {
-    // SAFETY: always safe to call.
-    unsafe {
-        (
-            libc::sched_get_priority_min(policy),
-            libc::sched_get_priority_max(policy),
-        )
-    }
-}
-
-pub fn set_scheduler(policy: c_int, priority: c_int) -> io::Result<()> {
-    let param = scheduling(priority);
-    // SAFETY: `param` is valid for the call to read.
-    check(unsafe { libc::sched_setscheduler(0, policy, &param) }).map(drop)
-}
-
-pub fn nice_level() -> c_int {
-    // SAFETY: always safe to call.
-    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }
 }
 
 /// Adds to the nice level of the process.
 pub fn nice(by: c_int) -> io::Result<()> {
-    let wanted = nice_level().saturating_add(by).clamp(-20, 19);
-    // SAFETY: always safe to call.
-    check(unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, wanted) }).map(drop)
+    nd_sys::set_nice_level(nice_level().saturating_add(by).clamp(-20, 19))
 }
 
 /// The id of the calling thread.
@@ -285,8 +180,7 @@ fn die_now(signal: c_int) -> ! {
         set.add(signal);
         let _ = set.thread_unblock();
     }
-    // SAFETY: always safe to call.
-    unsafe { libc::_exit(128 + signal) }
+    nd_sys::exit_now(128 + signal)
 }
 
 fn first_signal() -> c_int {
@@ -307,11 +201,9 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
                 SaFlags::SA_ONSTACK,
                 SigSet::empty(),
             );
-            // SAFETY: the handler only ends the process; alarm() is always safe to call.
-            unsafe {
-                let _ = sigaction(Signal::SIGALRM, &action);
-                libc::alarm(WATCHDOG_S);
-            }
+            // SAFETY: the handler only ends the process.
+            let _ = unsafe { sigaction(Signal::SIGALRM, &action) };
+            alarm::set(WATCHDOG_S);
         }
         // the record of the first crash crashed: what it saved is all there will be
         Err(first) if first & 0xffff_ffff == tid & 0xffff_ffff => die_now(first_signal()),
@@ -381,25 +273,23 @@ fn tell_crash(signal: c_int, thread_name: &str) {
         thread_id()
     );
     let length = size - rest.len();
-    let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let flags = OFlag::O_WRONLY | OFlag::O_APPEND | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
     // opened now: the file of the start can have been rotated away
-    // SAFETY: the path ends with a NUL; open() may be called in a handler.
+    // a path that is a `CStr` takes no memory
     let file = CRASH_LOG
         .get()
-        .map(|path| unsafe { libc::open(path.as_ptr(), flags) });
-    let to = file.filter(|fd| *fd >= 0).unwrap_or(libc::STDERR_FILENO);
-    // SAFETY: the first `length` bytes of `line` are there; write() may be called in a handler.
-    let _ = unsafe { libc::write(to, line.as_ptr().cast(), length) };
+        .and_then(|path| open(path.as_c_str(), flags, Mode::empty()).ok());
+    let stderr = io::stderr();
+    let to = file.as_ref().map_or(stderr.as_fd(), AsFd::as_fd);
+    let _ = write(to, line.get(..length).unwrap_or_default());
 }
 
 /// Restores the default action and raises the signal again, so that the parent sees what happened and the kernel can
 /// write a core file. The signal is blocked while its handler runs: it arrives when that returns.
 fn die_of(signal: c_int) {
     if let Ok(signal) = Signal::try_from(signal) {
-        let action = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-        // SAFETY: the default action runs no code of ours.
-        let _ = unsafe { sigaction(signal, &action) };
-        let _ = nix::sys::signal::raise(signal);
+        let _ = without_handler(signal, SigHandler::SigDfl);
+        let _ = raise(signal);
     }
 }
 
@@ -497,15 +387,22 @@ pub fn raise_held() {
     let held = HELD.swap(0, Ordering::Relaxed);
     for signal in REQUESTS {
         if held & (1 << signal) != 0 {
-            // SAFETY: raising a signal that has a handler.
-            unsafe { libc::raise(signal) };
+            if let Ok(signal) = Signal::try_from(signal) {
+                let _ = raise(signal);
+            }
         }
     }
 }
 
 pub fn ignore(signal: Signal) -> nix::Result<()> {
-    let action = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
-    // SAFETY: ignoring a signal runs no code of ours.
+    without_handler(signal, SigHandler::SigIgn)
+}
+
+/// Gives `signal` its default action or ignores it: `handler` is `SigDfl` or `SigIgn`.
+fn without_handler(signal: Signal, handler: SigHandler) -> nix::Result<()> {
+    debug_assert!(matches!(handler, SigHandler::SigDfl | SigHandler::SigIgn));
+    let action = SigAction::new(handler, SaFlags::empty(), SigSet::empty());
+    // SAFETY: neither runs code of ours.
     unsafe { sigaction(signal, &action) }.map(drop)
 }
 

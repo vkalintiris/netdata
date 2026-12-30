@@ -26,7 +26,6 @@ use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::settings::{self, pulse};
 use crate::shutdown::Step;
-use crate::sys;
 
 /// Whom the charts are about: everybody.
 struct Sources {
@@ -118,7 +117,7 @@ impl Sources {
             memory: Memory {
                 ml: agent.ml.as_ref().map(|ml| ml.bytes()),
                 health: count(logs + shown),
-                sqlite3: Some(sys::sqlite_memory()),
+                sqlite3: Some(nd_sqlite::memory_used()),
                 streaming: self.send_buffers(),
                 // the samples are in the engine, and the model is not counted
                 rrd: None,

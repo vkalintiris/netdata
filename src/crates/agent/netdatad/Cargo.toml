@@ -59,13 +59,12 @@ nd-statsd = { workspace = true }
 nd-status-file = { workspace = true }
 nd-storage = { workspace = true }
 nd-streaming = { workspace = true }
+nd-sys = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 flate2 = { workspace = true }
 libc = { workspace = true }
-# only for a counter that rusqlite does not wrap; the version of nd-sqlite, so that one copy is linked
-libsqlite3-sys = { version = "0.41.0", features = ["bundled"] }
-nix = { workspace = true, features = ["fs", "process", "resource", "signal", "user"] }
+nix = { workspace = true, features = ["feature", "fs", "process", "resource", "signal", "user"] }
 parking_lot = "0.12"
 # The report of the last exit needs what libcurl gives C: proxies from the environment and the certificates of the
 # system.
