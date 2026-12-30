@@ -22,6 +22,7 @@ mod summary;
 mod table;
 #[cfg(test)]
 mod testing;
+pub mod threads;
 mod window;
 
 pub use engine::{execute, execute_observed};

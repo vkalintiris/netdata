@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::Run;
 use crate::error::McpError;
 use crate::params::{self, List, Params};
+use crate::tools::keep::Keep;
 
 const DEFAULT_WINDOW: (i64, i64) = (-3600, 0);
 const DEFAULT_LIMIT: u64 = 50;
@@ -55,11 +56,12 @@ fn request(what: What, more: ContextsOptions) -> DescribeRequest {
     request
 }
 
-/// The members of an answer of the API.
+/// The members of an answer of the API that `keep` wants.
 fn members(
     tool: &str,
     caller: &Caller<'_>,
     answer: Result<Reply, nd_api::ApiError>,
+    keep: Keep,
 ) -> Result<Map<String, Value>, McpError> {
     let reply = answer.map_err(|error| McpError::api(tool, error))?;
     if reply.code != 200 {
@@ -70,7 +72,7 @@ fn members(
     }
     // taken apart and written again, a list takes a few times the memory of its text
     super::room(tool, caller, reply.body.len().saturating_mul(PARSED_MEMORY))?;
-    serde_json::from_slice(&reply.body)
+    keep.object(&reply.body)
         .map_err(|_| McpError::failed(format!("Failed to fetch {tool}")))
 }
 
@@ -79,20 +81,40 @@ fn describe(
     tool: &str,
     what: What,
     request: &DescribeRequest,
+    keep: Keep,
 ) -> Result<Map<String, Value>, McpError> {
     let operation = Describe {
         what,
         view: run.deps().view.clone(),
     };
     let caller = run.caller(run.client.host.clone());
-    members(tool, &caller, operation.run(&caller, request))
+    members(tool, &caller, operation.run(&caller, request), keep)
 }
 
-/// The answer with only the members that C's has.
-fn only(mut answer: Map<String, Value>, names: &[&str]) -> Texts {
-    answer.retain(|name, _| names.contains(&name.as_str()));
+fn texts(answer: Map<String, Value>) -> Texts {
     Ok(vec![Value::Object(answer).to_string()])
 }
+
+// The answers have the members that C's have.
+const METRICS: Keep = Keep::Members(&[
+    ("contexts", Keep::All),
+    ("searches", Keep::All),
+    ("info", Keep::All),
+]);
+const DETAILS: Keep = Keep::Members(&[("contexts", Keep::All), ("info", Keep::All)]);
+/// The list is of names; what else is known of a node is for `get_nodes_details`.
+const NODE_NAMES: Keep = Keep::Members(&[(
+    "nodes",
+    Keep::Members(&[
+        ("machine_guid", Keep::All),
+        ("node_id", Keep::All),
+        ("hostname", Keep::All),
+        ("relationship", Keep::All),
+        ("connected", Keep::All),
+    ]),
+)]);
+const NODES: Keep = Keep::Members(&[("nodes", Keep::All)]);
+const FUNCTIONS: Keep = Keep::Members(&[("functions", Keep::All)]);
 
 pub(super) fn list_metrics(run: &Run<'_>, arguments: &Params) -> Texts {
     const TOOL: &str = "list_metrics";
@@ -127,10 +149,7 @@ pub(super) fn list_metrics(run: &Run<'_>, arguments: &Params) -> Texts {
     request.scope_contexts = params::string(arguments, "metrics").map(str::to_string);
     request.scope_nodes = nodes(false).pattern(arguments)?;
     frame(&mut request, arguments)?;
-    only(
-        describe(run, TOOL, what, &request)?,
-        &["contexts", "searches", "info"],
-    )
+    texts(describe(run, TOOL, what, &request, METRICS)?)
 }
 
 pub(super) fn metrics_details(run: &Run<'_>, arguments: &Params) -> Texts {
@@ -150,10 +169,7 @@ pub(super) fn metrics_details(run: &Run<'_>, arguments: &Params) -> Texts {
     request.scope_contexts = metrics(true).pattern(arguments)?;
     request.scope_nodes = nodes(false).pattern(arguments)?;
     frame(&mut request, arguments)?;
-    only(
-        describe(run, TOOL, What::Contexts, &request)?,
-        &["contexts", "info"],
-    )
+    texts(describe(run, TOOL, What::Contexts, &request, DETAILS)?)
 }
 
 pub(super) fn list_nodes(run: &Run<'_>, arguments: &Params) -> Texts {
@@ -164,19 +180,7 @@ pub(super) fn list_nodes(run: &Run<'_>, arguments: &Params) -> Texts {
     // unlike elsewhere, here the nodes are a pattern
     request.scope_nodes = params::string(arguments, "nodes").map(str::to_string);
     frame(&mut request, arguments)?;
-    let mut answer = describe(run, TOOL, What::Nodes, &request)?;
-    // the list is of names; what else is known of a node is for `get_nodes_details`
-    if let Some(Value::Array(list)) = answer.get_mut("nodes") {
-        for node in list.iter_mut().filter_map(Value::as_object_mut) {
-            node.retain(|name, _| {
-                matches!(
-                    name.as_str(),
-                    "machine_guid" | "node_id" | "hostname" | "relationship" | "connected"
-                )
-            });
-        }
-    }
-    only(answer, &["nodes"])
+    texts(describe(run, TOOL, What::Nodes, &request, NODE_NAMES)?)
 }
 
 pub(super) fn nodes_details(run: &Run<'_>, arguments: &Params) -> Texts {
@@ -189,8 +193,8 @@ pub(super) fn nodes_details(run: &Run<'_>, arguments: &Params) -> Texts {
     frame(&mut request, arguments)?;
 
     // C answers both sections in one walk; here they are two answers, joined node by node
-    let mut answer = describe(run, TOOL, What::Nodes, &request)?;
-    let with_instances = describe(run, TOOL, What::NodeInstances, &request)?;
+    let mut answer = describe(run, TOOL, What::Nodes, &request, NODES)?;
+    let with_instances = describe(run, TOOL, What::NodeInstances, &request, NODES)?;
     let instances = |guid: &Value| {
         with_instances
             .get("nodes")?
@@ -207,7 +211,7 @@ pub(super) fn nodes_details(run: &Run<'_>, arguments: &Params) -> Texts {
             }
         }
     }
-    only(answer, &["nodes"])
+    texts(answer)
 }
 
 pub(super) fn list_functions(run: &Run<'_>, arguments: &Params) -> Texts {
@@ -218,8 +222,6 @@ pub(super) fn list_functions(run: &Run<'_>, arguments: &Params) -> Texts {
     let operation =
         FunctionsEndpoint::new(run.deps().view.clone(), run.deps().functions.nodes.clone());
     let caller = run.caller(run.client.host.clone());
-    only(
-        members(TOOL, &caller, operation.run(&caller, &request))?,
-        &["functions"],
-    )
+    let answer = operation.run(&caller, &request);
+    texts(members(TOOL, &caller, answer, FUNCTIONS)?)
 }

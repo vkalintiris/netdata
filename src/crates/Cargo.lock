@@ -3119,6 +3119,7 @@ dependencies = [
  "nd-text",
  "nd-timegroup",
  "nd-weights",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

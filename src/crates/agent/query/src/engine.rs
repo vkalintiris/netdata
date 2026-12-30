@@ -3,11 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Arc, atomic::Ordering, mpsc},
     time::{Duration, Instant},
 };
 
@@ -23,6 +19,7 @@ use crate::request::{Control, MetricInput, Pass, QueryError, Request, Role, perc
 use crate::stats::Stats;
 use crate::summary;
 use crate::table::{Column, DbStats, MetricReport, Table, Trimming};
+use crate::threads;
 use crate::window::{self, Database, Timeframe, WindowRequest};
 
 /// The most metrics a thread takes at a time; their results travel together, which costs fewer wake-ups.
@@ -123,42 +120,6 @@ fn share(metrics: usize, rows: usize, threads: usize) -> (usize, usize) {
     (threads.min(metrics.div_ceil(chunk)), chunk)
 }
 
-/// The threads that queries have started besides their own, in the whole daemon. Without a common limit each thread of
-/// the web server would start one per processor.
-static STARTED: Budget = Budget(AtomicUsize::new(0));
-
-struct Budget(AtomicUsize);
-
-/// Threads of the budget, returned when dropped.
-struct Grant<'a> {
-    budget: &'a Budget,
-    threads: usize,
-}
-
-impl Budget {
-    /// Up to `wanted` of the `limit` threads. None when fewer than two are left: one thread more only costs.
-    fn take(&self, wanted: usize, limit: usize) -> Option<Grant<'_>> {
-        let grant = |used: usize| wanted.min(limit.saturating_sub(used));
-        // `try_update`, its new name, is newer than the compiler that this code still builds with
-        #[allow(deprecated)]
-        let used = self
-            .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                (grant(used) >= 2).then(|| used + grant(used))
-            });
-        used.ok().map(|used| Grant {
-            budget: self,
-            threads: grant(used),
-        })
-    }
-}
-
-impl Drop for Grant<'_> {
-    fn drop(&mut self) {
-        self.budget.0.fetch_sub(self.threads, Ordering::Relaxed);
-    }
-}
-
 /// Runs the metrics of one thread: the chunks `first`, `first + step` and so on.
 struct Worker<'a, 'c> {
     settings: Settings,
@@ -237,9 +198,10 @@ fn run_all(
         chunk,
     };
     if candidates.len() >= PARALLEL_FROM
-        && let Some(grant) = STARTED.take(wanted, control.threads)
+        // one thread more only costs: the calling thread waits for it
+        && let Some(grant) = threads::take(wanted, 2, control.threads)
     {
-        let (threads, chunk) = share(candidates.len(), points, grant.threads);
+        let (threads, chunk) = share(candidates.len(), points, grant.threads());
         let worker = || worker(chunk);
         if let Some(result) = run_on_threads(threads, chunk, worker, &mut consume) {
             return result;
@@ -846,22 +808,6 @@ mod tests {
         // and the cursors opened ahead, which hold no rows yet
         let limit = IN_FLIGHT / ROWS + THREADS * LOOKAHEAD;
         assert!(most <= limit, "{most} metrics in flight, at most {limit}");
-    }
-
-    #[test]
-    fn queries_share_the_threads_that_there_are() {
-        let budget = Budget(AtomicUsize::new(0));
-        let first = budget.take(6, 8).unwrap();
-        assert_eq!(first.threads, 6);
-        let second = budget.take(6, 8).unwrap();
-        assert_eq!(second.threads, 2);
-        // and the next one runs on its own thread
-        assert!(budget.take(6, 8).is_none());
-        drop(first);
-        assert_eq!(budget.take(16, 8).map(|grant| grant.threads), Some(6));
-        drop(second);
-        assert_eq!(budget.0.load(Ordering::Relaxed), 0);
-        assert!(budget.take(1, 8).is_none());
     }
 
     #[test]

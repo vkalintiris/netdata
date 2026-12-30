@@ -136,3 +136,32 @@ fn table_field() {
          \"default_expanded_filter\":false}},\"expires\":5}"
     );
 }
+
+#[test]
+fn strings_are_escaped_byte_for_byte() {
+    let escaped = |text: &[u8]| {
+        let mut out = Vec::new();
+        escape_into(&mut out, text);
+        out
+    };
+    // each byte on its own, between others, and next to another that needs something
+    for c in 1..=255u8 {
+        let alone: Vec<u8> = match c {
+            b'\n' => b"\\n".to_vec(),
+            b'\r' => b"\\r".to_vec(),
+            b'\t' => b"\\t".to_vec(),
+            0x08 => b"\\b".to_vec(),
+            0x0c => b"\\f".to_vec(),
+            b'"' | b'\\' => vec![b'\\', c],
+            0..0x20 => format!("\\u00{c:02X}").into_bytes(),
+            _ => vec![c],
+        };
+        assert_eq!(
+            escaped(&[b'a', c, c, b'b']),
+            [b"a", &alone[..], &alone, b"b"].concat()
+        );
+    }
+    assert_eq!(escaped(b""), b"");
+    // a NUL ends the text
+    assert_eq!(escaped(b"a\"\0b\""), b"a\\\"");
+}

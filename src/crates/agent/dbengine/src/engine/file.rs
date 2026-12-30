@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A datafile of the running engine: where the pages of a metric are, and reading them.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
@@ -20,6 +21,21 @@ use crate::format::extent::{DecodedExtent, ExtentError};
 use crate::format::index::{IndexBuilder, IndexPage};
 use crate::format::journal_v2::{self as v2, Header, MetricEntry};
 use crate::format::{BLOCK_SIZE, Datafile, FileKind, TierDir};
+
+/// The blocks of journals v2 that a thread keeps at hand. A query searches the same few blocks for each of its
+/// metrics: through the cache they would all wait for one lock and one reference count. At most 256 KiB a thread; the
+/// number of a datafile in this process is never used again, so a block cannot be taken for one of another file.
+const AT_HAND: usize = 64;
+
+struct Block {
+    file: u64,
+    number: u32,
+    bytes: Arc<[u8]>,
+}
+
+thread_local! {
+    static BLOCKS: RefCell<[Option<Block>; AT_HAND]> = const { RefCell::new([const { None }; AT_HAND]) };
+}
 
 /// Where a page is. The files that are rotated away while someone holds this stay readable.
 #[derive(Clone, Debug)]
@@ -436,7 +452,7 @@ impl DataFile {
         Ok(list)
     }
 
-    /// Reads from the journal v2, through the cache.
+    /// Reads from the journal v2, through the blocks at hand and the cache.
     fn read_index(
         &self,
         cache: &Cache,
@@ -446,34 +462,76 @@ impl DataFile {
     ) -> Result<(), ReadError> {
         let (mut at, mut out) = (at, out);
         while !out.is_empty() {
-            let key = Key::Index {
-                file: self.id,
-                block: (at / BLOCK_SIZE) as u32,
-            };
-            let block = match cache.get(&key) {
-                Some(Value::Index(block)) => block,
-                _ => {
-                    let mut block = vec![0; BLOCK_SIZE];
-                    let length = read_up_to(&index.file, &mut block, (at - at % BLOCK_SIZE) as u64)
-                        .map_err(|e| self.not_read(&e))?;
-                    block.truncate(length);
-                    let block: Arc<[u8]> = block.into();
-                    cache.insert(key, Value::Index(Arc::clone(&block)));
-                    block
-                }
-            };
-            // an offset past the end can only come from a damaged file
-            let part = block
-                .get(at % BLOCK_SIZE..)
-                .filter(|part| !part.is_empty())
-                .ok_or_else(|| self.error(ReadCause::Descriptor))?;
-            let length = part.len().min(out.len());
-            let (now, rest) = out.split_at_mut(length);
-            now.copy_from_slice(&part[..length]);
-            out = rest;
+            let number = (at / BLOCK_SIZE) as u32;
+            let length = self.with_block(cache, index, number, |block| {
+                // an offset past the end can only come from a damaged file
+                let part = block
+                    .get(at % BLOCK_SIZE..)
+                    .filter(|part| !part.is_empty())?;
+                let length = part.len().min(out.len());
+                out.get_mut(..length)?.copy_from_slice(part.get(..length)?);
+                Some(length)
+            })?;
+            let length = length.ok_or_else(|| self.error(ReadCause::Descriptor))?;
+            out = out.get_mut(length..).unwrap_or_default();
             at += length;
         }
         Ok(())
+    }
+
+    /// Gives a block of the journal v2 to `look`: one at hand, else from the cache or the disk.
+    fn with_block<R>(
+        &self,
+        cache: &Cache,
+        index: &IndexFile,
+        number: u32,
+        look: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, ReadError> {
+        BLOCKS.with_borrow_mut(|blocks| {
+            // files follow each other in their numbers, and so do blocks
+            let at = (self.id as usize)
+                .wrapping_mul(7)
+                .wrapping_add(number as usize);
+            let Some(place) = blocks.get_mut(at % AT_HAND) else {
+                return Err(self.error(ReadCause::Descriptor));
+            };
+            match place {
+                Some(block) if block.file == self.id && block.number == number => {
+                    Ok(look(&block.bytes))
+                }
+                _ => {
+                    let bytes = self.index_block(cache, index, number)?;
+                    let block = place.insert(Block {
+                        file: self.id,
+                        number,
+                        bytes,
+                    });
+                    Ok(look(&block.bytes))
+                }
+            }
+        })
+    }
+
+    fn index_block(
+        &self,
+        cache: &Cache,
+        index: &IndexFile,
+        number: u32,
+    ) -> Result<Arc<[u8]>, ReadError> {
+        let key = Key::Index {
+            file: self.id,
+            block: number,
+        };
+        if let Some(Value::Index(block)) = cache.get(&key) {
+            return Ok(block);
+        }
+        let mut block = vec![0; BLOCK_SIZE];
+        let offset = u64::from(number) * BLOCK_SIZE as u64;
+        let length = read_up_to(&index.file, &mut block, offset).map_err(|e| self.not_read(&e))?;
+        block.truncate(length);
+        let block: Arc<[u8]> = block.into();
+        cache.insert(key, Value::Index(Arc::clone(&block)));
+        Ok(block)
     }
 
     /// Opens what is not open, so that a query which has found pages here can read them after rotation. What cannot be opened

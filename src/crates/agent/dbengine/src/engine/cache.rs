@@ -9,11 +9,12 @@
 //! back shows that it was too small: it then grows by that extent, up to a limit that depends on the free memory of the
 //! system. It shrinks again when no extent has come back for a while.
 
-use std::collections::{HashMap, VecDeque};
-use std::hash::{BuildHasher, RandomState};
+use std::collections::VecDeque;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use hashbrown::{DefaultHashBuilder, HashMap};
 use nd_base::Seconds;
 
 use super::error::ReadError;
@@ -88,6 +89,9 @@ struct Shard {
     left: VecDeque<Key>,
     left_weights: HashMap<Key, u64>,
     left_bytes: u64,
+    /// Counted here, under the lock that every look takes anyway: one counter for all would pass between the processors.
+    hits: u64,
+    misses: u64,
 }
 
 impl Shard {
@@ -194,7 +198,7 @@ type Loading = Arc<OnceLock<Result<SharedExtent, ReadError>>>;
 
 pub struct Cache {
     shards: Box<[Mutex<Shard>]>,
-    hasher: RandomState,
+    hasher: DefaultHashBuilder,
     /// The wanted size, what the cache has grown beyond it, and the most that it may.
     capacity: AtomicU64,
     growth: AtomicU64,
@@ -202,8 +206,6 @@ pub struct Cache {
     /// Extents have come back since the last look.
     came_back: AtomicBool,
     bytes: AtomicU64,
-    hits: AtomicU64,
-    misses: AtomicU64,
     evicted: AtomicU64,
     /// Extents that some thread is loading. The others that need one wait for it.
     loading: Mutex<HashMap<Key, Loading>>,
@@ -214,14 +216,12 @@ impl Cache {
         let shards = (capacity / MIN_SHARD_BYTES).clamp(1, MAX_SHARDS as u64) as usize;
         Self {
             shards: (0..shards).map(|_| Mutex::default()).collect(),
-            hasher: RandomState::new(),
+            hasher: DefaultHashBuilder::default(),
             capacity: AtomicU64::new(capacity),
             growth: AtomicU64::new(0),
             max_growth: AtomicU64::new(0),
             came_back: AtomicBool::new(false),
             bytes: AtomicU64::new(0),
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
             evicted: AtomicU64::new(0),
             loading: Mutex::default(),
         }
@@ -273,13 +273,11 @@ impl Cache {
             slot.uses = (slot.uses + 1).min(MAX_USES);
             slot.value.clone()
         });
-        drop(shard);
-        let counter = if found.is_some() {
-            &self.hits
+        if found.is_some() {
+            shard.hits += 1;
         } else {
-            &self.misses
-        };
-        counter.fetch_add(1, Relaxed);
+            shard.misses += 1;
+        }
         found
     }
 
@@ -352,12 +350,19 @@ impl Cache {
     }
 
     pub fn statistics(&self) -> CacheStatistics {
+        let (mut entries, mut hits, mut misses) = (0, 0, 0);
+        for shard in &self.shards {
+            let shard = lock(shard);
+            entries += shard.slots.len() as u64;
+            hits += shard.hits;
+            misses += shard.misses;
+        }
         CacheStatistics {
             bytes: self.bytes(),
             capacity: self.capacity(),
-            entries: self.shards.iter().map(|s| lock(s).slots.len() as u64).sum(),
-            hits: self.hits.load(Relaxed),
-            misses: self.misses.load(Relaxed),
+            entries,
+            hits,
+            misses,
             evicted: self.evicted.load(Relaxed),
         }
     }

@@ -18,21 +18,33 @@ const QUOTE_MAX: usize = 7;
 /// Appends `text` escaped for the inside of a JSON string: `"`, `\` and control characters. Other bytes, UTF-8 or
 /// not, are copied as they are.
 pub fn escape_into(out: &mut Vec<u8>, text: impl AsRef<[u8]>) {
-    for &c in until_nul(text.as_ref()) {
+    let mut rest = text.as_ref();
+    loop {
+        // most bytes need nothing, and go in runs: answers are mostly strings
+        let plain = rest
+            .iter()
+            .position(|&c| c < 0x20 || c == b'"' || c == b'\\')
+            .unwrap_or(rest.len());
+        let (run, others) = rest.split_at(plain);
+        out.extend_from_slice(run);
+        let Some((&c, after)) = others.split_first() else {
+            return;
+        };
         match c {
+            0 => return,
             b'\n' => out.extend_from_slice(b"\\n"),
             b'\r' => out.extend_from_slice(b"\\r"),
             b'\t' => out.extend_from_slice(b"\\t"),
             0x08 => out.extend_from_slice(b"\\b"),
             0x0c => out.extend_from_slice(b"\\f"),
-            0..0x20 => {
+            b'"' | b'\\' => out.extend_from_slice(&[b'\\', c]),
+            _ => {
                 out.extend_from_slice(b"\\u00");
                 out.push(HEX_DIGITS[usize::from(c >> 4)]);
                 out.push(HEX_DIGITS[usize::from(c & 0xf)]);
             }
-            b'"' | b'\\' => out.extend_from_slice(&[b'\\', c]),
-            _ => out.push(c),
         }
+        rest = after;
     }
 }
 

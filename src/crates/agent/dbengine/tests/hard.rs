@@ -35,10 +35,19 @@ fn check(tier: &Arc<dyn Tier>, n: u128, after: Seconds, before: Seconds, what: &
 
 #[test]
 fn collection_queries_flushing_and_rotation_at_the_same_time() {
+    queries_while_files_are_written_and_deleted(8 << 20);
+}
+
+/// The same with a cache that holds next to nothing: queries go to the indexes of files that rotation deletes.
+#[test]
+fn queries_of_files_that_are_deleted_read_their_indexes_from_disk() {
+    queries_while_files_are_written_and_deleted(64 << 10);
+}
+
+fn queries_while_files_are_written_and_deleted(page_cache_bytes: u64) {
     const COLLECTORS: u128 = 4;
     const METRICS: u128 = 60;
     let temp = tempfile::tempdir().unwrap();
-    let page_cache_bytes = 8 << 20;
     let (engine, tier) = open(EngineConfig {
         page_cache_bytes,
         pages_per_extent: 40,
@@ -124,7 +133,7 @@ fn collection_queries_flushing_and_rotation_at_the_same_time() {
         (0, 0)
     );
     // The size follows the pages being collected, which are about as much as the configured size here.
-    let allowed = page_cache_bytes * 2;
+    let allowed = page_cache_bytes.max(8 << 20) * 2;
     assert!(largest_cache.load(Relaxed) <= allowed, "{largest_cache:?}");
     assert!(read.load(Relaxed) > 0);
     // a thread that was done early may have nothing left

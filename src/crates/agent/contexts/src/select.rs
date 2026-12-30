@@ -286,10 +286,13 @@ impl<L: LiveChart> Search<'_, '_, L> {
         let contexts: Vec<_> = host
             .contexts()
             .filter(|context| {
-                let summary = context.summary();
-                summary.span.is_some_and(|span| {
-                    span.overlaps(wanted.window, self.now, summary.update_every)
-                }) && wants(scope, |p| p.check(&*context.id))
+                // the name first: it is a look at a string, the summary is shared with its writers
+                wants(scope, |p| p.check(&*context.id)) && {
+                    let summary = context.summary();
+                    summary.span.is_some_and(|span| {
+                        span.overlaps(wanted.window, self.now, summary.update_every)
+                    })
+                }
             })
             .collect();
         if contexts.is_empty() {

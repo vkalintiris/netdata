@@ -19,6 +19,7 @@ nd-text = { workspace = true }
 nd-timegroup = { workspace = true }
 nd-weights = { workspace = true }
 libc = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

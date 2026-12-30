@@ -44,6 +44,8 @@ struct Queue {
     jobs: BinaryHeap<Job>,
     arrived: u64,
     stop: bool,
+    /// The threads that wait for work.
+    idle: usize,
 }
 
 #[derive(Default)]
@@ -99,8 +101,12 @@ impl Pool {
             order,
             work: Box::new(work),
         });
+        // a busy thread looks at the queue before it sleeps: waking nobody would cost a system call for each job
+        let is_wanted = queue.idle > 0;
         drop(queue);
-        self.shared.work.notify_one();
+        if is_wanted {
+            self.shared.work.notify_one();
+        }
     }
 
     /// Waits for the jobs that run, at most until `deadline`.
@@ -149,10 +155,14 @@ impl Shared {
                     rests_at = None;
                     queue = lock(&self.queue);
                 } else {
+                    queue.idle += 1;
                     queue = wait_for(&self.work, queue, left);
+                    queue.idle -= 1;
                 }
             } else {
+                queue.idle += 1;
                 queue = wait(&self.work, queue);
+                queue.idle -= 1;
             }
         }
     }
