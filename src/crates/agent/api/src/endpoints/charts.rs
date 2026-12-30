@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use nd_base::DbMode;
-use nd_model::{Chart, DimensionFlags, Host};
+use nd_model::{Chart, Dimension, DimensionFlags, Host};
 use nd_text::JsonWriter;
 
 use super::describe::{AgentView, DaemonFacts};
@@ -17,7 +17,7 @@ use crate::{ApiError, Call, Caller, Operation, Reply, Watch};
 struct Totals {
     charts: u64,
     dimensions: u64,
-    /// The memory of the samples that the database keeps in it.
+    /// An estimate of the memory of the charts: their structures, and the samples that the database keeps in it.
     bytes: u64,
 }
 
@@ -61,6 +61,8 @@ fn write_chart(
     } else {
         u64::from(host.history) * 4
     };
+    let dimension_bytes = size_of::<Dimension>() as u64 + sample_bytes;
+    totals.bytes += size_of::<Chart>() as u64;
     json.member_add_object("dimensions");
     for dimension in chart.dimensions() {
         let of = dimension.info();
@@ -71,7 +73,7 @@ fn write_chart(
         json.member_add_string("name", &*of.name);
         json.object_close();
         totals.dimensions += 1;
-        totals.bytes += sample_bytes;
+        totals.bytes += dimension_bytes;
     }
     json.object_close();
 

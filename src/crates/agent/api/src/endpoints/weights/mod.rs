@@ -140,6 +140,8 @@ impl WeightsRequest {
         query.tier = params.tier(tiers);
         if query.tier.is_some() {
             asked |= Options::SELECTED_TIER;
+        } else if asked.contains(Options::SELECTED_TIER) {
+            query.tier = Some(0);
         }
         // what the engine needs, whatever was asked
         query.options = Options::UNALIGNED | Options::NULL2ZERO;
@@ -417,6 +419,15 @@ mod tests {
             let mut response = nd_http::Response::default();
             reply.write(&mut response);
             assert!(!response.cacheable, "{query}");
+        }
+    }
+
+    #[test]
+    fn the_option_of_a_tier_without_a_tier_means_the_first() {
+        for query in ["options=selected-tier", "options=selected-tier&tier=9"] {
+            let params = Params::new(query);
+            let request = WeightsRequest::parse(WeightsShape::Multinode, &params, 3, 0).unwrap();
+            assert_eq!(request.query.tier, Some(0), "{query}");
         }
     }
 }

@@ -437,3 +437,44 @@ fn measure() {
         }
     }
 }
+
+/// The average of a percentage of an instance is the share of one of its selected dimensions, as C answers where
+/// some are left out. Where none is, C gives the raw values; ours continues the rule.
+#[test]
+fn a_percentage_of_an_instance_is_averaged_over_its_dimensions() {
+    let of = |metrics: &[MetricInput], aggregation| {
+        let mut request = grouped(GroupBy::PERCENTAGE_OF_INSTANCE);
+        if let Some([first, _]) = &mut request.group_by {
+            first.aggregation = aggregation;
+        }
+        execute(&request, metrics, &Control::default()).unwrap()
+    };
+    let check = |metrics: &[MetricInput], selected: u32| {
+        let average = of(metrics, Aggregation::Average);
+        let sum = of(metrics, Aggregation::Sum);
+        let mut whole = 0;
+        for row in 0..sum.rows {
+            for column in 0..sum.columns.len() {
+                // dimensions with a gap are not part of the average
+                if sum.count(row, column) == selected {
+                    let (average, sum) = (average.value(row, column), sum.value(row, column));
+                    assert!(same(average, sum / f64::from(selected)), "{average} {sum}");
+                    whole += 1;
+                }
+            }
+        }
+        assert!(whole > 0);
+        sum
+    };
+
+    // all three dimensions of an instance are all of it
+    let all = check(&fixture(), 3);
+    assert_eq!(all.max, 100.0);
+
+    let mut some = fixture();
+    for metric in some.iter_mut().filter(|m| &*m.id == "d3") {
+        metric.role = Role::Hidden;
+    }
+    let part = check(&some, 2);
+    assert!(part.min < 100.0 && part.max <= 100.0);
+}

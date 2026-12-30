@@ -119,11 +119,9 @@ fn write_application(
             json.member_add_time_t("retention", report.retention);
             json.member_add_string("retention_human", TierReport::text(report.retention));
             if let Some(limits) = report.limits {
-                // no limit of time is an empty text
-                let requested = match limits.requested {
-                    0 => String::new(),
-                    s => nd_text::duration::format(s, "s", false).unwrap_or_default(),
-                };
+                // no limit of time is "off"
+                let requested =
+                    nd_text::duration::format(limits.requested, "s", false).unwrap_or_default();
                 json.member_add_time_t("requested_retention", limits.requested);
                 json.member_add_string("requested_retention_human", requested);
                 json.member_add_time_t("expected_retention", limits.expected);

@@ -4,8 +4,13 @@
 
 use serde_json::{Value, json};
 
+use std::sync::Arc;
+
+use nd_model::Chart;
+
 use super::*;
 use crate::endpoints::Data;
+use crate::selection::{AlertValue, Health};
 use crate::testing::{World, differences, local};
 use crate::{Operation, Params, Reply};
 
@@ -193,4 +198,58 @@ fn answers_mean_what_those_of_c_mean() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// One alert, raised, on every chart.
+struct Alerted;
+
+impl Health for Alerted {
+    fn alerts(&self, _: &Arc<Chart>) -> Vec<AlertInfo> {
+        vec![AlertInfo {
+            name: "high".into(),
+            status: "WARNING",
+            value: 1.0,
+            units: "%".into(),
+        }]
+    }
+    fn alert(&self, _: &Arc<Chart>, _: &str) -> Option<AlertValue> {
+        None
+    }
+    fn versions(&self) -> (u64, u64) {
+        (0, 0)
+    }
+}
+
+#[test]
+fn alerts_are_counted_for_the_selected_instances_alone() {
+    let mut world = world();
+    Arc::get_mut(&mut world.data).unwrap().health = Arc::new(Alerted);
+    let base = "/api/v2/data?scope_contexts=test.ctx&after=-240&points=4";
+    // of the two instances, and of the node and the context, in this order
+    let counted = |filter: &str| {
+        let auth = Default::default();
+        let url = format!("{base}{filter}");
+        let (caller, url) = world.caller(&url, DB_LAST, &auth);
+        let (_, query) = url.split_once('?').unwrap();
+        let request = DataRequest::parse(caller.version, &Params::new(query), 1).unwrap();
+        let reply = Data(world.data.clone()).run(&caller, &request).unwrap();
+        let mut response = nd_http::Response::default();
+        reply.write(&mut response);
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        let summary = &body["summary"];
+        let of = |list: &str, i: usize| summary[list][i]["al"]["wr"].as_u64().unwrap_or(0);
+        assert_eq!(summary["alerts"][0]["wr"], 2, "{filter}");
+        [
+            of("instances", 0),
+            of("instances", 1),
+            of("nodes", 0),
+            of("contexts", 0),
+        ]
+    };
+    assert_eq!(counted(""), [1, 1, 2, 2]);
+    assert_eq!(counted("&instances=test.a"), [1, 0, 1, 1]);
+    assert_eq!(counted("&labels=k:two"), [0, 1, 1, 1]);
+    // the instances are selected, whatever becomes of their dimensions
+    assert_eq!(counted("&dimensions=none"), [1, 1, 2, 2]);
+    assert_eq!(counted("&instances=test.a&dimensions=none"), [1, 0, 1, 1]);
 }

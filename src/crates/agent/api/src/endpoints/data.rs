@@ -154,6 +154,7 @@ impl Operation for Data {
         let engine = engine_request(&self.0, caller, request);
         let chart = self.chart(caller, request);
         let (picked, mut table, prepared) = self.query(caller, request, &engine, chart.as_ref())?;
+        table.summary.uncount_alerts(&picked.left_out);
         // an empty answer still has a row for every tier
         table.db.tier_count = table.db.tier_count.max(self.0.tier_count());
         table.options = echoed(&engine, table.options);

@@ -178,6 +178,9 @@ impl DataRequest {
         this.tier = params.tier(tiers);
         if this.tier.is_some() {
             this.options |= Options::SELECTED_TIER;
+        } else if this.options.contains(Options::SELECTED_TIER) {
+            // asked for as an option only, or with a tier there is not: the first one
+            this.tier = Some(0);
         }
 
         let names = if v1 {
@@ -429,6 +432,9 @@ mod tests {
         );
         assert!(!r.options.intersects(Options::MINIFY | Options::ABSOLUTE));
         assert_eq!(parse(V3, "tier=3").tier, None);
+        for query in ["options=selected-tier", "options=selected-tier&tier=3"] {
+            assert_eq!(parse(V3, query).tier, Some(0), "{query}");
+        }
     }
 
     #[test]

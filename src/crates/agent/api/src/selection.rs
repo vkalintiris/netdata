@@ -2,7 +2,9 @@
 //! From the patterns of a request to the input of a query, through the catalogue of contexts. Data, weights, badges and
 //! MCP select through it. C: `query_target.c`, `query_scope.c`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use nd_base::{Algorithm, ChartType, Seconds};
@@ -11,7 +13,7 @@ use nd_model::{Chart, HostTier, Hosts as LiveHosts};
 use nd_query::{
     Alert, AlertStatus, Context, Instance, MetricInput, Node, Role, Smoothing, Tier, Timeframe,
 };
-use nd_text::pattern::{PrefixMode, SimplePattern};
+use nd_text::pattern::{PatternMatch, PrefixMode, SimplePattern};
 use uuid::Uuid;
 
 use crate::call::Control;
@@ -90,6 +92,8 @@ pub struct Picked {
     pub metrics: Vec<MetricInput>,
     /// One for each of `metrics`.
     pub infos: Vec<MetricInfo>,
+    /// The instances with alerts that the request does not select: their alerts are not counted.
+    pub left_out: Vec<Arc<Instance>>,
     /// That of the first context.
     pub chart_type: Option<ChartType>,
 }
@@ -170,14 +174,35 @@ impl QueryData {
         // `Selection::instance` takes a closure that borrows nothing
         let health = self.health.clone();
         let alerts = pattern(what.alerts);
-        let filters_alerts = alerts.is_some();
-        let has_alert = move |instance: &nd_contexts::Instance<Chart>| {
-            let Some(alerts) = &alerts else { return true };
-            instance.chart().is_some_and(|chart| {
-                health.alerts(&chart).iter().any(|a| {
-                    alerts.matches(&a.name) || alerts.matches(format!("{}:{}", a.name, a.status))
+        let by_labels = labels(what.select.labels.as_deref());
+        let by_label_keys = pattern(what.label_key);
+        // The last condition of the selection, so what holds here is selected. Which instances those are has to be
+        // known: their dimensions do not say, when the request leaves all of them out.
+        let chosen = Rc::new(RefCell::new(HashSet::new()));
+        let remember = chosen.clone();
+        let is_selected = move |instance: &nd_contexts::Instance<Chart>| {
+            let has_alert = |alerts: &SimplePattern| {
+                instance.chart().is_some_and(|chart| {
+                    health.alerts(&chart).iter().any(|a| {
+                        alerts.matches(&a.name)
+                            || alerts.matches(format!("{}:{}", a.name, a.status))
+                    })
                 })
-            })
+            };
+            let has_labels = || {
+                by_labels.is_none() && by_label_keys.is_none()
+                    || instance.labels().is_ok_and(|labels| {
+                        by_labels.as_ref().is_none_or(|f| f.matches(&labels))
+                            && by_label_keys
+                                .as_ref()
+                                .is_none_or(|p| labels.match_names(p) == PatternMatch::Positive)
+                    })
+            };
+            let holds = alerts.as_ref().is_none_or(has_alert) && has_labels();
+            if holds {
+                remember.borrow_mut().insert(std::ptr::from_ref(instance));
+            }
+            holds
         };
         // the clock and the client are not asked for every instance
         let asked = Cell::new(0u32);
@@ -198,9 +223,7 @@ impl QueryData {
         wanted.nodes = pattern(what.select.nodes.as_deref());
         wanted.contexts = pattern(what.select.contexts.as_deref());
         wanted.instances = pattern(what.select.instances.as_deref());
-        wanted.labels = labels(what.select.labels.as_deref());
         wanted.dimensions = pattern(what.select.dimensions.as_deref());
-        wanted.label_keys = pattern(what.label_key);
         wanted.match_ids = what.match_ids;
         wanted.match_names = what.match_names;
         wanted.all_dimensions = what.all_dimensions;
@@ -210,7 +233,7 @@ impl QueryData {
             wanted.contexts = None;
             wanted.instances = None;
         }
-        wanted.instance = filters_alerts.then_some(&has_alert);
+        wanted.instance = Some(&is_selected);
         wanted.stop = Some(&stop);
         let found = self.contexts.select(&wanted);
         control.check()?;
@@ -242,6 +265,7 @@ impl QueryData {
                 for selected in context.instances.iter().filter(|i| of_chart(i)) {
                     control.check()?;
                     picked.chart_type.get_or_insert(summary.chart_type);
+                    let before = picked.metrics.len();
                     self.instance(
                         selected,
                         &shared_node,
@@ -250,6 +274,12 @@ impl QueryData {
                         filters_dimensions,
                         &mut picked,
                     );
+                    if !chosen.borrow().contains(&Arc::as_ptr(&selected.instance))
+                        && let Some(added) = picked.metrics.get(before)
+                        && !added.instance.alerts.is_empty()
+                    {
+                        picked.left_out.push(added.instance.clone());
+                    }
                 }
             }
         }

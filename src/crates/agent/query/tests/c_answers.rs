@@ -1,4 +1,4 @@
-//! The answers of the C daemon (vkalintiris/sjr-health 5e09cda807) over the samples of `common::fixture`, pushed to
+//! The answers of the C daemon (branch sjr-health, 5e09cda807) over the samples of `common::fixture`, pushed to
 //! it by a streaming child, with dbengine, 3 tiers, tier 1 every 10 points and tier 2 every 6 of tier 1. Each entry
 //! of `fixtures/c_answers.json` is a request to `/api/v1/data` or `/api/v2/data` and the parts of the answer that
 //! depend on the engine.

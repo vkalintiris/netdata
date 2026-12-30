@@ -157,7 +157,13 @@ fn write_health(json: &mut JsonWriter, health: HealthState) {
 
 /// What the node can be asked to do. Cloud and the dashboard decide by it what to show.
 pub(super) fn write_capabilities(json: &mut JsonWriter, view: &AgentView, host: &Arc<Host>) {
-    let system = host.info().system.clone();
+    // the versions are this agent's, whatever the node says about itself
+    let agent = view
+        .hosts
+        .localhost()
+        .map(|local| local.info().system.clone());
+    let ml_version = agent.as_ref().is_some_and(|system| system.ml_capable);
+    let mc_version = agent.as_ref().map_or(0, |system| system.mc_version);
     let has_functions = host.is_localhost
         || view
             .streams
@@ -167,12 +173,12 @@ pub(super) fn write_capabilities(json: &mut JsonWriter, view: &AgentView, host: 
     let has_dyncfg = host.is_localhost || view.agent.dyncfg_available(host);
     let capabilities = [
         ("proto", 1, true),
-        ("ml", u64::from(system.ml_capable), system.ml_enabled),
         (
-            "mc",
-            u64::try_from(system.mc_version).unwrap_or_default(),
-            system.mc_version > 0,
+            "ml",
+            u64::from(ml_version),
+            view.ml.state(host).status != "disabled",
         ),
+        ("mc", u64::try_from(mc_version).unwrap_or_default(), true),
         ("ctx", 1, true),
         ("funcs", u64::from(has_functions), has_functions),
         ("http_api_v2", 7, true),

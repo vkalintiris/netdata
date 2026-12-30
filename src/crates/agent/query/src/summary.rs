@@ -2,7 +2,11 @@
 //! What the answers say about the nodes, contexts, instances, dimensions and labels behind a result. C:
 //! `jsonwrap-summary-*.c`. Writers sort and fold the lists for `cardinality-limit-all`.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use crate::flags::DimFlags;
 use crate::request::{AlertStatus, Context, Instance, MetricInput, Node, Role};
@@ -123,7 +127,44 @@ impl Counts {
     }
 }
 
+impl Summary {
+    /// Takes the alerts of the instances that the request left out from the counts: those are of what was selected.
+    /// The instances keep their alerts, which the list of alerts by name counts.
+    pub fn uncount_alerts(&mut self, left_out: &[Arc<Instance>]) {
+        if left_out.is_empty() {
+            return;
+        }
+        let left_out: HashSet<_> = left_out.iter().map(Arc::as_ptr).collect();
+        let contexts: HashMap<String, usize> = self
+            .contexts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.context.id.clone(), i))
+            .collect();
+        for item in &mut self.instances {
+            if !left_out.contains(&Arc::as_ptr(&item.instance)) {
+                continue;
+            }
+            let alerts = std::mem::take(&mut item.alerts);
+            if let Some(node) = self.nodes.get_mut(item.node) {
+                node.alerts.subtract(&alerts);
+            }
+            let context = contexts.get(&item.instance.context.id);
+            if let Some(context) = context.and_then(|&i| self.contexts.get_mut(i)) {
+                context.alerts.subtract(&alerts);
+            }
+        }
+    }
+}
+
 impl AlertCounts {
+    fn subtract(&mut self, other: &Self) {
+        self.clear = self.clear.saturating_sub(other.clear);
+        self.warning = self.warning.saturating_sub(other.warning);
+        self.critical = self.critical.saturating_sub(other.critical);
+        self.other = self.other.saturating_sub(other.other);
+    }
+
     fn add(&mut self, other: &Self) {
         self.clear += other.clear;
         self.warning += other.warning;
