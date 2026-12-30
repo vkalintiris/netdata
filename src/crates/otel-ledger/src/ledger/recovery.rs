@@ -4,7 +4,8 @@
 //! `build_pipeline` (`ledger/pipeline.rs`) leaves the snapshot of the local
 //! recovery, `Ledger::new` starts one task per signal after `Ready`, and the
 //! run loop gets the answers as one [`PipelineResp::RemoteCatalogs`] and then
-//! one [`PipelineResp::Remote`]. The run loop so
+//! a
+//! [`PipelineResp::Remote`], more than one only for files held back. The run loop so
 //! never waits for the store. What is asked, and what the answer changes, is
 //! `file_lifecycle::recovery`'s (`recovery/remote.rs`).
 
@@ -36,9 +37,10 @@ pub(super) fn spawn_ask_remote(
         let Some(catalogs) = listed else { return };
         // A closed channel is the end of the ledger.
         let _ = pipeline_tx.send((signal, PipelineResp::RemoteCatalogs(catalogs.clone())));
-        if let Some(state) = ask_remote(&storage, local, &catalogs, op_timeout, &cancel).await {
+        let send = |state| {
             let _ = pipeline_tx.send((signal, PipelineResp::Remote(state)));
-        }
+        };
+        ask_remote(&storage, local, &catalogs, op_timeout, &cancel, send).await;
     });
 }
 

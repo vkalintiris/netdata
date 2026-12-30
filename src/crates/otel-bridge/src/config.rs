@@ -477,17 +477,16 @@ pub struct RemoteStorageConfig {
     pub read_cache_max_size: ByteSize,
     /// The longest wait for one request to object storage of the task that
     /// compares it with the local files after a start, in the background
-    /// (`file_lifecycle::recovery::list_catalogs`, `ask_remote`): above all the recursive LIST
-    /// of the catalogs. Default 5 min. When a request fails or takes longer,
-    /// the task waits 30 s and starts again; until it completes, queries
-    /// answer from local data only, and nothing of the last run is uploaded or
-    /// deleted. The storage client
-    /// retries inside one request for 3 to 6 minutes; a lower value cuts
-    /// those retries short, which only makes the attempts more frequent.
-    /// The value must stay above the time that the single
-    /// recursive LIST takes, or the task never completes: the LIST scales
-    /// with the whole bucket's catalog cardinality (shared buckets list every
-    /// machine's objects), so very large fleets may need a higher value.
+    /// (`file_lifecycle::recovery::list_catalogs`, then `ask_remote`). Default
+    /// 5 min. When a request fails or takes longer, the task waits 30 s and
+    /// asks again. Until the recursive LIST of the catalogs succeeds, queries
+    /// answer from local data only; until the task completes, nothing of the
+    /// last run is uploaded or deleted. The storage client retries inside one
+    /// request for 3 to 6 minutes; a lower value cuts those retries short,
+    /// which only makes the attempts more frequent. The value must stay above
+    /// the time that the LIST takes, or it never succeeds: it scales with the
+    /// whole bucket's catalog cardinality (shared buckets list every machine's
+    /// objects), so very large fleets may need a higher value.
     #[serde(with = "duration", default = "default_startup_op_timeout")]
     pub startup_op_timeout: Duration,
 }

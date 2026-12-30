@@ -68,8 +68,9 @@ pub enum PipelineResp {
     /// The catalogs that remote storage has: once per pipeline, from the task
     /// of `ledger/recovery.rs`, which is no worker.
     RemoteCatalogs(RemoteCatalogs),
-    /// What remote storage answered about the files of the last run: once per
-    /// pipeline, after [`Self::RemoteCatalogs`], from the same task.
+    /// What remote storage answered about the files of the last run, after
+    /// [`Self::RemoteCatalogs`] and from the same task: once per pipeline, and
+    /// again for files that had to wait.
     Remote(RemoteState),
     /// A forwarded per-pipeline worker's response channel closed (its task
     /// ended). Treated as fatal: the run-loop logs and exits, and the agent

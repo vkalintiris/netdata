@@ -210,9 +210,10 @@ remote_storage:
   a ceiling. Monitor free disk on the receiving node.
 - The plugin does not need the remote to start and to receive data. After the start, it lists the catalogs in the remote
   in the background, and tries again until it succeeds. One attempt can take some minutes, and the next one starts 30
-  seconds after a failed one. Until then, queries answer from local data, local files over the retention limits stay,
-  and files that waited for an upload keep waiting. The newer logs queries and trace queries say that remote data is
-  missing; the other logs queries do not. See [Monitor the OpenTelemetry
+  seconds after a failed one. Until then, queries answer from local data. The newer logs queries and trace queries say
+  that remote data is missing; the other logs queries do not. After the list, it compares the remote with the local
+  files of earlier runs; until that is done, those over the retention limits stay, and those that waited for an upload
+  keep waiting. See [Monitor the OpenTelemetry
   plugin](/docs/opentelemetry/otlp-ingestion.md#monitor-the-opentelemetry-plugin).
 - A catalog lists the files in the remote. The plugin downloads a catalog when the first query needs it for its time
   range, and then keeps it in the local catalog directory. After you lose the local data directory, the first query

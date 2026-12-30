@@ -1132,8 +1132,14 @@ async fn ask_and_apply<S: Storage>(
     let listed = list_catalogs(storage, &local, limit, &cancel).await;
     let catalogs = listed.unwrap();
     catalogs.clone().apply(registries, |_| retention.clone());
-    let answer = ask_remote(storage, local, &catalogs, limit, &cancel).await;
-    answer.unwrap().apply(registries)
+    let mut all = Requests::default();
+    ask_remote(storage, local, &catalogs, limit, &cancel, |state| {
+        let requests = state.apply(registries);
+        all.uploads.extend(requests.uploads);
+        all.entries.extend(requests.entries);
+    })
+    .await;
+    all
 }
 
 /// The requests in short: `file:<seq>`, `catalog:<seqs>`, `entry:<seq>`.
@@ -1787,6 +1793,59 @@ async fn a_catalog_whose_read_is_refused_is_not_replaced() {
     assert_eq!(in_short(&requests), Vec::<String>::new());
     let reg = registries.get(&tenant1()).unwrap();
     assert!(reg.is_remote_cataloged(sk(2)));
+}
+
+/// A catalog that can never be read holds back only the files that it may
+/// name: not a later one, and not those of another tenant.
+#[tokio::test(start_paused = true)]
+async fn a_catalog_that_is_never_readable_holds_back_only_its_files() {
+    let catalog_dir = tempfile::tempdir().unwrap();
+    let retention = today_window_retention();
+    let mut reg = make_registry(catalog_dir.path());
+    for seq in [2, 3] {
+        let summary = sfst::Summary {
+            min_timestamp_s: 100,
+            max_timestamp_s: 200,
+            ..empty_summary()
+        };
+        reg.sfst.track(remote_sfst_key(seq).0, ByteSize(1), summary);
+    }
+    let today = chrono::Utc::now().date_naive();
+    let storage = Partly {
+        catalog: catalog_object(&tenant1(), today, ident(), &[1, 2]),
+        refused_reads: usize::MAX.into(),
+        slow_days: false,
+    };
+    let mut local = snapshot(&mut reg, &retention);
+    let mut registries = registries_with(reg);
+    let other = TenantId::from("other");
+    let second = registries.get_or_create(&other);
+    track(second, remote_sfst_key(1).0);
+    local.take(second, Vec::new(), &retention, &IngestConfig::default());
+
+    let cancel = CancellationToken::new();
+    let listed = list_catalogs(&storage, &local, long_timeout(), &cancel).await;
+    let catalogs = listed.unwrap();
+    let mut events = Vec::new();
+    let ask = ask_remote(
+        &storage,
+        local,
+        &catalogs,
+        long_timeout(),
+        &cancel,
+        |state| {
+            events.push(in_short(&state.apply(&mut registries)));
+        },
+    );
+    let day = std::time::Duration::from_secs(86_400);
+    assert!(
+        tokio::time::timeout(day, ask).await.is_err(),
+        "still asking"
+    );
+    assert_eq!(events[0], ["file:3", "file:1"]);
+    assert!(events.len() > 2 && events[1..].iter().all(Vec::is_empty));
+    let reg = registries.get(&tenant1()).unwrap();
+    assert!(!reg.is_uploaded(sk(2)) && !reg.is_remote_cataloged(sk(2)));
 }
 
 /// A day of index files that cannot be listed holds nothing else back: its

@@ -9,7 +9,7 @@
 //!    loop, gives them to the registries at once: queries wait for nothing
 //!    else.
 //! 3. [`ask_remote`], the same task: every other question to the store.
-//! 4. [`RemoteState::apply`], a second event: what the answers change in the
+//! 4. [`RemoteState::apply`], a second event, more only for files held back: what the answers change in the
 //!    registries, and the uploads they call for.
 //!
 //! The two questions repeat until the store has answered; the two events ask
@@ -154,6 +154,8 @@ pub struct LocalState {
 struct LocalTenant {
     tenant_id: TenantId,
     catalogs: Vec<LocalCatalog>,
+    /// The names of those: they name no file of the backlog.
+    known: HashSet<ParsedCatalogKey>,
     backlog: Vec<BacklogFile>,
     /// The days before today whose index files are listed for the backlog.
     list_days: u32,
@@ -191,6 +193,7 @@ impl LocalState {
         let catalog_days = crate::helpers::catalog_retention_days(retention);
         self.tenants.push(LocalTenant {
             tenant_id: registry.catalog_files.tenant_id().clone(),
+            known: catalogs.iter().map(|c| c.key.clone()).collect(),
             catalogs,
             backlog: backlog.collect(),
             list_days: catalog_days.min(ingest.reconcile_days()),
@@ -261,30 +264,51 @@ pub async fn list_catalogs<S: Storage>(
 }
 
 /// Ask the store everything else that recovery needs to know about `local`,
-/// until it answers; `None` when `cancel` ends it. `op_timeout` bounds each
+/// until it answers or `cancel` ends it, and give `settled` the answers:
+/// mostly once. The files that a catalog which cannot be read may name are
+/// held back, asked about again, and settled later. `op_timeout` bounds each
 /// question.
 pub async fn ask_remote<S: Storage>(
     storage: &S,
-    local: LocalState,
+    mut local: LocalState,
     catalogs: &RemoteCatalogs,
     op_timeout: Duration,
     cancel: &CancellationToken,
-) -> Option<RemoteState> {
+    mut settled: impl FnMut(RemoteState),
+) {
     let remote = Remote {
         storage,
         op_timeout,
     };
     let on_remote: HashSet<&ParsedCatalogKey> = catalogs.0.iter().collect();
-    let ask = || remote.ask(&local, &on_remote);
     let step = "compare it with the local files";
     let until = "nothing of the last run is uploaded or deleted";
-    let answers = until_answered(local.signal, step, until, ask, cancel).await?;
-    let tenants = local.tenants.into_iter().zip(answers);
-    Some(RemoteState {
-        pipeline_id: local.pipeline_id,
-        signal: local.signal,
-        tenants: tenants.map(|(tenant, answer)| answer.of(tenant)).collect(),
-    })
+    loop {
+        let ask = || remote.ask(&local, &on_remote);
+        let Some(answers) = until_answered(local.signal, step, until, ask, cancel).await else {
+            return;
+        };
+        let mut state = RemoteState {
+            pipeline_id: local.pipeline_id,
+            signal: local.signal,
+            tenants: Vec::new(),
+        };
+        let mut held = Vec::new();
+        for (tenant, answer) in local.tenants.into_iter().zip(answers) {
+            let (tenant, rest) = answer.of(tenant);
+            state.tenants.push(tenant);
+            held.extend(rest);
+        }
+        settled(state);
+        if held.is_empty() {
+            return;
+        }
+        local.tenants = held;
+        let pause = tokio::time::sleep(RETRY_PAUSE);
+        if cancel.run_until_cancelled(pause).await.is_none() {
+            return;
+        }
+    }
 }
 
 /// Repeat `attempt` every [`RETRY_PAUSE`] until it succeeds, with one warning
@@ -325,13 +349,20 @@ struct Answers {
     disproved: Vec<SeqKey>,
     /// Positions in [`LocalTenant::catalogs`].
     to_upload: HashSet<usize>,
+    /// Files of the backlog that a catalog which could not be read may name.
+    held: HashSet<SeqKey>,
 }
 
 impl Answers {
-    fn of(self, tenant: LocalTenant) -> RemoteTenant {
+    /// What is settled of `tenant`, and what is left of it to ask about.
+    fn of(self, tenant: LocalTenant) -> (RemoteTenant, Option<LocalTenant>) {
+        let (held, backlog): (Vec<_>, Vec<_>) = tenant
+            .backlog
+            .into_iter()
+            .partition(|file| self.held.contains(&SeqKey::from(&file.id)));
         let catalogs = tenant.catalogs.into_iter().enumerate();
-        RemoteTenant {
-            tenant_id: tenant.tenant_id,
+        let settled = RemoteTenant {
+            tenant_id: tenant.tenant_id.clone(),
             cataloged: self.cataloged,
             uncataloged: self.uncataloged,
             disproved: self.disproved,
@@ -339,8 +370,14 @@ impl Answers {
                 .filter(|(i, _)| self.to_upload.contains(i))
                 .map(|(_, catalog)| catalog)
                 .collect(),
-            backlog: tenant.backlog.iter().map(|file| file.id).collect(),
-        }
+            backlog: backlog.iter().map(|file| file.id).collect(),
+        };
+        let rest = (!held.is_empty()).then(|| LocalTenant {
+            catalogs: Vec::new(),
+            backlog: held,
+            ..tenant
+        });
+        (settled, rest)
     }
 }
 
@@ -469,9 +506,10 @@ impl<S: Storage> Remote<'_, S> {
             .map(|file| SeqKey::from(&file.id))
             .collect();
         if !backlog.is_empty() {
-            let named = self.named_by_remote(local, tenant, on_remote).await?;
+            let (named, unsure) = self.named_by_remote(local, tenant, on_remote).await?;
             answers.cataloged.extend(named.intersection(&backlog));
-            backlog.retain(|key| !named.contains(key));
+            backlog.retain(|key| !named.contains(key) && !unsure.contains(key));
+            answers.held = &unsure - &named;
         }
         if !backlog.is_empty() {
             answers.uncataloged = self.uploaded(local.signal, tenant, &backlog).await;
@@ -511,36 +549,37 @@ impl<S: Storage> Remote<'_, S> {
     /// instance wrote them, they reach the file's seq, and their time range
     /// meets the file's. There are such when the local catalogs were lost and
     /// the index files were not. One that is gone or damaged names nothing, and
-    /// its files are cataloged again. Any other failed read fails the attempt:
-    /// a new catalog of the files that are still local can get the name of the
-    /// one not read, and would replace it on the remote, with it the only
-    /// mention of the files that are not local any more.
+    /// its files are cataloged again. The files that one which cannot be read
+    /// may name are returned apart: a new catalog of them can get its name, and
+    /// would replace it on the remote, with it the only mention of the files
+    /// that are not local any more.
     async fn named_by_remote(
         &self,
         local: &LocalState,
         tenant: &LocalTenant,
         on_remote: &HashSet<&ParsedCatalogKey>,
-    ) -> Result<HashSet<SeqKey>, String> {
+    ) -> Result<(HashSet<SeqKey>, HashSet<SeqKey>), String> {
         let mut by_identity: HashMap<Identity, Vec<&BacklogFile>> = HashMap::new();
         for file in &tenant.backlog {
             let identity = Identity::new(file.id.machine_id, file.id.instance_id);
             by_identity.entry(identity).or_default().push(file);
         }
-        let known: HashSet<&ParsedCatalogKey> = tenant.catalogs.iter().map(|c| &c.key).collect();
-        let can_name = |key: &ParsedCatalogKey| {
-            if key.tenant_id != tenant.tenant_id || known.contains(key) {
-                return false;
+        let may_name = |key: &ParsedCatalogKey| {
+            let mut files = Vec::new();
+            if key.tenant_id != tenant.tenant_id || tenant.known.contains(key) {
+                return files;
             }
-            let files = by_identity.get(&key.identity);
-            files.is_some_and(|files| {
-                files.iter().any(|file| {
-                    file.id.seq <= key.max_seq
-                        && file.min_timestamp_s <= key.max_timestamp_s
-                        && file.max_timestamp_s >= key.min_timestamp_s
-                })
-            })
+            for file in by_identity.get(&key.identity).into_iter().flatten() {
+                if file.id.seq <= key.max_seq
+                    && file.min_timestamp_s <= key.max_timestamp_s
+                    && file.max_timestamp_s >= key.min_timestamp_s
+                {
+                    files.push(SeqKey::from(&file.id));
+                }
+            }
+            files
         };
-        let read = async |parsed: &ParsedCatalogKey| {
+        let read = async |(parsed, files): (&ParsedCatalogKey, Vec<SeqKey>)| {
             let key = parsed.remote_key(local.signal);
             let read = self.storage.read(&key);
             let read = self.within(&format!("read of {key}"), read).await?;
@@ -550,26 +589,41 @@ impl<S: Storage> Remote<'_, S> {
                     crate::catalog_fetch::validate_catalog(&bytes, parsed, own, local.signal)
                 }
                 Err(StorageError::NotFound) => Err("it is gone".to_string()),
-                Err(e) => return Err(format!("read of {key}: {e}")),
+                Err(e) => {
+                    tracing::warn!(
+                        key,
+                        "cannot read a catalog on the remote: {e}; the {} local index file(s) \
+                         that it may name are not uploaded or deleted; asking again in {} s",
+                        files.len(),
+                        RETRY_PAUSE.as_secs()
+                    );
+                    return Ok((Vec::new(), files));
+                }
             };
             let mut named = Vec::new();
             match catalog {
                 Ok(catalog) => named.extend(catalog.entries.values().map(|e| SeqKey::from(&e.id))),
                 Err(e) => tracing::warn!(key, "a catalog on the remote is of no use: {e}"),
             }
-            Ok::<_, String>(named)
+            Ok::<_, String>((named, Vec::new()))
         };
         let mut reads = Vec::new();
         for key in on_remote {
-            if can_name(key) {
-                reads.push(read(key));
+            let files = may_name(key);
+            if !files.is_empty() {
+                reads.push(read((key, files)));
             }
         }
-        let named: Vec<Vec<SeqKey>> = futures::stream::iter(reads)
+        let read: Vec<(Vec<SeqKey>, Vec<SeqKey>)> = futures::stream::iter(reads)
             .buffer_unordered(REQUESTS_AT_ONCE)
             .try_collect()
             .await?;
-        Ok(named.into_iter().flatten().collect())
+        let (mut named, mut unsure) = (HashSet::new(), HashSet::new());
+        for (names, files) in read {
+            named.extend(names);
+            unsure.extend(files);
+        }
+        Ok((named, unsure))
     }
 
     /// Which files of `backlog` the remote has, by one LIST per day from today
