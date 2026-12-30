@@ -12,6 +12,7 @@ use nd_plugin_proto::write::replay_chart;
 use crate::Outward;
 use crate::cache::Point;
 use crate::collect::collected;
+use crate::refusals::Reason;
 use crate::session::{Open, Peer, Replication, Session, Stop, broken};
 
 /// Answers in a row that bring nothing new before we stop asking.
@@ -182,6 +183,8 @@ impl<O: Outward> Session<O> {
         let open = matches!(self.open, Open::Replay { .. });
         let state = self.chart_state()?;
         if !open {
+            // its window had no usable times
+            self.refuse(Reason::InvalidTime, 1);
             return Ok(());
         }
         let at = state
@@ -248,33 +251,49 @@ impl<O: Outward> Session<O> {
         let Ok(state) = self.chart_state() else {
             return;
         };
-        let replication = state.chart.begin_replication(now);
-        if let Ok(mut replication) = replication
-            && replication
-                .point(window.start_time, window.end_time, child_now)
-                .is_ok()
-        {
-            for dim in &mut state.dims {
-                // After a clock that was ahead and is right now, what is stored is of the future and does not count. The
-                // clock of the child decides: one that is still ahead sends again what we have.
-                let is_new = window.end_time > dim.stored_until
-                    || dim.stored_until > child_now.unwrap_or(today);
-                if let Some(p) = dim.point.take()
-                    && is_new
-                {
-                    let _ = replication.store(&dim.dim, p.value, p.flags);
+        let mut refused = None;
+        let mut gone = 0;
+        let begun = state
+            .chart
+            .begin_replication(now)
+            .and_then(|mut replication| {
+                replication.point(window.start_time, window.end_time, child_now)?;
+                Ok(replication)
+            });
+        match begun {
+            Ok(mut replication) => {
+                for dim in &mut state.dims {
+                    // After a clock that was ahead and is right now, what is stored is of the future and does not count.
+                    // The clock of the child decides: one that is still ahead sends again what we have.
+                    let is_new = window.end_time > dim.stored_until
+                        || dim.stored_until > child_now.unwrap_or(today);
+                    if let Some(p) = dim.point.take()
+                        && is_new
+                        && replication.store(&dim.dim, p.value, p.flags).is_err()
+                    {
+                        gone += 1;
+                    }
+                    if let Some(from) = dim.restore.take() {
+                        // counted by its value, if it had one
+                        let _ = replication.restore_dimension(&dim.dim, from);
+                    }
                 }
-                if let Some(from) = dim.restore.take() {
-                    let _ = replication.restore_dimension(&dim.dim, from);
+                if let Some((collected, updated)) = chart_state {
+                    replication.restore_chart(collected, updated);
                 }
             }
-            if let Some((collected, updated)) = chart_state {
-                replication.restore_chart(collected, updated);
+            Err(why) => {
+                let waiting = state.dims.iter().filter(|dim| dim.point.is_some());
+                refused = Some((why.into(), waiting.count() as u64));
             }
         }
         for dim in &mut state.dims {
             dim.point = None;
             dim.restore = None;
+        }
+        self.refuse(Reason::DimensionGone, gone);
+        if let Some((reason, samples)) = refused {
+            self.refuse(reason, samples);
         }
     }
 

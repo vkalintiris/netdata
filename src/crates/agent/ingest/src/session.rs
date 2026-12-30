@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::cache::{ChartState, HostCache};
 use crate::definers::Definers;
 use crate::hosts::{Definition, Vnodes};
+use crate::refusals::Refusals;
 use crate::{Outward, revive};
 
 /// Labels of one group that a peer may send before it ends the group.
@@ -95,6 +96,11 @@ pub(crate) enum Peer {
     Child(Child),
 }
 
+/// The end of a plugin makes the charts of this host obsolete that it defined last, as in C.
+fn defines_local_charts(peer: &Peer, current: usize) -> bool {
+    matches!(peer, Peer::Plugin { .. }) && current == 0
+}
+
 /// How much history a host can hold: a memory engine forgets all but its newest samples.
 fn kept_by(host: &Host) -> Seconds {
     match host.mode {
@@ -159,6 +165,7 @@ pub struct Session<O> {
     result: Option<ResultInFlight>,
     pub(crate) collections: u64,
     pub(crate) asked: Asked,
+    pub(crate) refusals: Refusals,
     definers: Definers,
     /// Our number in `definers`.
     pub(crate) connection: u64,
@@ -200,6 +207,7 @@ impl<O: Outward> Session<O> {
             result: None,
             collections: 0,
             asked: Asked::default(),
+            refusals: Refusals::default(),
         }
     }
 
@@ -232,7 +240,7 @@ impl<O: Outward> Session<O> {
     }
 
     pub(crate) fn record_definition(&self, chart: &Arc<nd_model::Chart>) {
-        if matches!(self.peer, Peer::Plugin { .. }) && self.current == 0 {
+        if defines_local_charts(&self.peer, self.current) {
             self.definers.defined(chart, self.connection);
         }
     }
@@ -244,6 +252,8 @@ impl<O: Outward> Session<O> {
             return;
         }
         self.next_sweep = today.saturating_add(SWEEP_EVERY);
+        // what stopped being refused is still to be told
+        self.report_refused(false);
         for selected in &mut self.selected {
             selected.cache.sweep(|chart| self.definers.forget(chart));
         }
@@ -281,30 +291,19 @@ impl<O: Outward> Session<O> {
     }
 
     pub(crate) fn chart_state(&mut self) -> Result<&mut ChartState, Stop> {
-        let at = self.scope.ok_or(broken("no chart is selected"))?;
-        let removed = self
-            .selected
-            .get_mut(self.current)
-            .and_then(|s| s.cache.get_mut(at))
-            .is_some_and(|s| s.chart.flags().contains(ChartFlags::REMOVED));
-        let today = removed.then(|| self.now().1);
-        let selected = self
-            .selected
-            .get_mut(self.current)
-            .ok_or(broken("no chart is selected"))?;
-        let state = selected
-            .cache
-            .get_mut(at)
-            .ok_or(broken("no chart is selected"))?;
-        if let Some(today) = today {
+        const NONE: Stop = Stop::Protocol(Cow::Borrowed("no chart is selected"));
+        let at = self.scope.ok_or(NONE)?;
+        // one lookup, for every value: the other fields are borrowed one by one
+        let selected = self.selected.get_mut(self.current).ok_or(NONE)?;
+        let state = selected.cache.get_mut(at).ok_or(NONE)?;
+        if state.chart.flags().contains(ChartFlags::REMOVED) {
+            let today = ((self.clock)().wall / 1_000_000) as Seconds;
             revive::redefine(&selected.host, state, today);
-            let chart = state.chart.clone();
-            self.record_definition(&chart);
+            if defines_local_charts(&self.peer, self.current) {
+                self.definers.defined(&state.chart, self.connection);
+            }
         }
-        self.selected
-            .get_mut(self.current)
-            .and_then(|s| s.cache.get_mut(at))
-            .ok_or(broken("no chart is selected"))
+        Ok(state)
     }
 
     /// Ends what is open for the current chart, and forgets the chart. Points that arrived stay.
@@ -491,6 +490,7 @@ impl<O: Outward> Session<O> {
             self.open = Open::Nothing;
         }
         self.leave_chart();
+        self.report_refused(true);
         match self.peer {
             Peer::Plugin { .. } => {
                 self.vnodes.release_all();

@@ -11,6 +11,7 @@ use nd_plugin_proto::number::Encoded;
 
 use crate::Outward;
 use crate::cache::Point;
+use crate::refusals::Reason;
 use crate::session::{Open, Peer, Session, Stop, broken};
 
 pub(crate) fn collected(sent: Sent) -> Collected {
@@ -93,24 +94,37 @@ impl<O: Outward> Session<O> {
                 .saturating_mul(1_000_000)
                 .saturating_add_signed(line.tv_usec)
         });
+        // counted here, and told once the chart is unlocked
+        let mut refused = None;
+        let mut gone = 0;
         match state.chart.begin_update(now) {
             Ok(mut update) => {
+                let mut given = 0;
                 for dim in &mut state.dims {
                     if let Some(value) = dim.set.take() {
                         // one that was removed meanwhile gets nothing
-                        let _ = update.set(&dim.dim, value);
+                        match update.set(&dim.dim, value) {
+                            Ok(()) => given += 1,
+                            Err(_) => gone += 1,
+                        }
                     }
                 }
-                update.finish(Timing::After {
+                if !update.finish(Timing::After {
                     elapsed,
                     trusted,
                     at,
-                });
+                }) {
+                    refused = Some((Reason::ClockBack, given));
+                }
             }
-            Err(refused) => {
-                state.dims.iter_mut().for_each(|dim| dim.set = None);
-                tracing::debug!(chart = %&*state.chart.id, %refused, "the collection is refused");
+            Err(why) => {
+                let given = state.dims.iter_mut().filter_map(|dim| dim.set.take());
+                refused = Some((why.into(), given.count() as u64));
             }
+        }
+        self.refuse(Reason::DimensionGone, gone);
+        if let Some((reason, samples)) = refused {
+            self.refuse(reason, samples);
         }
         self.collections += 1;
         self.leave_chart();
@@ -178,24 +192,34 @@ impl<O: Outward> Session<O> {
         let Ok(state) = self.chart_state() else {
             return;
         };
+        let mut refused = None;
+        let mut gone = 0;
         match state
             .chart
             .begin_points(now, update_every, end, wall_clock, anomalies)
         {
             Ok(mut points) => {
                 for dim in &mut state.dims {
-                    if let Some(p) = dim.point.take() {
-                        let _ = points.store(&dim.dim, p.collected, p.value, p.flags);
+                    if let Some(p) = dim.point.take()
+                        && points
+                            .store(&dim.dim, p.collected, p.value, p.flags)
+                            .is_err()
+                    {
+                        gone += 1;
                     }
                 }
                 if complete {
                     points.finish();
                 }
             }
-            Err(refused) => {
-                state.dims.iter_mut().for_each(|dim| dim.point = None);
-                tracing::debug!(chart = %&*state.chart.id, %refused, "the point is refused");
+            Err(why) => {
+                let waiting = state.dims.iter_mut().filter_map(|dim| dim.point.take());
+                refused = Some((why.into(), waiting.count() as u64));
             }
+        }
+        self.refuse(Reason::DimensionGone, gone);
+        if let Some((reason, samples)) = refused {
+            self.refuse(reason, samples);
         }
     }
 }
