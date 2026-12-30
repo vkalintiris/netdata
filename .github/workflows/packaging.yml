@@ -613,3 +613,60 @@ jobs:
             && startsWith(github.ref, 'refs/heads/master')
             && github.repository == 'netdata/netdata'
           }}
+
+  # Native package with the Rust daemon (ENABLE_RUST_DAEMON): built and install-tested, never uploaded.
+  # Informational, do not make it required.
+  rust-daemon-package:
+    name: Build (Rust daemon)
+    if: >-
+      ${{ !failure() && !cancelled()
+          && github.event_name != 'workflow_dispatch'
+          && needs.matrix.result == 'success'
+          && needs.version-check.result == 'success'
+          && needs.prepare-ibm-mq-libs.result == 'success'
+          && needs.prepare-topology-ip-intel-stock.result == 'success' }}
+    needs:
+      - matrix
+      - version-check
+      - prepare-ibm-mq-libs
+      - prepare-topology-ip-intel-stock
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0 # We need full history for versioning
+          submodules: recursive
+      - name: Download IBM MQ libs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ibm-mq-libs
+          path: ${{ github.workspace }}/tmp/ibm_mq
+      - name: Download topology-ip-intel stock payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: topology-ip-intel-stock
+          path: ${{ github.workspace }}/.topology-ip-intel-stock
+      - name: Build and test the Debian amd64 package
+        env:
+          MATRIX: ${{ needs.matrix.outputs.matrix }}
+          VERSION: ${{ needs.version-check.outputs.version }}
+        run: |
+          # the newest Debian of this run's matrix, so that no builder revision is repeated here
+          entry="$(jq -c '[.include[] | select(.distro == "debian" and .arch == "amd64")] | max_by(.version | tonumber)' <<< "${MATRIX}")"
+          if [ "${entry}" = null ]; then
+            echo "No Debian amd64 entry in the matrix of this run."
+            exit 0
+          fi
+          version="$(jq -r .version <<< "${entry}")"
+          base_image="$(jq -r .base_image <<< "${entry}")"
+          builder="netdata/package-builders:debian${version}-$(jq -r .builder_rev <<< "${entry}")"
+          docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e NETDATA_RUST_LTO -e ENABLE_RUST_DAEMON=true \
+            -e VERSION="${VERSION}" -e ENABLE_SENTRY=false -e UPLOAD_SENTRY=false -e BUILD_DESTINATION="debian${version}_amd64" \
+            -e NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=/netdata/.topology-ip-intel-stock -e GOOS=linux -e GOARCH=amd64 \
+            -v "$PWD":/netdata "${builder}"
+          docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e DISTRO=debian -e VERSION="${VERSION}" \
+            -e DISTRO_VERSION="${version}" -v "$PWD":/netdata "${base_image}" /netdata/.github/scripts/pkg-test.sh

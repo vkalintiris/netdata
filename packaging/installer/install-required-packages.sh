@@ -2140,6 +2140,18 @@ if [ "${tree}" = "macos" ] && [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INS
   fi
 fi
 
+# The Rust daemon is a build option; its toolchain comes from rustup, as distributions are often too old.
+if echo "${NETDATA_CMAKE_OPTIONS:-}" | grep -Eiq -- '-D *ENABLE_RUST_DAEMON(:BOOL)?=(ON|1|TRUE|YES|Y)( |$)' &&
+  [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INSTALLED}" -eq 0 ]; then
+  if ! ensure_rustup_toolchain || ! rust_toolchain_ok; then
+    echo >&2
+    echo >&2 "ENABLE_RUST_DAEMON needs a Rust toolchain covering version ${NETDATA_RUST_MSRV}."
+    echo >&2 "Install one with rustup (https://rustup.rs) and run this script again."
+    remote_log "FAILED" "rust-toolchain"
+    exit 1
+  fi
+fi
+
 remote_log "OK"
 
 exit 0

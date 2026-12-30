@@ -873,6 +873,12 @@ self_update() {
     if _safe_download "${RELEASE_ARTIFACT_URL_PREFIX}/installer/netdata-updater.sh" ./netdata-updater.sh ||
        { [ "${RELEASE_CHANNEL}" != preview ] &&
          _safe_download "https://raw.githubusercontent.com/netdata/netdata/master/packaging/installer/netdata-updater.sh" ./netdata-updater.sh; }; then
+      if rust_daemon_installed && ! grep -q '^rust_daemon_installed()' ./netdata-updater.sh; then
+        warning "The newest updater does not know about the Rust daemon, continuing with current version."
+        cd - >/dev/null || exit 1
+        return 0
+      fi
+
       chmod +x ./netdata-updater.sh || exit 1
       export ENVIRONMENT_FILE="${ENVIRONMENT_FILE}"
 
@@ -1215,6 +1221,33 @@ restore_preview_channel() {
   fi
 }
 
+# The Rust daemon is a build option of source and static installs, and no published build has it by default.
+# An update must not put the C daemon in its place. The installed agent says what it is; the saved options
+# answer only when it cannot run.
+rust_daemon_installed() {
+  if [ "${IS_NETDATA_STATIC_BINARY}" = yes ] || echo "${INSTALL_TYPE}" | grep -q -- '-static'; then
+    installed_agent=/opt/netdata/bin/netdata
+  else
+    installed_agent="${NETDATA_PREFIX}/usr/sbin/netdata"
+  fi
+
+  if installed_buildinfo="$("${installed_agent}" -W buildinfo 2>/dev/null)"; then
+    echo "${installed_buildinfo}" | grep -qF -- '-DENABLE_RUST_DAEMON=On'
+  else
+    echo "${NETDATA_CMAKE_OPTIONS}" | grep -Eiq -- '-D *ENABLE_RUST_DAEMON(:BOOL)?=(ON|1|TRUE|YES|Y)( |$)'
+  fi
+}
+
+# Unpack without installing, and ask the daemon of the archive how it was built.
+static_archive_has_rust_daemon() {
+  inspect_dir="$(mktemp -d "${ndtmpdir}/inspect.XXXXXX")" || return 1
+  sh "${1}" --accept --noexec --target "${inspect_dir}" >&3 2>&3 &&
+    "${inspect_dir}/bin/srv/netdata" -W buildinfo 2>/dev/null | grep -qF -- '-DENABLE_RUST_DAEMON=On'
+  inspect_status=$?
+  rm -rf "${inspect_dir}"
+  return "${inspect_status}"
+}
+
 update_build() {
   [ -z "${logfile}" ] && info "Running on a terminal - (this script also supports running headless from crontab)"
 
@@ -1298,6 +1331,15 @@ update_build() {
       fi
     fi
 
+    if rust_daemon_installed; then
+      if ! grep -q 'option(ENABLE_RUST_DAEMON ' packaging/cmake/Modules/NetdataOptions.cmake 2>/dev/null; then
+        error "This source archive has no Rust daemon. Keeping the current installation."
+        return 1
+      fi
+      # The saved options are not exported to the installer otherwise.
+      export NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On"
+    fi
+
     if [ -e "${NETDATA_PREFIX}/etc/netdata/.install-type" ] ; then
       install_type="$(cat "${NETDATA_PREFIX}"/etc/netdata/.install-type)"
     else
@@ -1362,6 +1404,12 @@ update_static() {
     fi
     download "${NETDATA_TARBALL_URL_PREFIX}/${archive_name}" "${ndtmpdir}/${archive_name}"
     verify_manifest "${archive_name}"
+
+    if rust_daemon_installed && ! static_archive_has_rust_daemon "${ndtmpdir}/${archive_name}"; then
+      error "This static archive has no Rust daemon. Keeping the current installation."
+      error "To update, build an archive with NETDATA_RUST_DAEMON=1 packaging/makeself/build-static.sh and run it."
+      return 1
+    fi
 
     if [ -e /opt/netdata/etc/netdata/.install-type ] ; then
       install_type="$(cat /opt/netdata/etc/netdata/.install-type)"

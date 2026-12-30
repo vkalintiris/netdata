@@ -258,6 +258,12 @@ case "${PKG_TYPE}" in
     *) echo "Unrecognized package type ${PKG_TYPE}." ; exit 1 ;;
 esac
 
+# ENABLE_RUST_DAEMON=true in the environment packages the Rust daemon, which has no Sentry.
+if [ "${ENABLE_RUST_DAEMON}" = "true" ]; then
+    add_cmake_option ENABLE_RUST_DAEMON On
+    ENABLE_SENTRY=false
+fi
+
 if [ "${ENABLE_SENTRY}" = "true" ]; then
     if [ -z "${SENTRY_DSN}" ]; then
         echo "ERROR: Sentry enabled but no DSN specified, exiting."

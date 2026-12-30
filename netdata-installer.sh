@@ -678,48 +678,58 @@ fi
 # this script runs as root, where Homebrew refuses to operate. These checks
 # are macOS-only by design — on every other platform the plugin stays opt-in
 # and toolchain resolution is left to CMake/Corrosion, exactly as before.
+# Only the Rust daemon, when asked for, is checked on every platform.
+
+required_rust_version() {
+  grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
+}
+
+# Succeeds when version ${2} >= version ${1}; components compared
+# numerically, missing components count as 0. Twin of the check in
+# packaging/installer/install-required-packages.sh (which is also used
+# standalone and cannot source this file).
+version_covers() {
+  _vc_i=1
+  while [ "${_vc_i}" -le 3 ]; do
+    _vc_r="$(echo "${1}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
+    _vc_a="$(echo "${2}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
+    [ "${_vc_a:-0}" -gt "${_vc_r:-0}" ] && return 0
+    [ "${_vc_a:-0}" -lt "${_vc_r:-0}" ] && return 1
+    _vc_i=$((_vc_i + 1))
+  done
+  return 0
+}
+
+rust_covers_required_version() {
+  # Sourcing /etc/profile above ran path_helper, which may have reset PATH
+  # and hidden the toolchain; probe the locations Corrosion's FindRust
+  # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
+  # that ships next to the selected cargo, so a mixed installation cannot
+  # pass the check with a different compiler.
+  cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
+  [ -n "${cargo_cmd}" ] || return 1
+  rustc_cmd="${cargo_cmd%/*}/rustc"
+  [ -x "${rustc_cmd}" ] || return 1
+  rust_version_min="$(required_rust_version)"
+  if [ -n "${rust_version_min}" ]; then
+    rust_version_have="$("${rustc_cmd}" --version 2>/dev/null | cut -d ' ' -f 2)"
+    [ -z "${rust_version_have}" ] && return 1
+    version_covers "${rust_version_min}" "${rust_version_have}" || return 1
+  fi
+  # Make the approved toolchain visible to CMake/Corrosion as well.
+  export PATH="${cargo_cmd%/*}:${PATH}"
+}
+
+rust_daemon_requested() {
+  echo "${NETDATA_CMAKE_OPTIONS}" | grep -Eiq -- '-D *ENABLE_RUST_DAEMON(:BOOL)?=(ON|1|TRUE|YES|Y)( |$)'
+}
+
+# Fail here, not after the dependencies are built, when the Rust daemon is asked for without a toolchain.
+if rust_daemon_requested && ! rust_covers_required_version; then
+  fatal "ENABLE_RUST_DAEMON needs a Rust toolchain covering version $(required_rust_version). Install one (e.g. via rustup) and re-run the installer." I0022
+fi
 
 if [ "$(uname -s)" = "Darwin" ]; then
-  required_rust_version() {
-    grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
-  }
-
-  # Succeeds when version ${2} >= version ${1}; components compared
-  # numerically, missing components count as 0. Twin of the check in
-  # packaging/installer/install-required-packages.sh (which is also used
-  # standalone and cannot source this file).
-  version_covers() {
-    _vc_i=1
-    while [ "${_vc_i}" -le 3 ]; do
-      _vc_r="$(echo "${1}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
-      _vc_a="$(echo "${2}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
-      [ "${_vc_a:-0}" -gt "${_vc_r:-0}" ] && return 0
-      [ "${_vc_a:-0}" -lt "${_vc_r:-0}" ] && return 1
-      _vc_i=$((_vc_i + 1))
-    done
-    return 0
-  }
-
-  rust_covers_required_version() {
-    # Sourcing /etc/profile above ran path_helper, which may have reset PATH
-    # and hidden the toolchain; probe the locations Corrosion's FindRust
-    # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
-    # that ships next to the selected cargo, so a mixed installation cannot
-    # pass the check with a different compiler.
-    cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
-    [ -n "${cargo_cmd}" ] || return 1
-    rustc_cmd="${cargo_cmd%/*}/rustc"
-    [ -x "${rustc_cmd}" ] || return 1
-    rust_version_min="$(required_rust_version)"
-    if [ -n "${rust_version_min}" ]; then
-      rust_version_have="$("${rustc_cmd}" --version 2>/dev/null | cut -d ' ' -f 2)"
-      [ -z "${rust_version_have}" ] && return 1
-      version_covers "${rust_version_min}" "${rust_version_have}" || return 1
-    fi
-    # Make the approved toolchain visible to CMake/Corrosion as well.
-    export PATH="${cargo_cmd%/*}:${PATH}"
-  }
-
   if [ -z "${ENABLE_OTEL}" ]; then
     ENABLE_OTEL=0
     if rust_covers_required_version; then

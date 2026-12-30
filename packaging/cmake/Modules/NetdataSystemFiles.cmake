@@ -35,6 +35,11 @@ list(APPEND CONFIGURE_OPTIONS
         "-DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS}"
 )
 
+# The updater looks for this in "netdata -W buildinfo", to keep the Rust daemon over an update.
+if(ENABLE_RUST_DAEMON)
+        list(APPEND CONFIGURE_OPTIONS "-DENABLE_RUST_DAEMON=On")
+endif()
+
 # The flags carry absolute paths of the build tree and the sysroot, so they are
 # the part a reproducible build leaves out.
 if(RECORD_BUILD_ENVIRONMENT)

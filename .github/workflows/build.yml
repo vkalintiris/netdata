@@ -1626,6 +1626,48 @@ jobs:
             && needs.file-check.outputs.run == 'true'
           }}
 
+  rust-daemon-build: # Source install with the Rust daemon (ENABLE_RUST_DAEMON). Informational, do not make it required.
+    name: Test Source Build (Rust daemon)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 90
+    if: github.event_name != 'workflow_dispatch' && needs.file-check.outputs.run == 'true' && needs.file-check.outputs.skip-pr-build != 'true'
+    needs:
+      - file-check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          submodules: recursive
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build test environment
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          push: false
+          load: true
+          file: .github/dockerfiles/Dockerfile.build_test
+          build-args: |
+            BASE=debian:trixie
+            PRE=apt-get update
+          tags: test:rust-daemon
+      - name: Install and start
+        run: |
+          docker run --security-opt seccomp=unconfined -e NETDATA_RUST_LTO -w /netdata test:rust-daemon /bin/bash -ec '
+            apt-get install -y --no-install-recommends curl jq netcat-openbsd ca-certificates
+            curl -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal
+            export NETDATA_CMAKE_OPTIONS=-DENABLE_RUST_DAEMON=On
+            ./netdata-installer.sh --dont-wait --dont-start-it --one-time-build
+            /usr/sbin/netdata -W buildinfo | grep -F -- -DENABLE_RUST_DAEMON=On
+            /usr/sbin/netdata -D > ./netdata.log 2>&1 &
+            trap "cat ./netdata.log" EXIT
+            NETDATA_LIBEXEC_PREFIX=/usr/libexec/netdata \
+              NETDATA_SKIP_LIBEXEC_PARTS="cups|freeipmi|nfacct|xenstat|ebpf|otel" \
+              ./packaging/runtime-check.sh
+            trap - EXIT
+          '
+
   macos-build: # Test building on macOS
     name: Test building on macOS
     runs-on: ${{ matrix.runner }}
