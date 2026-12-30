@@ -11,7 +11,7 @@ use std::{
 use nd_base::{Algorithm, ChartType, DbMode};
 use nd_collect::{Cx, Instance, Recorded, Recorder, Tick};
 use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{Backfill, Host, HostSpec, HostTier, Hosts, Replicating, Settings};
+use nd_model::{Host, HostSpec, HostTier, Hosts, Replicating, Settings};
 use nd_stream_proto::handshake::HandshakeReason;
 use nd_system_info::SystemInfo;
 
@@ -52,16 +52,7 @@ fn spec<'a>(guid: &'a str, hostname: &'a str) -> HostSpec<'a> {
 
 /// Localhost, a child that is connected and one that is only in the database.
 fn hosts() -> (Arc<Hosts>, Arc<Host>, Arc<Host>) {
-    let hosts = Hosts::new(
-        Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 100,
-            cleanup_orphan_hosts_after: 200,
-            cleanup_ephemeral_hosts_after: 0,
-        },
-        Arc::new(()),
-    );
+    let hosts = Hosts::new(Settings::default(), Arc::new(()));
     let local = hosts.define_localhost(&spec(LOCAL, "here"), T0).unwrap();
     let child = hosts
         .define_host(&spec(CHILD, "there"), T0)

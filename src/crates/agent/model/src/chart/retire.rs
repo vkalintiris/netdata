@@ -316,9 +316,7 @@ impl Chart {
         let mut told = Told::default();
         change(self, &mut collection, &mut told);
         drop(collection);
-        if let Some(hosts) = self.host.upgrade().and_then(|host| host.hosts.upgrade()) {
-            told.tell(self, &*hosts.hooks);
-        }
+        told.tell(self, &*self.shared.hooks);
         true
     }
 
@@ -339,12 +337,8 @@ impl Chart {
     }
     /// Without its host a chart is in no index, so there is nothing to remove.
     fn with_owners(&self, remove: impl FnOnce(&Host, &dyn Hooks) -> bool) -> bool {
-        let Some(host) = self.host.upgrade() else {
-            return false;
-        };
-        match host.hosts.upgrade() {
-            Some(hosts) => remove(&host, &*hosts.hooks),
-            None => remove(&host, &()),
-        }
+        self.host
+            .upgrade()
+            .is_some_and(|host| remove(&host, host.hooks()))
     }
 }

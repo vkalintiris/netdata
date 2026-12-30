@@ -106,11 +106,7 @@ pub struct HostStatus {
 impl Host {
     /// `started` is when this daemon did.
     pub fn status(&self, now: Seconds, started: Seconds) -> HostStatus {
-        let data = self
-            .hosts
-            .upgrade()
-            .map(|hosts| hosts.hooks.host_data(self))
-            .unwrap_or_default();
+        let data = self.hooks().host_data(self);
         let flags = self.flags();
         let is_online = self.is_online();
         let is_virtual = flags.contains(HostFlags::VIRTUAL);

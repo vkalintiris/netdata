@@ -13,9 +13,7 @@ use nd_base::{DbMode, Microseconds, Seconds};
 use nd_functions::{Functions, HostFunctions};
 use nd_http::{Handler, Request, Response, StreamReply, TlsConfig};
 use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{
-    Backfill, Chart, Hooks, Host, HostSpec, HostTier, Hosts, UpdateStream, machine_guid,
-};
+use nd_model::{Chart, Hooks, Host, HostSpec, HostTier, Hosts, UpdateStream, machine_guid};
 use nd_stream_proto::{
     conf::{ConfSections, ReceiverDefaults, Replication, StreamConf, StreamDefaults},
     handshake::HandshakeReason,
@@ -259,14 +257,10 @@ impl Parent {
         );
         let sender = Arc::new(sender.unwrap());
         assert!(world.sender.set(sender.clone()).is_ok());
-        let model = nd_model::Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 100,
-            cleanup_orphan_hosts_after: 200,
-            cleanup_ephemeral_hosts_after: 300,
-        };
-        let hosts = Hosts::new(model, Arc::new(Model(world.clone())));
+        let hosts = Hosts::new(
+            nd_model::Settings::default(),
+            Arc::new(Model(world.clone())),
+        );
         let us = HostSpec {
             machine_guid: options.guid,
             ..child::host_spec(options.guid, "parent")

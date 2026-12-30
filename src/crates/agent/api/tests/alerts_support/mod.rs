@@ -22,9 +22,7 @@ use nd_functions::{Definition, Reply as FunctionReply};
 use nd_health::{Child as HealthChild, Health};
 use nd_ingest::{Outward, Session};
 use nd_model::collect::Now;
-use nd_model::{
-    Backfill, Chart, Dimension, Hooks, HostData, HostSpec, HostTier, Hosts, LabelSource, Labels,
-};
+use nd_model::{Chart, Dimension, Hooks, HostData, HostSpec, HostTier, Hosts, LabelSource, Labels};
 use nd_promql_store::{Contexts, Samples};
 use nd_sqlite::{Database, Location};
 use nd_system_info::{BuildInfo, BuildInputs, Directories};
@@ -589,14 +587,7 @@ impl Agent {
             contexts: contexts.clone(),
             health: health.clone(),
         });
-        let model = nd_model::Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 3600,
-            cleanup_orphan_hosts_after: 3600,
-            cleanup_ephemeral_hosts_after: 0,
-        };
-        let hosts = Hosts::new(model, hooks);
+        let hosts = Hosts::new(nd_model::Settings::default(), hooks);
         let _ = filled.set(hosts.clone());
         health.set_hosts(&hosts);
 

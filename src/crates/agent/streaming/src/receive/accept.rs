@@ -223,7 +223,7 @@ fn of_host(shared: &Shared, wanted: &Wanted<'_>, error: HostError) -> Refused {
         HostError::Online => Refusal::ALREADY_STREAMING,
         HostError::Local => Refusal::LOCAL_VNODE,
         HostError::InvalidMachineGuid => Refusal::NOT_PERMITTED,
-        HostError::Busy | HostError::Archived => {
+        HostError::Busy | HostError::Archived | HostError::Unconnected => {
             let is_loading = nd_model::machine_guid(wanted.guid)
                 .and_then(|guid| shared.hosts.by_guid(&guid))
                 .is_some_and(|host| host.flags().contains(HostFlags::PENDING_CONTEXT_LOAD));

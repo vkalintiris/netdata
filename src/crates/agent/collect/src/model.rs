@@ -241,7 +241,7 @@ mod tests {
 
     use nd_base::{Algorithm, ChartType, DbMode};
     use nd_memdb::{MemTier, MemoryMode};
-    use nd_model::{Backfill, ChartFlags, DimensionFlags, HostSpec, HostTier, Hosts, Settings};
+    use nd_model::{ChartFlags, DimensionFlags, HostSpec, HostTier, Hosts, Settings};
     use nd_storage::Priority;
     use nd_system_info::SystemInfo;
 
@@ -252,16 +252,7 @@ mod tests {
     const T0: Seconds = 1_700_000_000;
 
     fn localhost() -> (Arc<Hosts>, Arc<Host>) {
-        let hosts = Hosts::new(
-            Settings {
-                gap_when_lost: 3,
-                backfill: Backfill::New,
-                cleanup_obsolete_charts_after: 100,
-                cleanup_orphan_hosts_after: 200,
-                cleanup_ephemeral_hosts_after: 0,
-            },
-            Arc::new(()),
-        );
+        let hosts = Hosts::new(Settings::default(), Arc::new(()));
         let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
         let spec = HostSpec {
             machine_guid: "11111111-1111-1111-1111-111111111111",

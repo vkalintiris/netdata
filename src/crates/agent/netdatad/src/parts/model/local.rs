@@ -198,16 +198,7 @@ mod tests {
     #[tokio::test]
     async fn reloaded_labels_say_whether_children_are_connected() {
         let dir = tempfile::tempdir().unwrap();
-        let hosts = Hosts::new(
-            ModelSettings {
-                gap_when_lost: 3,
-                backfill: nd_model::Backfill::New,
-                cleanup_obsolete_charts_after: 3600,
-                cleanup_orphan_hosts_after: 3600,
-                cleanup_ephemeral_hosts_after: 0,
-            },
-            Arc::new(NoHooks),
-        );
+        let hosts = Hosts::new(ModelSettings::default(), Arc::new(NoHooks));
         let spec = |guid: &'static str| HostSpec {
             machine_guid: guid,
             hostname: "node",

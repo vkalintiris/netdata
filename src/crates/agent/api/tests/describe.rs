@@ -19,8 +19,8 @@ use nd_http::{Acl, Auth, AuthMethod, Request, Response, Role, StaticFiles};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::collect::{Anomalies, Now};
 use nd_model::{
-    Backfill, Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, HostData, HostSpec,
-    HostTier, LabelSource, Labels, Settings, Text,
+    Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, HostData, HostSpec, HostTier,
+    LabelSource, Labels, Settings, Text,
 };
 use nd_storage::{Tier, TierStatistics};
 use nd_system_info::{BuildInfo, BuildInputs, Directories, SystemInfo};
@@ -505,14 +505,7 @@ fn model() -> (Arc<nd_model::Hosts>, Arc<Catalogue<Chart>>) {
         Box::new(Database(shared.clone())),
         now,
     ));
-    let settings = Settings {
-        gap_when_lost: 3,
-        backfill: Backfill::New,
-        cleanup_obsolete_charts_after: 3600,
-        cleanup_orphan_hosts_after: 3600,
-        cleanup_ephemeral_hosts_after: 0,
-    };
-    let hosts = nd_model::Hosts::new(settings, Arc::new(Daemon));
+    let hosts = nd_model::Hosts::new(Settings::default(), Arc::new(Daemon));
     shared.set(hosts.clone()).ok();
     (hosts, contexts)
 }

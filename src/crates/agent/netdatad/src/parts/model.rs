@@ -365,7 +365,7 @@ fn restore(hosts: &Arc<Hosts>, storage: &storage::Joined, stored: ArchivedHost, 
             if let Some(id) = stored.node_id {
                 host.node_id.store(Some(Arc::new(id)));
             }
-            hosts.hooks.host_changed(&host);
+            host.hooks().host_changed(&host);
         }
         Err(e) => tracing::error!("METADATA: cannot restore the host '{}': {e}", row.hostname),
     }
@@ -445,7 +445,7 @@ pub fn open(needs: &Needs) -> Joined {
         Some(Ok(Some(id))) => {
             localhost.node_id.store(Some(Arc::new(id)));
             // the catalogue has it without
-            hosts.hooks.host_changed(&localhost);
+            localhost.hooks().host_changed(&localhost);
         }
         Some(Err(e)) => tracing::error!("METADATA: cannot read the node id of this host: {e}"),
         _ => {}
@@ -521,14 +521,7 @@ mod tests {
             engine: engine.tier(1).unwrap(),
             grouping: 60,
         };
-        let options = Settings {
-            gap_when_lost: 3,
-            backfill: nd_model::Backfill::New,
-            cleanup_obsolete_charts_after: 3600,
-            cleanup_orphan_hosts_after: 3600,
-            cleanup_ephemeral_hosts_after: 0,
-        };
-        let hosts = Hosts::new(options, Arc::new(NoHooks));
+        let hosts = Hosts::new(Settings::default(), Arc::new(NoHooks));
         let host = |tiers: Vec<HostTier>| {
             let spec = HostSpec {
                 machine_guid: "11111111-2222-3333-4444-555555555555",

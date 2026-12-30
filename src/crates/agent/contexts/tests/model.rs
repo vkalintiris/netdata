@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use nd_base::{Algorithm, ChartType, DbMode};
 use nd_contexts::*;
 use nd_model::{
-    Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, HostSpec, Hosts,
+    Chart, ChartSpec, Dimension, DimensionSpec, Hooks, HostSpec, Hosts,
     collect::{Anomalies, Now},
 };
 use support::{Shared, World, identity};
@@ -46,14 +46,7 @@ fn charts_of_the_model() {
     let all = hooks
         .0
         .get_or_init(|| Catalogue::new(Settings::default(), backend, 1000));
-    let settings = nd_model::Settings {
-        gap_when_lost: 3,
-        backfill: Backfill::New,
-        cleanup_obsolete_charts_after: 100,
-        cleanup_orphan_hosts_after: 200,
-        cleanup_ephemeral_hosts_after: 300,
-    };
-    let hosts = Hosts::new(settings, hooks.clone());
+    let hosts = Hosts::new(nd_model::Settings::default(), hooks.clone());
     let spec = HostSpec {
         machine_guid: "11111111-1111-1111-1111-111111111111",
         hostname: "here",

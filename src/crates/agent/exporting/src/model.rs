@@ -174,7 +174,7 @@ mod tests {
     use nd_base::{Algorithm, DbMode, Seconds};
     use nd_memdb::{MemTier, MemoryMode};
     use nd_model::{
-        Backfill, HostSpec, HostTier, Hosts, Settings,
+        HostSpec, HostTier, Hosts, Settings,
         collect::{Now, Timing},
     };
     use nd_system_info::SystemInfo;
@@ -277,16 +277,7 @@ mod tests {
 
     /// The charts of the plugin that C collected from, see `fixtures/`.
     fn daemon() -> Arc<Hosts> {
-        let hosts = Hosts::new(
-            Settings {
-                gap_when_lost: 3,
-                backfill: Backfill::New,
-                cleanup_obsolete_charts_after: 100,
-                cleanup_orphan_hosts_after: 200,
-                cleanup_ephemeral_hosts_after: 0,
-            },
-            Arc::new(()),
-        );
+        let hosts = Hosts::new(Settings::default(), Arc::new(()));
         let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
         let spec = HostSpec {
             machine_guid: "11111111-1111-1111-1111-111111111111",

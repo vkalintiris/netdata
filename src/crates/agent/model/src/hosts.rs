@@ -34,7 +34,7 @@ pub enum Backfill {
     None,
 }
 
-/// The options of the `[db]` section that the model needs.
+/// The options of the `[db]` section that the model needs. The default has those of the daemon, and keeps ephemeral hosts.
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// Points without a sample are stored as gaps from this many on. It is the option plus 2.
@@ -46,38 +46,92 @@ pub struct Settings {
     pub cleanup_ephemeral_hosts_after: Seconds,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            gap_when_lost: 3,
+            backfill: Backfill::New,
+            cleanup_obsolete_charts_after: 3600,
+            cleanup_orphan_hosts_after: 3600,
+            cleanup_ephemeral_hosts_after: 0,
+        }
+    }
+}
+
 /// All hosts of this daemon, itself first when it is defined first, then in the order they appeared.
+///
+/// The hooks lead to engines that keep the hosts. So the daemon makes this without them ([`Hosts::unconnected`]), gives it to
+/// the engines, and then the engines to it ([`Hosts::connect`]). There is no host before that, so none is ever without hooks.
 pub struct Hosts {
     pub settings: Settings,
-    pub hooks: Arc<dyn Hooks>,
-    pub(crate) shared: Arc<Shared>,
+    /// With the hooks. Each host and chart has a copy.
+    shared: OnceLock<Arc<Shared>>,
     pub(crate) localhost: OnceLock<Arc<Host>>,
     pub(crate) index: RwLock<IndexMap<Uuid, Arc<Host>, FxBuildHasher>>,
     /// The daemon stops: no host starts to be collected.
     pub(crate) has_ended: AtomicBool,
 }
 
+/// [`Hosts::connect`] was called before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlreadyConnected;
+
+impl std::fmt::Display for AlreadyConnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the hosts have their hooks already")
+    }
+}
+impl std::error::Error for AlreadyConnected {}
+
 impl Hosts {
+    /// Connected at once, for hooks that need no hosts.
     pub fn new(settings: Settings, hooks: Arc<dyn Hooks>) -> Arc<Self> {
-        Arc::new(Self {
-            shared: Arc::new(Shared {
-                hooks: hooks.clone(),
-                gap_when_lost: settings.gap_when_lost,
-                backfill: settings.backfill,
-                stored: StoredPoints::default(),
-                clock_told: AtomicI64::new(0),
-            }),
+        let hosts = Self::with(settings);
+        let _ = hosts.connect(hooks); // the first call
+        Arc::new(hosts)
+    }
+
+    /// For the engines that keep it. It refuses every host with [`HostError::Unconnected`] until [`Self::connect`].
+    pub fn unconnected(settings: Settings) -> Arc<Self> {
+        Arc::new(Self::with(settings))
+    }
+
+    fn with(settings: Settings) -> Self {
+        Self {
+            shared: OnceLock::new(),
             settings,
-            hooks,
             localhost: OnceLock::new(),
             index: RwLock::default(),
             has_ended: AtomicBool::new(false),
-        })
+        }
     }
+
+    /// Once, before the first host: who has a host keeps the hooks it was made with.
+    pub fn connect(&self, hooks: Arc<dyn Hooks>) -> Result<(), AlreadyConnected> {
+        let shared = Shared {
+            hooks,
+            gap_when_lost: self.settings.gap_when_lost,
+            backfill: self.settings.backfill,
+            stored: StoredPoints::default(),
+            clock_told: AtomicI64::new(0),
+        };
+        self.shared
+            .set(Arc::new(shared))
+            .map_err(|_| AlreadyConnected)
+    }
+
+    /// What a new host gets.
+    fn shared(&self) -> Result<&Arc<Shared>, HostError> {
+        self.shared.get().ok_or(HostError::Unconnected)
+    }
+
     /// How many points collection stored in each tier since the start, in all hosts. Not counted are the last points of
     /// higher tiers, stored when a dimension ends.
     pub fn stored_points(&self) -> [u64; STORAGE_TIERS] {
-        self.shared.stored.total()
+        self.shared
+            .get()
+            .map(|shared| shared.stored.total())
+            .unwrap_or_default()
     }
     /// The host this daemon runs on. None until it is created at startup.
     pub fn localhost(&self) -> Option<Arc<Host>> {

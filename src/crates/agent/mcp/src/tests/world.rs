@@ -26,8 +26,8 @@ use nd_http::{Auth, AuthMethod, Role, Transport, access};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::collect::{Anomalies, Now};
 use nd_model::{
-    Backfill, Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, HostSpec, HostTier,
-    LabelSource, Labels,
+    Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, HostSpec, HostTier, LabelSource,
+    Labels,
 };
 use nd_query::Smoothing;
 use nd_system_info::{BuildInfo, BuildInputs, Directories};
@@ -417,16 +417,7 @@ impl World {
                 Arc::new(Catalogue::new(Settings::default(), database, now))
             })
             .clone();
-        let hosts = nd_model::Hosts::new(
-            nd_model::Settings {
-                gap_when_lost: 3,
-                backfill: Backfill::New,
-                cleanup_obsolete_charts_after: 3600,
-                cleanup_orphan_hosts_after: 3600,
-                cleanup_ephemeral_hosts_after: 3600,
-            },
-            hooks.clone(),
-        );
+        let hosts = nd_model::Hosts::new(nd_model::Settings::default(), hooks.clone());
         let define = |host: &Value, local: bool| {
             let spec = HostSpec {
                 machine_guid: text(host, "guid"),

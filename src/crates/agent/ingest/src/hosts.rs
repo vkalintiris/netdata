@@ -161,7 +161,12 @@ impl<O: Outward> Session<O> {
                 return self.select(local);
             }
             // a child that had the host did not go in time
-            Err(error @ (HostError::Online | HostError::Busy | HostError::Archived)) => {
+            Err(
+                error @ (HostError::Online
+                | HostError::Busy
+                | HostError::Archived
+                | HostError::Unconnected),
+            ) => {
                 tracing::warn!(?error, "cannot take the virtual node: retrying later");
                 return Err(Stop::Retry);
             }

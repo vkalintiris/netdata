@@ -14,7 +14,7 @@ use nd_functions::{Access, Definition, Functions, HostFunctions, Limits, Origin,
 use nd_http::route::ApiVersion;
 use nd_http::{Acl, Auth, Request, Response, StaticFiles};
 use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{Backfill, Chart, Hooks, HostData, HostSpec, HostTier, Labels, Settings, Text};
+use nd_model::{Chart, Hooks, HostData, HostSpec, HostTier, Labels, Settings, Text};
 use nd_system_info::{BuildInfo, BuildInputs, Directories, SystemInfo};
 use nd_text::JsonWriter;
 use serde_json::{Value, json};
@@ -225,14 +225,7 @@ fn fixture() -> Fixture {
     assert!(functions.register(Origin::Daemon, definition, provider));
 
     let contexts = Arc::new(Catalogue::new(Contexts::default(), Box::new(Database), NOW));
-    let settings = Settings {
-        gap_when_lost: 3,
-        backfill: Backfill::New,
-        cleanup_obsolete_charts_after: 3600,
-        cleanup_orphan_hosts_after: 3600,
-        cleanup_ephemeral_hosts_after: 0,
-    };
-    let hosts = nd_model::Hosts::new(settings, Arc::new(Daemon));
+    let hosts = nd_model::Hosts::new(Settings::default(), Arc::new(Daemon));
     add_host(&hosts, &contexts, "fxhost", AGENT);
     add_host(&hosts, &contexts, "other", CHILD);
 

@@ -16,8 +16,8 @@ use nd_contexts::{
 use nd_dbengine::{Engine, EngineConfig, TierConfig};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{
-    Backfill, Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, Host, HostSpec,
-    HostTier, Hosts, LabelSource, Labels, Settings,
+    Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, Host, HostSpec, HostTier, Hosts,
+    LabelSource, Labels, Settings,
     collect::{Anomalies, Now},
 };
 use nd_promql_store::{Contexts, Samples};
@@ -183,14 +183,7 @@ impl Daemon {
     pub fn new(directory: PathBuf, meta: Arc<Meta>, now: Seconds) -> Self {
         let backend = Box::new(Database(meta.clone()));
         let contexts = Arc::new(Catalogue::new(ContextSettings::default(), backend, now));
-        let settings = Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 3600,
-            cleanup_orphan_hosts_after: 3600,
-            cleanup_ephemeral_hosts_after: 0,
-        };
-        let hosts = Hosts::new(settings, Arc::new(Wiring(contexts.clone())));
+        let hosts = Hosts::new(Settings::default(), Arc::new(Wiring(contexts.clone())));
         // A new daemon has a new set of hosts.
         let engine = engine(&directory);
         let meta = match meta.hosts.set(Arc::downgrade(&hosts)) {

@@ -70,8 +70,8 @@ pub use host::{
     IngestType, Replicating, expand_variables,
 };
 pub use hosts::{
-    Backfill, CleanupReport, Counts, HostError, HostSpec, Hosts, Settings, TierLimits, TierReport,
-    machine_guid,
+    AlreadyConnected, Backfill, CleanupReport, Counts, HostError, HostSpec, Hosts, Settings,
+    TierLimits, TierReport, machine_guid,
 };
 pub use labels::{Label, LabelFilter, LabelSource, LabelSummary, Labels};
 pub use lifetime::{Connection, ConnectionGuard, HostPin, HostRemoval};

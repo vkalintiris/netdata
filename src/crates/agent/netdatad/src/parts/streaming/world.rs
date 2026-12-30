@@ -128,9 +128,7 @@ impl Environment for Streaming {
         // the dashboard of this agent talks to the Cloud of the parent
         self.needs.cloud.line.set_conf_value("url", url);
         // the catalogue has the node id too
-        if let Some(hosts) = self.hosts.get() {
-            hosts.hooks.host_changed(host);
-        }
+        host.hooks().host_changed(host);
     }
 
     fn tell_child(&self, host: &Arc<Host>, news: News) {

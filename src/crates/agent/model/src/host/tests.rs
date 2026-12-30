@@ -865,3 +865,32 @@ fn collection_ends_for_one_host_and_for_all() {
         assert_eq!(hosts.define_host(spec, 1).err(), Some(HostError::Busy));
     }
 }
+
+/// Without the hooks nobody would hear of the host, so it must not exist.
+#[test]
+fn there_is_no_host_before_the_hooks() {
+    let engine = Arc::new(Engine::default());
+    let own = host_spec(LOCAL, "here", std::slice::from_ref(&engine));
+    let child = host_spec(CHILD, "child", std::slice::from_ref(&engine));
+    let hosts = Hosts::unconnected(settings());
+    let too_early = [
+        hosts.define_localhost(&own, 1).err(),
+        hosts.define_host(&child, 1).err(),
+        hosts
+            .define_archived_host(&child, Labels::default(), 0, 1)
+            .err(),
+    ];
+    assert_eq!(too_early, [Some(HostError::Unconnected); 3]);
+    assert!(hosts.localhost().is_none() && hosts.all().is_empty());
+    assert_eq!(hosts.stored_points(), [0; nd_base::STORAGE_TIERS]);
+
+    let hooks = Arc::new(Daemon::default());
+    assert_eq!(hosts.connect(hooks.clone()), Ok(()));
+    let local = hosts.define_localhost(&own, 1).unwrap();
+    assert_eq!(hooks.take(), ["changed"]);
+    let others = Arc::new(Daemon::default());
+    assert_eq!(hosts.connect(others.clone()), Err(crate::AlreadyConnected));
+    hosts.define_host(&child, 1).unwrap();
+    local.set_variable("cores", 4.0);
+    assert!(others.take().is_empty());
+}

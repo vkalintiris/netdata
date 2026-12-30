@@ -47,7 +47,7 @@ impl Hosts {
         let mut left = HostFlags::empty();
         // From the end, so that the index moves less.
         for chart in host.charts().iter().rev() {
-            let done = chart.clean_up(host, now, after, &*self.hooks);
+            let done = chart.clean_up(host, now, after, host.hooks());
             report.charts += usize::from(done.chart);
             report.dimensions += done.dimensions;
             left.set(
@@ -91,7 +91,7 @@ impl Hosts {
         {
             return Fate::Stay;
         }
-        let data = self.hooks.host_data(host);
+        let data = host.hooks().host_data(host);
         if data.receiving.now > 0 || data.sending.now > 0 {
             return Fate::Stay;
         }
@@ -121,7 +121,7 @@ impl Hosts {
             Fate::Stay => {}
             _ if right.has_locked_charts() => {}
             Fate::Archive => {
-                right.archive(&*self.hooks);
+                right.archive();
                 tracing::info!(host = %right.info().hostname, "the host is archived");
                 report.hosts_archived += 1;
             }
@@ -155,11 +155,11 @@ impl Hosts {
     /// The end of a host.
     pub(super) fn forget(&self, host: HostRemoval, replaced: bool) {
         if !host.flags().contains(HostFlags::ARCHIVED) {
-            host.archive(&*self.hooks);
+            host.archive();
         }
         tracing::info!(host = %host.info().hostname, replaced, "the host is removed");
         host.set_flags(HostFlags::REMOVED);
-        self.hooks.host_removed(&host, replaced);
+        host.hooks().host_removed(&host, replaced);
         self.index.write().shift_remove(&host.machine_guid);
         host.finish();
     }

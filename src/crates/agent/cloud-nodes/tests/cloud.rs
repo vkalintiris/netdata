@@ -20,8 +20,7 @@ use nd_contexts::{
 use nd_http::{Bearer, Completed, Gzip, GzipStrategy, Handler, HeaderSettings, Request, Response};
 use nd_metadata::Write;
 use nd_model::{
-    Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec, Hosts,
-    Labels,
+    Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec, Hosts, Labels,
 };
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -194,16 +193,7 @@ async fn world() -> World {
     );
     let hooks = Arc::new(Subsystems::default());
     let _ = hooks.0.set(nodes.clone());
-    let hosts = Hosts::new(
-        nd_model::Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 100,
-            cleanup_orphan_hosts_after: 200,
-            cleanup_ephemeral_hosts_after: 300,
-        },
-        hooks,
-    );
+    let hosts = Hosts::new(nd_model::Settings::default(), hooks);
     let spec = HostSpec {
         machine_guid: GUID,
         hostname: "here",

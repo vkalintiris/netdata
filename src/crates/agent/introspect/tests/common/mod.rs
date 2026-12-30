@@ -13,8 +13,8 @@ use nd_introspect::{Alerts, Facts, Function, Health, Introspection, MlMetrics, S
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::collect::{Anomalies, Now};
 use nd_model::{
-    Backfill, Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, Host, HostData,
-    HostSpec, HostTier, Hosts, LabelSource, Labels,
+    Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec,
+    HostTier, Hosts, LabelSource, Labels,
 };
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason, path::PathEntry};
 use nd_streaming::{receive, send};
@@ -245,14 +245,7 @@ impl World {
             let database = Box::new(Database(engine.clone()));
             Arc::new(Catalogue::new(Default::default(), database, THEN))
         };
-        let settings = nd_model::Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 3600,
-            cleanup_orphan_hosts_after: 3600,
-            cleanup_ephemeral_hosts_after: 3600,
-        };
-        let hosts = Hosts::new(settings, model.clone());
+        let hosts = Hosts::new(nd_model::Settings::default(), model.clone());
         let define = |guid: &str, hostname: &str, local: bool, is_virtual: bool| {
             let spec = HostSpec {
                 machine_guid: guid,

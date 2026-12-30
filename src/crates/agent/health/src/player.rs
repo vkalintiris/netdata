@@ -13,8 +13,8 @@ use nd_config::Config;
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::collect::{Now, Timing};
 use nd_model::{
-    Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec,
-    HostTier, Hosts, LabelSource, Labels,
+    Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec, HostTier, Hosts,
+    LabelSource, Labels,
 };
 use nd_sqlite::{Database, Location};
 use netdata_health_engine::definition::uuid;
@@ -387,11 +387,9 @@ impl Stage {
         assert!(hooks.0.set(health.clone()).is_ok());
         let hosts = Hosts::new(
             nd_model::Settings {
-                gap_when_lost: 3,
-                backfill: Backfill::None,
                 cleanup_obsolete_charts_after: 1 << 30,
                 cleanup_orphan_hosts_after: cleanup_hosts_after,
-                cleanup_ephemeral_hosts_after: 1 << 30,
+                ..nd_model::Settings::default()
             },
             hooks,
         );

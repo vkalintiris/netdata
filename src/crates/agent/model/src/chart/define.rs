@@ -20,8 +20,8 @@ use super::{
 };
 use crate::{
     Chart, ChartCollection, ChartFlags, ChartInfo, Dimension, DimensionCollection, DimensionFlags,
-    DimensionInfo, Hooks, Host, HostFlags, Hosts, LabelSource, Labels, Lane, Slots, Text,
-    TierCollection, Variables,
+    DimensionInfo, Hooks, Host, HostFlags, LabelSource, Labels, Lane, Slots, Text, TierCollection,
+    Variables,
 };
 
 /// Samples in the round robin of dbengine, which keeps its own pages.
@@ -154,17 +154,19 @@ impl Host {
         if spec.type_id.is_empty() || spec.id.is_empty() {
             return Err(DefineError::NoId);
         }
-        let hosts = self.hosts.upgrade().ok_or(DefineError::Closed)?;
+        if self.hosts.strong_count() == 0 {
+            return Err(DefineError::Closed);
+        }
         let id = Text::new(&name::full(spec.type_id, spec.id));
         loop {
             if let Some(known) = self.chart_by_id(&id) {
-                if known.redefine(self, spec, now, &*hosts.hooks) {
+                if known.redefine(self, spec, now, self.hooks()) {
                     return Ok(known);
                 }
                 // It was removed while we waited, and left the index before we got the lock.
                 continue;
             }
-            let chart = self.new_chart(&id, spec, now, &hosts);
+            let chart = self.new_chart(&id, spec, now);
             {
                 let mut charts = self.charts.write();
                 if charts.closed {
@@ -192,19 +194,13 @@ impl Host {
                 self.set_flags(HostFlags::PENDING_OBSOLETE_CHARTS);
             }
             self.set_flags(HostFlags::METADATA_UPDATE);
-            hosts.hooks.chart_changed(&chart);
+            self.hooks().chart_changed(&chart);
             return Ok(chart);
         }
     }
 
     /// Without a name and in no index.
-    fn new_chart(
-        self: &Arc<Self>,
-        id: &Text,
-        spec: &ChartSpec<'_>,
-        now: Seconds,
-        hosts: &Hosts,
-    ) -> Arc<Chart> {
+    fn new_chart(self: &Arc<Self>, id: &Text, spec: &ChartSpec<'_>, now: Seconds) -> Arc<Chart> {
         let info = ChartInfo {
             name: Text::default(),
             family: describe_or(spec.family, spec.type_id),
@@ -216,8 +212,8 @@ impl Host {
             priority: spec.priority,
             chart_type: spec.chart_type,
         };
-        let uuid = hosts
-            .hooks
+        let uuid = self
+            .hooks()
             .known_chart(self, id, &info.context)
             .unwrap_or_else(Uuid::new_v4);
         let mut labels = Labels::default();
@@ -277,7 +273,7 @@ impl Host {
             info: ArcSwap::from_pointee(info),
             labels: ArcSwap::from_pointee(labels),
             dimensions: Default::default(),
-            shared: hosts.shared.clone(),
+            shared: self.shared.clone(),
             collection: Arc::new(Mutex::new(collection)),
             flags: AtomicU32::new(flags.bits()),
             // Zero is what a parent knows when it knows nothing.
@@ -375,9 +371,7 @@ impl Chart {
             }
             self.described(&host, true);
         }
-        if let Some(hosts) = host.hosts.upgrade() {
-            hosts.hooks.chart_changed(self);
-        }
+        host.hooks().chart_changed(self);
         true
     }
 
@@ -406,12 +400,11 @@ impl Chart {
             return Err(DefineError::NoId);
         }
         let host = self.host.upgrade().ok_or(DefineError::Closed)?;
-        let hosts = host.hosts.upgrade().ok_or(DefineError::Closed)?;
         let mut identity = None;
         loop {
             // The database is asked without the lock.
             if identity.is_none() && self.dimension(spec.id).is_none() {
-                let known = hosts.hooks.known_dimension(self, spec.id);
+                let known = host.hooks().known_dimension(self, spec.id);
                 identity = Some(known.unwrap_or_else(Uuid::new_v4));
             }
             let mut told = Told::default();
@@ -451,7 +444,7 @@ impl Chart {
                     (None, None) => continue,
                 }
             };
-            told.tell(self, &*hosts.hooks);
+            told.tell(self, host.hooks());
             return Ok(dimension);
         }
     }
@@ -551,9 +544,6 @@ impl Chart {
         let Some(host) = self.host.upgrade() else {
             return false;
         };
-        let Some(hosts) = host.hosts.upgrade() else {
-            return false;
-        };
         let mut told = Told::default();
         {
             let mut collection = self.lock_collection();
@@ -562,7 +552,7 @@ impl Chart {
             }
             self.redescribe(&host, &mut collection, dimension, &mut told, change);
         }
-        told.tell(self, &*hosts.hooks);
+        told.tell(self, host.hooks());
         true
     }
 
@@ -636,9 +626,7 @@ impl Chart {
         let changed = super::change_labels(&self.labels, change);
         if changed && let Some(host) = self.host.upgrade() {
             self.described(&host, true);
-            if let Some(hosts) = host.hosts.upgrade() {
-                hosts.hooks.chart_changed(self);
-            }
+            host.hooks().chart_changed(self);
         }
         changed
     }

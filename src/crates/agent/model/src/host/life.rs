@@ -149,9 +149,7 @@ impl HostPin {
             }
             Step::begin(self, &mut presence, |presence| &mut presence.claiming)
         };
-        if let Some(hosts) = self.hosts.upgrade() {
-            hosts.hooks.disconnect_child(self);
-        }
+        self.hooks().disconnect_child(self);
         let presence = step.settle();
         if presence.changing {
             return Err(HostError::Busy);
@@ -295,7 +293,7 @@ impl Host {
         }
         if let Some(step) = step {
             tracing::info!(host = %self.info().hostname, "the host is back from the archive");
-            hosts.hooks.host_revived(self);
+            self.hooks().host_revived(self);
             let _presence = step.settle();
             let mut charts = self.charts.write();
             charts.closed = hosts.has_ended();
@@ -320,9 +318,9 @@ impl Host {
     }
 
     /// Ends collection and removes all charts. The caller has the right to remove the host, so nobody attaches.
-    pub(crate) fn archive(self: &Arc<Self>, hooks: &dyn crate::Hooks) {
+    pub(crate) fn archive(self: &Arc<Self>) {
         self.connection.deactivate(self.connection.id());
-        hooks.host_archiving(self);
+        self.hooks().host_archiving(self);
         let charts = {
             let mut charts = self.charts.write();
             charts.closed = true;

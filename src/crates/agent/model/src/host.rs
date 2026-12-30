@@ -23,8 +23,8 @@ use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
 use crate::{
-    Chart, Connection, Hosts, Labels, Slots, Text, Variables, flags::atomic_flags,
-    host::life::Presence, lifetime::Pins,
+    Chart, Connection, Hooks, Hosts, Labels, Slots, Text, Variables, flags::atomic_flags,
+    host::life::Presence, lifetime::Pins, points::Shared,
 };
 
 bitflags::bitflags! {
@@ -93,6 +93,7 @@ pub struct Host {
     /// The machine GUID as the host wrote it: it is an identity in protocols and databases.
     pub machine_guid_text: Text,
     pub hosts: Weak<Hosts>,
+    pub(crate) shared: Arc<Shared>,
     /// The host this daemon runs on.
     pub is_localhost: bool,
     pub mode: DbMode,
@@ -123,6 +124,10 @@ pub struct Host {
 atomic_flags!(Host, HostFlags);
 
 impl Host {
+    /// To tell the engines what no method of the model tells them.
+    pub fn hooks(&self) -> &dyn Hooks {
+        &*self.shared.hooks
+    }
     pub fn info(&self) -> Guard<Arc<HostInfo>> {
         self.info.load()
     }
@@ -131,10 +136,8 @@ impl Host {
     }
     /// Collectors publish a number for the whole host. Parents learn of it at once.
     pub fn set_variable(&self, name: &str, value: f64) {
-        if self.variables.set(name, value)
-            && let Some(hosts) = self.hosts.upgrade()
-        {
-            hosts.hooks.host_variable_changed(self, name, value);
+        if self.variables.set(name, value) {
+            self.hooks().host_variable_changed(self, name, value);
         }
     }
 
@@ -207,10 +210,8 @@ impl Host {
     fn described(self: &Arc<Self>, what: HostFlags) {
         let before = self.set_flags(what | HostFlags::METADATA_UPDATE);
         // It can still be removed before the hook runs: see [`crate::Hooks`].
-        if !before.contains(HostFlags::REMOVED)
-            && let Some(hosts) = self.hosts.upgrade()
-        {
-            hosts.hooks.host_changed(self);
+        if !before.contains(HostFlags::REMOVED) {
+            self.hooks().host_changed(self);
         }
     }
 

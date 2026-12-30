@@ -21,7 +21,7 @@ use nd_collect::{
     start,
 };
 use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{Backfill, Host, HostSpec, HostTier, Hosts, Settings};
+use nd_model::{Host, HostSpec, HostTier, Hosts, Settings};
 use nd_storage::Priority;
 use nd_system_info::SystemInfo;
 use serde_json::{Value as Json, json};
@@ -107,16 +107,7 @@ fn now_seconds() -> Seconds {
 
 /// A data model that keeps the whole run, so that rates and percentages are what the daemon would store.
 fn model(seconds: u64, now: Seconds) -> (Arc<Hosts>, Arc<Host>) {
-    let hosts = Hosts::new(
-        Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 3600,
-            cleanup_orphan_hosts_after: 3600,
-            cleanup_ephemeral_hosts_after: 0,
-        },
-        Arc::new(()),
-    );
+    let hosts = Hosts::new(Settings::default(), Arc::new(()));
     let history = u32::try_from(seconds)
         .unwrap_or(u32::MAX)
         .saturating_add(60);

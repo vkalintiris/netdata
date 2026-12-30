@@ -76,7 +76,7 @@ impl Hosts {
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
         for host in self.all() {
-            let data = self.hooks.host_data(&host);
+            let data = host.hooks().host_data(&host);
             counts.hosts += 1;
             if host.is_online() {
                 counts.receiving += usize::from(!host.is_localhost);

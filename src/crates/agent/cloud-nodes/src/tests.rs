@@ -16,8 +16,8 @@ use nd_functions::{
 };
 use nd_metadata::Write;
 use nd_model::{
-    Backfill, ChartSpec, DimensionSpec, Hooks, Host, HostData, HostError, HostSpec, Hosts,
-    Replicating, SlotId,
+    ChartSpec, DimensionSpec, Hooks, Host, HostData, HostError, HostSpec, Hosts, Replicating,
+    SlotId,
 };
 use netdata_health_engine::cloud::Request;
 use parking_lot::Mutex;
@@ -325,16 +325,7 @@ impl World {
         let nodes = Arc::new(Nodes::with_clock(settings, daemon.clone(), clock));
         let hooks = Arc::new(Subsystems::default());
         let _ = hooks.nodes.set(nodes.clone());
-        let hosts = Hosts::new(
-            nd_model::Settings {
-                gap_when_lost: 3,
-                backfill: Backfill::New,
-                cleanup_obsolete_charts_after: 100,
-                cleanup_orphan_hosts_after: 200,
-                cleanup_ephemeral_hosts_after: 300,
-            },
-            hooks.clone(),
-        );
+        let hosts = Hosts::new(nd_model::Settings::default(), hooks.clone());
         let guid = LOCAL.to_string();
         let local = hosts.define_localhost(&spec(&guid, "here"), 1000).unwrap();
         let wire = Arc::new(Wire::default());

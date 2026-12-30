@@ -14,8 +14,7 @@ use nd_base::{DbMode, Microseconds, Seconds, SnFlags};
 use nd_functions::{Functions, HostFunctions, Limits};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{
-    Backfill, Chart, ChartSpec, DimensionSpec, Hooks, Host, HostSpec, HostTier, Hosts,
-    UpdateStream,
+    Chart, ChartSpec, DimensionSpec, Hooks, Host, HostSpec, HostTier, Hosts, UpdateStream,
     collect::{Anomalies, Now, Timing},
 };
 use nd_storage::Priority;
@@ -159,14 +158,7 @@ impl Child {
         let sender = Arc::new(sender);
         let daemon = Arc::new(Daemon::default());
         assert!(daemon.0.set(sender.clone()).is_ok());
-        let settings = nd_model::Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 100,
-            cleanup_orphan_hosts_after: 200,
-            cleanup_ephemeral_hosts_after: 300,
-        };
-        let hosts = Hosts::new(settings, daemon);
+        let hosts = Hosts::new(nd_model::Settings::default(), daemon);
         let local = hosts
             .define_localhost(&host_spec(LOCAL, "child"), wall())
             .unwrap();

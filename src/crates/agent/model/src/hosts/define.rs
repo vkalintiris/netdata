@@ -17,6 +17,7 @@ use crate::{
     Variables,
     host::{Charts, life::By},
     lifetime::{Definition, Pins},
+    points::Shared,
 };
 
 /// The longest round robin: one year of seconds.
@@ -52,6 +53,8 @@ pub struct HostSpec<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostError {
     InvalidMachineGuid,
+    /// [`Hosts::connect`] comes first. No host is made without the hooks.
+    Unconnected,
     /// It is being archived, removed or loaded, it comes back or changes its owner, or the daemon stops. Try again later.
     Busy,
     /// A child or a plugin collects it already.
@@ -66,6 +69,7 @@ impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::InvalidMachineGuid => "the machine GUID is not valid",
+            Self::Unconnected => "the engines of the daemon are not connected yet",
             Self::Busy => "the host is busy, try again later",
             Self::Online => "the host is collected already",
             Self::Local => "this daemon collects the host itself",
@@ -122,11 +126,18 @@ impl HostSpec<'_> {
         }
     }
 
-    fn make(&self, hosts: &Arc<Hosts>, guid: Uuid, flags: HostFlags) -> Arc<Host> {
+    fn make(
+        &self,
+        hosts: &Arc<Hosts>,
+        shared: &Arc<Shared>,
+        guid: Uuid,
+        flags: HostFlags,
+    ) -> Arc<Host> {
         Arc::new(Host {
             machine_guid: guid,
             machine_guid_text: self.machine_guid.into(),
             hosts: Arc::downgrade(hosts),
+            shared: shared.clone(),
             is_localhost: false,
             mode: self.mode,
             history: align_history(self.mode, self.history),
@@ -165,7 +176,7 @@ impl Hosts {
         }
         let flags =
             HostFlags::COLLECTOR_ONLINE | HostFlags::METADATA_INFO | HostFlags::METADATA_UPDATE;
-        let mut made = spec.make(self, guid, flags);
+        let mut made = spec.make(self, self.shared()?, guid, flags);
         if let Some(host) = Arc::get_mut(&mut made) {
             host.is_localhost = true;
         }
@@ -174,7 +185,7 @@ impl Hosts {
         let host = self.localhost.get_or_init(|| made.clone()).clone();
         if Arc::ptr_eq(&host, &made) {
             self.index.write().insert(guid, host.clone());
-            self.hooks.host_changed(&host);
+            host.hooks().host_changed(&host);
         }
         Ok(host)
     }
@@ -221,7 +232,7 @@ impl Hosts {
             }
             // Orphan until somebody attaches, so that the cleanup finds a host that nobody ever did.
             let flags = HostFlags::ORPHAN | HostFlags::METADATA_INFO | HostFlags::METADATA_UPDATE;
-            let host = spec.make(self, guid, flags);
+            let host = spec.make(self, self.shared()?, guid, flags);
             host.last_disconnected.store(now, Ordering::Relaxed);
             let mut pin = host.pin().ok_or(HostError::Busy)?;
             // As a new host counts them.
@@ -231,7 +242,7 @@ impl Hosts {
             }));
             if self.insert(&host)? {
                 tracing::info!(host = %host.info().hostname, guid = %host.machine_guid_text, "new host");
-                self.hooks.host_changed(&host);
+                host.hooks().host_changed(&host);
                 return Ok(pin);
             }
         }
@@ -253,7 +264,7 @@ impl Hosts {
                 return Ok(known);
             }
             let flags = HostFlags::PENDING_CONTEXT_LOAD | HostFlags::ARCHIVED | HostFlags::ORPHAN;
-            let host = spec.make(self, guid, flags);
+            let host = spec.make(self, self.shared()?, guid, flags);
             host.labels.store(Arc::new(labels.clone()));
             let known_connection = if last_connected == 0 {
                 now
