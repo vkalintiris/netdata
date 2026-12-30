@@ -449,9 +449,14 @@ impl<O: Outward> Session<O> {
 
     fn result_end(&mut self, body: Vec<u8>) {
         self.collections += 1;
-        let Some(result) = self.result.take() else {
-            return;
-        };
+        if let Some((transaction, reply)) = self.answer(body) {
+            self.out.function_result(transaction, reply);
+        }
+    }
+
+    /// The reply of the result in progress, with `body`.
+    fn answer(&mut self, body: Vec<u8>) -> Option<(Uuid, nd_functions::Reply)> {
+        let result = self.result.take()?;
         let (_, now) = self.now();
         let status = u16::try_from(result.status).unwrap_or(591);
         let format = result.format.unwrap_or(nd_functions::ResultFormat::Plain);
@@ -461,7 +466,7 @@ impl<O: Outward> Session<O> {
         } else {
             0
         };
-        self.out.function_result(result.transaction, reply);
+        Some((result.transaction, reply))
     }
 
     fn json(&mut self, kind: nd_plugin_proto::command::JsonKind, data: &[u8]) {
@@ -485,6 +490,12 @@ impl<O: Outward> Session<O> {
         if matches!(&self.peer, Peer::Child(child) if child.replication.enabled) {
             // Values may be missing. Stored, it would count as received, and the rest would never be asked for again.
             self.open = Open::Nothing;
+        }
+        // The connection ended inside a result. The call must hear an error code of the sender, not one of ours.
+        if let Some(body) = self.parser.take_body()
+            && let Some((transaction, reply)) = self.answer(body)
+        {
+            self.out.function_result(transaction, reply.truncated());
         }
         self.leave_chart();
         self.report_refused(true);

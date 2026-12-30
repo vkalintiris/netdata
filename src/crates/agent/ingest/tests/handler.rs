@@ -35,7 +35,8 @@ impl Outward for Out {
     fn function_del(&mut self, _: &Arc<Host>, _: bool, _: &[u8]) {}
     fn function_result(&mut self, _: Uuid, reply: Reply) {
         let body = String::from_utf8_lossy(&reply.body).into_owned();
-        self.seen.lock().unwrap().push(body);
+        let told = format!("{} {body}", reply.status);
+        self.seen.lock().unwrap().push(told);
     }
     fn function_progress(&mut self, _: Uuid, _: u64, _: u64) {}
     fn config(&mut self, _: &Config<'_>) -> bool {
@@ -128,7 +129,31 @@ async fn a_plugin_runs_over_a_session() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     supervisor.shutdown().await;
-    assert_eq!(*seen.lock().unwrap(), ["got CALL hello\n"]);
+    assert_eq!(*seen.lock().unwrap(), ["200 got CALL hello\n"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_a_plugin_does_not_end_keeps_its_error_code() {
+    for (sent, answered) in [(404, 404), (200, 503)] {
+        let script = format!(
+            "#!/bin/sh\n\
+             echo \"FUNCTION GLOBAL 'hello' 10 'help'\"\n\
+             read -r call\n\
+             echo 'FUNCTION_RESULT_BEGIN 00000000000000000000000000000001 {sent} text/plain 0'\n\
+             echo part\n\
+             exit 0\n"
+        );
+        let daemon = Daemon::new();
+        let seen = Seen::default();
+        let (_directory, supervisor) = supervised(&daemon, &script, Daemonside(seen.clone()));
+        let started = Instant::now();
+        while seen.lock().unwrap().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(20), "waiting");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        supervisor.shutdown().await;
+        assert_eq!(seen.lock().unwrap()[0], format!("{answered} part\n"));
+    }
 }
 
 const NODE: &str = "55555555-5555-5555-5555-555555555555";

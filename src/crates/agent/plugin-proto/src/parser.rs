@@ -125,6 +125,11 @@ impl Parser {
         }
     }
 
+    /// What came of the body in progress, for a connection that ends inside it.
+    pub fn take_body(&mut self) -> Option<Vec<u8>> {
+        self.deferred.take().map(|d| d.body.data)
+    }
+
     /// Takes the next line, with its newline. `Ok(None)` is a blank line or a line of a deferred body.
     #[inline]
     pub fn parse<'a>(&mut self, line: &'a [u8]) -> Result<Option<Event<'a>>, Error> {
