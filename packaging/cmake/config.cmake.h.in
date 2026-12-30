@@ -125,6 +125,7 @@
 // enabled features
 
 #cmakedefine ENABLE_ML
+#cmakedefine ENABLE_RUST_DAEMON
 #cmakedefine ENABLE_DBENGINE
 #cmakedefine ENABLE_UNITTESTS
 #cmakedefine ENABLE_LZ4

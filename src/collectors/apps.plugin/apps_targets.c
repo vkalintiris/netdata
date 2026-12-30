@@ -359,7 +359,8 @@ void apps_managers_and_aggregators_init(void) {
     managed_list_add(&tree.managers, "sshd-session");   // per-connection ssh session managers
 #endif
 
-#if defined(OS_WINDOWS)
+    // the parent of the plugins
+#if defined(OS_WINDOWS) || defined(ENABLE_RUST_DAEMON)
     managed_list_add(&tree.managers, "netdata");
 #else
     managed_list_add(&tree.managers, "spawn-plugins");
