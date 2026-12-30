@@ -27,7 +27,8 @@ pub(crate) fn watched<T>(
     let (done, wait) = mpsc::channel::<()>();
     let result = std::thread::scope(|scope| {
         let flag = &cancelled;
-        scope.spawn(move || {
+        // a query that can get no thread for it runs unwatched, within its time limit
+        let _watcher = std::thread::Builder::new().spawn_scoped(scope, move || {
             while wait.recv_timeout(EVERY) == Err(RecvTimeoutError::Timeout) {
                 if control.cancelled() {
                     flag.store(true, Relaxed);

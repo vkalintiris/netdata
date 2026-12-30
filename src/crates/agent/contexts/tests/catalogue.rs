@@ -1020,3 +1020,21 @@ fn many_threads() {
     run.seconds(300, &[]);
     assert_eq!(run.ids(), Vec::<String>::new());
 }
+
+/// A child that only replicated has metrics that never were collected: its leaving has them read too.
+#[test]
+fn what_a_child_replicated_is_known_when_it_leaves() {
+    let world = Arc::new(World::default());
+    let mut run = Run::new(&world, T);
+    let child = run.start("a.a", "cx.a", &["one"]);
+    let uuid = child.dimensions[0].uuid;
+    world.sample(uuid, T - 100);
+    run.seconds(1, &[]);
+    assert_eq!(run.metrics("cx.a"), ["a.a/one -101 -101"]);
+    world.sample(uuid, T - 10);
+    run.seconds(1, &[]);
+    assert_eq!(run.metrics("cx.a"), ["a.a/one -102 -102"]);
+    run.host.disconnected();
+    run.seconds(1, &[]);
+    assert_eq!(run.metrics("cx.a"), ["a.a/one -103 -13"]);
+}

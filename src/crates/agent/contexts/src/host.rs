@@ -419,7 +419,8 @@ impl<L: LiveChart> Host<L> {
             for instance in context.instances.snapshot().iter() {
                 if instance.has_chart() {
                     instance.stop();
-                    instance.mark();
+                    // also of metrics that never were collected, and got their samples by replication
+                    instance.retention_changed();
                 }
             }
         }

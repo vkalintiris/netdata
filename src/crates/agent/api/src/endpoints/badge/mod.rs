@@ -205,7 +205,7 @@ impl Operation for Badge {
             ))
         };
         let mut look = req.look.clone();
-        let mut cacheable = false;
+        let cacheable;
         let (value, label, units, auto) = match self.0.value(caller, req)? {
             BadgeValue::ChartNotFound => return problem("chart not found"),
             BadgeValue::AlarmNotFound => return problem("alarm not found"),

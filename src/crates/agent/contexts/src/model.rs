@@ -135,6 +135,13 @@ pub fn dimension_removed(chart: &Chart, dimension: &Dimension) {
     }
 }
 
+/// For [`nd_model::Hooks::chart_replicated`]: the retention of its metrics is read again within a second.
+pub fn chart_replicated(chart: &Chart) {
+    if let Some(instance) = chart.instance() {
+        instance.retention_changed();
+    }
+}
+
 /// For each point that is about to be stored, gaps too: a dimension that never had a value is listed while its chart is
 /// collected.
 #[inline]

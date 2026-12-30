@@ -412,6 +412,8 @@ fn what_c_does_not_take_is_refused_and_what_it_clamps_is_clamped() {
         ("percentile", json!("95\u{0}")),
         ("trimmed-mean", Value::Null),
         ("trimmed-mean", json!(["5"])),
+        ("countif", json!(0)),
+        ("percentage-of-time", json!("abc")),
     ] {
         let mut arguments = query("time_group_options", options.clone());
         arguments["time_group"] = group.into();

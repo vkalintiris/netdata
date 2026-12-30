@@ -171,6 +171,9 @@ impl Hooks for Engines {
         }
         self.cloud.nodes.host_changed(host);
     }
+    fn chart_replicated(&self, chart: &Arc<Chart>) {
+        nd_contexts::model::chart_replicated(chart);
+    }
     fn host_archiving(&self, host: &Arc<Host>) {
         let reason = HandshakeReason::HOST_CLEANUP;
         self.streaming.disconnect(host, reason);

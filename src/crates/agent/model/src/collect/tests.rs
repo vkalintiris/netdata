@@ -105,6 +105,9 @@ impl Hooks for Recorder {
     fn chart_collected(&self, chart: &Arc<Chart>) {
         self.call("chart_collected", chart);
     }
+    fn chart_replicated(&self, chart: &Arc<Chart>) {
+        self.call("chart_replicated", chart);
+    }
 }
 fn recorded() -> (World, Arc<Dimension>, Arc<Recorder>) {
     let recorder = Arc::new(Recorder::default());
@@ -218,7 +221,10 @@ fn replicated_points_do_not_go_to_a_parent() {
             .unwrap();
     }
     replication.finish_and_go_live(1, 1);
-    assert_eq!(calls(&recorder), [("chart_collected", false)]);
+    assert_eq!(
+        calls(&recorder),
+        [("chart_collected", false), ("chart_replicated", false)]
+    );
     assert_eq!(world.stored(0, 0).len(), 5);
     assert!(world.chart.flags().contains(ChartFlags::OBSOLETE));
     assert_eq!(world.chart.last_arrival(), 99);

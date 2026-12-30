@@ -4,6 +4,7 @@
 
 use std::sync::OnceLock;
 
+use nd_timegroup::TimeGrouping;
 use serde_json::Value;
 
 use crate::error::McpError;
@@ -142,6 +143,12 @@ pub(super) fn conform(tool: &Value, arguments: &mut Params) -> Result<(), McpErr
     let Some(properties) = tool["inputSchema"]["properties"].as_object() else {
         return Ok(());
     };
+    // C takes a condition only as a text, and a percentage also as the digits that a number has
+    let condition = arguments
+        .get("time_group")
+        .and_then(Value::as_str)
+        .and_then(TimeGrouping::from_name)
+        .is_some_and(TimeGrouping::is_condition);
     for (name, schema) in properties {
         let (Some(kind), Some(value)) = (Kind::of(schema), arguments.get_mut(name)) else {
             continue;
@@ -153,17 +160,16 @@ pub(super) fn conform(tool: &Value, arguments: &mut Params) -> Result<(), McpErr
         }
         // the digits of a percentile, or of the time of a cursor
         if let Value::Number(n) = value
-            && matches!(name.as_str(), "time_group_options" | "cursor")
+            && (name == "cursor" || name == "time_group_options" && !condition)
         {
             *value = Value::String(n.to_string());
         }
-        // C takes these as one text only; their reader says what is wrong with a list
-        if value.is_array()
-            && matches!(
-                name.as_str(),
-                "time_group" | "aggregation" | "time_group_options"
-            )
-        {
+        // C takes these as one text only; their reader says what is wrong with a list, or a number for a condition
+        let one_text = matches!(
+            name.as_str(),
+            "time_group" | "aggregation" | "time_group_options"
+        );
+        if one_text && (value.is_array() || condition && value.is_number()) {
             continue;
         }
         let sent = type_of(value);

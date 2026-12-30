@@ -3,7 +3,11 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, atomic::Ordering, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -119,6 +123,42 @@ fn share(metrics: usize, rows: usize, threads: usize) -> (usize, usize) {
     (threads.min(metrics.div_ceil(chunk)), chunk)
 }
 
+/// The threads that queries have started besides their own, in the whole daemon. Without a common limit each thread of
+/// the web server would start one per processor.
+static STARTED: Budget = Budget(AtomicUsize::new(0));
+
+struct Budget(AtomicUsize);
+
+/// Threads of the budget, returned when dropped.
+struct Grant<'a> {
+    budget: &'a Budget,
+    threads: usize,
+}
+
+impl Budget {
+    /// Up to `wanted` of the `limit` threads. None when fewer than two are left: one thread more only costs.
+    fn take(&self, wanted: usize, limit: usize) -> Option<Grant<'_>> {
+        let grant = |used: usize| wanted.min(limit.saturating_sub(used));
+        // `try_update`, its new name, is newer than the compiler that this code still builds with
+        #[allow(deprecated)]
+        let used = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (grant(used) >= 2).then(|| used + grant(used))
+            });
+        used.ok().map(|used| Grant {
+            budget: self,
+            threads: grant(used),
+        })
+    }
+}
+
+impl Drop for Grant<'_> {
+    fn drop(&mut self) {
+        self.budget.0.fetch_sub(self.threads, Ordering::Relaxed);
+    }
+}
+
 /// Runs the metrics of one thread: the chunks `first`, `first + step` and so on.
 struct Worker<'a, 'c> {
     settings: Settings,
@@ -187,32 +227,52 @@ fn run_all(
     control: &Control,
     mut consume: impl FnMut(usize, &Samples, Duration),
 ) -> Result<(), QueryError> {
-    let (threads, chunk) = share(candidates.len(), settings.window.points, control.threads);
-    let worker = || Worker {
+    let points = settings.window.points;
+    let (wanted, chunk) = share(candidates.len(), points, control.threads);
+    let worker = |chunk| Worker {
         settings,
         candidates,
         control,
         aggregator: aggregator.clone(),
         chunk,
     };
-    let chunks = candidates.len().div_ceil(chunk);
-    if candidates.len() < PARALLEL_FROM || threads < 2 {
-        let mut next = 0;
-        return worker().work(0, 1, |samples, duration| {
-            consume(next, samples, duration);
-            next += 1;
-            Ok(())
-        });
+    if candidates.len() >= PARALLEL_FROM
+        && let Some(grant) = STARTED.take(wanted, control.threads)
+    {
+        let (threads, chunk) = share(candidates.len(), points, grant.threads);
+        let worker = || worker(chunk);
+        if let Some(result) = run_on_threads(threads, chunk, worker, &mut consume) {
+            return result;
+        }
     }
+    let mut next = 0;
+    worker(chunk).work(0, 1, |samples, duration| {
+        consume(next, samples, duration);
+        next += 1;
+        Ok(())
+    })
+}
+
+/// [`run_all`] with `threads` of its own. None, with nothing consumed, when the system starts no more threads.
+fn run_on_threads<'a, 'c>(
+    threads: usize,
+    chunk: usize,
+    worker: impl Fn() -> Worker<'a, 'c>,
+    consume: &mut impl FnMut(usize, &Samples, Duration),
+) -> Option<Result<(), QueryError>>
+where
+    'a: 'c,
+{
+    let chunks = worker().candidates.len().div_ceil(chunk);
     std::thread::scope(|scope| {
-        let receivers: Vec<_> = (0..threads)
+        let receivers: std::io::Result<Vec<_>> = (0..threads)
             .map(|first| {
                 // the bound keeps the results that wait for their turn few
                 let (send, receive) = mpsc::sync_channel(QUEUED);
                 // the buffers come back: allocating them on one thread and freeing on another does not scale
                 let (give_back, returned) = mpsc::channel::<Vec<(Samples, Duration)>>();
                 let worker = worker();
-                scope.spawn(move || {
+                let thread = std::thread::Builder::new().spawn_scoped(scope, move || {
                     let mut batch = Vec::with_capacity(chunk);
                     // every chunk is full but the last one of the query
                     let total = worker.candidates.len();
@@ -240,22 +300,30 @@ fn run_all(
                         let _ = send.send(Err(error));
                     }
                 });
-                (receive, give_back)
+                thread.map(|_| (receive, give_back))
             })
             .collect();
+        // the threads that did start end when nobody listens
+        let receivers = receivers.ok()?;
         let mut i = 0;
-        for chunk in 0..chunks {
-            let (receive, give_back) =
-                receivers.get(chunk % threads).ok_or(QueryError::Internal)?;
-            let batch = receive.recv().map_err(|_| QueryError::Internal)??;
-            for (samples, duration) in &batch {
-                consume(i, samples, *duration);
-                i += 1;
+        let mut merge = || {
+            for chunk in 0..chunks {
+                let (receive, give_back) =
+                    receivers.get(chunk % threads).ok_or(QueryError::Internal)?;
+                let batch = receive.recv().map_err(|_| QueryError::Internal)??;
+                for (samples, duration) in &batch {
+                    consume(i, samples, *duration);
+                    i += 1;
+                }
+                // the worker may be done already
+                let _ = give_back.send(batch);
             }
-            // the worker may be done already
-            let _ = give_back.send(batch);
-        }
-        Ok(())
+            Ok(())
+        };
+        let result = merge();
+        // before the scope waits for the threads: one that waits for room must see that nobody listens
+        drop(receivers);
+        Some(result)
     })
 }
 
@@ -778,6 +846,22 @@ mod tests {
         // and the cursors opened ahead, which hold no rows yet
         let limit = IN_FLIGHT / ROWS + THREADS * LOOKAHEAD;
         assert!(most <= limit, "{most} metrics in flight, at most {limit}");
+    }
+
+    #[test]
+    fn queries_share_the_threads_that_there_are() {
+        let budget = Budget(AtomicUsize::new(0));
+        let first = budget.take(6, 8).unwrap();
+        assert_eq!(first.threads, 6);
+        let second = budget.take(6, 8).unwrap();
+        assert_eq!(second.threads, 2);
+        // and the next one runs on its own thread
+        assert!(budget.take(6, 8).is_none());
+        drop(first);
+        assert_eq!(budget.take(16, 8).map(|grant| grant.threads), Some(6));
+        drop(second);
+        assert_eq!(budget.0.load(Ordering::Relaxed), 0);
+        assert!(budget.take(1, 8).is_none());
     }
 
     #[test]

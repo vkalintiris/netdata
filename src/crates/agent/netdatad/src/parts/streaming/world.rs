@@ -164,6 +164,10 @@ impl Daemon for Streaming {
     }
 
     fn connected(&self, host: &Arc<Host>, health: Health) {
+        // its stored charts are read here, once, and not by the first chart that it defines on a thread of all children
+        if let Some(contexts) = nd_contexts::model::host(host) {
+            drop(contexts.open());
+        }
         let needs = &self.needs;
         needs.health.child_connected(host, &child(health, now_s()));
         if let Some(ml) = &needs.ml {

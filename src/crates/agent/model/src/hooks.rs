@@ -90,6 +90,9 @@ pub trait Hooks: Send + Sync {
 
     /// After the update, with the chart unlocked.
     fn chart_collected(&self, chart: &Arc<Chart>) {}
+    /// After an answer to a replication request was taken in, with the chart unlocked: samples of the past may have been
+    /// added, which no other hook tells.
+    fn chart_replicated(&self, chart: &Arc<Chart>) {}
 }
 
 /// Sends one update of one chart to a parent. Samples that a child replicates do not come here. It is `Send` because the

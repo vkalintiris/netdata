@@ -4,7 +4,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicI64, AtomicU32, Ordering},
+    atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering},
 };
 
 use arc_swap::ArcSwap;
@@ -261,7 +261,7 @@ impl Host {
                 self.history
             },
             restart_rates: false,
-            modulo: u16::try_from(seed % u64::from(u16::MAX)).unwrap_or_default(),
+            modulo: next_modulo(),
         };
         Arc::new(Chart {
             uuid,
@@ -680,4 +680,12 @@ impl Host {
         );
         true
     }
+}
+
+/// Charts take their turns in the order they are made, as in C: who writes a few charts sees the higher tiers of the
+/// first ones soon.
+fn next_modulo() -> u16 {
+    static CHARTS: AtomicUsize = AtomicUsize::new(0);
+    let made = CHARTS.fetch_add(1, Ordering::Relaxed);
+    u16::try_from(made % usize::from(u16::MAX)).unwrap_or_default()
 }

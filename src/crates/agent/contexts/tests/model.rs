@@ -33,6 +33,9 @@ impl Hooks for Subsystems {
     fn dimension_removed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>, _: bool) {
         model::dimension_removed(chart, dimension);
     }
+    fn chart_replicated(&self, chart: &Arc<Chart>) {
+        model::chart_replicated(chart);
+    }
 }
 
 #[test]
@@ -159,4 +162,15 @@ fn charts_of_the_model() {
     let again = local.define_chart(&chart_spec("a.z", false), 1004).unwrap();
     let dimension_again = again.define_dimension(&dimension_spec, 1004).unwrap();
     assert_eq!(dimension_again.uuid, dimension.uuid);
+
+    // A child replicates samples: no hook of samples runs, and the context has them after the next tick.
+    all.tick(1005, Cloud::Unclaimed);
+    world.sample(dimension.uuid, 2000);
+    all.tick(1005, Cloud::Unclaimed);
+    let last = || host.context("a.z").unwrap().summary().span.unwrap().last;
+    assert_eq!(last(), 1001);
+    let replication = again.begin_replication(now).unwrap();
+    replication.finish();
+    all.tick(1006, Cloud::Unclaimed);
+    assert_eq!(last(), 2000);
 }

@@ -209,6 +209,21 @@ fn descriptions_are_those_of_c() {
 
 /// `test_chart_names()` and the renames of dimensions in unit_test.c.
 #[test]
+fn charts_take_their_turns_as_they_are_made() {
+    let (_hosts, host, _) = daemon(Arc::new(()));
+    let turn = |id| {
+        let chart = host.define_chart(&chart("t", id, ""), 1).unwrap();
+        chart.lock_collection().modulo
+    };
+    // other tests make charts meanwhile
+    let (first, second) = (turn("a"), turn("b"));
+    assert!(
+        (1..100).contains(&second.wrapping_sub(first)),
+        "{first} {second}"
+    );
+}
+
+#[test]
 fn renames_keep_the_id() {
     let (_hosts, host, _) = daemon(Arc::new(()));
     let known = host.define_chart(&chart("chart", "ID", ""), 1).unwrap();

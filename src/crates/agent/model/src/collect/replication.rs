@@ -133,12 +133,14 @@ impl Replication {
 
     /// More will follow in another answer.
     pub fn finish(mut self) {
+        self.after.replicated = true;
         self.collection.count_update();
     }
 
     /// The child has no older points: it sends new ones from now on. The replication of the chart is finished, by its flags
     /// too. `sample_age` is how old the last point of the child is by its clock.
     pub fn finish_and_go_live(mut self, update_every: Seconds, sample_age: Seconds) {
+        self.after.replicated = true;
         self.change_update_every(update_every);
         self.collection.count_update();
 
