@@ -8,7 +8,7 @@ use std::sync::{
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use nd_base::{DbMode, Seconds};
-use nd_system_info::{SystemField, SystemInfo};
+use nd_system_info::SystemInfo;
 use parking_lot::RwLock;
 use uuid::Uuid;
 
@@ -322,21 +322,7 @@ impl Hosts {
     ) -> Result<Arc<Host>, HostError> {
         let local = self.localhost().ok_or(HostError::Busy)?;
         let info = local.info();
-        let mut system = SystemInfo::default();
-        system.hops = 1;
-        for field in &nd_system_info::SYSTEM_FIELDS {
-            if let Some(value) = field.label.and_then(|label| labels.get(label)) {
-                system.set(field.field, Some(value));
-            }
-        }
-        if let Some(name) = labels.get("_os_name") {
-            system.set(SystemField::HostOsName, Some(name));
-        } else if labels
-            .get("_os")
-            .is_some_and(|os| os.eq_ignore_ascii_case("windows"))
-        {
-            system.set(SystemField::HostOsName, Some("Microsoft Windows"));
-        }
+        let system = SystemInfo::from_labels(|name| labels.get(name).map(|v| v.to_string()));
         let ephemeral = labels
             .get("_is_ephemeral")
             .is_some_and(|value| is_true(value));

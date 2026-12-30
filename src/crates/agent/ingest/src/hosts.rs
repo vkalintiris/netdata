@@ -7,7 +7,6 @@ use nd_base::Seconds;
 use nd_model::{Host, HostError, LabelSource, Labels};
 use nd_plugin_proto::Words;
 use nd_plugin_proto::command::{DefineLabel, HostLabel, MachineGuid};
-use nd_system_info::SYSTEM_FIELDS;
 use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
@@ -272,16 +271,13 @@ impl<O: Outward> Session<O> {
             let old = host.labels().clone();
             let all = matches!(self.peer, Peer::Plugin { .. }) && &*info.os == VIRTUAL_HOST_OS;
             let mut system = (*info.system).clone();
-            let mut changed = false;
-            for field in &SYSTEM_FIELDS {
-                let Some(label) = field.label.filter(|_| all || field.runtime) else {
-                    continue;
-                };
-                let value = new.get(label);
-                if value.is_some() || old.get(label).is_some() {
-                    changed |= system.set(field.field, value.map(|v| &**v));
-                }
-            }
+            let had = |name: &str| old.get(name).map(|v| v.to_string());
+            let has = |name: &str| new.get(name).map(|v| v.to_string());
+            let changed = if all {
+                system.update_all_from_labels(had, has)
+            } else {
+                system.update_from_labels(had, has)
+            };
             if changed {
                 host.set_system(system);
             }

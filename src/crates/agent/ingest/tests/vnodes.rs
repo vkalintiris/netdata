@@ -76,3 +76,36 @@ fn virtual_nodes_as_in_c() {
     session.close();
     assert!(!host(&daemon, A).is_virtual() && !host(&daemon, B).is_virtual());
 }
+
+/// A virtual node of Windows says which one in `_os_name`; the name of its system stays that of the family, as in C.
+#[test]
+fn the_name_of_a_virtual_nodes_system_follows_its_labels() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    let mut send = |lines: String| {
+        for line in lines.split_inclusive('\n') {
+            session.feed(line.as_bytes(), &mut Vec::new()).unwrap();
+        }
+    };
+    let name = || {
+        let info = host(&daemon, A).info().clone();
+        info.system
+            .get(nd_system_info::SystemField::HostOsName)
+            .map(str::to_owned)
+    };
+
+    send(format!(
+        "HOST_DEFINE {A} 'n'\nHOST_LABEL _os 'windows'\nHOST_LABEL _os_name 'Server 2022'\nHOST_DEFINE_END\n"
+    ));
+    assert_eq!(name().as_deref(), Some("Microsoft Windows"));
+
+    for (os, said, wanted) in [
+        ("linux", "Debian", "Debian"),
+        ("windows", "Server 2025", "Microsoft Windows"),
+    ] {
+        send(format!(
+            "HOST {A}\nLABEL _os 1 '{os}'\nLABEL _os_name 1 '{said}'\nOVERWRITE labels\n"
+        ));
+        assert_eq!(name().as_deref(), Some(wanted));
+    }
+}
