@@ -1,0 +1,101 @@
+Adding
+  template: gone
+  added: Adding Published
+  publish: Adding Published
+  202: Adding Private; 202
+  422: gone; 422
+  503: gone; 503
+  policy: Adding Private; 200
+  disable: Adding Private; 404
+  enable: Adding Private; 404
+  update: Adding Private; 404
+  restart: Adding Private; 404
+  remove: Adding Private; 404
+Offered
+  template: Pending ViaTemplate; restore g9 enabled saved j
+  publish: Pending Published
+  202: Adopted ViaTemplate
+  422: Blocked ViaTemplate
+  503: Uncertain ViaTemplate
+  late: Uncertain ViaTemplate
+  policy: Pending ViaTemplate; restore g3 disabled saved j; 200
+  disable: Pending ViaTemplate; restore g3 disabled saved j
+  enable: Pending ViaTemplate; 503
+  update: Pending ViaTemplate; 503
+  restart: Pending ViaTemplate; 503
+  remove: Pending ViaTemplate; 503
+Pending
+  request: Pending Published; restore g8 enabled file
+  unlist: Pending Hidden
+  delete: gone
+  202: Adopted Published
+  422: Blocked Published
+  503: Uncertain Published
+  late: Uncertain Published
+  policy: Pending Published; restore g2 disabled file; 200
+  disable: Pending Published; restore g2 disabled file
+  enable: Pending Published; 503
+  update: Pending Published; 503
+  restart: Pending Published; 503
+  remove: Pending Published; 400
+Uncertain
+  request: Pending Published; restore g8 enabled file
+  unlist: Uncertain Hidden
+  delete: gone
+  policy: Pending Published; restore g2 disabled file; 200
+  disable: Pending Published; restore g2 disabled file
+  enable: Pending Published; restore g2 enabled file; 503
+  update: Pending Published; restore g2 enabled file; 503
+  restart: Pending Published; restore g2 enabled file; 503
+  remove: Uncertain Published; 400
+Adopted
+  request: Pending Published; restore g8 enabled file
+  unlist: Adopted Hidden
+  delete: gone
+  policy: Adopted Published policy; disable g2; 200
+  disable: Adopted Published; disable g2
+  enable: Adopted Published; enable g2
+  update: Adopted Published; update g2
+  restart: Adopted Published; restart g2
+  remove: Adopted Published; 400
+Policy
+  request: Pending Published; restore g8 disabled file
+  unlist: Pending Hidden; restore g2 disabled current
+  delete: gone
+  202: Adopted Published
+  policy: Adopted Published policy; disable g2; 200
+  disable: Adopted Published; disable g2
+  enable: Adopted Published policy; 400
+  update: Adopted Published policy; 503
+  restart: Adopted Published policy; 503
+  remove: Adopted Published policy; 400
+Blocked
+  request: Pending Published; restore g8 enabled file
+  unlist: Blocked Hidden
+  delete: gone
+  policy: Pending Published; restore g2 disabled file; 200
+  disable: Blocked Published; disable g2
+  enable: Blocked Published; 503
+  update: Blocked Published; update g2
+  restart: Blocked Published; 503
+  remove: Blocked Published; 400
+Hidden
+  template: gone
+  request: Pending Published; restore g8 enabled file
+  relist: Adopted Published
+  delete: gone
+  policy: Pending Hidden; restore g2 disabled current; 200
+  disable: Adopted Hidden; 503
+  enable: Adopted Hidden; 503
+  update: Adopted Hidden; 503
+  restart: Adopted Hidden; 503
+  remove: Adopted Hidden; 400
+Removed
+  template: Pending ViaTemplate; restore g9 enabled saved j
+  relist: Adopted Published
+  policy: Removed Private; 200
+  disable: Removed Private; 404
+  enable: Removed Private; 404
+  update: Removed Private; 404
+  restart: Removed Private; 404
+  remove: gone; 200

@@ -13,7 +13,7 @@ use nd_plugin_proto::LINE_MAX;
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType};
 use uuid::Uuid;
 
-use crate::node::{Node, Restore, Saved, now_ut, template_of};
+use crate::node::{Node, Protocol, Saved, now_ut, template_of};
 
 const VERSION: u32 = 1;
 const SUFFIX: &str = ".dyncfg";
@@ -499,7 +499,7 @@ impl Record {
             replays: 0,
             reports: 0,
             let_go: false,
-            restore: Restore::default(),
+            protocol: Protocol::Plain,
         };
         let now = now_ut();
         node.current.created_ut = match node.saved.created_ut {

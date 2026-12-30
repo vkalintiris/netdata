@@ -2,13 +2,16 @@
 //! One configuration and its states.
 
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use nd_functions::{Access, Provider};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
 use uuid::Uuid;
 
 use crate::daemon::Configurable;
+use crate::registration::{Binding, Registration, Route};
+
+pub(crate) use crate::registration::Protocol;
 
 /// A command that a user can send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,47 +202,6 @@ pub(crate) struct Saved {
     pub modified_ut: u64,
 }
 
-/// Where a registration of the restore protocol stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Phase {
-    /// The owner does not take part in it.
-    #[default]
-    Legacy,
-    Adding,
-    Pending,
-    Uncertain,
-    Adopted,
-    Blocked,
-    Withdrawn,
-}
-
-/// The restore protocol's view of one registration. All of it is dropped when a new one replaces it.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Restore {
-    pub phase: Phase,
-    pub generation: String,
-    /// The binding of the template this job belongs to.
-    pub parent: u64,
-    pub binding: u64,
-    /// Orders decisions and edits.
-    pub revision: u64,
-    /// The last message sent, whose answer counts.
-    pub delivery: u64,
-    /// Counts the status reports of the owner.
-    pub health: u64,
-    pub edit_revision: u64,
-    pub stock_add: u64,
-    pub deadline: Option<Instant>,
-    pub edit_deadline: Option<Instant>,
-    pub published: bool,
-    pub via_template: bool,
-    pub add_saved: bool,
-    pub hidden: bool,
-    pub disable_requested: bool,
-    pub policy_pending: bool,
-    pub mutation: Option<Action>,
-}
-
 pub(crate) struct Node {
     /// Tells a node from an earlier one with the same id.
     pub serial: u64,
@@ -265,7 +227,7 @@ pub(crate) struct Node {
     pub reports: u64,
     /// The owner took it back while its file was written: without a file nothing of it stays.
     pub let_go: bool,
-    pub restore: Restore,
+    pub protocol: Protocol,
 }
 
 impl Node {
@@ -275,7 +237,38 @@ impl Node {
 
     /// It was offered to the plugin through its template, but in the end its settings were not saved.
     pub(crate) fn is_abandoned(&self) -> bool {
-        self.restore.via_template && !self.restore.published && !self.has_replacement()
+        !self.has_replacement()
+            && self
+                .registration()
+                .is_some_and(|r| r.route == Route::ViaTemplate)
+    }
+
+    pub(crate) fn registration(&self) -> Option<&Registration> {
+        match &self.protocol {
+            Protocol::Restore(r) => Some(r),
+            Protocol::Plain | Protocol::Withdrawn => None,
+        }
+    }
+
+    pub(crate) fn registration_mut(&mut self) -> Option<&mut Registration> {
+        match &mut self.protocol {
+            Protocol::Restore(r) => Some(r),
+            Protocol::Plain | Protocol::Withdrawn => None,
+        }
+    }
+
+    pub(crate) fn binding(&self) -> Option<Binding> {
+        self.registration().map(|r| r.binding)
+    }
+
+    pub(crate) fn is_plain(&self) -> bool {
+        matches!(self.protocol, Protocol::Plain)
+    }
+
+    /// The plugin took it off the list while it tries to start it.
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.registration()
+            .is_some_and(|r| r.route == Route::Hidden)
     }
 
     /// The user's settings have to replace what the owner registered.

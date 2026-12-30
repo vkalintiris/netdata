@@ -103,7 +103,7 @@ impl State {
             .nodes
             .iter()
             .filter(|(name, n)| {
-                !n.restore.hidden
+                !n.is_hidden()
                     && n.host == host
                     && n.path.starts_with(path)
                     && id.is_none_or(|id| {

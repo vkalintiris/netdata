@@ -11,21 +11,29 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
 )]
 
-mod command;
+mod add;
+mod audit;
+mod call;
+mod complete;
 mod daemon;
 mod files;
+mod intercept;
 mod node;
 mod outbox;
+mod policy;
+mod registration;
+mod request;
 mod restore;
+mod saving;
 mod service;
 #[cfg(test)]
 mod tests;
 mod tree;
 mod writer;
 
-pub use command::api_command;
 pub use daemon::{Configurable, Declaration, Request, message};
 pub use node::Action;
+pub use request::api_command;
 pub use service::{DynCfg, Settings};
 pub use tree::Agent;
 

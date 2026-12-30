@@ -8,7 +8,7 @@ use std::thread::{self, ThreadId};
 
 use nd_functions::{Access, Definition, HostFunctions, Origin, Remover};
 
-use crate::command::Method;
+use crate::call::Method;
 use crate::node::Owner;
 use crate::service::lock;
 

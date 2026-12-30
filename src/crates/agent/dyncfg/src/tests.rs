@@ -15,6 +15,7 @@ use crate::service::lock;
 use crate::{Agent, Cmds, DynCfg, Settings, Status, message};
 
 mod random;
+mod table;
 mod writes;
 
 /// Accepts every command.

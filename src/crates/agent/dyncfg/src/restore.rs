@@ -1,37 +1,60 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The restore protocol of passive collector jobs (`restore-v1`, `src/plugins.d/DYNCFG.md`): a job waits until the
-//! daemon tells it which settings to use and whether it is enabled, in one message.
+//! The daemon's side of the restore protocol: which registrations are taken, what a job is told, and what its answers
+//! mean. The states are in [`crate::registration`].
 
+use std::fmt::Write;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nd_functions::{Provider, validate_payload};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, Status};
 
 use crate::node::{
-    ACCEPTED, ACCEPTED_DISABLED, Action, Node, Phase, Restore, is_job_of, is_success, status_of,
+    ACCEPTED, ACCEPTED_DISABLED, Action, Node, Protocol, is_job_of, is_success, status_of,
     template_of,
+};
+use crate::registration::{
+    Binding, DeliveryId, Registration, Revision, Route, Stage, added, offered,
 };
 use crate::service::{Effect, ReplyTo, State};
 
 /// The time a plugin has to answer what the daemon asks by itself.
 pub(crate) const REPLAY_TIMEOUT: Duration = Duration::from_secs(10);
-const UNPROCESSABLE: u16 = 422;
+/// The plugin refuses the settings.
+pub(crate) const UNPROCESSABLE: u16 = 422;
 
 /// What the answer to a delivery is about.
 pub(crate) struct Delivery {
+    /// The job.
     id: String,
-    revision: u64,
-    delivery: u64,
-    health: u64,
-    policy_only: bool,
-    blocked: bool,
+    revision: Revision,
+    delivery: DeliveryId,
+    /// What the job had reported when it was sent: a later report is newer than the answer.
+    reports: u64,
+    about: About,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum About {
+    Decision,
+    /// A decision that tells the plugin to refuse the job, since its saved settings cannot be used.
+    Blocked,
+    /// Enable, Disable or Restart.
+    Policy,
 }
 
 /// The registration that a `CONFIG id create` asks for.
 pub(crate) struct Claim<'a> {
     pub generation: &'a str,
     pub role: &'a str,
+}
+
+/// The words of a decision, and the settings that go with it.
+struct Choice {
+    policy: &'static str,
+    selection: &'static str,
+    payload: Option<Arc<[u8]>>,
+    about: About,
 }
 
 impl State {
@@ -43,69 +66,52 @@ impl State {
         self.nodes.get(template_of(id)?)
     }
 
+    /// The registration of the template of a job.
+    pub(crate) fn template_binding(&self, id: &str) -> Option<Binding> {
+        self.parent_of(id)?.binding()
+    }
+
+    pub(crate) fn next_binding(&mut self) -> Binding {
+        Binding(self.next())
+    }
+
+    /// The numbers of a message.
+    fn next_delivery(&mut self) -> (Revision, DeliveryId) {
+        let revision = Revision(self.next());
+        (revision, DeliveryId(self.next()))
+    }
+
     /// A template protects its saved jobs from removal until it has restored them.
     pub(crate) fn waits_for_template(&self, id: &str) -> bool {
         let Some(node) = self.nodes.get(id).filter(|n| n.has_replacement()) else {
             return false;
         };
-        self.parent_of(id)
-            .is_some_and(|p| p.restore.published && node.restore.parent != p.restore.binding)
+        let of = node.registration().and_then(|r| r.parent);
+        let template = self.template_binding(id);
+        template.is_some() && of != template
     }
 
     /// Whether a decision or an edit is still open. Expired ones are closed here.
     pub(crate) fn is_busy(&mut self, id: &str) -> bool {
         let now = self.now();
-        let parent = self.parent_of(id).map(|p| p.restore.binding);
+        let parent = self.template_binding(id);
         let Some(node) = self.nodes.get_mut(id) else {
             return false;
         };
+        let abandoned = node.is_abandoned();
+        let Some(r) = node.registration_mut() else {
+            return false;
+        };
         // nobody is left who could answer
-        let of = node.restore.parent;
-        if node.is_abandoned() || of != 0 && parent != Some(of) {
+        if abandoned || !r.is_of(parent) {
             return false;
         }
-        let r = &mut node.restore;
-        if r.edit_deadline.is_some_and(|d| now >= d) {
-            r.edit_deadline = None;
+        let expired = r.expire(now);
+        let busy = r.is_busy(now);
+        if expired {
+            node.current.status = Status::Incomplete;
         }
-        if r.deadline.is_some_and(|d| now >= d) {
-            if matches!(r.phase, Phase::Pending | Phase::Adding) || r.via_template && !r.published {
-                // before an Add is saved and published there is nothing to retry
-                if r.phase != Phase::Adding {
-                    r.phase = Phase::Uncertain;
-                }
-                node.current.status = Status::Incomplete;
-            }
-            r.deadline = None;
-            if r.policy_pending {
-                node.current.status = Status::Incomplete;
-            }
-        }
-        matches!(r.phase, Phase::Adding | Phase::Pending | Phase::Uncertain)
-            || r.via_template && !r.published
-            || r.policy_pending
-            || r.edit_deadline.is_some()
-    }
-
-    pub(crate) fn begin_add(
-        &mut self,
-        id: &str,
-        parent: u64,
-        revision: u64,
-        deadline: Option<Instant>,
-    ) {
-        let binding = self.next();
-        if let Some(node) = self.nodes.get_mut(id) {
-            node.restore = Restore {
-                phase: Phase::Adding,
-                generation: format!("a{revision}"),
-                parent,
-                binding,
-                revision,
-                deadline,
-                ..Restore::default()
-            };
-        }
+        busy
     }
 
     /// Whether this `create` is one to act on; a stale or repeated one is ignored.
@@ -120,11 +126,11 @@ impl State {
         let same_connection = old
             .and_then(|n| n.owner.as_ref())
             .is_some_and(|o| o.is_connection(connection));
-        let mut r = old.map(|n| &n.restore);
-        let matches = |r: &Restore| r.published && r.generation == claim.generation;
+        let mut r = old.and_then(Node::registration);
 
         if kind == ConfigType::Template {
-            return claim.role == "template" && !(same_connection && r.is_some_and(matches));
+            let repeated = r.is_some_and(|r| r.is_announced() && r.generation == claim.generation);
+            return claim.role == "template" && !(same_connection && repeated);
         }
         if kind == ConfigType::Job {
             let Some(parent) = template_of(id).and_then(|t| self.nodes.get(t)) else {
@@ -135,28 +141,37 @@ impl State {
                 .owner
                 .as_ref()
                 .is_some_and(|o| o.is_connection(connection));
-            if !parent.restore.published || !same {
+            if parent.binding().is_none() || !same {
                 return false;
             }
-            r = r.filter(|r| r.parent == parent.restore.binding);
+            r = r.filter(|r| r.parent == parent.binding());
         }
 
         let same = r.is_some_and(|r| r.generation == claim.generation);
         match claim.role {
-            "added" => match r {
-                Some(r) if r.stock_add != 0 => claim.generation == format!("a{}", r.stock_add),
-                _ => same && r.is_some_and(|r| !r.published && r.phase == Phase::Adding),
+            "added" => match r.and_then(|r| r.adding) {
+                Some(edit) => claim.generation == added(edit.revision),
+                None => {
+                    same && r.is_some_and(|r| r.route == Route::Private && r.stage == Stage::Adding)
+                }
             },
             // the generations of reserved jobs cannot create a node that was removed
             "publish" if claim.generation.starts_with(['s', 'a']) => {
-                same && r.is_some_and(|r| r.phase != Phase::Withdrawn)
+                same && r.is_some_and(|r| r.stage != Stage::Removed)
             }
-            "publish" => r.is_none_or(|r| {
-                r.phase == Phase::Withdrawn || if r.hidden { !same } else { same && r.published }
-            }),
+            "publish" => match r {
+                Some(r) if r.stage == Stage::Removed => true,
+                Some(r) => match r.route {
+                    // it is listed again, and then it is another registration
+                    Route::Hidden => !same,
+                    Route::Published => same,
+                    Route::Private | Route::ViaTemplate => false,
+                },
+                None => kind == ConfigType::Job || old.is_none_or(|n| !n.is_plain()),
+            },
             "request" => {
                 // a named override is restored through its template, even when a file job arrives first
-                let adding = r.is_some_and(|r| r.phase == Phase::Adding || r.stock_add != 0);
+                let adding = r.is_some_and(|r| r.stage == Stage::Adding || r.adding.is_some());
                 if kind == ConfigType::Job && old.is_some_and(|n| n.has_replacement() || adding) {
                     return false;
                 }
@@ -173,136 +188,119 @@ impl State {
         claim: Option<&Claim<'_>>,
         effects: &mut Vec<Effect>,
     ) {
-        let parent = self
-            .parent_of(id)
-            .map(|p| (p.restore.binding, p.saved.user_disabled));
-        let binding = self.next();
+        let binding = self.next_binding();
+        let parent = self.template_binding(id);
+        let template_disabled = self.parent_of(id).is_some_and(|p| p.saved.user_disabled);
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
         let Some(claim) = claim else {
-            node.restore = Restore::default();
+            node.protocol = Protocol::Plain;
             return;
         };
-        let r = &mut node.restore;
-        match claim.role {
-            "added" => {
-                let (stock_add, edit_deadline) = (r.stock_add, r.edit_deadline);
-                if stock_add != 0 {
-                    let parent = parent.map_or(0, |p| p.0);
-                    self.begin_add(id, parent, stock_add, edit_deadline);
-                }
-                if let Some(node) = self.nodes.get_mut(id) {
-                    node.restore.published = true;
-                    if node.restore.add_saved {
-                        effects.extend(self.restore_begin(id, false));
-                    }
-                }
-                return;
+        if claim.role == "added" {
+            return self.start_added(id, effects);
+        }
+        let old = node.registration_mut();
+        if claim.role == "publish"
+            && let Some(r) = old
+            && r.generation == claim.generation
+            && r.stage != Stage::Removed
+        {
+            r.route = Route::Published;
+            let blocked = r.stage == Stage::Blocked;
+            if blocked && node.kind == ConfigType::Job && node.has_replacement() {
+                node.cmds = Cmds(node.cmds.0 | Cmds::REMOVE.0);
             }
-            "publish"
-                if !matches!(r.phase, Phase::Legacy | Phase::Withdrawn)
-                    && r.generation == claim.generation =>
-            {
-                r.published = true;
-                r.health += 1;
-                if node.kind == ConfigType::Job
-                    && node.restore.phase == Phase::Blocked
-                    && node.has_replacement()
-                {
-                    node.cmds = Cmds(node.cmds.0 | Cmds::REMOVE.0);
-                }
-                return;
-            }
-            _ => {}
+            return;
         }
 
-        let reconcile = r.hidden
-            && parent.is_some_and(|(_, disabled)| {
-                disabled || node.saved.user_disabled || r.phase != Phase::Adopted
-            });
-        node.restore = Restore {
-            phase: Phase::Adopted,
-            generation: claim.generation.to_string(),
-            parent: parent.map_or(0, |p| p.0),
-            binding,
-            published: true,
-            ..Restore::default()
-        };
+        // while it was hidden it could miss a policy
+        let missed = node.registration().is_some_and(|r| {
+            r.route == Route::Hidden
+                && (template_disabled || node.saved.user_disabled || r.stage != Stage::Adopted)
+        });
+        let new = Registration::published(claim.generation, binding, parent);
+        node.protocol = Protocol::Restore(new);
         if claim.role == "request" {
-            effects.extend(self.restore_begin(id, false));
-        } else if reconcile {
+            effects.extend(self.decide(id));
+        } else if missed {
             effects.extend(self.apply_policy(id, Action::Enable));
         }
     }
 
-    /// The decision for one job: its settings and whether it is enabled. `retry` repeats the last one.
-    pub(crate) fn restore_begin(&mut self, id: &str, retry: bool) -> Option<Effect> {
-        let node = self.nodes.get(id)?;
-        let parent = self.parent_of(id);
-        let route_id = if node.restore.via_template {
-            template_of(id)?
-        } else {
-            id
-        };
-        let route = self.nodes.get(route_id)?;
-        if !route.restore.published
-            || parent.is_some_and(|p| node.restore.parent != p.restore.binding)
+    /// The plugin announces the job that a user adds. Its answer to the Add can still be on its way.
+    fn start_added(&mut self, id: &str, effects: &mut Vec<Effect>) {
+        let adding = |r: &Registration| r.adding;
+        if let Some(edit) = self
+            .nodes
+            .get(id)
+            .and_then(Node::registration)
+            .and_then(adding)
         {
+            self.begin_add(id, edit);
+        }
+        if let Some(r) = self.nodes.get_mut(id).and_then(Node::registration_mut) {
+            r.route = Route::Published;
+            if r.add_saved {
+                effects.extend(self.decide(id));
+            }
+        }
+    }
+
+    /// A new decision for a job: its settings and whether it is enabled.
+    pub(crate) fn decide(&mut self, id: &str) -> Option<Effect> {
+        let r = self.nodes.get(id)?.registration()?;
+        self.send_decision(id, r.route == Route::ViaTemplate, None)
+    }
+
+    /// The decision that has no answer, once more: the same revision, so that the plugin does not do it twice.
+    pub(crate) fn repeat_decision(&mut self, id: &str) -> Option<Effect> {
+        let r = self.nodes.get(id)?.registration()?;
+        // it goes where it went, although the job may have been published since
+        let via_template = r.route == Route::ViaTemplate || r.was_decided_via_template();
+        self.send_decision(id, via_template, Some(r.revision))
+    }
+
+    fn send_decision(
+        &mut self,
+        id: &str,
+        via_template: bool,
+        repeated: Option<Revision>,
+    ) -> Option<Effect> {
+        let node = self.nodes.get(id)?;
+        let r = node.registration()?;
+        let route_id = if via_template { template_of(id)? } else { id };
+        let route = self.nodes.get(route_id)?;
+        let announced = route.registration().filter(|r| r.is_announced())?;
+        if !r.is_of(self.template_binding(id)) {
             return None;
         }
-        let unknown = self.files.is_unsafe(id)
-            || parent.is_some() && template_of(id).is_some_and(|t| self.files.is_unsafe(t));
-        let disabled = node.saved.user_disabled
-            || node.restore.disable_requested
-            || parent.is_some_and(|p| p.saved.user_disabled);
-        let saved = !node.restore.add_saved && node.has_replacement();
-        let payload = node.saved.payload.clone().filter(|p| !p.is_empty());
-        let blocked = unknown
-            || node.saved.invalid_payload
-            || saved
-                && payload
-                    .as_deref()
-                    .is_none_or(|p| validate_payload(p).is_err());
-        let policy = match (unknown, disabled) {
-            (true, _) => "unknown",
-            (false, true) => "disabled",
-            (false, false) => "enabled",
-        };
-        let selection = if blocked {
-            "blocked"
-        } else if saved {
-            "saved"
-        } else if node.restore.add_saved || node.restore.hidden {
-            "current"
-        } else {
-            "file"
-        };
-        let route_generation = route.restore.generation.clone();
+        let choice = self.choose(id, node, r);
+        let mut command = format!("config {route_id} restore {}", announced.generation);
         let owner = route.owner.clone();
         let source = node.saved.source.clone();
+        let reports = node.reports;
 
-        let new_revision = self.next();
-        let delivery = self.next();
+        let (new, delivery) = self.next_delivery();
         let until = self.now() + REPLAY_TIMEOUT;
-        let node = self.nodes.get_mut(id)?;
-        let r = &mut node.restore;
-        if !retry {
-            r.revision = new_revision;
-        }
-        let revision = r.revision;
-        r.delivery = delivery;
+        let revision = repeated.unwrap_or(new);
+        let r = self.nodes.get_mut(id)?.registration_mut()?;
+        r.revision = revision;
+        r.delivery = Some(delivery);
         r.deadline = Some(until);
-        r.phase = Phase::Pending;
+        r.stage = Stage::Pending;
         r.policy_pending = false;
 
-        let mut command =
-            format!("config {route_id} restore {route_generation} {revision} {policy} {selection}");
-        if r.via_template {
-            r.generation = format!("s{revision}");
+        let _ = write!(
+            command,
+            " {revision} {} {}",
+            choice.policy, choice.selection
+        );
+        if via_template {
+            r.generation = offered(revision);
             let name = id.rsplit_once(':').map_or(id, |(_, name)| name);
-            command.push(' ');
-            command.push_str(name);
+            let _ = write!(command, " {name}");
         }
         Some(Effect {
             owner,
@@ -310,46 +308,76 @@ impl State {
             action: None,
             name: None,
             command,
-            payload: payload.filter(|_| saved && !blocked),
+            payload: choice.payload,
             source,
             reply_to: ReplyTo::Restore(Delivery {
                 id: id.to_string(),
                 revision,
                 delivery,
-                health: r.health,
-                policy_only: false,
-                blocked,
+                reports,
+                about: choice.about,
             }),
         })
+    }
+
+    /// What a decision says.
+    fn choose(&self, id: &str, node: &Node, r: &Registration) -> Choice {
+        let parent = self.parent_of(id);
+        let unknown = self.files.is_unsafe(id)
+            || parent.is_some() && template_of(id).is_some_and(|t| self.files.is_unsafe(t));
+        let disabled = node.saved.user_disabled
+            || r.disable_requested
+            || parent.is_some_and(|p| p.saved.user_disabled);
+        let saved = !r.add_saved && node.has_replacement();
+        let payload = node.saved.payload.clone().filter(|p| !p.is_empty());
+        let usable = |p: &[u8]| validate_payload(p).is_ok();
+        let blocked = unknown
+            || node.saved.invalid_payload
+            || saved && !payload.as_deref().is_some_and(usable);
+        Choice {
+            policy: match (unknown, disabled) {
+                (true, _) => "unknown",
+                (false, true) => "disabled",
+                (false, false) => "enabled",
+            },
+            selection: if blocked {
+                "blocked"
+            } else if saved {
+                "saved"
+            } else if r.add_saved || r.route == Route::Hidden {
+                "current"
+            } else {
+                "file"
+            },
+            payload: payload.filter(|_| saved && !blocked),
+            about: if blocked {
+                About::Blocked
+            } else {
+                About::Decision
+            },
+        }
     }
 
     /// Tells a job what a change of policy of its template, or of itself, means for it.
     pub(crate) fn apply_policy(&mut self, id: &str, cmd: Action) -> Option<Effect> {
         let node = self.nodes.get(id)?;
         let parent = self.parent_of(id)?;
-        let r = &node.restore;
-        if r.parent != parent.restore.binding
-            || matches!(r.phase, Phase::Withdrawn | Phase::Adding | Phase::Legacy)
-        {
+        let r = node.registration()?;
+        if r.parent != parent.binding() || matches!(r.stage, Stage::Adding | Stage::Removed) {
             return None;
         }
+        let edits = |action| r.edit.is_some_and(|e| e.action == action);
         let parent_disabled = parent.saved.user_disabled;
-        let disabled =
-            node.saved.user_disabled || parent_disabled || r.mutation == Some(Action::Disable);
+        let disabled = node.saved.user_disabled || parent_disabled || edits(Action::Disable);
         // a corrective Update can be running in the plugin before its answer is here
-        let stop_repair =
-            disabled && r.mutation == Some(Action::Update) && r.published && !r.hidden;
-        let unsettled = matches!(r.phase, Phase::Pending | Phase::Uncertain | Phase::Blocked)
-            || !r.published
-            || r.hidden;
-        if !stop_repair && unsettled {
-            if cmd == Action::Restart {
-                return None;
-            }
-            if r.published {
-                self.nodes.get_mut(id)?.restore.via_template = false;
-            }
-            return self.restore_begin(id, false);
+        let stops_repair = disabled && edits(Action::Update) && r.route == Route::Published;
+        let settled = r.stage == Stage::Adopted && r.route == Route::Published;
+        if !settled && !stops_repair {
+            return if cmd == Action::Restart {
+                None
+            } else {
+                self.decide(id)
+            };
         }
         if cmd == Action::Restart
             && (r.policy_pending || parent_disabled || node.saved.user_disabled)
@@ -363,13 +391,13 @@ impl State {
         };
         let owner = node.owner.clone();
         let source = node.saved.source.clone();
+        let reports = node.reports;
 
-        let revision = self.next();
-        let delivery = self.next();
+        let (revision, delivery) = self.next_delivery();
         let until = self.now() + REPLAY_TIMEOUT;
-        let r = &mut self.nodes.get_mut(id)?.restore;
+        let r = self.nodes.get_mut(id)?.registration_mut()?;
         r.revision = revision;
-        r.delivery = delivery;
+        r.delivery = Some(delivery);
         r.deadline = Some(until);
         r.policy_pending = true;
         Some(Effect {
@@ -388,19 +416,19 @@ impl State {
                 id: id.to_string(),
                 revision,
                 delivery,
-                health: r.health,
-                policy_only: true,
-                blocked: false,
+                reports,
+                about: About::Policy,
             }),
         })
     }
 
-    /// The command that a Disable sends while the job has not yet taken its settings: the settings, disabled.
-    pub(crate) fn pending_disable(&mut self, id: &str) -> Option<Effect> {
-        let r = &mut self.nodes.get_mut(id)?.restore;
-        r.disable_requested = true;
-        r.via_template = !r.published;
-        self.restore_begin(id, false)
+    /// What a Disable sends while the job has not taken its settings yet: the settings, disabled.
+    pub(crate) fn decide_disabled(&mut self, id: &str) -> Option<Effect> {
+        self.nodes
+            .get_mut(id)?
+            .registration_mut()?
+            .disable_requested = true;
+        self.decide(id)
     }
 
     /// The plugin asks again about a saved job that had to wait.
@@ -408,22 +436,20 @@ impl State {
         &mut self,
         id: &str,
         generation: &str,
-        revision: u64,
+        revision: Revision,
     ) -> Option<Effect> {
         let node = self.nodes.get(id)?;
-        let parent = self.parent_of(id)?;
-        let r = &node.restore;
-        if !parent.restore.published
-            || parent.restore.generation != generation
-            || r.parent != parent.restore.binding
-            || r.published
-            || !r.via_template
+        let r = node.registration()?;
+        let parent = self.parent_of(id)?.registration()?;
+        let waits = r.route == Route::ViaTemplate && r.parent == Some(parent.binding);
+        if !waits
+            || parent.generation != generation
             || r.revision != revision
             || !node.has_replacement()
         {
             return None;
         }
-        self.restore_begin(id, false)
+        self.decide(id)
     }
 
     fn jobs_of(&self, template: &str) -> Vec<String> {
@@ -442,103 +468,97 @@ impl State {
         effects: &mut Vec<Effect>,
     ) {
         for id in self.jobs_of(template) {
-            let Some(parent) = self.nodes.get(template) else {
-                return;
-            };
-            let binding = parent.restore.binding;
-            if let Some(cmd) = cmd {
-                effects.extend(self.apply_policy(&id, cmd));
-                continue;
+            match cmd {
+                Some(cmd) => effects.extend(self.apply_policy(&id, cmd)),
+                None => effects.extend(self.restore_child(&id)),
             }
-            self.restore_child(&id, binding, effects);
         }
     }
 
-    /// A job that a user saved, for the registration `parent` of its template.
-    pub(crate) fn restore_child(&mut self, id: &str, parent: u64, effects: &mut Vec<Effect>) {
-        if self.retire_private_child(id, parent) {
-            return;
+    /// Offers a job that a user saved to its template.
+    pub(crate) fn restore_child(&mut self, id: &str) -> Option<Effect> {
+        let parent = self.template_binding(id)?;
+        if self.retire_private_child(id, Some(parent)) {
+            return None;
         }
-        let binding = self.next();
-        let Some(node) = self.nodes.get_mut(id) else {
-            return;
-        };
-        if !node.has_replacement() || node.restore.parent == parent {
-            return;
+        let binding = self.next_binding();
+        let node = self.nodes.get_mut(id)?;
+        let offered = node.registration().and_then(|r| r.parent) == Some(parent);
+        if !node.has_replacement() || offered {
+            return None;
         }
-        node.restore = Restore {
-            parent,
-            binding,
-            via_template: true,
-            ..Restore::default()
-        };
+        node.protocol = Protocol::Restore(Registration::offered(binding, parent));
         node.let_go = false;
-        effects.extend(self.restore_begin(id, false));
+        self.decide(id)
     }
 
     /// Answers to what a replaced template reserved will not come. True when the node is gone.
-    pub(crate) fn retire_private_child(&mut self, id: &str, parent: u64) -> bool {
+    pub(crate) fn retire_private_child(&mut self, id: &str, parent: Option<Binding>) -> bool {
         let Some(node) = self.nodes.get(id) else {
             return true;
         };
-        let r = &node.restore;
-        if r.parent == parent || !r.hidden && r.phase != Phase::Adding && !node.is_abandoned() {
+        let private = node.is_abandoned()
+            || node
+                .registration()
+                .is_some_and(|r| r.route == Route::Hidden || r.stage == Stage::Adding);
+        if !private || node.registration().is_some_and(|r| r.parent == parent) {
             return false;
         }
         let keep = node.saved.saves != 0 || self.files.is_present(id);
         self.unlist(id);
-        if keep {
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.let_go = true;
-                node.restore = Restore {
-                    phase: Phase::Withdrawn,
-                    ..Restore::default()
-                };
-            }
-            return false;
+        if !keep {
+            self.discard(id);
+            return true;
         }
-        self.discard(id);
-        true
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.let_go = true;
+            node.protocol = Protocol::Withdrawn;
+        }
+        false
     }
 
     pub(crate) fn delivered(&mut self, d: &Delivery, code: u16) {
-        let parent = self.parent_of(&d.id).map(|p| p.restore.binding);
+        let parent = self.template_binding(&d.id);
         let Some(node) = self.nodes.get_mut(&d.id) else {
             return;
         };
         let replacement = node.has_replacement();
-        let r = &mut node.restore;
-        if r.phase == Phase::Withdrawn
+        let Some(r) = node.registration_mut() else {
+            return;
+        };
+        // it is no answer to what is open now
+        if r.stage == Stage::Removed
             || r.revision != d.revision
-            || r.delivery != d.delivery
-            || r.parent != 0 && parent != Some(r.parent)
+            || r.delivery != Some(d.delivery)
+            || !r.is_of(parent)
         {
             return;
         }
-        if r.published {
+        // one that was offered through its template must also be published in time
+        if r.is_announced() {
             r.deadline = None;
         }
-        if d.policy_only {
+        if d.about == About::Policy {
             r.policy_pending = !is_success(code);
             if r.policy_pending {
                 node.current.status = Status::Incomplete;
             }
-        } else if !d.blocked && (code == ACCEPTED || code == ACCEPTED_DISABLED) {
-            r.phase = Phase::Adopted;
+        } else if d.about == About::Decision && matches!(code, ACCEPTED | ACCEPTED_DISABLED) {
+            r.stage = Stage::Adopted;
             node.plugin_rejected = false;
             node.saved.status = status_of(code);
-            if r.health == d.health {
+            if node.reports == d.reports {
                 node.current.status = node.saved.status;
             }
         } else if code == UNPROCESSABLE {
-            r.phase = Phase::Blocked;
+            r.stage = Stage::Blocked;
             node.plugin_rejected = true;
             node.current.status = Status::Failed;
             if node.kind == ConfigType::Job && replacement {
                 node.cmds = Cmds(node.cmds.0 | Cmds::REMOVE.0);
             }
         } else {
-            r.phase = Phase::Uncertain;
+            r.stage = Stage::Uncertain;
             node.current.status = Status::Incomplete;
         }
     }

@@ -16,14 +16,15 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::command::{Method, Turn};
+use crate::call::{Method, Turn};
 use crate::daemon::{Configurable, Declaration, Request};
 use crate::files::{self, Store};
 use crate::node::{
-    Action, Current, Node, Owner, Phase, Restore, Saved, is_job_of, is_success, is_valid_id,
-    now_ut, sanitize_cmds, status_of, template_of,
+    Action, Current, Node, Owner, Protocol, Saved, is_job_of, is_success, is_valid_id, now_ut,
+    sanitize_cmds, status_of, template_of,
 };
 use crate::outbox::{Change, Outbox, definition};
+use crate::registration::{Edit, Revision, Route, Stage};
 use crate::restore::{Claim, Delivery, REPLAY_TIMEOUT};
 use crate::tree::Agent;
 use crate::writer::Writer;
@@ -215,8 +216,8 @@ impl State {
             id
         };
         let route = self.nodes.get(route_id)?;
-        if node.restore.phase != Phase::Legacy
-            || route.restore.phase != Phase::Legacy
+        if !node.is_plain()
+            || !route.is_plain()
             || !route.cmds.contains(action.cmd())
             || !route.is_available()
         {
@@ -260,7 +261,7 @@ impl State {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
-        if node.serial != serial || node.restore.phase != Phase::Legacy {
+        if node.serial != serial || !node.is_plain() {
             return;
         }
         node.reports += 1;
@@ -310,8 +311,10 @@ impl State {
             return false;
         }
         match generation {
-            None => node.restore.phase == Phase::Legacy,
-            Some(g) => node.restore.published && node.restore.generation == g,
+            None => node.is_plain(),
+            Some(g) => node
+                .registration()
+                .is_some_and(|r| r.is_announced() && r.generation == g),
         }
     }
 
@@ -329,26 +332,22 @@ impl State {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
-        let r = &node.restore;
-        if r.stock_add != 0 {
-            let (parent, stock_add, deadline) = (r.parent, r.stock_add, r.edit_deadline);
-            self.begin_add(id, parent, stock_add, deadline);
-        } else if r.mutation == Some(Action::Remove) {
+        let r = node.registration_mut();
+        let removed = |action: Option<Edit>| action.is_some_and(|e| e.action == Action::Remove);
+        if let Some(edit) = r.as_ref().and_then(|r| r.adding) {
+            self.begin_add(id, edit);
+        } else if let Some(r) = r.filter(|r| removed(r.edit)) {
             // the accepted Remove deletes the node; if its answer is lost, nobody offers the job and nothing is expected
             // of the plugin, so that a user can remove it
-            let r = &mut node.restore;
-            r.phase = Phase::Withdrawn;
-            (r.published, r.via_template, r.policy_pending) = (false, false, false);
+            r.stage = Stage::Removed;
+            r.route = Route::Private;
             r.deadline = None;
         } else if node.saved.saves == 0 && !present {
             self.discard(id);
         } else {
             node.let_go = true;
             if generation.is_some() {
-                node.restore = Restore {
-                    phase: Phase::Withdrawn,
-                    ..Restore::default()
-                };
+                node.protocol = Protocol::Withdrawn;
             }
         }
     }
@@ -363,19 +362,16 @@ impl State {
         if !self.matches(id, Some(connection), Some(generation)) {
             return None;
         }
-        let parent_disabled = self.parent_of(id).map(|p| p.saved.user_disabled);
+        let parent_disabled = self.parent_of(id)?.saved.user_disabled;
         let node = self.nodes.get_mut(id)?;
-        if node.kind != ConfigType::Job || node.restore.hidden {
+        let user_disabled = node.saved.user_disabled;
+        let r = node.registration_mut()?;
+        if r.route == Route::Hidden {
             return None;
         }
-        node.restore.hidden = true;
-        let decide = parent_disabled.is_some_and(|parent_disabled| {
-            node.restore.policy_pending
-                || parent_disabled
-                || node.saved.user_disabled
-                || node.restore.disable_requested
-        });
-        if !decide {
+        r.route = Route::Hidden;
+        let tell = r.policy_pending || parent_disabled || user_disabled || r.disable_requested;
+        if !tell {
             return None;
         }
         self.apply_policy(id, Action::Enable)
@@ -396,10 +392,9 @@ impl State {
             return;
         }
         if let Some(node) = self.nodes.get_mut(id)
-            && !node.restore.hidden
+            && !node.is_hidden()
         {
             node.current.status = status;
-            node.restore.health += 1;
             node.reports += 1;
         }
     }
@@ -436,7 +431,7 @@ impl State {
         } else if let Owner::Plugin(connection) = &spec.owner {
             // a connection that negotiated the restore protocol for this id keeps to it
             let negotiated = self.nodes.get(id).is_some_and(|n| {
-                n.restore.phase != Phase::Legacy
+                !n.is_plain()
                     && n.owner
                         .as_ref()
                         .is_some_and(|o| o.is_connection(connection))
@@ -473,18 +468,18 @@ impl State {
             replays: 0,
             reports: 0,
             let_go: false,
-            restore: Restore::default(),
+            protocol: Protocol::Plain,
         };
         self.merge(id, node, true);
 
         let mut deliveries = Vec::new();
         self.start_registration(id, spec.claim.as_ref(), &mut deliveries);
-        let binding = self.nodes.get(id).map_or(0, |n| n.restore.binding);
+        let registered = self.nodes.get(id).is_some_and(|n| n.binding().is_some());
         self.list(id);
 
         if spec.claim.is_some() {
             effects.append(&mut deliveries);
-            if spec.kind == ConfigType::Template && binding != 0 {
+            if spec.kind == ConfigType::Template && registered {
                 self.restore_children(id, None, effects);
             }
             return true;
@@ -534,14 +529,14 @@ impl State {
 
     /// A job that a user saved, for a template without the restore protocol.
     fn replay_job(&mut self, job: &str, effects: &mut Vec<Effect>) {
-        if self.retire_private_child(job, 0) {
+        if self.retire_private_child(job, None) {
             return;
         }
         if let Some(node) = self.nodes.get_mut(job)
             && node.kind == ConfigType::Job
             && node.saved.source_type == SourceType::Dyncfg
         {
-            node.restore = Restore::default();
+            node.protocol = Protocol::Plain;
             node.let_go = false;
             effects.extend(self.replay(job, Action::Add));
         }
@@ -563,18 +558,19 @@ impl State {
                     .as_ref()
                     .is_some_and(|o| o.is_replaced_by(parent.owner.as_ref())))
         {
-            match parent.restore.binding {
-                0 => self.replay_job(id, effects),
-                binding => self.restore_child(id, binding, effects),
+            if parent.binding().is_some() {
+                effects.extend(self.restore_child(id));
+            } else {
+                self.replay_job(id, effects);
             }
-        } else if node.restore.phase == Phase::Legacy {
+        } else if node.is_plain() {
             let has_older = node.current.source_type == SourceType::Dyncfg;
             self.replay_saved(id, effects);
             if has_older {
                 effects.extend(self.replay(id, Action::Update));
             }
         } else {
-            effects.extend(self.restore_begin(id, false));
+            effects.extend(self.decide(id));
         }
     }
 }
@@ -720,7 +716,7 @@ impl DynCfg {
                     let owns =
                         state.matches(template_of(id).unwrap_or(""), Some(connection), Some(&g));
                     if owns {
-                        effects.extend(state.resume_child(id, &g, revision));
+                        effects.extend(state.resume_child(id, &g, Revision(revision)));
                     }
                 });
                 true

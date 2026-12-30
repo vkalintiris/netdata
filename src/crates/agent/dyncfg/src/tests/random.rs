@@ -30,7 +30,8 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use super::daemon;
-use crate::node::{Action, Phase};
+use crate::node::Action;
+use crate::registration::Stage;
 use crate::service::lock;
 use crate::{DynCfg, message};
 
@@ -840,7 +841,7 @@ impl World {
             let is_busy = |w: &Self| {
                 let mut state = lock(&w.dyncfg.state);
                 // a job that the plugin took off the list is settled when it comes back
-                state.is_busy(id) && !state.nodes[id].restore.hidden
+                state.is_busy(id) && !state.nodes[id].is_hidden()
             };
             if is_busy(self) && self.plugin.connection.is_available() {
                 self.command(Action::Restart, id);
@@ -849,15 +850,18 @@ impl World {
                 // of an Add that failed after the plugin did it, a passive job stays until the plugin starts again
                 let unsaved = {
                     let state = lock(&self.dyncfg.state);
-                    state.nodes[id].restore.phase == Phase::Adding
+                    let r = state.nodes[id].registration();
+                    r.is_some_and(|r| r.stage == Stage::Adding)
                 };
                 assert!(
                     !is_busy(self) || unsaved && !all,
                     "{id} stays busy: {:?}",
-                    lock(&self.dyncfg.state).nodes[id].restore
+                    lock(&self.dyncfg.state).nodes[id].protocol
                 );
                 // a Disable that nobody confirmed is carried out by the next decision, but not saved
-                let refused_disable = lock(&self.dyncfg.state).nodes[id].restore.disable_requested;
+                let refused_disable = lock(&self.dyncfg.state).nodes[id]
+                    .registration()
+                    .is_some_and(|r| r.disable_requested);
                 if !unsaved && !refused_disable {
                     self.unsure.remove(id);
                 }
