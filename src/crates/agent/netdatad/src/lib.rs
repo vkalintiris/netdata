@@ -8,8 +8,8 @@
 //! - [`frame`] and [`shutdown`] are how parts are started, run periodically and stopped.
 //! - [`commands`] and [`protocol`] are for `netdatacli`, the second binary.
 //!
-//! Nothing is global. [`start::Ground`] owns what every part may need, and is given to [`daemon::run`]. The exceptions
-//! are of the process: the logger and the handlers of deadly signals.
+//! Nothing is global. [`start::Ground`] owns what every part may need, and is given to [`daemon::run`];
+//! [`boot::Agent`] has the engines. The exceptions are of the process: the logger and the handlers of deadly signals.
 
 #![cfg_attr(
     not(test),

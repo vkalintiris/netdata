@@ -22,8 +22,8 @@ in the order of the reads. So read an option once, at one place, at each start, 
 
 ## An endpoint
 
-Follow `api/src/lib.rs`. Then give it its data in `site()` of `netdatad/src/parts/web.rs`. What `site()` does not have yet comes
-from `daemon::run` through `web::Needs`.
+Follow `api/src/lib.rs`. Then give it its data in `site()` of `netdatad/src/parts/web.rs`, which has all engines in
+`agent`.
 
 ## Samples that do not show
 
@@ -36,8 +36,8 @@ from `daemon::run` through `web::Needs`.
    `netdatad/Cargo.toml`. It must not know `netdatad`: for what it needs of the daemon, it defines a trait, and the daemon
    implements it. It uses `tracing` to log.
 2. Make `netdatad/src/parts/<name>.rs` and add it to `parts/mod.rs`. Copy the form of `parts/statsd.rs`: the head says what the part
-   needs, what it gives, what it runs, and when it starts and stops. Give it `start(parts, ...)`, and `open(...)` too if other parts
-   need it before it can run.
+   needs, what it gives, what it runs, and when it starts and stops. Give it `start(parts, agent)`, and `open(...)` too, with the
+   engines that it needs, if other parts need it before it can run.
 3. Run its work through `Parts` in `netdatad/src/frame.rs`. The same call says how it stops:
 
    | The work | Use |
@@ -55,10 +55,11 @@ from `daemon::run` through `web::Needs`.
    bytes of a name.
 4. Choose the `Step` of the stop in `netdatad/src/shutdown.rs`: not after the step of a part that it writes to. In the
    same step, the part that started later stops first. Do not add a step: crash reports use the names.
-5. Call it in `run` of `netdatad/src/daemon.rs`, after all that it needs. The head of `parts/mod.rs` has the order: add a line
-   there. A part that keeps the hosts gets them in `open`, before there is one. What has to find the local host starts after
-   `model::open`.
-6. If it has to hear of hosts and charts: a field in `Engines` and in `Needs` in `parts/model.rs`, and a call in each hook that it
+5. Call it in `netdatad/src/boot.rs`. If it has an `open`: in `open`, after all that it needs, with a field in `Agent`. A part that
+   keeps the hosts gets them there, before there is one. In `start`: before those that need it to run, and in the last group if it
+   brings work. `agent.localhost` is there then. Say why at the call if another place would be wrong. The test
+   `the_stop_is_in_the_stored_order` has the order of the stop: add the part.
+6. If it has to hear of hosts and charts: a field in `Engines` in `parts/model.rs`, which `boot.rs` fills, and a call in each hook that it
    needs. It is then made with `open` before the model. `host_changed` is called for new hosts, for those restored at the start,
    for the local one, and again for each change: expect repeats, and check `REMOVED` (`model/src/hooks.rs`). If it keeps data on
    them: a new `SlotId` in `model/src/slots.rs`; those with data on dimensions come first, up to `DIMENSION_SLOTS`.
@@ -66,7 +67,7 @@ from `daemon::run` through `web::Needs`.
 
 ## Another end for a part
 
-Change the `Step` in its module. Within a step, parts stop in the reverse order of the calls in `run`, except in the steps where
+Change the `Step` in its module. Within a step, parts stop in the reverse order of the calls in `boot.rs`, except in the steps where
 `Step::is_together`. The limit of time is in `Step`; one that is not finished then is dropped and named in the status file. What
 blocks needs `on_stop_blocking`, because a limit has no effect on code that blocks a task. Do not leave it to `Drop`: the engines
 and the model hold each other until the process ends, so theirs never runs.

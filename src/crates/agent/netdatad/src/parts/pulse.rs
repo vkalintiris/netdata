@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The charts of the daemon about itself: `nd-pulse`.
 //!
-//! - Needs: what the other parts count: it keeps the whole [`Agent`]; [`Counters`], where the web server, its queries and Cloud count as it
-//!   happens; and the model for the charts.
+//! - Needs: what the other parts count, for which it keeps the whole [`Agent`]; [`Counters`], where the web server, its
+//!   queries and Cloud count as it happens; and the model for the charts.
 //! - Runs: a thread, each `[pulse] update every`. It is not a task, as the engine asks the file system for its figures.
 //! - Start: [`open`] after the model, the thread last. Stop: [`Step::Workers`], late, so that it sees what the others do.
 //!   What it asks then may be stopped, but is still there.

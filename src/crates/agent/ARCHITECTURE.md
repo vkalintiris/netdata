@@ -156,9 +156,12 @@ The rules are at the head of `netdatad/src/frame.rs`. `pulse/src/process.rs` map
 
 1. `netdatad/src/start.rs`: what must happen while there is one thread: logs, configuration, lock, status file, sockets, change
    of user. The head of the file has the order and the reasons. The result is a `Ground`.
-2. `run` in `netdatad/src/daemon.rs` calls `open` and `start` of the parts. The head of `parts/mod.rs` has the order: stores first,
-   then the engines, then the hosts, and at last all that brings work: web server, plugins, connections. The engines get
-   `nd_model::Hosts` when they are made. It is empty then, and refuses hosts until `model::open` has connected the engines.
+2. `netdatad/src/boot.rs`: `open` makes the engines and loads the hosts, `start` lets each part work. Read it from top to bottom:
+   it is the list of what exists, and its order is that of the start: stores first, then the engines, then the hosts, and at last
+   all that brings work: web server, plugins, connections. `Agent` has all engines. A part gets it in `start`; an engine gets in
+   `open` only what it needs, and does not know `Agent`. The engines get `nd_model::Hosts` when they are made. It is empty then, and
+   refuses hosts until `model::open` has connected the engines. `run` in `netdatad/src/daemon.rs` calls both, and then waits for
+   signals and commands.
 3. At the stop, `Parts` runs what the parts gave to `on_stop`, `task`, `thread` and the like. The order is that of `enum Step` in
    `shutdown.rs`: first what brings work, last what stores it. Within a step, parts stop in the reverse order of their start; in
    `RefuseWork`, `Maintenance` and `ExportersHealthWeb` they stop together. Some steps have no part: they exist

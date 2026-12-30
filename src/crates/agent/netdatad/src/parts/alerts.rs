@@ -7,7 +7,7 @@
 //! - Gives: [`Rules`] to the API; and to `nd-health` its [`OtherAlerts`](nd_health::OtherAlerts), so that everything that
 //!   shows alerts shows both kinds.
 //! - Runs: [`Alerts::run`] on a thread of its own, and [`Alerts::run_slow`] on two for queries that take long. The scripts are child processes.
-//! - Start: after health has read its files, whose names the rules must not have. Stop: [`Step::ExportersHealthWeb`], and
+//! - Start: [`open`] after the hosts, [`start`] after health has read its files, whose names the rules must not have. Stop: [`Step::ExportersHealthWeb`], and
 //!   [`Step::Metadata`] for what is stored then.
 //! - Commands: `reload-alerts`; `reload-health` reads these files too.
 //! - With `[health] enabled = no` nothing is read and nothing runs.

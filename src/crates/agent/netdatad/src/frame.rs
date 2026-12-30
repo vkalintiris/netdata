@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The frame for the parts of the daemon: how they are started, stopped, and run periodically.
 //!
-//! A part is started by a function that gets what it needs as arguments and returns what others need of it; the order
-//! of these calls in [`crate::daemon`] is the order of the start. While it starts, it says with [`Parts::on_stop`] how it
-//! is stopped. The stops run in the order of [`Step`], which is the one of C, and within a step at the same time
-//! ([`Step::is_together`]) or in the reverse order of the start. So nothing global is needed: [`Parts`] owns the ends, the daemon owns the rest.
+//! A part is started by a function that gets the engines; the order of these calls in [`crate::boot`] is the order of the
+//! start. While it starts, it says with [`Parts::on_stop`] how it is stopped. The stops run in the order of [`Step`], which is
+//! the one of C, and within a step at the same time ([`Step::is_together`]) or in the reverse order of the start. So nothing
+//! global is needed: [`Parts`] owns the ends, [`crate::boot::Agent`] has the rest.
 //!
 //! Where work runs:
 //!

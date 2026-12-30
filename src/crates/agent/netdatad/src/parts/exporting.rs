@@ -4,7 +4,8 @@
 //! - Needs: exporting.conf, the model, and the alerts of [`health`](super::health) for the shell format of `allmetrics`.
 //! - Gives: the configuration of `/api/v1/allmetrics` and what `/api/v1/info` says of it.
 //! - Runs: one future, which sends. Its reports go to a blocking thread, which makes charts of them.
-//! - Start: [`open`] before the web server, [`start`] after it. Stop: [`Step::ExportersHealthWeb`], by dropping the future: what waits is lost, as in C.
+//! - Start: [`open`] before the web server, [`start`] after it. Stop: [`Step::ExportersHealthWeb`], by dropping the
+//!   future: what waits is lost, as in C.
 
 use std::path::Path;
 use std::sync::{Arc, mpsc};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What collects on this machine: the modules of `nd-collect` and the external plugins of `nd-process`.
 //!
-//! - Needs: the [`model`](super::model), functions, dynamic configuration, the [`Scripts`](crate::scripts::Scripts) for the spawner and the variables.
+//! - Needs: the [`model`](super::model), functions, dynamic configuration, the `Spawner`, and the variables of children.
 //! - Gives: nothing. `Remote` of each plugin is the way back for functions and configurations.
 //! - Runs: threads of `nd-collect`: they must not be late, and reading `/proc` can block. The plugins are processes; a task
 //!   of the runtime reads each. [`Supervisor`] restarts them.

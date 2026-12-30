@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The start of the engines, and [`Agent`], which has them all.
+//! The start: which engines there are, in which order they are made, and in which order they begin to work.
 //!
-//! - [`open`] makes them, each after those that it needs, and then the hosts, which connect them. Nothing collects yet, and
-//!   nobody is let in.
-//! - [`start`] lets each part work: first what only looks at the hosts, last what brings work.
+//! - [`open`] makes them, each after those that it needs, and connects them. Then it loads the hosts. Nothing collects yet,
+//!   and children are refused.
+//! - [`start`] lets each part work, first what others wait for, last what brings work.
 //!
-//! The order of the calls is the order in which parts start. Within a step of the stop it is the reverse of the order in which
-//! they end. The reasons are at the head of [`crate::parts`].
+//! What an engine is, and how it is stopped, is in its module in [`crate::parts`]. A step of the stop ends its parts in the
+//! reverse order of the calls here, so moving a call can change the stop too.
 //!
-//! To add an engine: a module in [`crate::parts`], a call and a field here, and a call in [`start`].
+//! To add an engine: make its module, call its `open` in [`open`] after what it needs, add a field to [`Agent`], and call its
+//! `start` in [`start`]. If it hears of hosts and charts, it is also in [`Engines`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
@@ -83,7 +84,7 @@ pub struct Unstarted {
     cloud: cloud::Unjoined,
 }
 
-/// Makes all engines and connects them.
+/// Makes all engines and connects them. The hosts come last.
 pub async fn open(
     parts: &mut Parts,
     ground: Ground,
@@ -125,6 +126,7 @@ pub async fn open(
     };
     let (scripts, info) = system::describe(&settings, found, &spawner, &status).await;
 
+    // the stores: recovery takes long, and needs nobody
     steps.next("dbengine");
     let storage = Arc::new(storage::start(parts, &settings, &status).await);
 
@@ -135,6 +137,7 @@ pub async fn open(
     // the engines keep it from here on. Its first host comes when all of them are there: `model::open`.
     let hosts = model::hosts(&settings, &storage);
 
+    // what others register with, and Cloud, which hears of all that follows
     steps.next("inflight functions");
     let functions = functions::start(parts);
 
@@ -155,9 +158,11 @@ pub async fn open(
     steps.next("registry");
     let registry = registry::start(&settings).await;
 
+    // the engines: only their state
     steps.next("health");
     let health = health::open(&settings, &scripts, &metadata, &hosts, &cloud, &dyncfg);
 
+    // the side of streaming that sends is made before machine learning, which gives it models
     steps.next("ML");
     let queries: Arc<AtomicUsize> = Arc::default();
     let ml_options = ml::options(&settings);
@@ -198,6 +203,8 @@ pub async fn open(
     );
     let streaming = streaming::receive(&settings, sending, &hosts, &storage, ml.as_ref());
     let unjoined = opened.connect(&streaming);
+
+    // no host is ever without them: the model makes none before it has these
     let nodes_version: Arc<AtomicU64> = Arc::default();
     let engines = Engines {
         contexts: contexts.clone(),
@@ -215,6 +222,7 @@ pub async fn open(
         system: info,
     };
     let localhost = model::open(&hosts, engines, &settings, &storage, about).await;
+
     let rules = alerts::open(&alerts::Needs {
         settings: &settings,
         hosts: &hosts,
@@ -229,6 +237,7 @@ pub async fn open(
         queries: &queries,
         started,
     });
+
     let agent = Agent {
         settings,
         logger,
@@ -267,7 +276,7 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
     let Unstarted {
         mut steps,
         web,
-        cloud: unjoined,
+        cloud,
     } = unstarted;
     model::start(parts, agent);
     contexts::start(parts, agent);
@@ -276,27 +285,31 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
     steps.next("localhost labels");
     local::start(parts, agent).await;
     metadata::pending::start(parts, agent);
+    // health first: the rules must not have the name of one of its alerts
     health::start(parts, agent).await;
     alerts::start(parts, agent).await;
     let pulse = pulse::open(agent, &web);
 
     steps.next("claiming info");
-    let ready = cloud::join(agent, unjoined).await;
+    let cloud = cloud::join(agent, cloud).await;
     let exporting = exporting::open(agent);
 
     steps.next("web server api");
-    // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for minutes
+    // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for
+    // minutes
     streaming::start(parts, agent);
     web::start(parts, agent, web, &exporting).await;
 
+    // what brings work, and last what looks at all others
     steps.next("static threads");
     statsd::start(parts, agent).await;
     collectors::start(parts, agent);
     profile::start(parts, agent);
+    // after the collectors, so that it stops before them
     streaming::stop_first(parts, agent);
     ml::start(parts, agent);
     exporting::start(parts, agent, exporting);
-    cloud::start(parts, agent, ready);
+    cloud::start(parts, agent, cloud);
     pulse::start(parts, agent, pulse);
     memory::start(parts);
     status::watch::start(parts, &agent.status);

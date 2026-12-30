@@ -2,27 +2,9 @@
 //! The parts of the daemon, one module for each engine: what it needs, what it gives, when it starts and
 //! stops.
 //!
-//! A module has a function `start(parts, ...)`, which gets what the part needs, tells [`Parts`] how to stop it, and returns
-//! what others need of it. Where others need a part before it can start, there is an `open` too. [`crate::daemon::run`]
-//! calls them.
-//!
-//! # The order of the start
-//!
-//! Each part needs only those above it.
-//!
-//! 1. [`storage`]: dbengine or memory. Recovery takes long and needs nobody.
-//! 2. [`metadata`]: databases and their writer. Archived hosts and charts are read from them.
-//!    [`model::hosts`]: the model without a host, which the parts below keep.
-//! 3. [`functions`]: the calls, and dynamic configuration. [`registry`]. [`cloud`], which hears of all that follows.
-//! 4. [`health`]: only its state, so that hosts and charts can have it.
-//! 5. [`streaming`]: the side that sends. [`ml`], which sends its models there: only its state. [`contexts`], empty. Then the side that receives, which refuses children for now.
-//! 6. [`model`]: its hooks are connected with all of the above, so that no host is ever without them. The local host is
-//!    created here, with its labels from the system information; then the archived hosts are loaded.
-//! 7. [`health`]: the rules, and the thread that evaluates them; then the same for [`alerts`]. [`cloud`]: the claim.
-//! 8. [`streaming`] again: from now on children are welcome.
-//! 9. [`web`]: the endpoints, and the children, which wait at the port. It was open since before the change of user.
-//! 10. [`statsd`], [`collectors`], [`profile`], the threads of [`ml`], [`exporting`], the connection of [`cloud`].
-//! 11. [`pulse`]: charts of the daemon about the others.
+//! A module has a function `start`, which tells [`Parts`] how to stop the part. Where others need a part before it can start,
+//! there is an `open` too, which returns it. [`crate::boot`] calls them, and has the order with its reasons. `open` gets the
+//! engines that it needs, as there is no [`Agent`] yet; `start` gets that.
 //!
 //! # The order of the stop
 //!
@@ -53,11 +35,13 @@
 //!   nothing yet.
 //! - The nodes of [`cloud`] get the connection, the contexts and health after the hosts were loaded, in [`cloud::join`]. What
 //!   happens before leaves a mark and is told when Cloud is there.
-//! - [`health`] gets the rules of `alerts.d` when [`alerts::open`] has made them, if alerts are on at all.
+//! - [`health`] gets the rules of `alerts.d` when [`alerts::open`] has made them, after the hosts and before
+//!   [`health::start`], if alerts are on at all.
 //! - The functions of the local host get that host when it is made: dynamic configuration needs them before.
 //! - [`web::Front`] gets the endpoints last. Its sockets are open since before the change of user, and until then it answers
 //!   503.
 //!
+//! [`Agent`]: crate::boot::Agent
 //! [`Parts`]: crate::frame::Parts
 //! [`Step`]: crate::shutdown::Step
 //! [`Step::limit`]: crate::shutdown::Step::limit
