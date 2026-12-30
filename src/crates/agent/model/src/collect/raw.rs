@@ -354,7 +354,14 @@ impl ChartCollection {
             // nothing is stored for the time in between, so this is how others learn of it
             hooks.collect_is_anomalous(&state.dimension, seconds(now), 0.0, false);
         }
+        self.tell_stored(chart, hooks);
         hooks.collect_point_end(chart);
+    }
+
+    /// Every dimension got a value or a gap.
+    fn tell_stored(&self, chart: &Chart, hooks: &dyn Hooks) {
+        let all = self.dimensions.iter();
+        hooks.collect_stored(chart, &mut all.map(|state| &*state.dimension));
     }
 }
 
@@ -415,6 +422,7 @@ fn store_due_points(
                 state.last_stored = value;
             }
         }
+        collection.tell_stored(chart, hooks);
         hooks.collect_point_end(chart);
 
         collection.counter = collection.counter.saturating_add(1);

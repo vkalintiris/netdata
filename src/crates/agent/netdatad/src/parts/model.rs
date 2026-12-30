@@ -269,15 +269,18 @@ impl Hooks for ModelHooks {
         value: f64,
         exists: bool,
     ) -> Option<bool> {
-        nd_contexts::model::collect_sample(dimension);
         let value = exists.then_some(value);
         self.ml.as_ref()?.is_anomalous(dimension, value)
     }
     fn collect_received_anomaly(&self, dimension: &Dimension, is_anomalous: bool) {
-        nd_contexts::model::collect_sample(dimension);
         if let Some(ml) = &self.ml {
             ml.received(dimension, is_anomalous);
         }
+    }
+    // Machine learning heard of each value before it was stored. Contexts lock nothing but parts of this chart, and the list of what
+    // changed.
+    fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {
+        nd_contexts::model::collect_stored(chart, dimensions);
     }
     fn collect_point_end(&self, chart: &Chart) {
         if let Some(ml) = &self.ml {

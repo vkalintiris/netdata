@@ -39,6 +39,8 @@ const COLLECTED: u8 = 1;
 /// Something of its metrics changed.
 const DIRTY: u8 = 1 << 1;
 const ONLY_IN_HIGHER_TIERS: u8 = 1 << 2;
+/// A metric waits for its first sample. While none does, the samples of a chart cost one look at its instance.
+const EXPECTS_SAMPLE: u8 = 1 << 3;
 
 /// A chart that has data, collected or not.
 pub struct Instance<L: LiveChart> {
@@ -190,6 +192,24 @@ impl<L: LiveChart> Instance<L> {
         self.has(DIRTY) && self.state.fetch_and(!DIRTY, AcqRel) & DIRTY != 0
     }
 
+    /// Call it after a live metric has lost its mark of being collected, or came without it.
+    pub(crate) fn expect_sample(&self) {
+        self.state.fetch_or(EXPECTS_SAMPLE, AcqRel);
+    }
+    /// For each point of its chart that is stored. `tell` calls [`Metric::sampled`] for those that are in the point.
+    pub(crate) fn sampled(&self, tell: impl FnOnce()) {
+        if !self.has(EXPECTS_SAMPLE) {
+            return;
+        }
+        // Cleared first: a metric that loses its mark from now on sets it again.
+        self.state.fetch_and(!EXPECTS_SAMPLE, AcqRel);
+        tell();
+        // some may not be in this point
+        if self.metrics.snapshot().iter().any(|m| m.expects_sample()) {
+            self.expect_sample();
+        }
+    }
+
     pub(crate) fn has_chart(&self) -> bool {
         self.place.lock().chart.is_some()
     }
@@ -298,7 +318,7 @@ impl<L: LiveChart> Instance<L> {
             state |= ONLY_IN_HIGHER_TIERS;
         }
         self.state.fetch_or(state, AcqRel);
-        self.state.fetch_and(state | DIRTY, AcqRel);
+        self.state.fetch_and(state | DIRTY | EXPECTS_SAMPLE, AcqRel);
         if place.chart.is_none() && self.metrics.is_empty() {
             place.context = Weak::new();
             return Added::Dropped;
@@ -354,6 +374,7 @@ impl<L: LiveChart> Instance<L> {
         let metric = Arc::new(metric);
         self.metrics.put(metric.clone());
         dimension.set_metric(metric);
+        self.expect_sample();
     }
 
     /// Its dimension is gone. Nothing happens when another dimension took the metric over. It does not wait for work on

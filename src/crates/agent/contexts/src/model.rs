@@ -142,8 +142,16 @@ pub fn chart_replicated(chart: &Chart) {
     }
 }
 
-/// For each point that is about to be stored, gaps too: a dimension that never had a value is listed while its chart is
-/// collected.
+/// For [`nd_model::Hooks::collect_stored`]: the dimensions of a chart that got a value or a gap. A dimension that never had a
+/// value is listed too while its chart is collected.
+pub fn collect_stored<'a>(chart: &Chart, dimensions: impl Iterator<Item = &'a Dimension>) {
+    let tell = |instance: &Instance<Chart>| {
+        instance.sampled(|| dimensions.for_each(collect_sample));
+    };
+    chart.slots.with(SlotId::Contexts, tell);
+}
+
+/// For one dimension, when it is not worth to ask for its chart first.
 #[inline]
 pub fn collect_sample(dimension: &Dimension) {
     dimension

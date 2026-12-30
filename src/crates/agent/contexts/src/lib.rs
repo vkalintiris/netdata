@@ -5,7 +5,7 @@
 //! `disk.io`. Unlike the charts of the model, all of them stay for as long as the engines have samples. Queries, alerts,
 //! Cloud and the APIs find everything here.
 //!
-//! - The model tells what comes, changes and goes: see [`model`] for its hooks. A collected sample costs one load.
+//! - The model tells what comes, changes and goes: see [`model`] for its hooks. The samples of a chart cost one load.
 //! - [`Catalogue::tick`] adds up what changed once per second, and gives [`Backend`] what to store and to send.
 //! - [`Catalogue::work`] does what takes long: looking at stored hosts after the start, and at retention after an engine
 //!   dropped old samples, before a snapshot for Cloud, and now and then for hosts that are only in memory.

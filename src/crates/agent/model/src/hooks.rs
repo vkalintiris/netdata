@@ -86,6 +86,10 @@ pub trait Hooks: Send + Sync {
     }
     /// Instead of [`Self::collect_is_anomalous`], when the child already decided.
     fn collect_received_anomaly(&self, dimension: &Dimension, anomalous: bool) {}
+    /// After the values of one point in time were stored: the dimensions that got one, or a gap. It comes once for a chart,
+    /// so it is the place for whoever only wants to know who is collected. The collection lock of the chart is held: an
+    /// implementation may lock only what nobody holds while it waits for a collection.
+    fn collect_stored(&self, chart: &Chart, dimensions: &mut dyn Iterator<Item = &Dimension>) {}
     fn collect_point_end(&self, chart: &Chart) {}
 
     /// With the chart unlocked, when the retention of its metrics changed in a way that no other hook tells: an answer to

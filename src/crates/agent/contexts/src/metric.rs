@@ -162,8 +162,21 @@ impl<L: LiveChart> Metric<L> {
     pub(crate) fn stop(&self) {
         if self.has(COLLECTED) {
             self.state.fetch_or(CHECK, AcqRel);
-            self.state.fetch_and(!COLLECTED, AcqRel);
+            self.forget_sample();
         }
+    }
+    /// The next sample counts as the first one again.
+    fn forget_sample(&self) {
+        let before = self.state.fetch_and(!COLLECTED, AcqRel);
+        if before & COLLECTED != 0
+            && let Some(instance) = self.instance.upgrade()
+        {
+            instance.expect_sample();
+        }
+    }
+    /// Its next sample is the first one.
+    pub(crate) fn expects_sample(&self) -> bool {
+        self.state.load(Relaxed) & (LIVE | COLLECTED) == LIVE
     }
     /// Its dimension is gone.
     pub(crate) fn archive(&self) {
@@ -190,9 +203,7 @@ impl<L: LiveChart> Metric<L> {
                 self.state.fetch_and(!NOT_IN_TIER0, AcqRel);
             }
             // Its sample is not stored yet, or was a gap: the next one asks again.
-            None => {
-                self.state.fetch_and(!COLLECTED, AcqRel);
-            }
+            None => self.forget_sample(),
         }
     }
 }

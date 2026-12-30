@@ -35,10 +35,13 @@ struct Locked {
 
 impl Drop for Locked {
     fn drop(&mut self) {
+        let hooks = &*self.chart.shared.hooks;
+        let stored = self.collection.dimensions.iter().filter(|s| s.updated);
+        hooks.collect_stored(&self.chart, &mut stored.map(|s| &*s.dimension));
         for state in self.collection.dimensions.iter_mut().filter(|s| s.updated) {
             state.clear_update();
         }
-        self.chart.shared.hooks.collect_point_end(&self.chart);
+        hooks.collect_point_end(&self.chart);
     }
 }
 
