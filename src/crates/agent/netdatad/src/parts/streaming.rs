@@ -37,11 +37,11 @@ use tokio::runtime::Handle;
 
 use self::world::{Children, World};
 use super::cloud::Cloud;
-use super::contexts::Contexts;
 use super::metadata::Metadata;
 use super::ml::Ml;
 use super::model::functions_of;
 use super::storage;
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
@@ -50,7 +50,7 @@ use crate::shutdown::Step;
 /// a child whose samples are being stored.
 const DISCONNECT_LIMIT: Duration = Duration::from_secs(20);
 
-/// Whom streaming works with, in both directions.
+/// Whom streaming works with, in both directions. Streaming is made before there is an [`Agent`].
 pub struct Needs {
     pub settings: Arc<Settings>,
     pub functions: Arc<Functions>,
@@ -201,7 +201,8 @@ pub fn receive(
 }
 
 /// Children are welcome from now on.
-pub fn start(parts: &mut Parts, streaming: &Arc<Streaming>, contexts: &Contexts) {
+pub fn start(parts: &mut Parts, agent: &Agent) {
+    let streaming = &agent.streaming;
     let Streaming {
         sending: Sending { world, sender },
         receivers,
@@ -218,7 +219,7 @@ pub fn start(parts: &mut Parts, streaming: &Arc<Streaming>, contexts: &Contexts)
     });
     let introspection = Arc::new(Introspection {
         hosts: hosts.clone(),
-        contexts: contexts.clone(),
+        contexts: agent.contexts.clone(),
         streams: Arc::new(nd_introspect::Streaming {
             sender: sender.clone(),
             receivers: receivers.clone(),
@@ -232,8 +233,8 @@ pub fn start(parts: &mut Parts, streaming: &Arc<Streaming>, contexts: &Contexts)
 }
 
 /// To be called after all collectors have started, so that this stops before them: what they clean up is not for the parents.
-pub fn stop_first(parts: &mut Parts, streaming: &Arc<Streaming>) {
-    let streaming = streaming.clone();
+pub fn stop_first(parts: &mut Parts, agent: &Agent) {
+    let streaming = agent.streaming.clone();
     parts.on_stop_blocking(Step::CollectorsStreaming, "streams to parents", move || {
         streaming.sender().close(&streaming.hosts.all());
     });

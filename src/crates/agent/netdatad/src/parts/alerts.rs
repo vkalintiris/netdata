@@ -27,18 +27,18 @@ use nd_cloud_nodes::Nodes;
 use nd_dyncfg::DynCfg;
 use nd_health::{Clock, Cloud as _, Health, SystemClock};
 use nd_model::{ChartFlags, Host, Hosts};
-use nd_process::Spawner;
 use nd_promql_store::{Contexts as Catalogue, Samples};
 use nd_sqlite::Database;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
+use super::cloud::Cloud;
 use super::contexts::Contexts;
 use super::metadata::Metadata;
 use super::storage;
 use super::streaming::Streaming;
-use crate::commands::{Command, Commands};
-use crate::environment::Variables;
+use crate::boot::Agent;
+use crate::commands::Command;
 use crate::frame::Parts;
 use crate::protocol::Answer;
 use crate::settings::{self, Settings};
@@ -50,8 +50,9 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const SLOW_THREADS: usize = 2;
 
 /// The alerts of `alerts.d`.
-pub type Rules = Alerts<Agent>;
+pub type Rules = Alerts<Facts>;
 
+/// The rules are made before there is an [`Agent`].
 pub struct Needs<'a> {
     pub settings: &'a Settings,
     pub hosts: &'a Arc<Hosts>,
@@ -60,17 +61,16 @@ pub struct Needs<'a> {
     pub metadata: &'a Metadata,
     pub health: &'a Arc<Health>,
     pub streaming: &'a Arc<Streaming>,
-    pub cloud: &'a Arc<Nodes>,
+    pub cloud: &'a Cloud,
     pub dyncfg: &'a Arc<DynCfg>,
-    pub spawner: &'a Spawner,
-    pub variables: &'a Variables,
+    pub scripts: &'a crate::scripts::Scripts,
     /// Queries of users that run now.
     pub queries: &'a Arc<AtomicUsize>,
     pub started: i64,
 }
 
 /// The daemon as the rules see it.
-pub struct Agent {
+pub struct Facts {
     hosts: Arc<Hosts>,
     catalogue: Catalogue,
     samples: Samples,
@@ -89,7 +89,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-impl Agent {
+impl Facts {
     /// The host with this GUID, or the daemon's own.
     fn host_or_own(&self, guid: &str) -> Option<Arc<Host>> {
         self.host(guid).or_else(|| self.hosts.localhost())
@@ -116,7 +116,7 @@ impl Agent {
     }
 }
 
-impl Daemon for Agent {
+impl Daemon for Facts {
     type Catalogue = Catalogue;
     type Pages = Samples;
 
@@ -213,7 +213,7 @@ impl Daemon for Agent {
     }
 }
 
-impl CloudTables for Agent {
+impl CloudTables for Facts {
     fn database(&self) -> &Database {
         &self.database
     }
@@ -333,25 +333,25 @@ pub fn open(needs: &Needs<'_>) -> Arc<Rules> {
         sqlite_counters: needs.metadata.counters().clone(),
     };
     let rules = Arc::new_cyclic(|me| {
-        let agent = Agent {
+        let facts = Facts {
             hosts: needs.hosts.clone(),
             catalogue: Catalogue::new(needs.hosts.clone(), needs.contexts.clone()),
             samples: Samples::new(needs.hosts.clone(), needs.storage.engine.clone()),
             database: needs.metadata.database().clone(),
             health: needs.health.clone(),
             streaming: needs.streaming.clone(),
-            cloud: needs.cloud.clone(),
+            cloud: needs.cloud.nodes.clone(),
             clock: SystemClock::default(),
             scripts: Processes::new(
-                needs.spawner.clone(),
+                needs.scripts.spawner.clone(),
                 Handle::current(),
-                needs.variables.to_vec(),
+                needs.scripts.variables.to_vec(),
             ),
             page: page::Dashboard::new(needs.dyncfg.clone(), me.clone()),
             queries: needs.queries.clone(),
             started: needs.started,
         };
-        Alerts::new(agent, options).run_slow_apart(PATIENCE)
+        Alerts::new(facts, options).run_slow_apart(PATIENCE)
     });
     if health.is_on {
         needs
@@ -370,9 +370,10 @@ pub fn reload(rules: &Rules) -> Vec<String> {
 }
 
 /// Reads the rules, and evaluates them from now on.
-pub async fn start(parts: &mut Parts, rules: &Arc<Rules>, commands: &Commands) {
+pub async fn start(parts: &mut Parts, agent: &Agent) {
+    let rules = &agent.rules;
     let reloaded = rules.clone();
-    commands.on(Command::ReloadAlerts, move |_| {
+    agent.commands.on(Command::ReloadAlerts, move |_| {
         tracing::info!("COMMAND: Reloading the alert rules.");
         let problems = reload(&reloaded);
         if problems.is_empty() {

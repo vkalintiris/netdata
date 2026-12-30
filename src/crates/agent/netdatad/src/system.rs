@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_process::{Command, Limits, Spawner, Stderr};
-use nd_system_info::{SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
+use nd_system_info::{InstallType, SCRIPT_OUTPUT_MAX, SCRIPT_TIMEOUT, SystemInfo};
 
 use crate::environment::{self, Found, Variables};
 use crate::scripts::Scripts;
@@ -74,6 +74,15 @@ pub async fn describe(
         variables: environment::variables(&env, &more),
     };
     (scripts, info)
+}
+
+/// Parents and Cloud learn more than the status file: how the agent was installed, and of its machine learning.
+pub fn for_others(info: &SystemInfo, settings: &Settings, is_trained: bool) -> Arc<SystemInfo> {
+    let mut info = info.clone();
+    info.set_install_type(&InstallType::read(&settings.directories.config));
+    info.ml_capable = true;
+    info.ml_enabled = is_trained;
+    Arc::new(info)
 }
 
 /// Whether the machine is going down, which the status file tells apart from a stop of the daemon alone. C is told over

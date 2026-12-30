@@ -13,16 +13,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 
-use nd_api::endpoints::{AllMetricsEndpoint, HealthFacts};
+use nd_api::endpoints::AllMetricsEndpoint;
 use nd_base::Seconds;
 use nd_dyncfg::DynCfg;
-use nd_exporting::{AllMetrics, ModelSource};
+use nd_exporting::AllMetrics;
 use nd_health::Health;
 use nd_log::{Logger, fatal};
 use nd_model::{Host, Hosts};
 use nd_process::{Spawner, StderrLimits, TracingLog};
 use nd_registry::Registry;
-use nd_system_info::{InstallType, SystemInfo};
 
 use crate::commands::Commands;
 use crate::environment::Found;
@@ -33,7 +32,7 @@ use crate::parts::contexts::Contexts;
 use crate::parts::metadata::Metadata;
 use crate::parts::ml::Ml;
 use crate::parts::model::Engines;
-use crate::parts::model::local::{self, About, Local};
+use crate::parts::model::local::{self, About};
 use crate::parts::streaming::Streaming;
 use crate::parts::{
     alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model,
@@ -159,28 +158,16 @@ pub async fn open(
     let registry = registry::start(&settings).await;
 
     steps.next("health");
-    let health = health::open(&health::Needs {
-        settings: &settings,
-        hosts: &hosts,
-        database: metadata.database().clone(),
-        dyncfg: &dyncfg,
-        spawner: &scripts.spawner,
-        variables: &scripts.variables,
-        cloud: cloud.nodes.clone(),
-    });
+    let health = health::open(&settings, &scripts, &metadata, &hosts, &cloud, &dyncfg);
 
     steps.next("ML");
     let queries: Arc<AtomicUsize> = Arc::default();
     let ml_options = ml::options(&settings);
-    // parents and Cloud learn it from the system information
-    let mut info = SystemInfo::clone(&info);
-    info.set_install_type(&InstallType::read(&settings.directories.config));
-    info.ml_capable = true;
-    info.ml_enabled = ml_options
+    let hostname = &settings.host.hostname;
+    let is_trained = ml_options
         .as_ref()
-        .is_some_and(|ml| ml.host_enabled(&settings.host.hostname));
-    let info = Arc::new(info);
-
+        .is_some_and(|ml| ml.host_enabled(hostname));
+    let info = system::for_others(&info, &settings, is_trained);
     let sending = streaming::open(
         parts,
         streaming::Needs {
@@ -238,10 +225,9 @@ pub async fn open(
         metadata: &metadata,
         health: &health,
         streaming: &streaming,
-        cloud: &cloud.nodes,
+        cloud: &cloud,
         dyncfg: &dyncfg,
-        spawner: &scripts.spawner,
-        variables: &scripts.variables,
+        scripts: &scripts,
         queries: &queries,
         started,
     });
@@ -290,9 +276,7 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
         logger,
         status,
         guid,
-        tz,
         started,
-        commands,
         scripts,
         queries,
         storage,
@@ -300,7 +284,6 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
         hosts,
         functions,
         cloud,
-        dyncfg,
         registry,
         health,
         ml,
@@ -309,38 +292,22 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
         localhost,
         nodes_version,
         rules,
+        ..
     } = &**agent;
-    model::start(parts, hosts, status);
-    contexts::start(parts, contexts, &cloud.nodes);
-    model::removal::start(commands, hosts, metadata, cloud);
+    model::start(parts, agent);
+    contexts::start(parts, agent);
+    model::removal::start(agent);
 
     steps.next("localhost labels");
-    let local = Local {
-        host: localhost.clone(),
-        hosts: hosts.clone(),
-        settings: settings.clone(),
-        scripts: scripts.clone(),
-        tz: tz.clone(),
-    };
-    local::start(parts, local, commands).await;
-    metadata::pending::start(parts, metadata, hosts, health);
-    health::start(parts, health, rules, commands).await;
-    alerts::start(parts, rules, commands).await;
-
+    local::start(parts, agent).await;
+    metadata::pending::start(parts, agent);
+    health::start(parts, agent).await;
+    alerts::start(parts, agent).await;
     let pulse = pulse::open(settings, hosts, web.front().counters());
 
     steps.next("claiming info");
-    let ready = cloud::join(cloud.clone(), unjoined, contexts, health, commands).await;
-
-    let dirs = &settings.directories;
-    let exporting =
-        exporting::configuration(&dirs.config, &dirs.stock_config, &settings.host.hostname);
-    let connectors = exporting.enabled.then(|| exporting.info_connectors());
-    let facts = HealthFacts {
-        health: health.clone(),
-        hosts: hosts.clone(),
-    };
-    let source = Arc::new(ModelSource::new(hosts.clone(), facts.exporting()));
+    let ready = cloud::join(agent, unjoined).await;
+    let exporting = exporting::open(agent);
 
     steps.next("web server api");
     let web_load = web.load();
@@ -364,8 +331,11 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
         queries: queries.clone(),
         counters: web.front().counters().clone(),
         all_metrics: AllMetricsEndpoint {
-            metrics: AllMetrics::new(exporting.prometheus, &settings.host.access_prefix),
-            source: source.clone(),
+            metrics: AllMetrics::new(
+                exporting.config.prometheus.clone(),
+                &settings.host.access_prefix,
+            ),
+            source: exporting.source.clone(),
         },
         known: web::Known {
             nodes: web::nodes(hosts),
@@ -375,43 +345,21 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
             started: *started,
             streaming: streaming.clone(),
             cloud: cloud.line.clone(),
-            exporting: connectors,
+            exporting: exporting.connectors(),
         },
     };
     // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for minutes
-    streaming::start(parts, streaming, contexts);
+    streaming::start(parts, agent);
     web::start(parts, web, needs).await;
 
     steps.next("static threads");
-    statsd::start(parts, settings, localhost).await;
-    let needs = collectors::Needs {
-        settings,
-        hosts,
-        localhost,
-        dyncfg,
-        spawner: &scripts.spawner,
-        variables: &scripts.variables,
-    };
-    collectors::start(parts, &needs);
-    profile::start(parts, settings, localhost);
-    streaming::stop_first(parts, streaming);
-    if let Some(ml) = ml {
-        ml::start(parts, ml, hosts, localhost);
-    }
-    exporting::start(
-        parts,
-        exporting.instances,
-        source,
-        localhost,
-        settings.plugins.pulse,
-    );
-    let watched = cloud::Watched {
-        hosts: hosts.clone(),
-        health: health.clone(),
-        streaming: streaming.clone(),
-        status: status.clone(),
-    };
-    cloud::start(parts, ready, watched);
+    statsd::start(parts, agent).await;
+    collectors::start(parts, agent);
+    profile::start(parts, agent);
+    streaming::stop_first(parts, agent);
+    ml::start(parts, agent);
+    exporting::start(parts, agent, exporting);
+    cloud::start(parts, agent, ready);
     let sources = pulse::Sources {
         hosts: hosts.clone(),
         cloud: cloud.clone(),

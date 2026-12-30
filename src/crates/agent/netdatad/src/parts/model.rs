@@ -43,11 +43,12 @@ use super::metadata::{Metadata, pending};
 use super::ml::Ml;
 use super::streaming::{Announcer, Streaming};
 use super::{functions, storage};
+use crate::boot::Agent;
 use crate::built;
 use crate::frame::Parts;
 use crate::settings::Settings as Options;
 use crate::shutdown::Step;
-use crate::status::{StatusFile, now_s};
+use crate::status::now_s;
 
 /// C looks as often (`SERVICE_HEARTBEAT`).
 const CLEAN_UP_EVERY: Duration = Duration::from_secs(10);
@@ -453,12 +454,12 @@ fn metrics(counts: &Counts) -> Metrics {
 }
 
 /// Starts what the model needs regularly, and tells how it ends.
-pub fn start(parts: &mut Parts, all: &Arc<Hosts>, status: &Arc<StatusFile>) {
-    let ending = all.clone();
+pub fn start(parts: &mut Parts, agent: &Agent) {
+    let ending = agent.hosts.clone();
     parts.on_stop_blocking(Step::HostCollection, "collection of the hosts", move || {
         ending.end_collection();
     });
-    let (hosts, status) = (all.clone(), status.clone());
+    let (hosts, status) = (agent.hosts.clone(), agent.status.clone());
     parts.every_blocking(
         Step::Maintenance,
         "obsolete charts",

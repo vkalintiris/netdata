@@ -38,6 +38,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::streaming::{Sending, Streaming};
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
@@ -478,8 +479,12 @@ impl Ml {
     }
 }
 
-/// Starts the threads. The local host is trained from now on.
-pub fn start(parts: &mut Parts, ml: &Arc<Ml>, hosts: &Arc<Hosts>, localhost: &Arc<Host>) {
+/// Starts the threads, if machine learning is on. The local host is trained from now on.
+pub fn start(parts: &mut Parts, agent: &Agent) {
+    let Some(ml) = &agent.ml else {
+        return;
+    };
+    let (hosts, localhost) = (&agent.hosts, &agent.localhost);
     ml.start_host(localhost);
     match Workers::start(ml.trainer.clone()) {
         Ok(workers) => {

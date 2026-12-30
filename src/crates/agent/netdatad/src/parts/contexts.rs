@@ -26,6 +26,7 @@ use uuid::Uuid;
 use super::metadata::{Metadata, pending};
 use super::storage;
 use super::streaming::Sending;
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::shutdown::Step;
 use crate::status::now_s;
@@ -282,7 +283,8 @@ pub fn open(
     contexts
 }
 
-pub fn start(parts: &mut Parts, contexts: &Contexts, cloud: &Arc<Nodes>) {
+pub fn start(parts: &mut Parts, agent: &Agent) {
+    let (contexts, cloud) = (&agent.contexts, &agent.cloud.nodes);
     let (last, nodes) = (contexts.clone(), cloud.clone());
     parts.on_stop_blocking(Step::Contexts, "changes of the contexts", move || {
         last.tick(now_s(), nodes.contexts_state());

@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nd_cloud::{Agent, CloudStatus, Commands as Orders, Scope};
+use nd_cloud::{Agent as _, CloudStatus, Commands as Orders, Scope};
 use nd_cloud_nodes::{Joined, Nodes, Queries};
 use nd_health::Health;
 use nd_log::fatal;
@@ -29,10 +29,10 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use self::facts::Facts;
-use super::contexts::Contexts;
 use super::metadata::Metadata;
 use super::streaming::Streaming;
 use super::web::Front;
+use crate::boot::Agent;
 use crate::built;
 use crate::commands::{Command, Commands};
 use crate::frame::Parts;
@@ -162,7 +162,6 @@ type Claiming = tokio::task::JoinHandle<bool>;
 
 /// What waits for [`start`].
 pub struct Ready {
-    cloud: Cloud,
     orders: Orders,
     claiming: Option<Claiming>,
 }
@@ -187,19 +186,14 @@ fn commands_of(cloud: &Cloud, commands: &Commands) {
 }
 
 /// Gives the nodes what needs them itself, and loads the claim, so that the parts that start later know it.
-pub async fn join(
-    cloud: Cloud,
-    unjoined: Unjoined,
-    contexts: &Contexts,
-    health: &Arc<Health>,
-    commands: &Commands,
-) -> Ready {
+pub async fn join(agent: &Agent, unjoined: Unjoined) -> Ready {
+    let cloud = &agent.cloud;
     cloud.nodes.join(Joined {
         cloud: cloud.line.clone(),
-        contexts: contexts.clone(),
-        alerts: Some(health.clone()),
+        contexts: agent.contexts.clone(),
+        alerts: Some(agent.health.clone()),
     });
-    commands_of(&cloud, commands);
+    commands_of(cloud, &agent.commands);
     let line = cloud.line.clone();
     let mut claiming = tokio::spawn(async move { line.load_claiming_state().await });
     let claiming = match tokio::time::timeout(CLAIMING_LIMIT, &mut claiming).await {
@@ -211,23 +205,18 @@ pub async fn join(
         }
     };
     Ready {
-        cloud,
         orders: unjoined.orders,
         claiming,
     }
 }
 
-/// Whom the look of each second needs.
-pub struct Watched {
-    pub hosts: Arc<Hosts>,
-    pub health: Arc<Health>,
-    pub streaming: Arc<Streaming>,
-    pub status: Arc<StatusFile>,
-}
-
+/// The look of each second.
 struct Watch {
     cloud: Cloud,
-    of: Watched,
+    hosts: Arc<Hosts>,
+    health: Arc<Health>,
+    streaming: Arc<Streaming>,
+    status: Arc<StatusFile>,
     /// Those that a plugin collects.
     virtual_nodes: HashSet<Uuid>,
 }
@@ -235,7 +224,7 @@ struct Watch {
 impl Watch {
     /// The model has no event for a plugin that takes a virtual node, or gives it up.
     fn virtual_nodes(&mut self) {
-        for host in self.of.hosts.all() {
+        for host in self.hosts.all() {
             let is_collected = host.is_virtual() && host.is_online();
             let has_changed = if is_collected {
                 self.virtual_nodes.insert(host.machine_guid)
@@ -247,8 +236,7 @@ impl Watch {
             }
             if !is_collected && !host.is_online() {
                 // or two agents that collected it before could stream it to each other
-                self.of
-                    .streaming
+                self.streaming
                     .sender()
                     .stop(&host, HandshakeReason::VNODE_IS_STALE);
             }
@@ -261,14 +249,14 @@ impl Watch {
         let status = status(line.status());
         let claim_id = line.claim_id().unwrap_or_default().into_bytes();
         let node_id = self.cloud.nodes.local_node_id().map(Uuid::into_bytes);
-        self.of.status.tell(|now| {
+        self.status.tell(|now| {
             now.cloud_status = status;
             now.claim_id = claim_id;
             now.node_id = node_id;
         });
         self.virtual_nodes();
         if self.cloud.line.online_for_data() {
-            self.of.health.tell_cloud();
+            self.health.tell_cloud();
         }
     }
 }
@@ -285,12 +273,9 @@ fn status(of: CloudStatus) -> nd_status_file::CloudStatus {
 }
 
 /// Connects, if the agent is claimed, or once it is.
-pub fn start(parts: &mut Parts, ready: Ready, watched: Watched) {
-    let Ready {
-        cloud,
-        orders,
-        claiming,
-    } = ready;
+pub fn start(parts: &mut Parts, agent: &Agent, ready: Ready) {
+    let Ready { orders, claiming } = ready;
+    let cloud = &agent.cloud;
     let line = cloud.line.clone();
     parts.task(
         Step::CloudConnection,
@@ -324,8 +309,11 @@ pub fn start(parts: &mut Parts, ready: Ready, watched: Watched) {
         move || nodes.run(&runtime, orders),
     );
     let mut watch = Watch {
-        cloud,
-        of: watched,
+        cloud: cloud.clone(),
+        hosts: agent.hosts.clone(),
+        health: agent.health.clone(),
+        streaming: agent.streaming.clone(),
+        status: agent.status.clone(),
         virtual_nodes: HashSet::new(),
     };
     parts.every_blocking(Step::CloudSync, "alerts for Cloud", EVERY, move || {

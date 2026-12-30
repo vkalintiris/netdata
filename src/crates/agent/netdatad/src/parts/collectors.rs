@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What collects on this machine: the modules of `nd-collect` and the external plugins of `nd-process`.
 //!
-//! - Needs: the [`model`](super::model), functions, dynamic configuration, the `Spawner`, and the variables of children.
+//! - Needs: the [`model`](super::model), functions, dynamic configuration, the [`Scripts`](crate::scripts::Scripts) for the spawner and the variables.
 //! - Gives: nothing. `Remote` of each plugin is the way back for functions and configurations.
 //! - Runs: threads of `nd-collect`: they must not be late, and reading `/proc` can block. The plugins are processes; a task
 //!   of the runtime reads each. [`Supervisor`] restarts them.
@@ -17,16 +17,14 @@ use nd_config::{Config, OnDemand};
 use nd_dyncfg::DynCfg;
 use nd_functions::{Definition, Origin, Provider, Remote, Remover, Reply};
 use nd_ingest::{Connect, Outward, PluginHandler, StdinLink};
-use nd_model::{Host, Hosts};
+use nd_model::Host;
 use nd_plugin_proto::command::Config as ConfigLine;
-use nd_process::Spawner;
 use nd_process::plugins::{Plugin, PluginConfig, Settings as Plugins, Supervisor};
 use uuid::Uuid;
 
 use super::model::functions_of;
-use crate::environment::Variables;
+use crate::boot::Agent;
 use crate::frame::Parts;
-use crate::settings::Settings;
 use crate::shutdown::Step;
 
 /// A module that hangs in a system call is given up before the limit of the step, so that its name is known.
@@ -147,21 +145,12 @@ impl Outward for Outlet {
     fn claimed_id(&mut self, _: &Arc<Host>, _: Option<Uuid>) {}
 }
 
-pub struct Needs<'a> {
-    pub settings: &'a Settings,
-    pub hosts: &'a Arc<Hosts>,
-    pub localhost: &'a Arc<Host>,
-    pub dyncfg: &'a Arc<DynCfg>,
-    pub spawner: &'a Spawner,
-    pub variables: &'a Variables,
-}
-
-fn modules_of_this_host(parts: &mut Parts, needs: &Needs<'_>) {
-    let Needs {
+fn modules_of_this_host(parts: &mut Parts, agent: &Agent) {
+    let Agent {
         settings,
         localhost,
         ..
-    } = needs;
+    } = agent;
     let config = &settings.config;
     let prefix = PathBuf::from(&settings.host.access_prefix);
     let every = localhost.info().update_every;
@@ -170,9 +159,12 @@ fn modules_of_this_host(parts: &mut Parts, needs: &Needs<'_>) {
         // nobody set it before
         let _ = setup.shared.virtualization.set(kind.to_string());
     }
-    let _ = setup.shared.child_environment.set(needs.variables.clone());
+    let _ = setup
+        .shared
+        .child_environment
+        .set(agent.scripts.variables.clone());
     let hostname = localhost.info().hostname.to_string();
-    let sink = Arc::new(HostSink::new((*localhost).clone()));
+    let sink = Arc::new(HostSink::new(localhost.clone()));
     let running = nd_collect::start(modules::ALL, &setup, sink);
     if let Some(functions) = functions_of(localhost) {
         nd_collect::functions::register(&setup, &functions, &hostname);
@@ -189,25 +181,25 @@ fn modules_of_this_host(parts: &mut Parts, needs: &Needs<'_>) {
     });
 }
 
-fn plugins(parts: &mut Parts, needs: &Needs<'_>) {
-    let Needs { settings, .. } = needs;
+fn plugins(parts: &mut Parts, agent: &Agent) {
+    let settings = &agent.settings;
     let config = &settings.config;
     let every = config.get_duration_seconds("plugins", "check for new plugins every", 60);
     let handler = PluginHandler::new(
-        needs.hosts.clone(),
+        agent.hosts.clone(),
         Joints {
-            dyncfg: needs.dyncfg.clone(),
+            dyncfg: agent.dyncfg.clone(),
         },
     );
     let supervisor = Supervisor::start(
-        needs.spawner.clone(),
+        agent.scripts.spawner.clone(),
         Arc::new(Conf(config.clone())),
         Plugins {
             directories: settings.directories.plugins.clone(),
             scan_every: Duration::from_secs(u64::try_from(every).unwrap_or(0).max(1)),
-            update_every: needs.localhost.info().update_every,
+            update_every: agent.localhost.info().update_every,
             ipmi_by_default: std::env::var_os("NETDATA_LISTENER_PORT").is_none(),
-            environment: needs.variables.to_vec(),
+            environment: agent.scripts.variables.to_vec(),
         },
         Arc::new(handler),
     );
@@ -216,9 +208,9 @@ fn plugins(parts: &mut Parts, needs: &Needs<'_>) {
     });
 }
 
-pub fn start(parts: &mut Parts, needs: &Needs<'_>) {
-    modules_of_this_host(parts, needs);
-    plugins(parts, needs);
+pub fn start(parts: &mut Parts, agent: &Agent) {
+    modules_of_this_host(parts, agent);
+    plugins(parts, agent);
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{Metadata, PATIENCE, time_to_flush};
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::shutdown::Step;
 
@@ -311,16 +312,11 @@ impl Pending {
 }
 
 /// Stores the changes until collection has ended, and then the last ones.
-pub fn start(
-    parts: &mut Parts,
-    metadata: &Arc<Metadata>,
-    hosts: &Arc<Hosts>,
-    health: &Arc<Health>,
-) {
+pub fn start(parts: &mut Parts, agent: &Agent) {
     let pending = Arc::new(Pending {
-        metadata: metadata.clone(),
-        hosts: hosts.clone(),
-        health: health.clone(),
+        metadata: agent.metadata.clone(),
+        hosts: agent.hosts.clone(),
+        health: agent.health.clone(),
         later: Mutex::default(),
     });
     // the last changes of a large parent take long: they are written while the storage writes its own

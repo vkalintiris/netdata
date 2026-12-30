@@ -14,6 +14,7 @@ use nd_base::Seconds;
 use nd_model::collect::{Now, Timing};
 use nd_model::{Chart, ChartSpec, Dimension, DimensionSpec, Host};
 
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::settings::Settings;
 use crate::shutdown::Step;
@@ -138,7 +139,8 @@ fn run(host: &Arc<Host>, load: Load, first: usize, stopped: &mpsc::Receiver<()>)
     }
 }
 
-pub fn start(parts: &mut Parts, settings: &Settings, localhost: &Arc<Host>) {
+pub fn start(parts: &mut Parts, agent: &Agent) {
+    let (settings, localhost) = (&agent.settings, &agent.localhost);
     if !settings.plugins.profile {
         return;
     }

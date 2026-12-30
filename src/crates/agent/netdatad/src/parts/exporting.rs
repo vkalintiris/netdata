@@ -4,25 +4,26 @@
 //! - Needs: exporting.conf, the model, and the alerts of [`health`](super::health) for the shell format of `allmetrics`.
 //! - Gives: the configuration of `/api/v1/allmetrics` and what `/api/v1/info` says of it.
 //! - Runs: one future, which sends. Its reports go to a blocking thread, which makes charts of them.
-//! - Start: after the model. Stop: [`Step::ExportersHealthWeb`], by dropping the future: what waits is lost, as in C.
+//! - Start: [`open`] before the web server, [`start`] after it. Stop: [`Step::ExportersHealthWeb`], by dropping the future: what waits is lost, as in C.
 
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 
+use nd_api::endpoints::HealthFacts;
 use nd_collect::HostSink;
 use nd_config::Config as File;
 use nd_exporting::{
-    Config, CpuTime, Environment, Instance, ModelSource, Report, Section, run,
-    tls_without_verification,
+    Config, CpuTime, Environment, ModelSource, Report, Section, run, tls_without_verification,
 };
 use nd_model::Host;
 use nd_pulse::ExportingCharts;
 
+use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::shutdown::Step;
 
 /// exporting.conf, that of the user or else the stock one.
-pub fn configuration(user: &Path, stock: &Path, hostname: &str) -> Config {
+fn configuration(user: &Path, stock: &Path, hostname: &str) -> Config {
     let file = File::new();
     if !file.load(&user.join("exporting.conf"), false) {
         file.load(&stock.join("exporting.conf"), false);
@@ -41,6 +42,33 @@ pub fn configuration(user: &Path, stock: &Path, hostname: &str) -> Config {
         });
     let sections: Vec<Section> = shared.into_iter().chain(instances).collect();
     Config::from_sections(&sections, hostname)
+}
+
+/// What [`start`] sends, and the web server answers scrapers with.
+pub struct Ready {
+    pub config: Config,
+    pub source: Arc<ModelSource>,
+}
+
+impl Ready {
+    /// The connectors that are configured, when exporting is on.
+    pub fn connectors(&self) -> Option<String> {
+        let config = &self.config;
+        config.enabled.then(|| config.info_connectors())
+    }
+}
+
+pub fn open(agent: &Agent) -> Ready {
+    let dirs = &agent.settings.directories;
+    let hostname = &agent.settings.host.hostname;
+    let alerts = HealthFacts {
+        health: agent.health.clone(),
+        hosts: agent.hosts.clone(),
+    };
+    Ready {
+        config: configuration(&dirs.config, &dirs.stock_config, hostname),
+        source: Arc::new(ModelSource::new(agent.hosts.clone(), alerts.exporting())),
+    }
 }
 
 enum Told {
@@ -63,13 +91,11 @@ fn chart(reports: &mpsc::Receiver<Told>, localhost: Arc<Host>) {
 }
 
 /// Starts the exporters that are configured. Without `netdata pulse` of `[plugins]` they have no charts of their own.
-pub fn start(
-    parts: &mut Parts,
-    instances: Vec<Instance>,
-    source: Arc<ModelSource>,
-    localhost: &Arc<Host>,
-    has_charts: bool,
-) {
+pub fn start(parts: &mut Parts, agent: &Agent, ready: Ready) {
+    let Ready { config, source } = ready;
+    let instances = config.instances;
+    let has_charts = agent.settings.plugins.pulse;
+    let localhost = agent.localhost.clone();
     if instances.is_empty() {
         return;
     }
@@ -95,7 +121,6 @@ pub fn start(
         report: Arc::new(move |report| tell(Told::Instance(report))),
         report_cpu: Arc::new(move |time| tell_cpu(Told::Cpu(time))),
     };
-    let localhost = localhost.clone();
     parts.task(
         Step::ExportersHealthWeb,
         "exporters",

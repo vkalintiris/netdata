@@ -10,7 +10,8 @@ use nd_system_info::{RuntimeDetection, SCRIPT_TIMEOUT, SystemInfo};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::commands::{Command, Commands};
+use crate::boot::Agent;
+use crate::commands::Command;
 use crate::environment;
 use crate::frame::Parts;
 use crate::protocol::Answer;
@@ -29,13 +30,13 @@ pub struct About {
     pub system: Arc<SystemInfo>,
 }
 
-pub struct Local {
-    pub host: Arc<Host>,
-    pub hosts: Arc<Hosts>,
-    pub settings: Arc<Settings>,
-    pub scripts: Scripts,
+struct Local {
+    host: Arc<Host>,
+    hosts: Arc<Hosts>,
+    settings: Arc<Settings>,
+    scripts: Scripts,
     /// `TZ` of the children.
-    pub tz: String,
+    tz: String,
 }
 
 impl Local {
@@ -63,7 +64,7 @@ impl Local {
     }
 
     /// Reads all labels anew: `[host labels]` from its file, those of Kubernetes from its script.
-    pub async fn reload_labels(&self) {
+    async fn reload_labels(&self) {
         let kubernetes = self.kubernetes().await;
         let kubernetes: Option<Vec<(&str, &str)>> = kubernetes
             .as_ref()
@@ -139,12 +140,18 @@ fn listed(labels: &Labels) -> String {
 }
 
 /// Makes the labels, and keeps them true.
-pub async fn start(parts: &mut Parts, local: Local, commands: &Commands) {
+pub async fn start(parts: &mut Parts, agent: &Agent) {
+    let local = Arc::new(Local {
+        host: agent.localhost.clone(),
+        hosts: agent.hosts.clone(),
+        settings: agent.settings.clone(),
+        scripts: agent.scripts.clone(),
+        tz: agent.tz.clone(),
+    });
     local.reload_labels().await;
-    let local = Arc::new(local);
 
     let (reloading, runtime) = (local.clone(), Handle::current());
-    commands.on(Command::ReloadLabels, move |_| {
+    agent.commands.on(Command::ReloadLabels, move |_| {
         tracing::info!("COMMAND: reloading host labels.");
         runtime.block_on(reloading.reload_labels());
         Answer::ok(listed(&reloading.host.labels()))

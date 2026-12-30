@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::super::cloud::Cloud;
 use super::super::metadata::Metadata;
-use crate::commands::{Command, Commands};
+use crate::boot::Agent;
+use crate::commands::Command;
 use crate::protocol::Answer;
 
 const ALL: &str = "ALL_NODES";
@@ -132,17 +133,17 @@ impl Removal {
     }
 }
 
-pub fn start(commands: &Commands, hosts: &Arc<Hosts>, metadata: &Arc<Metadata>, cloud: &Cloud) {
+pub fn start(agent: &Agent) {
     for (command, unregister) in [
         (Command::MarkStaleNodesEphemeral, false),
         (Command::RemoveStaleNode, true),
     ] {
         let removal = Removal {
-            hosts: hosts.clone(),
-            metadata: metadata.clone(),
-            cloud: cloud.clone(),
+            hosts: agent.hosts.clone(),
+            metadata: agent.metadata.clone(),
+            cloud: agent.cloud.clone(),
         };
-        commands.on(command, move |wanted| {
+        agent.commands.on(command, move |wanted| {
             Answer::ok(removal.run(wanted, unregister))
         });
     }

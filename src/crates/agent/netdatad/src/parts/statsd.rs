@@ -8,17 +8,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nd_model::Host;
 use nd_model::collect::Now;
 use nd_statsd::{Apps, HostCharts, Server, Statsd};
 use parking_lot::Mutex;
 
+use crate::boot::Agent;
 use crate::frame::Parts;
-use crate::settings::Settings;
 use crate::shutdown::Step;
 use crate::status::now_s;
 
-pub async fn start(parts: &mut Parts, settings: &Settings, localhost: &Arc<Host>) {
+pub async fn start(parts: &mut Parts, agent: &Agent) {
+    let settings = &agent.settings;
     let Some(options) = settings.statsd() else {
         return;
     };
@@ -50,7 +50,7 @@ pub async fn start(parts: &mut Parts, settings: &Settings, localhost: &Arc<Host>
             }
         }
     });
-    let mut charts = HostCharts::new(localhost.clone());
+    let mut charts = HostCharts::new(agent.localhost.clone());
     // on the clock: a flush that drifts leaves a second without a sample now and then
     parts.ticking(
         Step::CollectorsStreaming,
