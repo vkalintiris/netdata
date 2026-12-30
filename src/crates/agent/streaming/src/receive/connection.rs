@@ -28,7 +28,6 @@ use tokio::{
 use super::{
     Shared,
     daemon::Departure,
-    gate::Turn,
     live::{ChildLink, Live, Received},
     outbox::Outbox,
     outward::ChildOutward,
@@ -164,13 +163,6 @@ async fn serve(
         Err(_) => return HandshakeReason::SEND_TIMEOUT,
     }
     live.bytes_out.fetch_add(reply.len() as u64, Relaxed);
-    let turn = tokio::select! {
-        () = live.stop.cancelled() => return live.reason(),
-        turn = shared.gate.enter() => turn,
-    };
-    live.has_started.store(true, Relaxed);
-    // the wait does not count
-    live.touch();
     let Ok(mut input) = Input::new(live.capabilities) else {
         return HandshakeReason::DECOMPRESSION_FAILED;
     };
@@ -180,7 +172,6 @@ async fn serve(
     let mut feeder = Feeder {
         lines: LineBuffer::new(),
         reply: Vec::new(),
-        turn,
         progress: Instant::now(),
         counted: Instant::now(),
     };
@@ -337,7 +328,6 @@ impl Writer {
 struct Feeder {
     lines: LineBuffer,
     reply: Vec<u8>,
-    turn: Turn,
     /// The last answer to a request for history.
     progress: Instant,
     counted: Instant,
@@ -386,7 +376,6 @@ impl Attached {
                             session,
                             line,
                             &mut feeder.reply,
-                            &mut feeder.turn,
                             &mut feeder.progress,
                         )
                         .map_err(|why| {
@@ -435,7 +424,6 @@ impl Attached {
 
     /// Whether the connection still works.
     fn check(&self, feeder: &mut Feeder, writer: &Writer) -> Result<(), HandshakeReason> {
-        feeder.turn.check();
         if writer
             .failed
             .is_some_and(|since| since.elapsed() > READ_AFTER_WRITE_FAILED)
@@ -478,7 +466,6 @@ fn feed(
     session: &mut Session<ChildOutward>,
     line: &[u8],
     reply: &mut Vec<u8>,
-    turn: &mut Turn,
     progress: &mut Instant,
 ) -> Result<(), nd_ingest::Stop> {
     let outcome = session.feed(line, reply)?;
@@ -486,7 +473,6 @@ fn feed(
     let is_asked = match outcome {
         Outcome::Nothing => return Ok(()),
         Outcome::Defined { asked } => {
-            turn.defined();
             if asked {
                 replication.begin();
             }

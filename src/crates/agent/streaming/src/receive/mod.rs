@@ -9,11 +9,15 @@
 //!
 //! [`Receivers`] is one for the daemon. A child has one task, and all tasks share a few threads. The task owns the hold on
 //! the host, and the end of that is the one end of a connection, whatever its reason is.
+//!
+//! All children are read as they come, also the hundreds that come back when a parent restarts. The C daemon lets one
+//! child start every 100 ms in each thread, while it is not busy. Without such a pace all are back 5 to 20 times sooner,
+//! and the highest use of memory is up to a quarter above that of C.
 
 mod accept;
+mod backfill;
 mod connection;
 mod daemon;
-mod gate;
 mod live;
 mod outbox;
 mod outward;
@@ -45,8 +49,8 @@ use crate::{
     Environment, News,
     send::{Reasons, Sender},
 };
+use backfill::Backfill;
 pub use daemon::{Daemon, Departure, Health};
-use gate::Gate;
 use live::{Live, Received, live};
 pub use settings::Settings;
 use settings::Times;
@@ -68,7 +72,7 @@ struct Shared {
     environment: Arc<dyn Environment>,
     daemon: Arc<dyn Daemon>,
     runtime: Handle,
-    gate: Gate,
+    backfill: Backfill,
     /// By address, because an attachment is unique only for its host.
     connections: Mutex<HashMap<usize, Arc<Live>>>,
     last_accepted: Mutex<Option<Instant>>,
@@ -209,7 +213,7 @@ impl Receivers {
                 environment,
                 daemon,
                 runtime: runtime.handle().clone(),
-                gate: Gate::new(threads),
+                backfill: Backfill::default(),
                 connections: Mutex::default(),
                 last_accepted: Mutex::default(),
                 reasons: Reasons::default(),
@@ -260,11 +264,11 @@ impl Receivers {
     pub fn accepts_children(&self) -> bool {
         !self.shared.is_stopping()
             && self.shared.daemon.accepts_children()
-            && !self.shared.gate.is_backfilling()
+            && !self.shared.backfill.is_running()
     }
     /// The higher tiers of some chart are being computed. Replication, health and machine learning wait meanwhile.
     pub fn is_backfilling(&self) -> bool {
-        self.shared.gate.is_backfilling()
+        self.shared.backfill.is_running()
     }
     /// For [`nd_model::HostData`].
     pub fn receiving(&self, host: &Host) -> Replicating {
@@ -290,7 +294,6 @@ impl Receivers {
             refused,
             connection: live.map(|live| Connected {
                 since: live.since,
-                is_waiting: !live.has_started.load(Relaxed),
                 ends: live.ends.get().copied(),
                 tls: live.tls,
                 capabilities: live.capabilities,

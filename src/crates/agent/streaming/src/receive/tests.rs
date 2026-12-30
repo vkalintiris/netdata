@@ -775,23 +775,18 @@ fn encrypted() {
     );
 }
 
-/// Two threads let two children start; the third one waits, but it is connected.
+/// More of them than there are threads, and all but one say nothing: it is read all the same.
 #[test]
-fn children_wait_for_their_turn() {
+fn no_child_waits_for_another() {
     let parent = Parent::new(Options::default());
-    let ids = [0x3000, 0x3001, 0x3002].map(|id| Uuid::from_u128(id).to_string());
-    let _children = ids.each_ref().map(|id| RawChild::accepted(&parent, id));
-    let waiting = || {
-        let is_waiting = |id: &String| {
-            let host = parent.host(id).unwrap();
-            let status = parent.receivers.status(&host).unwrap();
-            status.connection.unwrap().is_waiting
-        };
-        ids.each_ref().map(is_waiting)
-    };
-    eventually("two have started", || waiting() == [false, false, true]);
-    assert_eq!(parent.receivers.connected(), 3);
-    eventually("the third one too", || waiting() == [false; 3]);
+    let _silent = [0x3000, 0x3001, 0x3002]
+        .map(|id| RawChild::accepted(&parent, &Uuid::from_u128(id).to_string()));
+    let mut child = RawChild::accepted(&parent, RAW);
+    let now = wall();
+    child.send(CHART);
+    child.send(&format!("CHART_DEFINITION_END {} {now} {now}\n", now - 50));
+    child.expect("REPLAY_CHART");
+    assert_eq!(parent.receivers.connected(), 4);
 }
 
 /// They come and go at the same time.

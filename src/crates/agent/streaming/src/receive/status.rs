@@ -24,8 +24,6 @@ pub struct Status {
 #[derive(Clone, Debug)]
 pub struct Connected {
     pub since: Seconds,
-    /// It is not read yet: others that came before send their definitions.
-    pub is_waiting: bool,
     /// None until the child got its answer, and for a local socket.
     pub ends: Option<Ends>,
     pub tls: bool,

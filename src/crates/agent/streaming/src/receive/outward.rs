@@ -66,7 +66,7 @@ impl Outward for ChildOutward {
         self.shared.daemon.ml_model(host, json);
     }
     fn backfill(&mut self, chart: &Arc<Chart>, now: Seconds) {
-        let _backfilling = self.shared.gate.backfill();
+        let _backfilling = self.shared.backfill.start();
         chart.backfill(now);
     }
     fn claimed_id(&mut self, host: &Arc<Host>, claim_id: Option<Uuid>) {

@@ -331,7 +331,6 @@ impl World {
         canned.outbound.insert(at(GONE), left);
         let connected = receive::Connected {
             since: THEN + 5,
-            is_waiting: false,
             ends: None,
             tls: true,
             capabilities: Capabilities::PATHS,

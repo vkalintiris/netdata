@@ -4,7 +4,7 @@
 use std::{
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -69,8 +69,6 @@ pub(super) struct Live {
     pub replication: Replication,
     /// As the session of the connection last counted them.
     pub refused: Mutex<RefusedSamples>,
-    /// The child had to wait for its turn, and that is over.
-    pub has_started: AtomicBool,
     pub bytes_in: AtomicU64,
     pub bytes_out: AtomicU64,
     started: Instant,
@@ -100,7 +98,6 @@ impl Live {
             outbox: Outbox::default(),
             replication: Replication::default(),
             refused: Mutex::default(),
-            has_started: AtomicBool::new(false),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
             started: Instant::now(),
