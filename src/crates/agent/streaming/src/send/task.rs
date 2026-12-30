@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use nd_log::msgid;
 use nd_model::{Host, LabelSource};
 use nd_stream_proto::{
     Capabilities,
@@ -19,6 +20,7 @@ use tokio::{
     task::JoinSet,
     time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout, timeout_at},
 };
+use tracing::Instrument as _;
 
 use super::{
     Shared,
@@ -52,7 +54,17 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 pub(crate) fn spawn(stream: Arc<HostStream>, run: Arc<Run>) {
     let runtime = stream.shared.runtime.clone();
-    runtime.spawn(async move {
+    let node = stream
+        .host
+        .upgrade()
+        .map(|host| host.info().hostname.clone());
+    // as a span, so that every line of the task has the id the journal is searched by
+    let span = tracing::info_span!(
+        "stream",
+        msg_id = msgid::STREAMING_TO_PARENT,
+        node = node.as_deref().unwrap_or_default()
+    );
+    let work = async move {
         let _turn = stream.turn.lock().await;
         let mut task = Task {
             stream: &stream,
@@ -66,7 +78,8 @@ pub(crate) fn spawn(stream: Arc<HostStream>, run: Arc<Run>) {
         };
         stream.retire(&run, reason);
         task.leave(reason);
-    });
+    };
+    runtime.spawn(work.instrument(span));
 }
 
 struct Task<'a> {
@@ -99,6 +112,11 @@ impl<'a> Task<'a> {
     /// Ends the connection, if there is one.
     fn leave(&mut self, reason: HandshakeReason) {
         if std::mem::take(&mut self.is_connected) {
+            tracing::info!(
+                priority = "notice",
+                "sender disconnected from parent, reason: {}",
+                reason.name()
+            );
             self.stream.lost(self.run, reason);
             self.stream.tell_end(reason);
         }

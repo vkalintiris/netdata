@@ -747,7 +747,7 @@ fn tell(transition: &Transition, nodes: &Nodes) {
     tracing::info!(
         source = "health",
         priority,
-        msg_id = "9ce0cb58ab8b44df82c4bf1ad9ee22de",
+        msg_id = nd_log::msgid::ALERT_TRANSITION,
         node = %node,
         instance = %place.chart_name,
         context = %place.context,

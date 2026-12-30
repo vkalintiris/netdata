@@ -13,6 +13,7 @@ workspace = true
 arc-swap = "1"
 hashbrown = { workspace = true }
 nd-base = { workspace = true }
+nd-log = { workspace = true }
 nd-model = { workspace = true }
 nd-storage = { workspace = true }
 nd-text = { workspace = true }

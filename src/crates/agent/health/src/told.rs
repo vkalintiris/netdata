@@ -6,9 +6,6 @@ use netdata_health_engine::log::{Event, State, Texts};
 use netdata_health_engine::message::as_c_prints;
 use uuid::Uuid;
 
-/// What `journalctl` finds these lines by.
-const MESSAGE_ID: &str = "9ce0cb58ab8b44df82c4bf1ad9ee22de";
-
 /// How important an event is, by the names of the journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Priority {
@@ -48,7 +45,7 @@ pub(crate) fn of_entry(node: &str, entry: &Event, state: &State) {
             tracing::$write!(
                 source = "health",
                 priority = $priority,
-                msg_id = MESSAGE_ID,
+                msg_id = nd_log::msgid::ALERT_TRANSITION,
                 node,
                 instance = &*text(|texts| &texts.chart_name),
                 context = &*text(|texts| &texts.context),

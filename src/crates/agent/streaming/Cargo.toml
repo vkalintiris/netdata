@@ -15,6 +15,7 @@ nd-base = { workspace = true }
 nd-functions = { workspace = true }
 nd-http = { workspace = true }
 nd-ingest = { workspace = true }
+nd-log = { workspace = true }
 nd-model = { workspace = true }
 nd-mqtt = { workspace = true }
 nd-plugin-proto = { workspace = true }
@@ -37,3 +38,4 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 nd-memdb = { workspace = true }
 rcgen = { workspace = true }
+tracing-subscriber = { workspace = true }

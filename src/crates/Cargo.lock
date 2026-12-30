@@ -2932,6 +2932,7 @@ version = "0.1.3"
 dependencies = [
  "form_urlencoded",
  "go-std",
+ "nd-log",
  "nd-process",
  "nd-promql",
  "nd-sqlite",
@@ -3109,6 +3110,7 @@ dependencies = [
  "arc-swap",
  "hashbrown 0.17.1",
  "nd-base",
+ "nd-log",
  "nd-model",
  "nd-storage",
  "nd-text",
@@ -3206,6 +3208,7 @@ dependencies = [
  "indexmap",
  "nd-base",
  "nd-config",
+ "nd-log",
  "nd-memdb",
  "nd-model",
  "nd-process",
@@ -3590,6 +3593,7 @@ dependencies = [
  "nd-functions",
  "nd-http",
  "nd-ingest",
+ "nd-log",
  "nd-memdb",
  "nd-model",
  "nd-mqtt",
@@ -3609,6 +3613,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

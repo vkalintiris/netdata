@@ -13,6 +13,7 @@ workspace = true
 indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-config = { workspace = true }
+nd-log = { workspace = true }
 nd-model = { workspace = true }
 nd-process = { workspace = true }
 nd-query = { workspace = true }

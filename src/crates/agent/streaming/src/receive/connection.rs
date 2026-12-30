@@ -11,6 +11,7 @@ use std::{
 use nd_functions::Remote;
 use nd_http::Connection;
 use nd_ingest::{Child, Outcome, Replication, Session};
+use nd_log::msgid;
 use nd_model::{ChartFlags, Host};
 use nd_plugin_proto::LineBuffer;
 use nd_stream_proto::{
@@ -113,7 +114,8 @@ impl Drop for Attached {
         self.shared.remove(&self.live);
         self.shared.count_children();
         tracing::warn!(
-            host = %self.host.info().hostname,
+            msg_id = msgid::STREAMING_FROM_CHILD,
+            node = %self.host.info().hostname,
             peer = self.live.peer,
             reason = reason.name(),
             bytes_in,

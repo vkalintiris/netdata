@@ -503,7 +503,7 @@ impl<L: LiveChart> Context<L> {
         let Some(lost) = lost else { return };
         tracing::info!(
             priority = "notice",
-            msg_id = "d1f59606dd4d41e3b217a0cfcae8e632",
+            msg_id = nd_log::msgid::EXTREME_CARDINALITY,
             module = "extreme cardinality protection",
             node = &*host.identity().hostname,
             context = &*self.id,

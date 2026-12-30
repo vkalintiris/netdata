@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 
 use nd_functions::Remote;
 use nd_http::{Request, StreamReply};
+use nd_log::msgid;
 use nd_model::{Host, HostError, HostFlags, HostSpec};
 use nd_stream_proto::{
     Capabilities,
@@ -68,30 +69,42 @@ pub(super) fn accept(shared: &Arc<Shared>, http: &Request) -> StreamReply {
     let client = &http.client;
     let peer = format!("[{}]:{}", client.ip, client.port);
     let log = |refused: &Refused| {
-        let host = request.hostname.as_deref().unwrap_or_default();
+        let node = request.hostname.as_deref().unwrap_or_default();
         let guid = request.machine_guid.as_deref().unwrap_or_default();
         let reason = refused.refusal.reason;
         let why = &refused.why;
+        // the journal is searched by the id and the code; the access log has a line of its own
+        macro_rules! tell {
+            ($level:ident) => {{
+                tracing::$level!(
+                    msg_id = msgid::STREAMING_FROM_CHILD,
+                    code = reason.http_status(),
+                    node,
+                    guid,
+                    peer,
+                    "rejecting streaming connection; {why} ({})",
+                    reason.name()
+                );
+                tracing::$level!(
+                    source = "access",
+                    msg_id = msgid::STREAMING_FROM_CHILD,
+                    code = reason.http_status(),
+                    node,
+                    src_ip = client.ip,
+                    src_port = client.port,
+                    "machine_guid:'{guid}' node:'{node}' msg:'{why}' reason:'{}'",
+                    reason.name()
+                );
+            }};
+        }
         // children that are refused by design ask again and again
         if matches!(
             reason,
             HandshakeReason::PARENT_IS_LOCALHOST | HandshakeReason::VNODE_IS_LOCAL
         ) {
-            tracing::debug!(
-                host,
-                guid,
-                peer,
-                "rejecting streaming connection; {why} ({})",
-                reason.name()
-            );
+            tell!(debug);
         } else {
-            tracing::warn!(
-                host,
-                guid,
-                peer,
-                "rejecting streaming connection; {why} ({})",
-                reason.name()
-            );
+            tell!(warn);
         }
     };
     let accepted = admit(shared, &request, &client.ip)
@@ -214,7 +227,11 @@ fn replace_stale(host: &Host, hostname: &str, stale: Duration) -> Result<(), Ref
             "the stale connection of the same host does not end in time",
         ));
     }
-    tracing::info!(host = %host.info().hostname, "stopped the stale connection of a child that connects again");
+    tracing::info!(
+        msg_id = msgid::STREAMING_FROM_CHILD,
+        node = %host.info().hostname,
+        "stopped the stale connection of a child that connects again"
+    );
     Ok(())
 }
 
@@ -365,8 +382,22 @@ fn begin(attached: &Attached, now: i64) {
         || "a new node".to_string(),
         |last| format!("last sample in the database {} s ago", (now - last).max(0)),
     );
+    // C's code of an accepted child is that of "never", as nothing went wrong
+    let code = HandshakeReason::NEVER.http_status();
     tracing::info!(
-        host = %host.info().hostname,
+        source = "access",
+        msg_id = msgid::STREAMING_FROM_CHILD,
+        code,
+        node = %host.info().hostname,
+        "machine_guid:'{}' node:'{}' msg:'connected, {last_sample}' peer:'{}'",
+        host.machine_guid_text,
+        host.info().hostname,
+        live.peer
+    );
+    tracing::info!(
+        msg_id = msgid::STREAMING_FROM_CHILD,
+        code,
+        node = %host.info().hostname,
         peer = live.peer,
         tls = live.tls,
         capabilities = %live.capabilities,
