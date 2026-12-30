@@ -1,0 +1,105 @@
+# Decisions
+
+Choices that explain the code and that somebody could want to undo. Each says what is done, why, what it costs, and where to
+change it. Comments in the code refer to them by number. The numbers never change; the missing ones are not about the code.
+
+## What "the same as C" means
+
+**6. Counters have page types of their own.** dbengine reads and writes the page types 3 to 5 for counters, for PromQL. A C daemon
+that does not know them reads these pages as empty, so the history of counters is missing after a return to such a version.
+Code: `dbengine/src/page`.
+
+**7. Database files have equal values, not equal bytes.** Each daemon must read what the other wrote. C has no fixed bytes: two
+runs of it differ.
+
+**8. Files of dbengine that seem invalid are set aside, not deleted.** They get another name, and the log says it. A fault in our
+check must not destroy history. Cost: they use disk space until somebody removes them. Code:
+`dbengine/src/format/recovery.rs`.
+
+**11. Compare by meaning.** What users can check is the same as in C. Exact bytes count only where another program parses or
+matches them. Quirks and faults of C are not copied, unless a client depends on them. Example: a stream API key with
+characters after the UUID is refused.
+
+## Structure
+
+**9. Database files are read with `pread`, not mapped.** A mapped file that gets shorter kills the process with a signal, and Rust
+has no safe way out of that. The page cache is our own. Code: `dbengine/src/engine/file.rs`, `cache.rs`.
+
+**12. How the model is built.** Tiers belong to a host, since children can have other ones than the daemon. Removal and revival of a
+chart happen under its lock. Streaming gets one object for each update of a chart (`UpdateStream`). Readers see
+the last values without a lock. PromQL and alerts read pages through the engine and not through the traits of `nd-storage`,
+because one series goes over several tiers.
+
+**33. A part that panics is started again.** The panic is caught at the smallest piece that can be given up: a request, a plugin,
+a connection, an exporter. It is logged, and tried again after a pause that grows. One bad input must not end all monitoring.
+A panic at the start, or in work that nobody catches, still ends the daemon, because data could be wrong. It needs unwinding:
+never build with `panic = "abort"`. Code: one place in each part; `netdatad/src/frame.rs`.
+
+## Start, user, build
+
+**24. `-p` and `-t` count also after `-c`.** C ignores them there. A service file with a stale `-p` can therefore change the
+port. Code: `netdatad/src/cmdline.rs`.
+
+**26. A TLS key that only root can read is used.** It is read before the change of user, so HTTPS works, and plain HTTP gets the
+usual redirect. In C such a key fails and the agent serves plain HTTP. Code: `netdatad/src/start.rs`.
+
+**27. A static build trusts the certificates that the static C build trusts.** They are in the directory of the bundled OpenSSL,
+which the installer links to the store of the system or to the bundled list. Only static builds look there. All TLS clients of the
+daemon use `nd_cloud::system_certificates`, so that they trust the same.
+
+**28. glibc gets one arena for each processor, up to a limit, and unused memory goes back.** With the one arena of C, the threads of
+large queries wait for each other, because we take memory in smaller pieces. Small devices keep the values of C. Code:
+`default_arenas` in `netdatad/src/settings.rs`, `netdatad/src/memory.rs`.
+
+**30. A daemon that cannot become the configured user goes on as root, wholly.** It logs that at level `critical`. To refuse the
+start would stop containers that run this way today. Never half: user and groups change together or not at all. Code:
+`netdatad/src/privileges.rs`.
+
+**32. A daemon that is root does not start while links of other users are in its directories.** The files there are its own. The
+message names the links, and says how to keep them: `chown -h root`. Code: `netdatad/src/privileges.rs`, rules in
+`files/src/lib.rs`.
+
+## Network
+
+**16. TLS is rustls.** No C library reads untrusted input, and there is nothing to ship. Cost: no TLS below 1.2; `tls ciphers`
+only gives a warning; a certificate that is verified needs a name in SAN and version 3 of X.509. Code: `http`, `mqtt`,
+`streaming`.
+
+**17. Exporting does not verify certificates.** As C: receivers with a certificate of their own would stop working after the
+update. Code: `tls_without_verification` in `netdatad/src/parts/exporting.rs`.
+
+**22. Exporting waits for the answer of an HTTP receiver.** So it can send a refused batch again. A request that was written whole
+counts as sent when no answer comes in time, or the same batch would go out for ever. Cost: less throughput than C when a receiver
+is slower than the interval. Code: `exporting/src/send.rs`.
+
+**29. A plugin that floods its stderr is slowed down.** Its lines are read at a limited rate, and then the plugin waits, as at any
+full pipe. The alternatives fill the disk or hide lines from who debugs the plugin. Code: `Limits` in `process/src/stderr.rs`.
+
+## Alerts
+
+**18. An alert that is still raised is notified again after a restart.** As C, and also when its last message was delivered: twice
+does less harm than never. Code: `LAST_SENT` in `health/src/log.rs`.
+
+**19. When the CLEAR of an alert was sent before a restart, it is not sent again after it.** C repeats it. A CLEAR that was not sent
+yet still goes out.
+Code: `health/src/log.rs`.
+
+**23. Notifications go out by urgency, a limited number at once.** CRITICAL, WARNING, CLEAR, repetitions; in order within one alert.
+C starts all scripts at once. A script that started is not run again, also when it fails. One that could not be started is
+tried again. Code: `health/src/messages.rs`.
+
+## What users notice
+
+Other differences from C on purpose, for who compares the two.
+
+- **Not there**: the query plan in debug answers and `sig` of the Google format; most charts about the inside of the daemon;
+  `-W unittest` and other words for developers; upload of crashes to Sentry (the status file reports them).
+- **Limits**: `web server max sockets` and the number of statsd TCP clients are enforced; too much memory for answers gives 503 with
+  `Retry-After`; dbengine drops its oldest unwritten pages when the disk is too slow for long, and says so.
+- **Numbers in `netdata.conf` with a leading 0** are decimal.
+- **A second daemon** with the same directories does not start.
+- **`netdatacli ping`** answers when the start is over.
+- **Lookup of an alert over a time without samples** gives NaN, not 0.
+- **Counters**: after a change of the algorithm or a step of the clock there is a gap, not a spike.
+- **An obsolete chart** stops at once, and not only when it is removed.
+- **MCP** follows its specification: wrong types are converted or refused, a failure of a tool is a result with `isError`.

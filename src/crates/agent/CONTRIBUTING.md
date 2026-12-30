@@ -1,0 +1,117 @@
+# How to change the agent
+
+Read [ARCHITECTURE.md](ARCHITECTURE.md) first. Three guides are in the code, with examples: a collector in
+`collect/src/lib.rs`, an endpoint in `api/src/lib.rs`, the logs in `log/src/lib.rs`.
+
+## An option of `netdata.conf`
+
+Reading an option also registers it: `/netdata.conf` lists each option that was read, with the default of its **first** reader,
+in the order of the reads. So read an option once, at one place, at each start, also when the feature is off.
+
+1. Choose the place. An option of `[global]`, `[db]`, `[directories]`, `[logs]`, `[web]`, `[cloud]` or `[pulse]`: the typed struct
+   of the section in `config/src/sections/`. Any other section: the crate of the
+   engine that uses it (as `MlConfig::load` for `[ml]`), or the module of that engine in `netdatad/src/parts/`.
+2. Read it with a typed getter of `Config` (`config/src/ini/values.rs`), such as `get_duration_seconds`.
+3. Pass the value to the engine in its settings struct. Crates have no global configuration. For the model:
+   `config/src/sections/db.rs` -> `settings` in `parts/model.rs` -> `nd_model::Settings`; what is
+   needed for each sample is copied to `Shared` in `model/src/points.rs`. Tests of other crates build `Settings` too; the compiler
+   shows them.
+4. Tests: one in the engine for the effect. For the sections above, `config/tests/netdata_conf.rs` compares the generated file with
+   the one of C and shows a new option as `only ours`: make an exception for it there.
+5. Describe it in the user documentation, `src/daemon/config/README.md` or the page of the feature.
+
+## An endpoint
+
+Follow `api/src/lib.rs`. Then give it its data in `site()` of `netdatad/src/parts/web.rs`. What `site()` does not have yet comes
+from `daemon::run` through `web::Needs`.
+
+## Samples that do not show
+
+`ARCHITECTURE.md`, "The way of a sample", has the list of places to look at, in their order. The Function
+`netdata-metrics-cardinality` and `/api/v1/contexts` show what the catalogue knows.
+
+## A new engine
+
+1. Make the crate `agent/<name>`. Add it to `members` and to the dependencies in `src/crates/Cargo.toml`, and to
+   `netdatad/Cargo.toml`. It must not know `netdatad`: for what it needs of the daemon, it defines a trait, and the daemon
+   implements it. It uses `tracing` to log.
+2. Make `netdatad/src/parts/<name>.rs` and add it to `parts/mod.rs`. Copy the form of `parts/statsd.rs`: the head says what the part
+   needs, what it gives, what it runs, and when it starts and stops. Give it `start(parts, ...)`, and `open(...)` too if other parts
+   need it before it can run.
+3. Run its work through `Parts` in `netdatad/src/frame.rs`. The same call says how it stops:
+
+   | The work | Use |
+   |---|---|
+   | waits for the network or for time | `Parts::task` |
+   | blocks for a short time, now and then | `Parts::every_blocking` |
+   | goes on until there is no more, in pieces | `Parts::while_blocking` |
+   | must run at each tick of the clock | `Parts::ticking` |
+   | works all the time | `Parts::thread` |
+   | has something to store when it ends | `Parts::thread_that_stores`: one step tells it to end, a later one waits for it |
+   | is ended by the crate itself | `Parts::on_stop`, `Parts::on_stop_blocking` |
+
+   `thread`, `thread_that_stores` and `ticking` get a name for the thread. Its prefix goes into `PREFIXES` in
+   `pulse/src/process.rs` (a new subsystem also into `SUBSYSTEMS`), or its processor time counts as `other`. The kernel keeps 15
+   bytes of a name.
+4. Choose the `Step` of the stop in `netdatad/src/shutdown.rs`: not after the step of a part that it writes to. In the
+   same step, the part that started later stops first. Do not add a step: crash reports use the names.
+5. Call it in `run` of `netdatad/src/daemon.rs`, after all that it needs. The head of `parts/mod.rs` has the order: add a line
+   there. A part that has to know hosts and charts starts after `model::open`.
+6. If it has to hear of hosts and charts: a field in `Engines` and in `Needs` in `parts/model.rs`, and a call in each hook that it
+   needs. It is then made with `open` before the model. `host_changed` is called for new hosts, for those restored at the start,
+   for the local one, and again for each change: expect repeats, and check `REMOVED` (`model/src/hooks.rs`). If it keeps data on
+   them: a new `SlotId` in `model/src/slots.rs`; those with data on dimensions come first, up to `DIMENSION_SLOTS`.
+7. If it has charts about itself: `nd_pulse::Figures`, filled in `parts/pulse.rs`.
+
+## Another end for a part
+
+Change the `Step` in its module. Within a step, parts stop in the reverse order of the calls in `run`, except in the steps where
+`Step::is_together`. The limit of time is in `Step`; one that is not finished then is dropped and named in the status file. What
+blocks needs `on_stop_blocking`, because a limit has no effect on code that blocks a task. Do not leave it to `Drop`: the engines
+and the model hold each other until the process ends, so theirs never runs.
+
+## Smaller things
+
+- **A collector**: the guide, then `mod` and `ALL` in `collect/src/modules/mod.rs`. A new chart also needs its user documentation
+  in the `metadata.yaml` of the C plugin whose name it has (`src/collectors/`).
+- **A Function of the daemon**: a closure over `Invocation` with `nd_functions::local`, registered on the `HostFunctions` of the
+  local host. Examples: `introspect/src/lib.rs`, `collect/src/functions.rs`.
+- **A command of streaming, child to parent**: `command.rs`, `parser.rs`, `write.rs` in `plugin-proto`; the parent applies it in
+  `ingest/src/session.rs`, or passes it on through `Outward`. **Parent to child**: `parent.rs`, `write.rs` in `plugin-proto`, and
+  `streaming/src/send/commands.rs`. Old peers do not know it: add a bit in `stream-proto/src/capabilities.rs` and send it only to
+  those who have it. C must agree on the bit.
+- **An option of alerts in `health.d`**: the parser is in `src/crates/health-engine`; what needs the data of the daemon is in
+  `health/src/node.rs`.
+- **A command of `netdatacli`**: the list in `netdatad/src/commands.rs`, and `Commands::on` in the part that does it.
+
+## Rules for the code
+
+- No global state. A part gets what it needs as arguments.
+- No `unwrap`, `expect`, `panic!` or unchecked index outside tests. Lines of plugins and peers, requests, files and answers of
+  servers can have any content: they must never cause a panic, nor memory without a limit.
+- `unsafe` only in a small module, with a `SAFETY` comment.
+- Libraries return typed errors and log with `tracing`. Only `netdatad` may end the process, with `fatal!`.
+- No lock is held over I/O, over a call into another engine, or over an `await`. The order of locks is written where they are.
+- What blocks does not run on a worker of the runtime (`netdatad/src/frame.rs`).
+- A panic must cost one request, plugin or child, not the daemon: work that loops catches it and goes on ([decision
+  33](DECISIONS.md)).
+- Files, protocols and answers stay compatible with C. "The same" is what users and other programs can see
+  ([decision 11](DECISIONS.md)). Put a difference on purpose into `DECISIONS.md`.
+- Comments say why. The first line of a file is `// SPDX-License-Identifier: GPL-3.0-or-later`.
+
+## Tests
+
+```sh
+cd src/crates
+cargo test -p nd-ingest                     # one crate
+cargo test -p netdatad --test daemon        # starts the daemon, each time with directories of its own
+cargo clippy -p nd-ingest --all-targets
+cargo fmt --check
+```
+
+Tests need no root, no network and no C daemon. What C does is recorded in fixtures. `netdatad/tests/as-root.sh` runs in a
+container and tests what the daemon does as root.
+
+To compare with a C daemon: `api/examples/compare.rs` sends the same requests to two daemons, `collect/tools/compare_charts.py`
+compares the charts of the collectors, and `tests/query-corpus` tests the answers of queries. Give each daemon its own
+directories and port, set `DISABLE_TELEMETRY=1`, and `crash reports = off` in `[global]`: a test must send nothing to anybody.

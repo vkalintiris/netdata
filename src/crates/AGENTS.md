@@ -9,3 +9,7 @@ The repo-root `AGENTS.md` applies in full; where the two conflict, this more spe
   - the related documentation pages under `docs/`, such as `docs/opentelemetry/` and `docs/npm/network-flows/`.
 - This does not apply to code, code comments, developer specs (for example `FORMAT.md`), or your chat replies.
 - Do not edit generated `integrations/*.md` files; edit the crate's `metadata.yaml` instead.
+
+## The Agent In Rust
+
+`agent/` is the Netdata daemon in Rust. Read `agent/ARCHITECTURE.md` before you change it.

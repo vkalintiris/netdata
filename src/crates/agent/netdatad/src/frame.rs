@@ -17,7 +17,8 @@
 //! - The watcher of the shutdown has a thread, as the runtime may be what hangs.
 //!
 //! A panic in work that the frame started is a fatal error, as the daemon would go on without a part and nobody would
-//! know. A part that can go on without one of its modules catches the panics of that itself.
+//! know. So a panic must not get this far where the work can go on: the crates catch it at the smallest piece that can be
+//! given up or started again (a request, a plugin, a child, an exporter, a batch of writes), and log it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;

@@ -10,36 +10,8 @@
 //!   waits for charts that are locked, up to the limit of the step.
 //! - [`removal`]: the commands of `netdatacli` for nodes that do not come back.
 //!
-//! # Who gets a hook, in this order
-//!
-//! | Hook | Goes to |
-//! |------|---------|
-//! | `known_chart`, `known_dimension` | contexts; if they do not know it, metadata |
-//! | `host_changed` | metadata, contexts (`add_host`), ML, health, functions, streaming, Cloud |
-//! | `host_revived` | metadata, functions, streaming, health, ML, contexts |
-//! | `host_variable_changed` | health, streaming |
-//! | `host_archiving` | streaming: the receiver ends, and is waited for; health; ML; streaming: the sender; functions; Cloud |
-//! | `host_removed` | Cloud, contexts (`remove_host`, and `add_host` again when `replaced`), health, metadata if not `replaced` |
-//! | `disconnect_child` | streaming, waiting for the end of the receiver |
-//! | `host_data` | asked of streaming, health, ML, contexts |
-//! | `chart_changed` | contexts, health, ML, streaming, metadata |
-//! | `chart_removed` | streaming (its slot), health, contexts, ML, metadata |
-//! | `dimension_changed` | contexts, ML, metadata |
-//! | `dimension_removed` | contexts, ML, metadata if not `has_retention` |
-//! | `update_stream` | streaming |
-//! | `collect_point_begin`, `collect_is_anomalous`, `collect_received_anomaly`, `collect_point_end` | ML |
-//! | `collect_is_anomalous`, `collect_received_anomaly` | contexts too: they are told of each sample |
-//!
-//! The order matters where one looks at what the other did. The receiver of a child must be gone before anything of the host
-//! is taken apart, as it still collects. The sender goes after health and ML, which send through it. Functions go before
-//! Cloud tells which functions the host has. Metadata comes last at a removal: the others may ask it until then.
-//!
-//! `collect_*`, `chart_removed` and `dimension_removed` run with the chart locked: whoever gets them must not wait and must
-//! not lock a chart. Metadata and contexts only queue there. The hooks of samples are called for each of them: they must
-//! cost next to nothing.
-//!
-//! Metadata gets most of its changes without a hook: the model marks what changed, and
-//! [`pending`](super::metadata::pending) looks for the marks.
+//! `Engines` below gives the hooks of the model to the engines. What an engine hears of, and why in that order, is said at
+//! each of its methods.
 
 pub mod local;
 pub mod removal;
@@ -85,7 +57,16 @@ pub fn functions_of(host: &Host) -> Option<Arc<HostFunctions>> {
     host.slots.get(SlotId::Functions)
 }
 
-/// The one implementation of the hooks. See the table above.
+/// The one implementation of the hooks. [`Hooks`] says which of them run with a chart locked: an engine that is called there
+/// must not wait and must not lock a chart.
+///
+/// An engine that is not called has another way to learn of the change, or does not need it:
+///
+/// - Metadata: the model marks what changed, and [`pending`] looks for the marks every second. It is told only of rows that
+///   have to go.
+/// - What an engine keeps of an object is in the slots of that object, and goes with it.
+/// - Children that connect and leave are told by [`streaming`](super::streaming), in `connected` and `disconnected`. This
+///   starts and stops their machine learning and switches their alerts.
 struct Engines {
     contexts: Contexts,
     metadata: Arc<Metadata>,
@@ -150,6 +131,7 @@ impl Engines {
 }
 
 impl Hooks for Engines {
+    // Contexts know every identity that is stored, also of what has no samples. The database is not asked.
     fn known_chart(&self, host: &Host, id: &str, context: &str) -> Option<Uuid> {
         nd_contexts::model::known_chart(host, context, id)
     }
@@ -157,6 +139,7 @@ impl Hooks for Engines {
         nd_contexts::model::known_dimension(chart, id)
     }
 
+    // No engine looks at what another one did here. An archived host has no functions, they come back with `host_revived`.
     fn host_changed(&self, host: &Arc<Host>) {
         self.catalogue(host);
         if let Some(ml) = &self.ml {
@@ -171,9 +154,12 @@ impl Hooks for Engines {
         }
         self.cloud.nodes.host_changed(host);
     }
+    // Only contexts keep how far the history goes back.
     fn chart_replicated(&self, chart: &Arc<Chart>) {
         nd_contexts::model::chart_replicated(chart);
     }
+    // The receiver first: it still collects, so nothing of the host can be taken apart before it is gone. The sender after
+    // machine learning, which sends models through it. Cloud last: it looks at which functions the host has then.
     fn host_archiving(&self, host: &Arc<Host>) {
         let reason = HandshakeReason::HOST_CLEANUP;
         self.streaming.disconnect(host, reason);
@@ -190,11 +176,15 @@ impl Hooks for Engines {
         }
         self.cloud.nodes.host_archiving(host);
     }
+    // If the description is new, `host_changed` follows. The sender starts when somebody collects the host again, and machine
+    // learning when the child is connected or when it finds that a plugin collects the host.
     fn host_revived(&self, host: &Arc<Host>) {
         self.offer_functions(host);
         self.health.host_revived(host);
         self.catalogue(host);
     }
+    // `host_archiving` was called before, so health, machine learning and streaming have nothing left of it. Cloud first: it has to
+    // say goodbye with the node id. The stored alerts of the host go with the clean-up of the metadata.
     fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
         self.cloud.nodes.host_removed(host, replaced);
         self.contexts.remove_host(&host.machine_guid);
@@ -209,6 +199,7 @@ impl Hooks for Engines {
                 .submit_or_log(vec![Write::UnregisterNode(host.machine_guid)]);
         }
     }
+    // Alerts read the variables when they are evaluated.
     fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {
         if let Some(sender) = self.streaming.sender() {
             sender.host_variable_changed(host, name, value);
@@ -218,6 +209,7 @@ impl Hooks for Engines {
         let reason = HandshakeReason::LOCAL_VNODE_CLAIMED;
         self.streaming.disconnect(host, reason);
     }
+    // Only contexts and streaming know something of it that [`HostData`] has.
     fn host_data(&self, host: &Host) -> HostData {
         let mut data = nd_contexts::model::host_data(host);
         self.streaming.complete(host, &mut data);
@@ -232,6 +224,7 @@ impl Hooks for Engines {
         self.streaming.sender()?.update_stream(chart, now)
     }
 
+    // No engine looks at what another one did here.
     fn chart_changed(&self, chart: &Arc<Chart>) {
         nd_contexts::model::chart_changed(chart);
         self.health.chart_changed(chart);
@@ -242,6 +235,7 @@ impl Hooks for Engines {
             sender.chart_changed(chart);
         }
     }
+    // With the chart locked. What machine learning has of it goes with its slot. Its row goes with that of its last dimension.
     fn chart_removed(&self, chart: &Arc<Chart>) {
         if let Some(sender) = self.streaming.sender() {
             sender.chart_removed(chart);
@@ -249,12 +243,15 @@ impl Hooks for Engines {
         self.health.chart_removed(chart);
         nd_contexts::model::chart_removed(chart);
     }
+    // Machine learning looks for the state of the chart that `chart_changed` made. Health finds the dimensions of a chart when it
+    // evaluates, and the sender when it sends.
     fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
         nd_contexts::model::dimension_changed(chart, dimension);
         if let Some(ml) = &self.ml {
             ml.dimension_changed(chart, dimension);
         }
     }
+    // With the chart locked. While there are samples the row stays, as a dimension that comes back continues them.
     fn dimension_removed(
         &self,
         chart: &Arc<Chart>,

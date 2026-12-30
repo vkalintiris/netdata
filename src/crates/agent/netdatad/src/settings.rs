@@ -20,7 +20,8 @@ use nd_http::{AccessLists, AccessPattern, Gzip, HeaderSettings, TlsConfig};
 
 use crate::built;
 
-/// Everything read before the daemon starts its parts. Nothing of it changes while it runs.
+/// Everything read before the daemon starts its parts. Only `config` and `cloud` can change while it runs, by `netdatacli
+/// write-config`. The typed fields do not follow, so a new value counts only for what reads the option after that.
 pub struct Settings {
     pub config: Arc<Config>,
     pub facts: Facts,
