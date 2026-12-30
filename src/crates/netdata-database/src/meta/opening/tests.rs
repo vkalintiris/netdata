@@ -5,7 +5,6 @@ use crate::{
     meta::{Meta, care},
     settings,
     told::listener::{ERRORS, WARNINGS},
-    turns::Turns,
 };
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -53,8 +52,7 @@ impl Test {
     }
 
     fn open(&self) -> Result<Meta, Trouble> {
-        let turns = Box::leak(Box::<Turns>::default());
-        Meta::open(Some(self.directory.path()), turns)
+        Meta::open(Some(self.directory.path()))
     }
 
     /// Why it does not open.

@@ -59,6 +59,25 @@ fn a_reader_sees_what_is_committed_while_another_thread_writes() {
 }
 
 #[test]
+fn who_writes_has_the_turn_until_the_end() {
+    let (_directory, database) = open();
+    let (tell, has_turn) = mpsc::channel();
+    thread::scope(|scope| {
+        let result = database.write(|writer| {
+            scope.spawn(|| {
+                let turn = database.turn(Haste::Urgent).unwrap();
+                tell.send(()).unwrap();
+                drop(turn);
+            });
+            assert!(has_turn.recv_timeout(SHORT).is_err());
+            writer.write(|work| work.run("INSERT INTO t VALUES (1)", []))
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(has_turn.recv_timeout(LONG), Ok(()));
+    });
+}
+
+#[test]
 fn the_end_waits_for_the_readers() {
     let (directory, database) = open();
     let (begun, has_begun) = mpsc::channel();
@@ -73,7 +92,7 @@ fn the_end_waits_for_the_readers() {
             assert_eq!(result, Ok(0));
         });
         has_begun.recv().unwrap();
-        database.close(LONG);
+        assert!(database.close(LONG));
     });
     assert_eq!(WARNINGS.take(), [""; 0]);
     assert_eq!(database.read(number), Err(Failure::Closed));
@@ -85,7 +104,7 @@ fn the_end_waits_for_the_readers() {
 fn the_end_has_a_time_limit() {
     let (_directory, database) = open();
     let result = database.read(|work| {
-        database.close(SHORT);
+        assert!(!database.close(SHORT));
         number(work)
     });
     // who reads can go on
@@ -100,11 +119,11 @@ fn the_end_waits_for_a_transaction_in_parts() {
     let run = |sql| database.in_turn(|writer| writer.work().run(sql, []));
     assert_eq!(run("BEGIN"), Ok(()));
     assert_eq!(run("INSERT INTO t VALUES (1)"), Ok(()));
-    database.close(SHORT);
+    assert!(!database.close(SHORT));
     assert!(WARNINGS.take()[0].contains("still in use"));
     // it stays open, and its rows are not lost
     assert_eq!(run("COMMIT"), Ok(()));
-    database.close(SHORT);
+    assert!(database.close(SHORT));
     assert_eq!(WARNINGS.take(), [""; 0]);
     assert_eq!(run("SELECT 1"), Err(Failure::Closed));
     let file = rusqlite::Connection::open(directory.path().join("some.db")).unwrap();

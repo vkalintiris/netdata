@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `netdata-meta.db`: the nodes, their charts, and the alerts. C still writes a part of it, on a connection of its own.
+//! `netdata-meta.db`: the nodes, their charts, and the alerts.
 //!
 //! [`crate::nodes`], [`crate::charts`], [`crate::scan`], [`crate::health`] and [`crate::events`] have the functions for what is stored.
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     failure::Failure,
     interface::{Cache, Care},
     told,
-    turns::{Haste, Turn, Turns},
+    turns::{Haste, Turn},
     work::Work,
 };
 mod opening;
@@ -22,7 +22,7 @@ use std::{
     fs,
     path::Path,
     sync::{
-        Arc, LazyLock, Mutex, PoisonError, RwLock,
+        Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -45,9 +45,6 @@ const DELETE: &str = ".netdata-meta.db.delete";
 /// In memory, for all connections of the process.
 const FOR_TESTS: &str = "file:/netdata-meta.db?vfs=memdb";
 
-/// The threads that want to write the file of the Agent, on any connection.
-pub(crate) static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
-
 static OF_AGENT: RwLock<Option<Arc<Meta>>> = RwLock::new(None);
 
 /// That of the Agent.
@@ -58,7 +55,7 @@ pub fn of_agent() -> Result<Arc<Meta>, Failure> {
 
 /// Opens that of the Agent, in place of an earlier one.
 pub(crate) fn open_of_agent(directory: Option<&Path>) -> Result<(), Trouble> {
-    let meta = Meta::open(directory, &TURNS);
+    let meta = Meta::open(directory);
     let (meta, result) = match meta {
         Ok(meta) => (Some(Arc::new(meta)), Ok(())),
         Err(trouble) => (None, Err(trouble)),
@@ -97,13 +94,13 @@ pub struct Meta {
 
 impl Meta {
     /// Opens the one in this directory, with all of its tables. Without a directory it is one for tests, in memory.
-    pub(crate) fn open(directory: Option<&Path>, turns: &'static Turns) -> Result<Self, Trouble> {
+    pub(crate) fn open(directory: Option<&Path>) -> Result<Self, Trouble> {
         let path = match directory {
             Some(directory) => directory.join(NAME),
             None => FOR_TESTS.into(),
         };
         let meta = Self {
-            database: Database::with_turns(path, turns),
+            database: Database::new(path),
             checkpoints: Arc::default(),
             is_marked: AtomicBool::new(false),
             medians: Medians::default(),
@@ -143,7 +140,7 @@ impl Meta {
     }
 
     /// The turn of a thread that writes much, a part in each turn. Waits for it, and before it until the log is short.
-    pub(crate) fn patient_turn(&self) -> Result<Option<Turn<'static>>, Failure> {
+    pub(crate) fn patient_turn(&self) -> Result<Turn, Failure> {
         if let Some(checkpoints) = self.checkpoints() {
             checkpoints.wait();
         }
@@ -197,13 +194,10 @@ impl Meta {
         self.noting_damage(result)
     }
 
-    /// Has a thread copy the log into the file from now on. Returns whether one does.
-    pub(crate) fn start_checkpoints(&self) -> bool {
-        // the log has why
-        let started = Checkpoints::start(self.file()).unwrap_or_default();
-        let is_started = started.is_some();
-        *turn(&self.checkpoints) = started;
-        is_started
+    /// Has a thread copy the log into the file from now on, if it has a log.
+    pub(crate) fn start_checkpoints(&self) {
+        // the log of the Agent has why there is no thread
+        *turn(&self.checkpoints) = Checkpoints::start(self.file()).unwrap_or_default();
     }
 
     pub(crate) fn checkpoints(&self) -> Option<Arc<Checkpoints>> {
@@ -227,9 +221,9 @@ impl Meta {
         &self.medians
     }
 
-    /// Nothing is stored or read here from now on. C may still use the file.
-    pub(crate) fn close(&self) {
-        self.database.close(PATIENCE);
+    /// Nothing is stored or read from now on. Returns whether the file is closed.
+    pub(crate) fn close(&self) -> bool {
+        self.database.close(PATIENCE)
     }
 
     fn noting_damage<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {

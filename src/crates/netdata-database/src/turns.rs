@@ -7,7 +7,7 @@ use crate::database::turn;
 use std::{
     collections::VecDeque,
     sync::{
-        Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     thread::{self, ThreadId},
@@ -95,12 +95,12 @@ impl Turns {
     }
 
     /// As [`Turns::take`], and the turn ends with the value. `None` if the thread has the turn already.
-    pub(crate) fn turn(&self, haste: Haste) -> Option<Turn<'_>> {
+    pub(crate) fn turn(self: &Arc<Self>, haste: Haste) -> Option<Turn> {
         if turn(&self.line).taken_by == Some(thread::current().id()) {
             return None;
         }
         self.take(haste);
-        Some(Turn(self))
+        Some(Turn(Arc::clone(self)))
     }
 
     /// Whether an urgent one waits. A patient one should end its turn then.
@@ -110,9 +110,9 @@ impl Turns {
 }
 
 /// The turn of a thread.
-pub(crate) struct Turn<'a>(&'a Turns);
+pub(crate) struct Turn(Arc<Turns>);
 
-impl Drop for Turn<'_> {
+impl Drop for Turn {
     fn drop(&mut self) {
         self.0.give_back();
     }

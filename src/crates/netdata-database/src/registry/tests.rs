@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{settings, told::listener::ERRORS, turns::Turns};
+use crate::{settings, told::listener::ERRORS};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 fn open(count: u32) -> (TempDir, Meta, Connection) {
     settings::set_usual();
     let directory = TempDir::new().unwrap();
-    let meta = Meta::open(Some(directory.path()), Box::leak(Box::<Turns>::default())).unwrap();
+    let meta = Meta::open(Some(directory.path())).unwrap();
     let writer = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
     writer.execute_batch("BEGIN").unwrap();
     for number in 0..count {

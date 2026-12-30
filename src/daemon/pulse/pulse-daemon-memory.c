@@ -2,6 +2,7 @@
 
 #define PULSE_INTERNALS 1
 #include "pulse-daemon-memory.h"
+#include "netdata-database.h"
 #include "netdata-health-engine.h"
 #include "streaming/stream-replication-sender.h"
 #include "health/health.h"
@@ -161,9 +162,6 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
             rd_health_log = rrddim_add(st_memory, "health log", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
         }
 
-        sqlite3_int64 sqlite3_memory_used_current = 0, sqlite3_memory_used_highwater = 0;
-        sqlite3_status64(SQLITE_STATUS_MEMORY_USED, &sqlite3_memory_used_current, &sqlite3_memory_used_highwater, 1);
-
         size_t strings_memory = 0, strings_index = 0;
         string_statistics(NULL, NULL, NULL, NULL, NULL, &strings_memory, &strings_index, NULL, NULL);
         
@@ -173,7 +171,7 @@ void pulse_daemon_memory_do(bool extended __maybe_unused) {
         rrddim_set_by_pointer(
             st_memory, rd_db_rrd,
             (collected_number)__atomic_load_n(&pulse_rrd_memory_size, __ATOMIC_RELAXED));
-        rrddim_set_by_pointer(st_memory, rd_db_sqlite3, (collected_number)sqlite3_memory_used_current);
+        rrddim_set_by_pointer(st_memory, rd_db_sqlite3, (collected_number)netdata_database_memory());
 
 #ifdef DICT_WITH_STATS
         rrddim_set_by_pointer(st_memory, rd_collectors,

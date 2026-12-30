@@ -119,9 +119,9 @@ impl Models {
         }))
     }
 
-    /// Nothing is stored or loaded from now on.
-    pub fn close(&self) {
-        self.database.close(PATIENCE);
+    /// Nothing is stored or loaded from now on. Returns whether the file is closed.
+    pub fn close(&self) -> bool {
+        self.database.close(PATIENCE)
     }
 
     fn usable(&self) -> Result<(), Failure> {

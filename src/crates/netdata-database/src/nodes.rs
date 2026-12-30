@@ -346,6 +346,27 @@ impl Meta {
         ids.iter().for_each(|(node, id)| visit(node, id));
         result
     }
+
+    /// Gives all nodes with this hostname to `visit`, or without one all nodes. As [`Meta::archived_nodes`], also when it fails.
+    pub fn nodes_named(
+        &self,
+        hostname: Option<&[u8]>,
+        visit: impl FnMut(&[u8; 16]),
+    ) -> Result<(), Failure> {
+        let mut nodes = Vec::new();
+        let result = self.read(|work| {
+            work.each(
+                "SELECT host_id FROM host WHERE ?1 IS NULL OR hostname = ?1",
+                [text(hostname)],
+                |row| {
+                    nodes.extend(loose::uuid(row, 0));
+                    true
+                },
+            )
+        });
+        nodes.iter().for_each(visit);
+        result
+    }
 }
 
 #[cfg(test)]

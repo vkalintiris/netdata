@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{
-    settings,
-    told::listener::ERRORS,
-    turns::{Haste, Turns},
-};
+use crate::{settings, told::listener::ERRORS};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -15,9 +11,8 @@ const ID: [u8; 16] = [9; 16];
 
 struct Test {
     meta: Meta,
-    /// The connection of C.
-    of_c: Connection,
-    turns: &'static Turns,
+    /// Another program, which reads and writes the file.
+    other: Connection,
     _directory: TempDir,
 }
 
@@ -25,12 +20,10 @@ impl Test {
     fn new() -> Self {
         settings::set_usual();
         let directory = TempDir::new().unwrap();
-        let turns = Box::leak(Box::<Turns>::default());
-        let meta = Meta::open(Some(directory.path()), turns).unwrap();
+        let meta = Meta::open(Some(directory.path())).unwrap();
         Self {
             meta,
-            of_c: Connection::open(directory.path().join("netdata-meta.db")).unwrap(),
-            turns,
+            other: Connection::open(directory.path().join("netdata-meta.db")).unwrap(),
             _directory: directory,
         }
     }
@@ -48,12 +41,12 @@ impl Test {
     }
 
     fn change(&self, sql: &str) {
-        self.of_c.execute_batch(sql).unwrap();
+        self.other.execute_batch(sql).unwrap();
     }
 
     /// Each value as SQL has it, so its type is seen too.
     fn rows(&self, sql: &str) -> Vec<String> {
-        let mut statement = self.of_c.prepare(sql).unwrap();
+        let mut statement = self.other.prepare(sql).unwrap();
         let columns = statement.column_count();
         let read = |row: &Row<'_>| {
             let values = (0..columns).map(|column| match row.get_ref_unwrap(column) {
@@ -477,15 +470,39 @@ fn the_ids_of_all_nodes() {
     assert!(errors[0].contains("host_id is not") && errors[1].contains("node_id is not"));
 }
 
+#[test]
+fn nodes_are_found_by_their_hostname() {
+    let test = Test::with_nodes();
+    test.change(
+        "UPDATE host SET hostname = 'a' WHERE hops = 0;
+         UPDATE host SET hostname = 'ALL_NODES' WHERE hops = 1;
+         INSERT INTO host (host_id, hostname) VALUES (x'04', 'a')",
+    );
+    let named = |hostname| {
+        let mut nodes = Vec::new();
+        let give = |node: &[u8; 16]| {
+            // the caller stores something of each node
+            assert_eq!(test.meta.unregister_node(node), Ok(()));
+            nodes.push(*node);
+        };
+        assert_eq!(test.meta.nodes_named(hostname, give), Ok(()));
+        nodes.sort_unstable();
+        nodes
+    };
+    assert_eq!(named(Some(b"a")), [OWN]);
+    assert_eq!(named(Some(b"A")), [[0; 16]; 0]);
+    assert_eq!(named(Some(b"ALL_NODES")), [CHILD]);
+    assert_eq!(named(None), [OWN, CHILD]);
+}
+
 /// METASYNC stores charts for long, and children connect meanwhile.
 #[test]
 fn an_id_can_be_read_while_somebody_writes() {
     let test = Test::with_nodes();
-    test.turns.take(Haste::Patient);
+    let _turn = test.meta.patient_turn().unwrap();
     test.change("BEGIN IMMEDIATE; UPDATE node_instance SET node_id = NULL");
     assert_eq!(test.meta.node_id(&OWN), Ok(Some(ID)));
     test.change("ROLLBACK");
-    test.turns.give_back();
 }
 
 #[test]
@@ -496,4 +513,6 @@ fn nothing_happens_after_the_end() {
     assert_eq!(test.meta.node_id(&OWN), Err(Failure::Closed));
     let (result, nodes) = test.archived();
     assert_eq!((result, nodes.len()), (Err(Failure::Closed), 0));
+    let named = test.meta.nodes_named(None, |_| panic!("it is closed"));
+    assert_eq!(named, Err(Failure::Closed));
 }

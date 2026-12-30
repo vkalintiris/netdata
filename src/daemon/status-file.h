@@ -74,7 +74,7 @@ typedef struct daemon_status_file {
 
     struct {
         char abandoned[640];    // services and threads shutdown gave up waiting for, in step order
-        char sqlite_unsafe[160];// the first reason the SQLite teardown was suppressed
+        char sqlite_unsafe[160];// why a database was still open at the end, the first reason
     } shutdown;
 
     uint64_t oom_protection;
@@ -155,6 +155,7 @@ bool daemon_status_file_has_last_crashed(DAEMON_STATUS_FILE *ds);
 bool daemon_status_file_was_incomplete_shutdown(void);
 void daemon_status_file_set_shutdown_duration_ut(usec_t duration_ut);
 void daemon_status_file_shutdown_gave_up(const char *services, const char *threads);
+void daemon_status_file_shutdown_left_database_open(const char *reason);
 usec_t daemon_status_file_last_shutdown_duration_ut(void);
 
 void daemon_status_file_startup_step(const char *step);

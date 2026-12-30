@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{settings, turns::Turns};
+use crate::settings;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -8,8 +8,7 @@ const NOW_S: i64 = 1_700_000_000;
 
 fn open(directory: &TempDir) -> Meta {
     settings::set_usual();
-    let turns = Box::leak(Box::<Turns>::default());
-    Meta::open(Some(directory.path()), turns).unwrap()
+    Meta::open(Some(directory.path())).unwrap()
 }
 
 fn add(meta: &Meta, event: AgentEvent, values: &[i64]) {

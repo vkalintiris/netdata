@@ -2,14 +2,13 @@
 
 Follow the root [AGENTS.md](../../../AGENTS.md) and [src/crates/AGENTS.md](../AGENTS.md).
 
-This crate has the databases of the Agent. All SQL of the Agent moves here from C. Which files are here already is in
-[src/lib.rs](src/lib.rs).
+This crate has the databases of the Agent, and all of its SQL. Which files there are is in [src/lib.rs](src/lib.rs).
 
 ## The border
 
 - Only this crate names `rusqlite`. No connection, row or SQL text leaves it: a function says what is stored, such as "this
   alert". So nobody can write outside of a transaction, or forget how old files have to be read.
-- Rust calls the modules, and C calls `interface.rs`. The build makes the C header from it: never write or edit the header.
+- C has no SQL, and does not call SQLite. Rust calls the modules, and C calls `interface.rs`. The build makes the C header from it: never write or edit the header.
 - What the crate needs of the Agent, as the log and the charts about SQLite, comes from `netdata-agent` through `told.rs`. The
   tests have a listener there, so they need no Agent.
 - SQLite itself is the exception to the rule that `netdata-agent` declares all functions of C: `rusqlite` calls it. Its
@@ -27,10 +26,10 @@ This crate has the databases of the Agent. All SQL of the Agent moves here from 
 - `connection.rs` is the only place that opens a file. Each connection has one thread at a time.
 - A file that stays open and has more than one thread is a `Database`. Its writers take turns, and each read has a connection of
   its own, but only with a WAL.
-- C still writes `netdata-meta.db` too. Who writes it, in C or in Rust, MUST have the turn of `turns.rs` for the whole
-  transaction: SQLite would make the others poll for the lock, in no order. `Meta` takes it for Rust; in C,
-  `sqlite3_step_monitored` and `sqlite3_exec_monitored` do. A thread that has it in C MUST NOT call a function of Rust that
-  writes: that one fails.
+- Who writes a file has the turn of `turns.rs` for the whole transaction: `Database` takes it, and who writes much lets the
+  others go first. A thread that has it MUST NOT ask for it again: that fails.
+- When the Agent ends, `Database::close` waits some seconds for the threads that still use the file. If one needs longer, the
+  file stays open and the next start replays its log. So nothing is freed that a thread still uses.
 - Rows go one by one to a closure of the caller. It MUST NOT write to the same database, which would wait for itself.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
 - The one transaction that lasts over several calls of C is a `Scan`, the charts of a node. Its thread has the turn until the end of

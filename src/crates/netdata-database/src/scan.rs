@@ -60,7 +60,7 @@ pub struct Label<'a> {
 pub struct Scan {
     meta: Arc<Meta>,
     host: [u8; 16],
-    turn: Option<Turn<'static>>,
+    turn: Option<Turn>,
     /// Rows are gone after it was said that they are stored.
     has_lost_rows: bool,
 }
@@ -72,7 +72,7 @@ impl Meta {
         // when it is closed, each row would fail
         self.in_turn(|_| Ok(()))?;
         Ok(Scan {
-            turn,
+            turn: Some(turn),
             meta: Arc::clone(self),
             host: *host,
             has_lost_rows: false,
@@ -172,7 +172,7 @@ impl Scan {
         self.commit();
         drop(self.turn.take());
         // it fails only for a thread that has the turn already
-        self.turn = self.meta.patient_turn().unwrap_or_default();
+        self.turn = self.meta.patient_turn().ok();
     }
 
     /// Returns whether all rows are stored for which that was said. If not, nobody knows which.

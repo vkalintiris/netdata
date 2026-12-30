@@ -17,10 +17,6 @@
 
 #define SHUTDOWN_REQUESTED(config) (__atomic_load_n(&(config)->shutdown_requested, __ATOMIC_RELAXED))
 
-sqlite3 *db_meta = NULL;
-
-// SQL statements
-
 #define METADATA_MAINTENANCE_FIRST_CHECK (1800)     // Maintenance first run after agent startup in seconds
 #define METADATA_MAINTENANCE_CTX_CLEAN_REPEAT (300) // Repeat the clean-up of contexts that were deleted
 #define METADATA_HEALTH_LOG_INTERVAL (3600)         // Repeat maintenance for health
@@ -76,20 +72,6 @@ struct thread_unittest {
     unsigned processed;
     unsigned *done;
 };
-
-// returns -1 when the value is unavailable, which pulse turns into UINT64_MAX and skips
-int sql_metadata_cache_stats(int op)
-{
-    int count = 0, dummy;
-
-    if (unlikely(!db_meta))
-        return -1;
-
-    if (sqlite3_db_status(db_meta, op, &count, &dummy, 0) != SQLITE_OK)
-        return -1;
-
-    return count;
-}
 
 static inline void set_host_node_id(RRDHOST *host, nd_uuid_t *node_id)
 {
@@ -200,26 +182,7 @@ void sql_load_node_id(RRDHOST *host)
 
 bool sql_init_meta_database(bool in_memory, netdata_database_trouble_t *trouble)
 {
-    if (!netdata_database_open_meta(nd_bytes_of_text(in_memory ? NULL : netdata_configured_cache_dir), trouble))
-        return false;
-
-    // the one in memory lives as long as one of the two connections
-    char filename[FILENAME_MAX + 1] = "file:/netdata-meta.db?vfs=memdb";
-    if (!in_memory)
-        snprintfz(filename, sizeof(filename) - 1, "%s/netdata-meta.db", netdata_configured_cache_dir);
-
-    int rc = sqlite3_open_v2(filename, &db_meta, SQLITE_OPEN_READWRITE | (in_memory ? SQLITE_OPEN_URI : 0), NULL);
-    if (rc == SQLITE_OK)
-        rc = sqlite_configure_connection(db_meta);
-    if (rc == SQLITE_OK)
-        return true;
-
-    *trouble = (netdata_database_trouble_t){ 0 };
-    snprintfz(trouble->reason, sizeof(trouble->reason) - 1, "opening it again failed: SQLite rc %d (%s)", rc, sqlite3_errstr(rc));
-    sqlite3_close_v2(db_meta);
-    db_meta = NULL;
-    netdata_database_close_meta();
-    return false;
+    return netdata_database_open_meta(nd_bytes_of_text(in_memory ? NULL : netdata_configured_cache_dir), trouble);
 }
 
 // Metadata functions
@@ -1254,9 +1217,6 @@ static void store_hosts_metadata(struct meta_config_s *config, bool is_worker, b
             host_count = 1; // avoid division by zero
     }
 
-    // Reusable buffer for building SQL statements
-    BUFFER *work_buffer = buffer_create(1024, NULL);
-
     size_t count = 0;
     DICTFE host_dfe = {
         .dict = rrdhost_root_index,
@@ -1315,8 +1275,6 @@ static void store_hosts_metadata(struct meta_config_s *config, bool is_worker, b
             nd_log_daemon(NDLP_INFO, "METADATA: Progress of metadata storage: %6.2f%% completed", (100.0 * count / host_count));
     }
     dictionary_foreach_done(&host_dfe);
-
-    buffer_free(work_buffer);
 
     if (!is_worker) {
         COMPUTE_DURATION(report_duration, "us", started_ut, now_monotonic_usec());
@@ -1586,13 +1544,10 @@ static void metadata_event_loop(void *arg)
     // and what matters is not "did we time out" but "is a worker still using the databases".
     //
     // Such a worker runs on a libuv threadpool thread, which nd_thread_join_threads() does not
-    // know about and cannot wait for. It is still binding and stepping statements against
-    // db_meta.
-    // Suppress the whole SQLite teardown so its handles and statements stay valid until the
-    // process exits.
+    // know about and cannot wait for. The databases wait some seconds more for it when they
+    // close. No destructor may run while it does.
     if (config->metadata_running || config->ctx_load_running)
-        sqlite_mark_teardown_unsafe(
-            "a metadata worker outlived the shutdown wait and may still be using the databases");
+        netdata_exit_abandons("METASYNC ", "a metadata worker outlived the shutdown wait");
 
     rrdcontext_write_queued(true);
 
@@ -1603,7 +1558,7 @@ static void metadata_event_loop(void *arg)
     // metadata pending - store it now, or they will not exist after the
     // restart and their database files will be orphaned
     // (skip if a worker scan outlived the callback wait above: it is still
-    // using db_meta and no new scan can start once the command loop exits)
+    // storing hosts and no new scan can start once the command loop exits)
     if (!config->metadata_running)
         store_hosts_metadata(config, false, true);
     else
@@ -1619,9 +1574,6 @@ static void metadata_event_loop(void *arg)
     completion_mark_complete(&config->start_stop_complete);
 }
 
-// SQLite's own default.
-#define SQLITE_CHECKPOINT_PAGES (1000)
-
 void metadata_sync_shutdown(void)
 {
     cmd_data_t cmd;
@@ -1635,11 +1587,9 @@ void metadata_sync_shutdown(void)
         nd_log_daemon(NDLP_WARNING, "METADATA: Failed to send a shutdown command");
 
         // We never asked the metadata thread to stop, so we are returning with it - and its
-        // libuv workers - still running against db_meta. This is a worse position
-        // than the watchdog timeout below: there we at least drained for 15s first. Suppress
-        // the SQLite teardown before the caller walks into it.
-        sqlite_mark_teardown_unsafe(
-            "the metadata shutdown command could not be queued, so the metadata thread is still running");
+        // libuv workers - still running. This is a worse position than the
+        // watchdog timeout below: there we at least drained for 15s first.
+        netdata_exit_abandons("METASYNC ", "the shutdown command could not be queued, so the thread is still running");
         return;
     }
     nd_log_daemon(NDLP_INFO, "METADATA: Submitted shutdown command, waiting for ACK");
@@ -1650,26 +1600,12 @@ void metadata_sync_shutdown(void)
     int rc = nd_thread_join(meta_config.thread);
     if (rc) {
         nd_log_daemon(NDLP_ERR, "METADATA: Failed to join synchronization thread");
-
-        // Same reasoning as the enqueue failure above: an unjoined metadata thread may still
-        // be inside SQLite when the caller tears it down.
-        sqlite_mark_teardown_unsafe("the metadata synchronization thread could not be joined");
+        netdata_exit_abandons("METASYNC ", "the thread could not be joined");
     }
     else
         nd_log_daemon(NDLP_INFO, "METADATA: synchronization thread shutdown completed");
 
-    if (db_meta)
-        sqlite3_wal_autocheckpoint(db_meta, SQLITE_CHECKPOINT_PAGES);
     netdata_database_stop_checkpoints();
-}
-
-// SQLite calls it after each commit.
-static int after_commit(void *data __maybe_unused, sqlite3 *database, const char *name, int pages)
-{
-    if (netdata_database_committed(pages))
-        (void)sqlite3_wal_checkpoint_v2(database, name, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
-    // a failure here would become one of the statement, which is stored
-    return SQLITE_OK;
 }
 
 // -------------------------------------------------------------
@@ -1690,9 +1626,7 @@ void metadata_sync_init(void)
     // Reset the completion, we will use it again during shutdown
     completion_reset(&meta_config.start_stop_complete);
 
-    // SQLite alone has whoever commits the 1000th page copy the log, and all others wait for that, for example an alert
-    if (netdata_database_start_checkpoints())
-        sqlite3_wal_hook(db_meta, after_commit, NULL);
+    netdata_database_start_checkpoints();
 }
 
 //  Helpers

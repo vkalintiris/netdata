@@ -12,22 +12,22 @@
 //! - A panic never reaches C: it stops the Agent.
 use crate::{
     charts,
-    checkpoints::Checkpoints,
     cleanup::{self, CleanUp},
     contexts,
     database::turn,
     failure::Failure,
-    meta::{self, Meta, TURNS},
+    library,
+    meta::{self, Meta},
     models::Models,
     nodes, registry, scan, settings, told,
-    turns::Haste,
 };
 use netdata_agent::Bytes;
+use rusqlite::ffi;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     path::Path,
     ptr, slice,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
 };
 
 /// How SQLite works with the files: the values of the `PRAGMA` with these names.
@@ -47,12 +47,13 @@ pub struct Settings {
     pub cache_size: i64,
 }
 
-/// Comes before all others. Only the first call counts.
+/// Starts SQLite with these settings, of which only those of the first call count. Comes before a file is opened. Returns false when
+/// SQLite cannot be used. The log has why.
 ///
 /// # Safety
 /// The argument must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_database_set(settings: *const Settings) {
+pub unsafe extern "C" fn netdata_database_start(settings: *const Settings) -> bool {
     // SAFETY: the caller follows the rules above.
     let settings = unsafe { &*settings };
     let text = |text: Bytes| {
@@ -67,6 +68,20 @@ pub unsafe extern "C" fn netdata_database_set(settings: *const Settings) {
         journal_size_limit: settings.journal_size_limit,
         cache_size: settings.cache_size,
     });
+    library::start()
+}
+
+/// The version of SQLite, as `3.44.0`. It can come before the start, and stays valid.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_sqlite_version() -> *const c_char {
+    // SAFETY: it only gives a constant.
+    unsafe { ffi::sqlite3_libversion() }
+}
+
+/// How many bytes SQLite has now, for all files.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_memory() -> i64 {
+    library::memory()
 }
 
 static MODELS: OnceLock<Models> = OnceLock::new();
@@ -169,12 +184,11 @@ pub unsafe extern "C" fn netdata_database_load_models(
     }
 }
 
-/// Closes `ml.db`. Nothing is stored or loaded from now on. It waits some seconds for the threads that still do.
+/// Closes `ml.db`. Nothing is stored or loaded from now on. It waits some seconds for the threads that still do. Returns
+/// false when one of them needs longer: the file stays open.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_close_models() {
-    if let Some(models) = MODELS.get() {
-        models.close();
-    }
+pub extern "C" fn netdata_database_close_models() -> bool {
+    MODELS.get().is_none_or(Models::close)
 }
 
 static CONTEXTS: OnceLock<contexts::Contexts> = OnceLock::new();
@@ -525,12 +539,10 @@ pub unsafe extern "C" fn netdata_database_labels(
 }
 
 /// Closes what [`netdata_database_open_contexts`] opened. Nothing is stored or loaded from now on. It waits some seconds for the
-/// threads that still do.
+/// threads that still do. Returns false when one of them needs longer: the file stays open.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_close_contexts() {
-    if let Some(contexts) = CONTEXTS.get() {
-        contexts.close();
-    }
+pub extern "C" fn netdata_database_close_contexts() -> bool {
+    CONTEXTS.get().is_none_or(contexts::Contexts::close)
 }
 
 /// Why `netdata-meta.db` cannot be used.
@@ -601,16 +613,14 @@ pub unsafe extern "C" fn netdata_database_care_for_meta(directory: Bytes, care: 
     meta::care(path(unsafe { directory.get() }), care)
 }
 
-/// Closes what [`netdata_database_open_meta`] opened. Nothing of Rust is stored or loaded from now on. It waits some seconds for the
-/// threads that still do.
+/// Closes what [`netdata_database_open_meta`] opened. Nothing is stored or loaded from now on. It waits some seconds for the threads
+/// that still do. Returns false when one of them needs longer: the file stays open.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_close_meta() {
-    if let Ok(meta) = meta::of_agent() {
-        meta.close();
-    }
+pub extern "C" fn netdata_database_close_meta() -> bool {
+    meta::of_agent().map_or(true, |meta| meta.close())
 }
 
-/// What the cache of the connection of Rust did that writes `netdata-meta.db`. Returns false when nobody knows it now.
+/// What the cache of the connection that writes `netdata-meta.db` did. Returns false when nobody knows it now.
 ///
 /// # Safety
 /// The argument must follow the rules of this file.
@@ -872,6 +882,26 @@ pub unsafe extern "C" fn netdata_database_node_ids(
     with_meta(|meta| meta.node_ids(give)).is_ok()
 }
 
+/// Gives the 16 bytes of the UUID of each node with this hostname to `visit`, which can call all functions here. A hostname that is
+/// null is that of all nodes. Returns false if some are left out, because they cannot be read.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_database_nodes_named(
+    hostname: Bytes,
+    visit: unsafe extern "C" fn(data: *mut c_void, node: *const u8),
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: the caller follows the rules above.
+    let hostname = unsafe { text_if_any(hostname) };
+    let give = |node: &[u8; 16]| {
+        // SAFETY: it lives until C returns.
+        unsafe { visit(data, node.as_ptr()) }
+    };
+    with_meta(|meta| meta.nodes_named(hostname, give)).is_ok()
+}
+
 /// Notes how long a start or an end of this version of the Agent took, in microseconds.
 ///
 /// # Safety
@@ -1001,47 +1031,25 @@ unsafe fn uuid_if_any<'a>(bytes: *const u8) -> Option<&'a [u8; 16]> {
     (!bytes.is_null()).then(|| unsafe { uuid(bytes) })
 }
 
-/// Waits until the caller may write `netdata-meta.db`, on any connection. It MUST give the turn back, and MUST NOT ask for another one
-/// before. `is_patient`: it writes much, so others go first, and it should end its turn when one of them waits.
-/// Waits until the caller may write `netdata-meta.db` on its own connection. It MUST give the turn back, and MUST NOT ask for another
-/// one before, nor during a scan of its thread: it would wait for itself.
+/// From now on a thread copies the log of `netdata-meta.db` into the file. SQLite alone has whoever writes the 1000th page copy the
+/// log, and all others wait for that, for example an alert.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_take_turn() {
-    TURNS.take(Haste::Urgent);
-}
-
-/// Ends the turn, after the COMMIT.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_give_turn_back() {
-    TURNS.give_back();
-}
-
-fn checkpoints() -> Option<Arc<Checkpoints>> {
-    meta::of_agent().ok()?.checkpoints()
-}
-
-/// From now on a thread copies the log of `netdata-meta.db` into the file. Returns false when nobody does: the file has no log, or the
-/// thread cannot work.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_start_checkpoints() -> bool {
-    meta::of_agent().is_ok_and(|meta| meta.start_checkpoints())
-}
-
-/// Comes after each commit to `netdata-meta.db`, with the turn. `pages`: the size of the log. Returns whether the caller has to copy it.
-#[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_committed(pages: i32) -> bool {
-    checkpoints().is_some_and(|checkpoints| checkpoints.committed(pages.into()))
+pub extern "C" fn netdata_database_start_checkpoints() {
+    if let Ok(meta) = meta::of_agent() {
+        meta.start_checkpoints();
+    }
 }
 
 /// Has the thread copy what is in the log now.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_database_ask_for_checkpoint() {
-    if let Some(checkpoints) = checkpoints() {
+    let checkpoints = meta::of_agent().ok().and_then(|meta| meta.checkpoints());
+    if let Some(checkpoints) = checkpoints {
         checkpoints.ask();
     }
 }
 
-/// Ends the thread. SQLite copies the log itself again, as the writer has to say.
+/// Ends the thread. Whoever writes copies the log again.
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_database_stop_checkpoints() {
     if let Ok(meta) = meta::of_agent() {

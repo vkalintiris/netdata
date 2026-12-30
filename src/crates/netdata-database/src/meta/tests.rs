@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{loose, settings, told::listener::ERRORS, turns::Haste};
+use crate::{loose, settings, told::listener::ERRORS};
 use rusqlite::Connection;
 use std::{sync::mpsc::channel, thread, time::Instant};
 use tempfile::TempDir;
@@ -9,9 +9,8 @@ const SHORT: Duration = Duration::from_millis(50);
 
 struct Test {
     meta: Meta,
-    turns: &'static Turns,
-    /// The connection of C.
-    of_c: Connection,
+    /// Another program, which reads and writes the file.
+    other: Connection,
     directory: TempDir,
 }
 
@@ -21,14 +20,12 @@ fn open(journal: &str) -> Test {
         settings::set_no_wal();
     }
     let directory = TempDir::new().unwrap();
-    let turns = Box::leak(Box::<Turns>::default());
-    let meta = Meta::open(Some(directory.path()), turns).unwrap();
-    let of_c = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
-    of_c.execute_batch("CREATE TABLE t (a)").unwrap();
+    let meta = Meta::open(Some(directory.path())).unwrap();
+    let other = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
+    other.execute_batch("CREATE TABLE t (a)").unwrap();
     Test {
         meta,
-        turns,
-        of_c,
+        other,
         directory,
     }
 }
@@ -47,19 +44,19 @@ fn store(meta: &Meta) -> Result<(), Failure> {
 }
 
 #[test]
-fn c_and_rust_see_what_the_other_one_writes() {
+fn each_program_sees_what_the_other_one_writes() {
     let test = open("WAL");
-    test.of_c.execute("INSERT INTO t VALUES (1)", []).unwrap();
+    test.other.execute("INSERT INTO t VALUES (1)", []).unwrap();
     assert_eq!(test.meta.read(count), Ok(1));
     assert_eq!(store(&test.meta), Ok(()));
-    let seen = |sql| test.of_c.query_row(sql, [], |row| row.get::<_, i64>(0));
+    let seen = |sql| test.other.query_row(sql, [], |row| row.get::<_, i64>(0));
     assert_eq!(seen("SELECT count(*) FROM t"), Ok(2));
 }
 
 #[test]
 fn a_write_waits_for_its_turn_and_a_read_does_not() {
     let test = open("WAL");
-    test.turns.take(Haste::Patient);
+    let turn = test.meta.patient_turn().unwrap();
     thread::scope(|scope| {
         let (tell, done) = channel();
         let meta = &test.meta;
@@ -70,8 +67,8 @@ fn a_write_waits_for_its_turn_and_a_read_does_not() {
         });
         assert_eq!(done.recv(), Ok(Ok(0)));
         assert!(done.recv_timeout(SHORT).is_err());
-        assert!(test.turns.is_wanted());
-        test.turns.give_back();
+        assert!(test.meta.turn_is_wanted());
+        drop(turn);
         assert_eq!(done.recv(), Ok(Ok(1)));
     });
 }
@@ -79,10 +76,10 @@ fn a_write_waits_for_its_turn_and_a_read_does_not() {
 #[test]
 fn who_has_the_turn_already_does_not_wait_for_itself() {
     let test = open("WAL");
-    test.turns.take(Haste::Urgent);
+    let turn = test.meta.patient_turn().unwrap();
     assert_eq!(store(&test.meta), Err(Failure::Failed));
     assert!(ERRORS.take()[0].contains("this thread writes already"));
-    test.turns.give_back();
+    drop(turn);
     assert_eq!(store(&test.meta), Ok(()));
 }
 
@@ -92,7 +89,8 @@ fn a_file_without_a_log_can_be_read_too() {
     assert_eq!(store(&test.meta), Ok(()));
     assert_eq!(test.meta.read(count), Ok(1));
     assert_eq!(test.meta.read_beside(count), Ok(1));
-    assert!(!test.meta.start_checkpoints());
+    test.meta.start_checkpoints();
+    assert!(test.meta.checkpoints().is_none());
 }
 
 #[test]
@@ -107,7 +105,7 @@ fn sqlite_copies_a_long_log_when_no_thread_does() {
     fill();
     assert!(size() > 5_000_000);
 
-    assert!(test.meta.start_checkpoints());
+    test.meta.start_checkpoints();
     fill();
     let until = Instant::now() + PATIENCE;
     while size() < 10_000_000 {
@@ -137,13 +135,33 @@ fn a_damaged_file_is_marked_by_who_writes_too() {
 #[test]
 fn nothing_is_stored_after_the_end() {
     let test = open("WAL");
-    test.meta.close();
+    assert!(test.meta.close());
     assert_eq!(store(&test.meta), Err(Failure::Closed));
     assert_eq!(test.meta.read(count), Err(Failure::Closed));
     assert!(test.meta.cache().is_none());
     assert_eq!(ERRORS.take(), [""; 0]);
-    // C still uses it
-    assert_eq!(test.of_c.execute("INSERT INTO t VALUES (1)", []), Ok(1));
+    // the other one still uses it
+    assert_eq!(test.other.execute("INSERT INTO t VALUES (1)", []), Ok(1));
+}
+
+#[test]
+fn the_end_leaves_one_file_and_counts_for_the_next_start() {
+    let test = open("WAL");
+    let path = test.directory.path().join("netdata-meta.db");
+    let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+               INSERT INTO t SELECT i FROM n";
+    let index = "CREATE INDEX i ON t (a)";
+    let fill = |work: &Work<'_>| work.run(index, []).and_then(|()| work.run(sql, []));
+    assert_eq!(test.meta.write(fill), Ok(()));
+    let one = |work: &Work<'_>| work.run("DELETE FROM t WHERE a = 1", []);
+    assert_eq!(test.meta.write(one), Ok(()));
+    test.other.close().unwrap();
+    assert!(test.meta.close());
+    assert!(!path.with_file_name("netdata-meta.db-wal").exists());
+    let file = Connection::open(path).unwrap();
+    let counted = "SELECT count(*) FROM sqlite_stat1 WHERE tbl = 't'";
+    let counted = file.query_row(counted, [], |row| row.get::<_, i64>(0));
+    assert_eq!(counted, Ok(1));
 }
 
 /// The only test that uses that of the Agent.
@@ -152,8 +170,9 @@ fn the_one_of_the_agent_for_tests_is_in_memory() {
     settings::set_usual();
     assert!(matches!(of_agent(), Err(Failure::Closed)));
     open_of_agent(None).unwrap();
-    let of_c = Connection::open(FOR_TESTS).unwrap();
-    of_c.execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (5), (6)")
+    let other = Connection::open(FOR_TESTS).unwrap();
+    other
+        .execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (5), (6)")
         .unwrap();
     assert!(probe::change("INSERT INTO t VALUES (?), (x'01')", &[&7]));
     assert_eq!(
@@ -161,9 +180,9 @@ fn the_one_of_the_agent_for_tests_is_in_memory() {
         [[5, 1], [6, 1], [7, 1]]
     );
     assert_eq!(probe::bytes("SELECT a FROM t WHERE a > 'a'"), [[1]]);
-    of_agent().unwrap().close();
+    assert!(of_agent().unwrap().close());
     assert_eq!(
-        of_c.query_row("SELECT count(*) FROM t", [], |row| row.get(0)),
+        other.query_row("SELECT count(*) FROM t", [], |row| row.get(0)),
         Ok(4)
     );
 }

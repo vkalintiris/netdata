@@ -27,8 +27,7 @@ pub(crate) struct Database {
     /// Without a WAL a reader would keep the writer out, so all take turns on that one.
     has_wal: AtomicBool,
     readers: Readers,
-    /// Of all who write the file, when not only this does.
-    turns: Option<&'static Turns>,
+    turns: Arc<Turns>,
 }
 
 impl Database {
@@ -38,16 +37,7 @@ impl Database {
             writer: Mutex::default(),
             has_wal: AtomicBool::new(false),
             readers: Readers::new(path),
-            turns: None,
-        }
-    }
-
-    /// For a file that others write too, in the same process.
-    pub(crate) fn with_turns(path: PathBuf, turns: &'static Turns) -> Self {
-        let turns = Some(turns);
-        Self {
-            turns,
-            ..Self::new(path)
+            turns: Arc::default(),
         }
     }
 
@@ -99,23 +89,17 @@ impl Database {
 
     /// Whether somebody waits for the turn who is not patient.
     pub(crate) fn turn_is_wanted(&self) -> bool {
-        self.turns.is_some_and(Turns::is_wanted)
+        self.turns.is_wanted()
     }
 
-    /// Waits for the turn. `None` when nobody else writes the file.
-    pub(crate) fn turn(&self, haste: Haste) -> Result<Option<Turn<'static>>, Failure> {
-        let Some(turns) = self.turns else {
-            return Ok(None);
-        };
-        let Some(turn) = turns.turn(haste) else {
-            // It would wait for itself, for ever.
+    /// Waits for the turn.
+    pub(crate) fn turn(&self, haste: Haste) -> Result<Turn, Failure> {
+        self.turns.turn(haste).ok_or_else(|| {
+            // it would wait for itself, for ever
             let name = self.file().name();
-            told::error(&format!(
-                "SQL: {name}: this thread writes already, on another connection"
-            ));
-            return Err(Failure::Failed);
-        };
-        Ok(Some(turn))
+            told::error(&format!("SQL: {name}: this thread writes already"));
+            Failure::Failed
+        })
     }
 
     /// Sees what is committed. `work` MUST NOT use this database for anything else.
@@ -151,7 +135,8 @@ impl Database {
     }
 
     /// From now on nothing is read or written. When a thread needs longer than `patience` to end its work, the file stays open.
-    pub(crate) fn close(&self, patience: Duration) {
+    /// Returns whether it is closed.
+    pub(crate) fn close(&self, patience: Duration) -> bool {
         let until = Instant::now() + patience;
         // the last one that closes moves the WAL into the file, which a reader cannot
         let are_closed = self.readers.close(until);
@@ -159,15 +144,13 @@ impl Database {
         let (true, Some(mut writer)) = (are_closed, writer) else {
             let name = self.file().name();
             told::warning(&format!("SQL: {name}: it is still in use and stays open"));
-            return;
+            return false;
         };
-        // who closes a file with others last does it
-        if let Some(writer) = writer.take()
-            && self.turns.is_none()
-        {
+        if let Some(writer) = writer.take() {
             // the log has what does not work
             let _ = writer.work().run_once("PRAGMA optimize");
         }
+        true
     }
 }
 

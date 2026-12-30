@@ -20,4 +20,9 @@ void netdata_exit_gracefully(EXIT_REASON reason, bool exit_when_done);
 void netdata_exit_fatal(void);
 NORETURN void netdata_exit_process(int status);
 
+// Shutdown stops waiting for work that may still run. The status file says it, and the process ends without destructors.
+void netdata_exit_abandons(const char *who, const char *what);
+// The same for a thread that still uses a database, or may do so: the file stays open, and the next start finds all that is stored.
+void netdata_exit_leaves_database_open(const char *reason);
+
 #endif //NETDATA_DAEMON_SHUTDOWN_H

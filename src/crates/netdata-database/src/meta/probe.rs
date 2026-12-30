@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! For the tests that run in the Agent: any row, and what a disk can do.
 use super::{Meta, NAME, RECOVER, of_agent};
-use crate::turns::Turns;
 use rusqlite::{Connection, OpenFlags, ToSql, backup::Backup, params_from_iter};
 use std::{
     env,
@@ -114,10 +113,7 @@ pub fn is_repaired() -> Result<bool, Box<dyn Error>> {
 
 fn is_repaired_in(directory: &Path) -> Result<bool, Box<dyn Error>> {
     let path = directory.join(NAME);
-    let open = || {
-        let turns = Box::leak(Box::<Turns>::default());
-        Meta::open(Some(directory), turns).map_err(|trouble| trouble.to_string())
-    };
+    let open = || Meta::open(Some(directory)).map_err(|trouble| trouble.to_string());
     let is_whole = || -> rusqlite::Result<bool> {
         let file = Connection::open(&path)?;
         file.query_row("PRAGMA integrity_check", [], |row| {

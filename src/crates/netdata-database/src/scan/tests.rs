@@ -3,7 +3,6 @@ use super::*;
 use crate::{
     settings,
     told::listener::{ERRORS, TIME_OF_DAY_S, WARNINGS},
-    turns::{Haste, Turns},
 };
 use rusqlite::Connection;
 use std::{
@@ -18,7 +17,6 @@ const SHORT: Duration = Duration::from_millis(50);
 
 struct Test {
     meta: Arc<Meta>,
-    turns: &'static Turns,
     /// Another program, which reads and writes the file.
     other: Connection,
     directory: TempDir,
@@ -31,14 +29,12 @@ fn open() -> Test {
 
 fn open_as_set() -> Test {
     let directory = TempDir::new().unwrap();
-    let turns = Box::leak(Box::<Turns>::default());
-    let meta = Arc::new(Meta::open(Some(directory.path()), turns).unwrap());
+    let meta = Arc::new(Meta::open(Some(directory.path())).unwrap());
     let other = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
     // for who holds the file here, and no wait for the scan
     other.busy_timeout(Duration::ZERO).unwrap();
     Test {
         meta,
-        turns,
         other,
         directory,
     }
@@ -82,7 +78,7 @@ impl Test {
     }
 
     fn wait_until_wanted(&self) {
-        while !self.turns.is_wanted() {
+        while !self.meta.turn_is_wanted() {
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -353,7 +349,7 @@ fn who_waits_writes_between_two_rows() {
 #[test]
 fn others_go_before_the_scan() {
     let test = open();
-    test.turns.take(Haste::Urgent);
+    let turn = test.meta.patient_turn().unwrap();
     let (tell, order) = channel();
     thread::scope(|scope| {
         let (test, first) = (&test, tell.clone());
@@ -373,7 +369,7 @@ fn others_go_before_the_scan() {
             meta.write(write).unwrap();
         });
         test.wait_until_wanted();
-        test.turns.give_back();
+        drop(turn);
     });
     assert_eq!(order.iter().collect::<Vec<_>>(), ["other", "scan"]);
 }
@@ -522,7 +518,7 @@ fn a_thread_has_one_turn_at_a_time() {
 #[test]
 fn a_scan_waits_for_the_copy_of_a_long_log() {
     let test = open();
-    assert!(test.meta.start_checkpoints());
+    test.meta.start_checkpoints();
     assert_eq!(test.write_beside().recv(), Ok(Ok(())));
     let is_copied = || {
         let file = std::fs::read(test.directory.path().join("netdata-meta.db")).unwrap();

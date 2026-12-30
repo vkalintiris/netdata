@@ -2,6 +2,8 @@
 
 #include "common.h"
 #include "health/alert-rules.h"
+#include "netdata-database.h"
+#include "rust-bytes.h"
 
 static uv_thread_t thread;
 static uv_loop_t* loop;
@@ -569,7 +571,31 @@ static int remove_ephemeral_host(BUFFER *wb, const char *machine_guid, bool repo
     return 0;
 }
 
-#define SQL_HOSTNAME_TO_REMOVE "SELECT host_id FROM host WHERE (hostname = @hostname OR @hostname = 'ALL_NODES')"
+struct stale_nodes {
+    BUFFER *wb;
+    bool report_error;
+    bool unregister;
+    int cnt;
+    int busy;
+};
+
+static void remove_stale_node(void *data, const uint8_t *node)
+{
+    struct stale_nodes *nodes = data;
+    char guid[UUID_STR_LEN];
+    uuid_unparse_lower(*(const nd_uuid_t *)node, guid);
+
+    int rc = remove_ephemeral_host(nodes->wb, guid, nodes->report_error, nodes->unregister);
+    if (rc > 0) {
+        nodes->cnt += rc;
+        buffer_fast_strcat(nodes->wb, "\n", 1);
+    }
+    else if (rc < 0) {
+        nodes->busy++;
+        if (nodes->report_error)
+            buffer_fast_strcat(nodes->wb, "\n", 1);
+    }
+}
 
 static cmd_status_t cmd_remove_stale_node_internal(char *args, char **message, bool unregister)
 {
@@ -591,47 +617,20 @@ static cmd_status_t cmd_remove_stale_node_internal(char *args, char **message, b
     rrd_rdunlock();
 
     if (!machine_guid[0]) {
-        sqlite3_stmt *res = NULL;
-
         bool report_error = strcmp(args, "ALL_NODES") != 0;
+        struct stale_nodes nodes = { .wb = wb, .report_error = report_error, .unregister = unregister };
+        bool are_all = netdata_database_nodes_named(nd_bytes_of_text(report_error ? args : NULL), remove_stale_node, &nodes);
 
-        if (!PREPARE_STATEMENT(db_meta, SQL_HOSTNAME_TO_REMOVE, &res)) {
-            buffer_sprintf(wb, "Failed to prepare database statement to check for stale nodes");
-            goto done;
-        }
-
-        int param = 0;
-        SQLITE_BIND_FAIL(done0, sqlite3_bind_text(res, ++param, args, -1, SQLITE_STATIC));
-
-        param = 0;
-        int cnt = 0;
-        int busy = 0;
-        while (sqlite3_step_monitored(res) == SQLITE_ROW) {
-            char guid[UUID_STR_LEN];
-            if (!sqlite3_column_uuid_unparse_lower(res, 0, guid))
-                continue;
-            int rc = remove_ephemeral_host(wb, guid, report_error, unregister);
-            if (rc > 0) {
-                cnt += rc;
-                buffer_fast_strcat(wb, "\n", 1);
-            }
-            else if (rc < 0) {
-                busy++;
-                if (report_error)
-                    buffer_fast_strcat(wb, "\n", 1);
-            }
-        }
-        if (!cnt && !busy && buffer_strlen(wb) == 0) {
-            if (report_error)
+        if (!nodes.cnt && !nodes.busy && buffer_strlen(wb) == 0) {
+            if (!are_all)
+                buffer_sprintf(wb, "Failed to read the database to check for stale nodes");
+            else if (report_error)
                 buffer_sprintf(wb, "No match for \"%s\"", args);
             else
                 buffer_sprintf(wb, "No stale nodes found");
         }
-        else if (busy && !report_error)
-            buffer_sprintf(wb, "%d node%s %s busy - try again", busy, busy == 1 ? "" : "s", busy == 1 ? "is" : "are");
-    done0:
-        REPORT_BIND_FAIL(res, param);
-        SQLITE_FINALIZE(res);
+        else if (nodes.busy && !report_error)
+            buffer_sprintf(wb, "%d node%s %s busy - try again", nodes.busy, nodes.busy == 1 ? "" : "s", nodes.busy == 1 ? "is" : "are");
     }
     else
         (void) remove_ephemeral_host(wb, machine_guid, true, unregister);
@@ -810,9 +809,7 @@ cmd_status_t execute_command(cmd_t idx, char *args, char **message)
 // SCOPE, so the count is not over-trusted: this covers the QUEUED commands only. The signal
 // path calls execute_command(CMD_RELOAD_HEALTH / CMD_REOPEN_LOGS) directly on its own thread
 // (signal-handler.c), and CMD_EXIT is executed inline by parse_commands(); neither is counted.
-// CMD_RELOAD_HEALTH does reach SQLite (health_plugin_reload(), in Rust),
-// so "no commands in flight" means no netdatacli WORK ITEM is in flight - it is not a statement
-// about every SQLite user.
+// So "no commands in flight" means no netdatacli WORK ITEM is in flight.
 //
 // commands_exit() needs both. A handler can terminate the process from where it runs -
 // cmd_fatal_execute() calls fatal(), which runs the whole shutdown sequence on the threadpool
@@ -1130,8 +1127,8 @@ void commands_init(void)
 
     // Never (re)start the command server once shutdown has begun. Without this, a SIGTERM during
     // startup could have commands_exit() stop the loop while main() is still initializing, and
-    // the next commands_init() would bring a fresh loop up - dispatching commands that touch
-    // db_meta while the shutdown sequence is closing it.
+    // the next commands_init() would bring a fresh loop up - dispatching commands that use
+    // the databases while the shutdown sequence is closing them.
     if (exit_initiated_get()) {
         netdata_log_info("Not initializing the command server: shutdown has already begun.");
         return;
@@ -1143,7 +1140,7 @@ void commands_init(void)
     if (__atomic_load_n(&command_server_initialized, __ATOMIC_ACQUIRE) == CMD_INIT_STATUS_OFF) {
         netdata_log_info("Initializing command server for liveness CHECK");
         // Re-arm, so a second init/exit cycle in one process does not latch instead of
-        // joining. sqlite_library_init() does the same for its own flags.
+        // joining.
         __atomic_store_n(&commands_exit_in_progress, false, __ATOMIC_RELEASE);
         __atomic_store_n(&command_server_initialized, CMD_INIT_STATUS_INIT, __ATOMIC_RELEASE);
     }
@@ -1237,16 +1234,15 @@ void commands_exit(void)
     //
     // So: skip the join whenever we are the loop thread OR we are inside a command handler.
     //
-    // Whether to suppress the SQLite teardown as well is a SEPARATE question, and must not be
-    // answered by the shape of the path. `netdatacli shutdown-agent` is the stop command used
-    // by the installer and the documented manual stop, and CMD_EXIT itself touches no SQLite;
-    // latching there unconditionally would skip the database close, PRAGMA optimize and WAL
-    // checkpoint on ordinary restarts. Latch only when a command handler is actually in flight
-    // and may be holding SQLite state - which for the fatal-agent path includes ourselves.
+    // Whether work is abandoned as well is a SEPARATE question, and must not be answered by the
+    // shape of the path. `netdatacli shutdown-agent` is the stop command used by the installer
+    // and the documented manual stop, and an ordinary restart must not end without destructors.
+    // Say so only when a command handler is actually in flight - which for the fatal-agent path
+    // includes ourselves.
     // Do not touch `thread` until it exists - but do not demand CMD_INIT_STATUS_FULL either.
     // At CMD_INIT_STATUS_INIT the loop is already running (only help/ping/version are
-    // dispatchable, none of which touch SQLite, but the loop must still be stopped), so gating
-    // on FULL would leave it running straight through the SQLite teardown.
+    // dispatchable, but the loop must still be stopped), so gating on FULL would leave it running
+    // straight through the shutdown.
     if (!__atomic_load_n(&command_thread_created, __ATOMIC_ACQUIRE)) {
         netdata_log_info("Command server thread was never created; nothing to stop.");
         return;
@@ -1257,9 +1253,7 @@ void commands_exit(void)
         uint32_t in_flight = __atomic_load_n(&commands_in_flight, __ATOMIC_ACQUIRE);
 
         if (in_flight) {
-            sqlite_mark_teardown_unsafe(
-                "shutdown started inside the netdatacli command subsystem while a command was still "
-                "running, so the command loop cannot be drained");
+            netdata_exit_abandons("COMMANDS ", "shutdown started inside netdatacli while a command was still running");
             netdata_log_info(
                 "Command server cannot be joined from this thread; %u command(s) still in flight.", in_flight);
         }
@@ -1272,12 +1266,10 @@ void commands_exit(void)
 
     // Someone else is inside this function right now (see commands_exit_in_progress). We must
     // not join a thread they are already joining, and we cannot wait for them without risking a
-    // deadlock of our own - so we fall back to the other half of the contract and suppress the
-    // teardown, because we cannot establish that the command loop was drained.
+    // deadlock of our own - so we say that the work is abandoned, because we cannot establish that
+    // the command loop was drained.
     if (__atomic_exchange_n(&commands_exit_in_progress, true, __ATOMIC_ACQ_REL)) {
-        sqlite_mark_teardown_unsafe(
-            "another thread is already stopping the netdatacli command loop, so this one cannot "
-            "confirm it was drained");
+        netdata_exit_abandons("COMMANDS ", "another thread is already stopping the netdatacli command loop");
         return;
     }
 

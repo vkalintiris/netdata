@@ -317,9 +317,9 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND ENABLE_UNITTESTS)
     target_compile_definitions(libnetdata PRIVATE NETDATA_RUST_AGENT_TESTS=1)
 endif()
 
-# Rust calls functions of libnetdata by name. GNU ld reads the libraries once and in order, so libnetdata must also
-# come after the archive; mold does not need it, and hides a mistake here. SQLite, which Rust calls too, comes with it.
-corrosion_link_libraries(netdata_rust libnetdata)
+# Rust calls functions of libnetdata and SQLite by name. GNU ld reads the libraries once and in order, so both must also
+# come after the archive; mold does not need it, and hides a mistake here.
+corrosion_link_libraries(netdata_rust libnetdata ${NETDATA_SQLITE_LIBRARY})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
    AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)

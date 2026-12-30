@@ -5,6 +5,7 @@
 #include "./config.h"
 #include "common.h"
 #include "buildinfo.h"
+#include "netdata-database.h"
 
 typedef enum __attribute__((packed)) {
     BIB_PACKAGING_NETDATA_VERSION,
@@ -1212,7 +1213,7 @@ __attribute__((constructor)) void initialize_build_info(void) {
     build_info_set_status(BIB_FEATURE_ALLOCATOR, true);
     build_info_set_value(BIB_FEATURE_ALLOCATOR, "system");
 
-    build_info_set_value(BIB_DB_SQLITE, sqlite3_libversion());
+    build_info_set_value(BIB_DB_SQLITE, netdata_database_sqlite_version());
 
 #ifdef ENABLE_DBENGINE
     build_info_set_status(BIB_DB_DBENGINE, true);

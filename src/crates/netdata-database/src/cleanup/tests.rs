@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{
-    told::listener::{ARE_EMPTY, ERRORS, TIME_OF_DAY_S},
-    turns::Turns,
-};
+use crate::told::listener::{ARE_EMPTY, ERRORS, TIME_OF_DAY_S};
 use rusqlite::{Connection, params};
 use std::{
     cell::{Cell, RefCell},
@@ -20,7 +17,7 @@ const START_S: i64 = 1_000_000;
 struct Test {
     meta: Meta,
     /// Another connection.
-    of_c: Connection,
+    other: Connection,
     directory: TempDir,
 }
 
@@ -51,11 +48,11 @@ fn open() -> Test {
     settings::set_usual();
     TIME_OF_DAY_S.set(START_S);
     let directory = TempDir::new().unwrap();
-    let meta = Meta::open(Some(directory.path()), Box::leak(Box::<Turns>::default())).unwrap();
-    let of_c = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
+    let meta = Meta::open(Some(directory.path())).unwrap();
+    let other = Connection::open(directory.path().join("netdata-meta.db")).unwrap();
     let test = Test {
         meta,
-        of_c,
+        other,
         directory,
     };
     test.run(
@@ -66,28 +63,28 @@ fn open() -> Test {
 
 impl Test {
     fn run(&self, sql: &str) {
-        self.of_c.execute_batch(sql).unwrap();
+        self.other.execute_batch(sql).unwrap();
     }
 
     fn chart(&self, number: u32, node: &[u8; 16], context: Option<&str>) {
         let sql =
             "INSERT INTO chart (chart_id, host_id, type, id, context) VALUES (?, ?, 't', 'c', ?)";
         let values = params![id(number), node, context];
-        self.of_c.execute(sql, values).unwrap();
+        self.other.execute(sql, values).unwrap();
         self.label(number);
     }
 
     /// Gives the chart two labels.
     fn label(&self, chart: u32) {
         let sql = "INSERT INTO chart_label VALUES (?1, 1, 'a', 'x', 0), (?1, 1, 'b', 'y', 0)";
-        self.of_c.execute(sql, [id(chart)]).unwrap();
+        self.other.execute(sql, [id(chart)]).unwrap();
     }
 
     fn dimensions(&self, chart: u32, numbers: impl IntoIterator<Item = u32>) {
         self.run("BEGIN");
         for number in numbers {
             let sql = "INSERT INTO dimension (dim_id, chart_id, id) VALUES (?, ?, 'd')";
-            self.of_c.execute(sql, [id(number), id(chart)]).unwrap();
+            self.other.execute(sql, [id(number), id(chart)]).unwrap();
         }
         self.run("COMMIT");
     }
@@ -100,7 +97,7 @@ impl Test {
             "chart_id"
         };
         let sql = format!("SELECT DISTINCT {column} FROM {table} ORDER BY 1");
-        let mut statement = self.of_c.prepare(&sql).unwrap();
+        let mut statement = self.other.prepare(&sql).unwrap();
         let rows = statement
             .query_map([], |row| row.get::<_, [u8; 16]>(0))
             .unwrap();
@@ -109,14 +106,14 @@ impl Test {
     }
 
     fn count(&self, sql: &str) -> i64 {
-        self.of_c.query_row(sql, [], |row| row.get(0)).unwrap()
+        self.other.query_row(sql, [], |row| row.get(0)).unwrap()
     }
 
     /// Breaks the root of a table or an index, as a disk can.
     fn damage(&self, name: &str) {
         self.run("PRAGMA wal_checkpoint(TRUNCATE)");
         let sql = "SELECT rootpage FROM sqlite_schema WHERE name = ?";
-        let page: u32 = self.of_c.query_row(sql, [name], |row| row.get(0)).unwrap();
+        let page: u32 = self.other.query_row(sql, [name], |row| row.get(0)).unwrap();
         let path = self.directory.path().join("netdata-meta.db");
         let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
         file.seek(SeekFrom::Start((u64::from(page) - 1) * 4096))
@@ -497,7 +494,7 @@ fn a_pass_that_cannot_begin_is_tried_again() {
 /// The queue: the node, and the context.
 fn waiting(test: &Test) -> Vec<(u8, String)> {
     let sql = "SELECT host_id, context FROM ctx_metadata_cleanup ORDER BY 1, 2";
-    let mut statement = test.of_c.prepare(sql).unwrap();
+    let mut statement = test.other.prepare(sql).unwrap();
     let rows = statement.query_map([], |row| Ok((row.get::<_, [u8; 16]>(0)?[0], row.get(1)?)));
     rows.unwrap().map(Result::unwrap).collect()
 }
@@ -519,7 +516,7 @@ fn a_context_waits_once_with_its_last_time() {
     schedule_contexts(&test.meta, &[(NODE, b"b"), (NODE, b"\xff")], &always);
     let times = "SELECT group_concat(date_created) FROM \
                  (SELECT date_created FROM ctx_metadata_cleanup ORDER BY host_id, context)";
-    let times: String = test.of_c.query_row(times, [], |row| row.get(0)).unwrap();
+    let times: String = test.other.query_row(times, [], |row| row.get(0)).unwrap();
     assert_eq!(times, "1000000,1000009,1000009,1000000");
     let texts = "SELECT count(*) FROM ctx_metadata_cleanup WHERE typeof(context) = 'text'";
     assert_eq!(test.count(texts), 4);

@@ -177,17 +177,28 @@ static void rrdeng_flush_everything_and_wait(bool wait_flush, bool wait_collecto
 }
 #endif
 
-// set when shutdown stopped waiting for dbengine or parallel weights work that may still be running
+// set when shutdown stopped waiting for work that may still be running
 static bool work_abandoned = false;
 
-// The last thing shutdown does. When shutdown gave up on work that may still be running (a SQLite user on a libuv
-// threadpool worker, see sqlite_teardown_is_unsafe(), undrained dbengine work, or a parallel weights chunk),
-// exit() would run destructors under it: libuv's library destructor joins every threadpool thread - so the process
+void netdata_exit_abandons(const char *who, const char *what) {
+    __atomic_store_n(&work_abandoned, true, __ATOMIC_RELAXED);
+    nd_log_daemon(NDLP_WARNING, "EXIT: giving up on [ %s] %s", who, what);
+    daemon_status_file_shutdown_gave_up(who, what);
+}
+
+void netdata_exit_leaves_database_open(const char *reason) {
+    __atomic_store_n(&work_abandoned, true, __ATOMIC_RELAXED);
+    daemon_status_file_shutdown_left_database_open(reason);
+}
+
+// The last thing shutdown does. When shutdown gave up on work that may still be running (a job of METASYNC or
+// ACLKSYNC on a libuv threadpool worker, undrained dbengine work, or a parallel weights chunk), exit()
+// would run destructors under it: libuv's library destructor joins every threadpool thread - so the process
 // would wait for the job it already gave up on, until systemd kills it - and the other destructors free state that
 // work may still use. Shutdown is complete and its status saved by then: leave without running destructors. No
 // stdio flush either: a thread stuck mid-write may hold a stdio lock (the logger uses raw write()).
 NORETURN void netdata_exit_process(int status) {
-    if(sqlite_teardown_is_unsafe() || __atomic_load_n(&work_abandoned, __ATOMIC_RELAXED))
+    if(__atomic_load_n(&work_abandoned, __ATOMIC_RELAXED))
         _exit(status);
 
     exit(status);
@@ -298,29 +309,28 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
         weights_drained = false;
     else if(!weights_parallel_shutdown()) {
         weights_drained = false;
-        __atomic_store_n(&work_abandoned, true, __ATOMIC_RELAXED);
-        daemon_status_file_shutdown_gave_up("WEIGHTS ", "parallel weights work may still be running");
+        netdata_exit_abandons("WEIGHTS ", "parallel weights work may still be running");
     }
     watcher_step_complete(WATCHER_STEP_ID_STOP_ALL_REMAINING_WORKER_THREADS);
 
     cancel_main_threads();
 
-    // Stop the netdatacli command loop. Its handlers use db_meta directly, and commands_exit()
+    // Stop the netdatacli command loop. Its handlers use hosts and databases, and commands_exit()
     // is otherwise reached only from the signal path - on every other exit path the command
-    // thread just keeps running, straight through the SQLite teardown below.
+    // thread just keeps running, straight through the steps below.
     //
     // Drain it HERE, alongside the other thread cancellations, rather than just before the
-    // SQLite teardown. By that later point rrdhosts, dbengine and the metadata loop are already
+    // databases close. By that later point rrdhosts, dbengine and the metadata loop are already
     // gone, so waiting there for a handler like remove-stale-node would be waiting for it to
     // finish operating on subsystems that no longer exist. Draining here also matches what the
     // signal path already does, so the two orders agree.
     //
     // commands_exit() is idempotent and re-entry safe; where it cannot drain (it is called from
-    // the command thread itself, or another thread is already draining) it marks the SQLite
-    // teardown unsafe instead, which is the other half of the same contract.
+    // the command thread itself, or another thread is already draining) it says that the
+    // work is abandoned, so that no destructor runs under a handler.
     //
-    // Skipped entirely on an abnormal exit: there the teardown is suppressed anyway (see the
-    // abnormal latch below), so the join would buy nothing - while a handler blocked on a lock
+    // Skipped entirely on an abnormal exit: there the databases stay open anyway (see below), so
+    // the join would buy nothing - while a handler blocked on a lock
     // held by the thread that is currently fatal()ing would turn that fatal into a 135 s
     // watchdog SIGABRT, destroying the evidence of what actually went wrong.
     if (!abnormal)
@@ -364,10 +374,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
             freez(th);
 
             dbengine_drained = dbengine_shutdown();
-            if(!dbengine_drained) {
-                __atomic_store_n(&work_abandoned, true, __ATOMIC_RELAXED);
-                daemon_status_file_shutdown_gave_up("DBENGINE ", "pool work may still be running");
-            }
+            if(!dbengine_drained)
+                netdata_exit_abandons("DBENGINE ", "pool work may still be running");
             watcher_step_complete(WATCHER_STEP_ID_STOP_DBENGINE_TIERS);
         }
         else {
@@ -387,45 +395,27 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     }
 
     // Do not record the shutdown duration in SQLite here. The steps above may have given up on threads (the
-    // metadata worker, health) that are still inside db_meta, and any statement on that shared connection would
-    // wait for them until the shutdown watchdog aborts the agent. The watcher records the duration in the status
+    // metadata worker, health) that still write netdata-meta.db, and this thread would wait
+    // for its turn until the shutdown watchdog aborts the agent. The watcher records the duration in the status
     // file instead, and the next start imports it into the agent event log.
 
     nd_thread_join_threads();
     watcher_step_complete(WATCHER_STEP_ID_JOIN_STATIC_THREADS);
 
-    // Everything below destroys SQLite state. Before any of it, establish that nobody can
-    // still be using it - and where we cannot establish that, say so and let the teardown
-    // suppress itself rather than free memory out from under a running thread.
-    //
-    // HEALTH is the thread that matters here. It caches prepared statements
-    // (KeptStatements in src/crates/netdata-agent/src/sql.rs) and nothing above
-    // joins it: service_wait_exit() at the top of this function is bounded and proceeds
-    // regardless, and nd_thread_join_threads() only drains threads that have ALREADY exited.
-    // Ask the service registry directly - a thread leaves it from its per-thread cleanup,
-    // which runs after its own cleanup handlers, so "gone" means health finished finalizing
-    // its statements.
-    //
-    // Do NOT try to infer this from the service_wait_exit() call above: it was given a mask of
-    // four services and returns a single bool for all of them, so a slow HTTPD would look
-    // exactly like a live HEALTH and we would suppress teardown on every ordinary shutdown.
-    if (service_is_running(SERVICE_HEALTH))
-        sqlite_mark_teardown_unsafe(
-            "the health thread is still running and may be using its cached SQL statements");
+    // Health can still wait for a notification, and nothing above joins it: service_wait_exit() is bounded, and
+    // nd_thread_join_threads() only drains threads that have already exited. Ask the service registry, which a
+    // thread leaves in its own cleanup. The service_wait_exit() above cannot tell: it returns one bool for four
+    // services. It has put the thread in the status file already.
+    if(service_is_running(SERVICE_HEALTH))
+        __atomic_store_n(&work_abandoned, true, __ATOMIC_RELAXED);
 
-    // An abnormal exit skipped the whole block above: metadata_sync_shutdown() never ran, so
-    // the metadata thread and its libuv workers were never asked to stop and are still binding
-    // and stepping statements against db_meta. None of the latch setters in
-    // that function can have fired, because it was not called.
-    //
-    // This is also the path where tearing SQLite down does the most damage: a second crash
-    // inside the teardown masks the fatal that caused the abnormal exit in the first place,
-    // which is exactly the evidence we need to diagnose it.
-    if (abnormal)
-        sqlite_mark_teardown_unsafe(
-            "the shutdown is abnormal, so the metadata subsystem was never stopped");
-
-    sqlite_close_databases();
+    // On an abnormal exit metadata_sync_shutdown() did not run, and the thread that is fatal can be in the middle of
+    // a write. Closing would wait for that, only to copy the logs of the databases into their files. The next start
+    // finds in the logs all that is stored.
+    if(abnormal)
+        netdata_exit_leaves_database_open("the shutdown is abnormal, so the metadata subsystem was never stopped");
+    else
+        sqlite_close_databases();
     watcher_step_complete(WATCHER_STEP_ID_CLOSE_SQL_DATABASES);
 
     // unlink the pid
@@ -438,12 +428,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // loop is still live and we unlink from under it:
     //
     //  - `netdatacli shutdown-agent`: shutdown runs ON the command event-loop thread, so it
-    //    cannot be joined. The SQLite teardown is NOT suppressed here, and does not need to be:
-    //    CMD_EXIT runs inline in parse_commands() and touches no SQLite, and that thread is
-    //    executing the teardown rather than serving the loop. It is suppressed only if some
-    //    OTHER command is in flight at the time.
-    //  - an abnormal exit, where commands_exit() is skipped entirely. The teardown IS suppressed
-    //    there, by the abnormal latch above.
+    //    cannot be joined.
+    //  - an abnormal exit, where commands_exit() is skipped entirely.
     //
     // ENOENT just means libuv beat us to it.
     const char *pipe = daemon_pipename();
@@ -458,10 +444,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // last: everything after this (the final status save, the out-of-memory fatal) reads the retained sample.
     // A sampler stuck in a system memory read (e.g. a hung lxcfs) is left behind.
     bool sysmem_sampler_stopped = os_system_memory_sampler_stop(5 * USEC_PER_SEC);
-    if(!sysmem_sampler_stopped) {
-        __atomic_store_n(&work_abandoned, true, __ATOMIC_RELAXED);
-        daemon_status_file_shutdown_gave_up("SYSMEM ", "SYSMEM could not be stopped (may be stuck reading system memory)");
-    }
+    if(!sysmem_sampler_stopped)
+        netdata_exit_abandons("SYSMEM ", "SYSMEM could not be stopped (may be stuck reading system memory)");
     watcher_step_complete(WATCHER_STEP_ID_STOP_SYSTEM_MEMORY_SAMPLER);
 
     watcher_shutdown_end();

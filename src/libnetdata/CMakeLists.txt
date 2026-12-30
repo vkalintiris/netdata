@@ -156,8 +156,6 @@ if(HAVE_LIBBACKTRACE)
     netdata_add_libbacktrace_to_target(libnetdata)
 endif()
 
-netdata_add_sqlite3_to_target(libnetdata)
-
 if(OS_WINDOWS)
         set(HAVE_ETW True)
         set(HAVE_WEL True)

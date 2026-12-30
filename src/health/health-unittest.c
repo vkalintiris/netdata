@@ -64,7 +64,6 @@ int health_cloud_unittest(void) {
         netdata_health_test_saves(host, (const uint8_t (*)[16])&host->host_id.uuid, report);
         netdata_health_test_cloud(
             host, (const uint8_t (*)[16])&host->host_id.uuid, unknown, (const uint8_t (*)[16])&unknown->host_id.uuid, report);
-        report(nd_bytes_of_text("no statement is left"), !sqlite3_next_stmt(db_meta, NULL));
         host_free(host);
         host_free(unknown);
     }
@@ -72,8 +71,6 @@ int health_cloud_unittest(void) {
         failures++;
 
     netdata_database_close_meta();
-    sql_close_database(db_meta, "METADATA");
-    db_meta = NULL;
 
     netdata_log_info("ALERT QUEUE TEST: %d failure(s)", failures);
     return failures ? 1 : 0;

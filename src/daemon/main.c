@@ -150,9 +150,6 @@ int help(int exitcode) {
             "  -W sqlite-analyze        Run update statistics and exit.\n\n"
             "  -W sqlite-alert-cleanup  Perform maintenance on the alerts table.\n\n"
 #ifdef ENABLE_UNITTESTS
-            "  -W sqlite-lease-test     Test that a slow SQLite connection does not block unrelated\n"
-            "                           SQLite users and that teardown waits for running SQLite\n"
-            "                           operations, and exit.\n\n"
 #ifdef ENABLE_DBENGINE
             "  -W createdataset=N       Create a DB engine dataset of N seconds and exit.\n\n"
             "  -W stresstest=A,B,C,D,E,F,G\n"
@@ -642,7 +639,6 @@ int netdata_main(int argc, char **argv) {
 #ifdef ENABLE_DBENGINE
                             if (test_dbengine()) return 1;
 #endif
-                            if (sqlite_lease_unittest()) return 1;
                             if (string_unittest(10000)) return 1;
                             if (dictionary_unittest(10000)) return 1;
                             if (aral_unittest(10000)) return 1;
@@ -697,9 +693,7 @@ int netdata_main(int argc, char **argv) {
                             if (cached_sid_username_unittest()) return 1;
                             if (netdata_registry_unittest()) return 1;
 #endif
-                            // MUST stay last: it runs the real sqlite_close_databases(), after which no
-                            // SQLite work is admitted
-                            if (sqlite_lease_teardown_unittest()) return 1;
+                            sqlite_close_databases();
                             rrdlabels_aral_destroy(false);
                             fprintf(stderr, "\n\nALL TESTS PASSED\n\n");
                             return 0;
@@ -870,16 +864,6 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "pluginsd-ipmi") == 0) {
                             unittest_running = true;
                             return pluginsd_ipmi_unittest();
-                        }
-                        else if(strcmp(optarg, "sqlite-lease-test") == 0) {
-                            unittest_running = true;
-                            // the same SQLite setup as -W unittest; the teardown test runs the real teardown,
-                            // so it goes last, in this process only
-                            if (sqlite_library_init())
-                                return 1;
-                            int errors = sqlite_lease_unittest();
-                            errors += sqlite_lease_teardown_unittest();
-                            return errors ? 1 : 0;
                         }
 #ifdef HAVE_STACKTRACE
                         else if(strcmp(optarg, "stacktracetest") == 0) {
@@ -1631,7 +1615,7 @@ int netdata_main(int argc, char **argv) {
     netdata_log_info(
         "NETDATA STARTUP: version '%s', sqlite '%s', completed in %llu ms (median start up time is %llu ms). "
         "Netdata, full-stack observability: the AI SRE that learns your stack!",
-        NETDATA_VERSION, sqlite3_libversion(),
+        NETDATA_VERSION, netdata_database_sqlite_version(),
         (ready_ut - started_ut) / USEC_PER_MS, median_start_time / USEC_PER_MS);
 
     netdata_database_clean_agent_events();

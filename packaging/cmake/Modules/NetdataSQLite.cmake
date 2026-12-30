@@ -5,7 +5,8 @@
 #
 # This fetches the SQLite source tree (via tarball, git clone, or a local
 # source directory), generates the amalgamation at build time, then compiles
-# it as a separate static library that links into libnetdata.
+# it as a separate static library that links into the daemon. Only Rust calls
+# it: src/crates/netdata-database.
 #
 # With ENABLE_BUNDLED_SQLITE turned off none of that happens and the SQLite
 # library of the system is used instead, see netdata_detect_sqlite3().
@@ -97,12 +98,9 @@ function(netdata_bundle_sqlite3)
 
         target_compile_options(sqlite3 PRIVATE -Wno-unused-parameter)
 
-        target_include_directories(sqlite3 PUBLIC "${sqlite_OUTPUT_DIR}")
+        target_include_directories(sqlite3 PRIVATE "${sqlite_OUTPUT_DIR}")
 
         add_dependencies(sqlite3 sqlite_project)
-
-        set(NETDATA_SQLITE_INCLUDE_DIRS "${sqlite_OUTPUT_DIR}" PARENT_SCOPE)
-        set(NETDATA_SQLITE_LIBRARIES sqlite3 PARENT_SCOPE)
 
         message(STATUS "Finished preparing SQLite ${SQLITE_VERSION}")
 endfunction()
@@ -118,9 +116,12 @@ endfunction()
 # built from the SQLite sources, against a library that has
 # SQLITE_ENABLE_DBPAGE_VTAB, so recovery of the metadata database is left out
 # in this mode.
+#
+# NETDATA_SQLITE_LIBRARY is the target to link.
 macro(netdata_detect_sqlite3)
         if(ENABLE_BUNDLED_SQLITE)
                 netdata_bundle_sqlite3()
+                set(NETDATA_SQLITE_LIBRARY sqlite3)
         else()
                 pkg_check_modules(SQLITE3 IMPORTED_TARGET sqlite3>=${SQLITE_SYSTEM_MIN_VERSION})
 
@@ -129,15 +130,6 @@ macro(netdata_detect_sqlite3)
                 endif()
 
                 message(STATUS "Using system SQLite ${SQLITE3_VERSION}")
+                set(NETDATA_SQLITE_LIBRARY PkgConfig::SQLITE3)
         endif()
 endmacro()
-
-function(netdata_add_sqlite3_to_target _target)
-        if(ENABLE_BUNDLED_SQLITE)
-                target_include_directories(${_target} BEFORE PUBLIC "${NETDATA_SQLITE_INCLUDE_DIRS}")
-                target_link_libraries(${_target} PUBLIC ${NETDATA_SQLITE_LIBRARIES})
-                add_dependencies(${_target} sqlite3)
-        else()
-                target_link_libraries(${_target} PUBLIC PkgConfig::SQLITE3)
-        endif()
-endfunction()

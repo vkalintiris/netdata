@@ -5,7 +5,7 @@ use super::{
     queues::{Due, Noted, Sent, Waiting},
     *,
 };
-use crate::{settings, turns::Turns};
+use crate::settings;
 use rusqlite::Connection;
 use std::collections::HashSet;
 use tempfile::TempDir;
@@ -22,8 +22,8 @@ const CRITICAL: i64 = 4;
 
 struct Test {
     meta: Meta,
-    /// The connection of C.
-    of_c: Connection,
+    /// Another program, which reads and writes the file.
+    other: Connection,
     _directory: TempDir,
 }
 
@@ -31,11 +31,10 @@ impl Test {
     fn new() -> Self {
         settings::set_usual();
         let directory = TempDir::new().unwrap();
-        let turns = Box::leak(Box::<Turns>::default());
-        let meta = Meta::open(Some(directory.path()), turns).unwrap();
+        let meta = Meta::open(Some(directory.path())).unwrap();
         Self {
             meta,
-            of_c: Connection::open(directory.path().join("netdata-meta.db")).unwrap(),
+            other: Connection::open(directory.path().join("netdata-meta.db")).unwrap(),
             _directory: directory,
         }
     }
@@ -52,11 +51,11 @@ impl Test {
     }
 
     fn change(&self, sql: &str) {
-        self.of_c.execute_batch(sql).unwrap();
+        self.other.execute_batch(sql).unwrap();
     }
 
     fn rows<const N: usize>(&self, sql: &str) -> Vec<[i64; N]> {
-        let mut statement = self.of_c.prepare(sql).unwrap();
+        let mut statement = self.other.prepare(sql).unwrap();
         let read = |row: &Row<'_>| Ok(std::array::from_fn(|column| loose::integer(row, column)));
         let rows = statement.query_map([], read).unwrap();
         rows.map(Result::unwrap).collect()

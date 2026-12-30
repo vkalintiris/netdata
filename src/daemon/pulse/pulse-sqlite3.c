@@ -23,31 +23,6 @@ static struct sqlite3_statistics {
     PAD64(uint64_t) sqlite3_context_cache_write;
 } sqlite3_statistics = { 0 };
 
-void pulse_sqlite3_query_completed(bool success, bool busy, bool locked) {
-    if(!sqlite3_statistics.enabled) return;
-
-    __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_made, 1, __ATOMIC_RELAXED);
-
-    if(success) {
-        __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_ok, 1, __ATOMIC_RELAXED);
-    }
-    else {
-        __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_failed, 1, __ATOMIC_RELAXED);
-
-        if(busy)
-            __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_failed_busy, 1, __ATOMIC_RELAXED);
-
-        if(locked)
-            __atomic_fetch_add(&sqlite3_statistics.sqlite3_queries_failed_locked, 1, __ATOMIC_RELAXED);
-    }
-}
-
-void pulse_sqlite3_row_completed(void) {
-    if(!sqlite3_statistics.enabled) return;
-
-    __atomic_fetch_add(&sqlite3_statistics.sqlite3_rows, 1, __ATOMIC_RELAXED);
-}
-
 void pulse_sqlite3_add(uint64_t ok, uint64_t failed, uint64_t busy, uint64_t locked, uint64_t rows) {
     if(!sqlite3_statistics.enabled) return;
 
@@ -60,8 +35,6 @@ void pulse_sqlite3_add(uint64_t ok, uint64_t failed, uint64_t busy, uint64_t loc
 }
 
 static inline void sqlite3_statistics_copy(struct sqlite3_statistics *gs) {
-    static usec_t last_run = 0;
-
     gs->sqlite3_queries_made          = __atomic_load_n(&sqlite3_statistics.sqlite3_queries_made, __ATOMIC_RELAXED);
     gs->sqlite3_queries_ok            = __atomic_load_n(&sqlite3_statistics.sqlite3_queries_ok, __ATOMIC_RELAXED);
     gs->sqlite3_queries_failed        = __atomic_load_n(&sqlite3_statistics.sqlite3_queries_failed, __ATOMIC_RELAXED);
@@ -69,52 +42,24 @@ static inline void sqlite3_statistics_copy(struct sqlite3_statistics *gs) {
     gs->sqlite3_queries_failed_locked = __atomic_load_n(&sqlite3_statistics.sqlite3_queries_failed_locked, __ATOMIC_RELAXED);
     gs->sqlite3_rows                  = __atomic_load_n(&sqlite3_statistics.sqlite3_rows, __ATOMIC_RELAXED);
 
-    // the budget since our previous run: we run every pulse step
-    usec_t step = (usec_t)pulse_update_every() * USEC_PER_SEC;
-    usec_t timeout = step + step / 3;
-    usec_t now = now_monotonic_usec();
-    if(!last_run)
-        last_run = now;
-    bool query_sqlite3 = now - last_run < timeout;
-
-    // queried in this order; once the time budget is exceeded, this and all
-    // remaining counters are set to UINT64_MAX (unavailable)
-    const struct { int op; uint64_t *value; } metadata[] = {
-        { SQLITE_DBSTATUS_CACHE_HIT,   &gs->sqlite3_metadata_cache_hit   },
-        { SQLITE_DBSTATUS_CACHE_MISS,  &gs->sqlite3_metadata_cache_miss  },
-        { SQLITE_DBSTATUS_CACHE_SPILL, &gs->sqlite3_metadata_cache_spill },
-        { SQLITE_DBSTATUS_CACHE_WRITE, &gs->sqlite3_metadata_cache_write },
+    netdata_database_cache_t metadata = {
+        .hits = UINT64_MAX, .misses = UINT64_MAX, .spills = UINT64_MAX, .writes = UINT64_MAX,
     };
-
-    for(size_t i = 0; i < _countof(metadata); i++) {
-        if(query_sqlite3 && now_monotonic_usec() - last_run < timeout)
-            *metadata[i].value = (uint64_t) sql_metadata_cache_stats(metadata[i].op);
-        else {
-            *metadata[i].value = UINT64_MAX;
-            query_sqlite3 = false;
-        }
-    }
-
-    // C and Rust have a connection each
-    netdata_database_cache_t alerts;
-    if(gs->sqlite3_metadata_cache_write != UINT64_MAX && netdata_database_meta_cache(&alerts)) {
-        gs->sqlite3_metadata_cache_hit   += alerts.hits;
-        gs->sqlite3_metadata_cache_miss  += alerts.misses;
-        gs->sqlite3_metadata_cache_spill += alerts.spills;
-        gs->sqlite3_metadata_cache_write += alerts.writes;
-    }
+    // leaves them as they are when it cannot say
+    netdata_database_meta_cache(&metadata);
+    gs->sqlite3_metadata_cache_hit   = metadata.hits;
+    gs->sqlite3_metadata_cache_miss  = metadata.misses;
+    gs->sqlite3_metadata_cache_spill = metadata.spills;
+    gs->sqlite3_metadata_cache_write = metadata.writes;
 
     netdata_database_cache_t contexts = {
         .hits = UINT64_MAX, .misses = UINT64_MAX, .spills = UINT64_MAX, .writes = UINT64_MAX,
     };
-    // leaves them as they are when it cannot say
     netdata_database_contexts_cache(&contexts);
     gs->sqlite3_context_cache_hit   = contexts.hits;
     gs->sqlite3_context_cache_miss  = contexts.misses;
     gs->sqlite3_context_cache_spill = contexts.spills;
     gs->sqlite3_context_cache_write = contexts.writes;
-
-    last_run = now_monotonic_usec();
 }
 
 void pulse_sqlite3_do(bool extended) {

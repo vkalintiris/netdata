@@ -969,13 +969,6 @@ static void daemon_status_file_migrate_once(void) {
     daemon_status_file_session_status_writer_leave();
 }
 
-// call with the session status writer held
-static void dsf_capture_sqlite_unsafe_reason(void) {
-    const char *reason = sqlite_teardown_unsafe_reason();
-    if(reason && !session_status.shutdown.sqlite_unsafe[0])
-        safecpy(session_status.shutdown.sqlite_unsafe, reason);
-}
-
 // returns true when this call starts the shutdown (the first EXITING refresh)
 static bool daemon_status_file_refresh(DAEMON_STATUS status) {
     usec_t now_ut = now_realtime_usec();
@@ -1109,9 +1102,6 @@ static bool daemon_status_file_refresh(DAEMON_STATUS status) {
         simple_pattern_free(dbengine_pattern);
         simple_pattern_free(sqlite_pattern);
     }
-
-    if(status == DAEMON_STATUS_EXITING || status == DAEMON_STATUS_EXITED)
-        dsf_capture_sqlite_unsafe_reason();
 
     dsf_release(session_status);
     daemon_status_file_session_status_writer_leave();
@@ -1949,7 +1939,6 @@ void daemon_status_file_shutdown_timeout(const char *step, BUFFER *trace) {
                   "shutdown timed out at step: %s", step);
 
     safecpy(session_status.fatal.function, "shutdown_timeout");
-    dsf_capture_sqlite_unsafe_reason();
     dsf_release(session_status);
     daemon_status_file_publish_fatal_snapshot(&session_status);
     daemon_status_file_session_status_writer_leave();
@@ -1998,8 +1987,8 @@ bool daemon_status_file_was_incomplete_shutdown(void) {
 
 // The shutdown watcher records how long a completed shutdown took, right before it saves DAEMON_STATUS_EXITED.
 // The next start imports it into the agent event log (see daemon_status_file_last_shutdown_duration_ut()).
-// Shutdown itself must not write it to SQLite: by then threads that shutdown gave up on may still hold db_meta,
-// and a write would wait for them until the shutdown watchdog aborts the agent.
+// Shutdown itself must not write it to SQLite: by then threads that shutdown gave up on may still write
+// netdata-meta.db, and it would wait for them until the shutdown watchdog aborts the agent.
 void daemon_status_file_set_shutdown_duration_ut(usec_t duration_ut) {
     daemon_status_file_session_status_writer_enter();
     session_status.timings.exit_ut = duration_ut;
@@ -2028,6 +2017,18 @@ void daemon_status_file_shutdown_gave_up(const char *services, const char *threa
         snprintfz(&dst[used], size - used, "%s%s", used ? "; " : "", entry);
     else if(used < 3 || strcmp(&dst[used - 3], "...") != 0)
         memcpy(&dst[used], "...", 4);
+
+    dsf_release(session_status);
+    daemon_status_file_session_status_writer_leave();
+}
+
+// The end of the Agent leaves a database open, because some thread still uses it or may do so. The first reason stays.
+void daemon_status_file_shutdown_left_database_open(const char *reason) {
+    daemon_status_file_session_status_writer_enter();
+    dsf_acquire(session_status);
+
+    if(!session_status.shutdown.sqlite_unsafe[0])
+        safecpy(session_status.shutdown.sqlite_unsafe, reason);
 
     dsf_release(session_status);
     daemon_status_file_session_status_writer_leave();

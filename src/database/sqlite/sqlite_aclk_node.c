@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "sqlite_functions.h"
+#include "database/rrd.h"
 #include "sqlite_aclk_node.h"
 
 #include "../../aclk/aclk_contexts_api.h"

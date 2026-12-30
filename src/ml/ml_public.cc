@@ -590,7 +590,8 @@ void ml_db_open()
 }
 
 void ml_fini() {
-    netdata_database_close_models();
+    if (!netdata_database_close_models())
+        netdata_exit_leaves_database_open("ml.db was still in use");
 }
 
 void ml_start_threads() {

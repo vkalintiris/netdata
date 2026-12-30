@@ -3,10 +3,7 @@
 #ifndef NETDATA_SQLITE_METADATA_H
 #define NETDATA_SQLITE_METADATA_H
 
-#include "sqlite3.h"
-#include "sqlite_functions.h"
-
-extern sqlite3 *db_meta;
+#include "database/rrd.h"
 
 // To initialize and shutdown
 void metadata_sync_init(void);
@@ -18,15 +15,12 @@ void metaqueue_ml_load_models(RRDDIM *rd);
 bool metadata_queue_load_host_context();
 void reset_host_context_load_flag();
 
-int sql_metadata_cache_stats(int op);
-
 void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id);
 void sql_load_node_id(RRDHOST *host);
 
 bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *label_value);
 
-// Rust gets netdata-meta.db ready, then the code here opens a connection of its own to it. in_memory: for tests, without a file.
-// When this returns false, trouble says why.
+// Opens netdata-meta.db. in_memory: for tests, without a file. When this returns false, trouble says why.
 struct netdata_database_trouble_t;
 bool sql_init_meta_database(bool in_memory, struct netdata_database_trouble_t *trouble);
 

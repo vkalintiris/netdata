@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{settings, told::listener::ERRORS, turns::Turns};
+use crate::{settings, told::listener::ERRORS};
 use rusqlite::Connection;
 use std::fs;
 use tempfile::TempDir;
@@ -37,8 +37,7 @@ fn directory() -> (TempDir, Connection) {
 }
 
 fn open(directory: &TempDir) -> Meta {
-    let turns = Box::leak(Box::<Turns>::default());
-    Meta::open(Some(directory.path()), turns).unwrap()
+    Meta::open(Some(directory.path())).unwrap()
 }
 
 fn dimension(last: u8) -> [u8; 16] {
