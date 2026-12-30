@@ -230,12 +230,12 @@ impl Watch {
             if !has_changed {
                 continue;
             }
-            if !is_collected
-                && !host.is_online()
-                && let Some(sender) = self.of.streaming.sender()
-            {
+            if !is_collected && !host.is_online() {
                 // or two agents that collected it before could stream it to each other
-                sender.stop(&host, HandshakeReason::VNODE_IS_STALE);
+                self.of
+                    .streaming
+                    .sender()
+                    .stop(&host, HandshakeReason::VNODE_IS_STALE);
             }
             self.cloud.nodes.tell_state(&host, VIRTUAL_NODE_DELAY);
         }

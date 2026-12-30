@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::metadata::{Metadata, pending};
 use super::storage;
-use super::streaming::Streaming;
+use super::streaming::Sending;
 use crate::frame::Parts;
 use crate::shutdown::Step;
 use crate::status::now_s;
@@ -39,7 +39,7 @@ const EVERY: Duration = Duration::from_secs(1);
 struct Database {
     metadata: Arc<Metadata>,
     hosts: Arc<Hosts>,
-    streaming: Arc<Streaming>,
+    streaming: Sending,
     cloud: Arc<Nodes>,
     /// Of hosts that are gone from the model.
     tiers: Box<[HostTier]>,
@@ -259,7 +259,7 @@ pub fn open(
     storage: &storage::Joined,
     metadata: &Arc<Metadata>,
     hosts: &Arc<Hosts>,
-    streaming: &Arc<Streaming>,
+    streaming: &Sending,
     cloud: &Arc<Nodes>,
 ) -> Contexts {
     let backend = Database {

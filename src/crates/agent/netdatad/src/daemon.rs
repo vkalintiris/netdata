@@ -419,20 +419,22 @@ pub async fn run(ground: Ground) -> bool {
         .is_some_and(|ml| ml.takes(&settings.host.hostname));
     let info = Arc::new(info);
 
-    let streaming = streaming::open(
+    let sending = streaming::open(
         &mut parts,
         streaming::Needs {
             settings: settings.clone(),
             functions: functions.calls.clone(),
             health: health.clone(),
-            ml: ml.clone(),
             metadata: metadata.clone(),
-            storage: storage.clone(),
             cloud: cloud.clone(),
             queries: Arc::clone(&queries),
             started,
+            anomaly_charts: ml.as_ref().is_some_and(|ml| ml.streams_charts()),
         },
     );
+    if let Some(ml) = &ml {
+        ml.connect(&sending);
+    }
 
     steps.next("RRD structures");
     let contexts = contexts::open(
@@ -440,9 +442,11 @@ pub async fn run(ground: Ground) -> bool {
         &storage,
         &metadata,
         &hosts,
-        &streaming,
+        &sending,
         &cloud.nodes,
     );
+    let streaming = streaming::receive(&settings, sending, &hosts, &storage, ml.as_ref());
+    cloud_facts.connect(&streaming);
     let needs = model::Needs {
         hosts,
         settings: settings.clone(),
@@ -465,7 +469,6 @@ pub async fn run(ground: Ground) -> bool {
     let Ok(model) = tokio::task::spawn_blocking(move || model::open(&needs)).await else {
         fatal!("the start of the model panicked");
     };
-    streaming::receive(&streaming, &model.hosts);
     model::start(&mut parts, &model, &status);
     contexts::start(&mut parts, &contexts, &cloud.nodes);
     model::removal::start(&commands, &model.hosts, &metadata, &cloud);
@@ -499,7 +502,6 @@ pub async fn run(ground: Ground) -> bool {
     alerts::start(&mut parts, &rules, &commands).await;
 
     let pulse = pulse::open(&settings, &model.hosts, front.counters());
-    cloud_facts.connect(&streaming);
 
     steps.next("claiming info");
     let ready = cloud::join(opened, &contexts, &health, &commands).await;
@@ -551,7 +553,7 @@ pub async fn run(ground: Ground) -> bool {
         },
     };
     // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for minutes
-    streaming::start(&mut parts, &streaming, &model.hosts, &contexts);
+    streaming::start(&mut parts, &streaming, &contexts);
     web::start(&mut parts, bound, needs).await;
 
     steps.next("static threads");

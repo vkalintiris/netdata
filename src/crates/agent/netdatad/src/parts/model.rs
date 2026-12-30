@@ -149,9 +149,7 @@ impl Hooks for Engines {
         if !host.flags().contains(HostFlags::ARCHIVED) {
             self.offer_functions(host);
         }
-        if let Some(sender) = self.streaming.sender() {
-            sender.host_changed(host);
-        }
+        self.streaming.sender().host_changed(host);
         self.cloud.nodes.host_changed(host);
     }
     // Only contexts keep how far the history goes back.
@@ -167,9 +165,7 @@ impl Hooks for Engines {
         if let Some(ml) = &self.ml {
             ml.stop_host(host);
         }
-        if let Some(sender) = self.streaming.sender() {
-            sender.stop(host, reason);
-        }
+        self.streaming.sender().stop(host, reason);
         if let Some(functions) = functions_of(host) {
             functions.close();
             host.slots.clear(SlotId::Functions);
@@ -201,9 +197,9 @@ impl Hooks for Engines {
     }
     // Alerts read the variables when they are evaluated.
     fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {
-        if let Some(sender) = self.streaming.sender() {
-            sender.host_variable_changed(host, name, value);
-        }
+        self.streaming
+            .sender()
+            .host_variable_changed(host, name, value);
     }
     fn disconnect_child(&self, host: &Arc<Host>) {
         let reason = HandshakeReason::LOCAL_VNODE_CLAIMED;
@@ -221,7 +217,7 @@ impl Hooks for Engines {
         chart: &Arc<Chart>,
         now: Microseconds,
     ) -> Option<Box<dyn UpdateStream>> {
-        self.streaming.sender()?.update_stream(chart, now)
+        self.streaming.sender().update_stream(chart, now)
     }
 
     // No engine looks at what another one did here.
@@ -231,15 +227,11 @@ impl Hooks for Engines {
         if let Some(ml) = &self.ml {
             ml.chart_changed(chart);
         }
-        if let Some(sender) = self.streaming.sender() {
-            sender.chart_changed(chart);
-        }
+        self.streaming.sender().chart_changed(chart);
     }
     // With the chart locked. What machine learning has of it goes with its slot. Its row goes with that of its last dimension.
     fn chart_removed(&self, chart: &Arc<Chart>) {
-        if let Some(sender) = self.streaming.sender() {
-            sender.chart_removed(chart);
-        }
+        self.streaming.sender().chart_removed(chart);
         self.health.chart_removed(chart);
         nd_contexts::model::chart_removed(chart);
     }

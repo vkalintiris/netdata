@@ -36,7 +36,7 @@ use nd_text::JsonWriter;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use super::streaming::Streaming;
+use super::streaming::{Sending, Streaming};
 use crate::frame::Parts;
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
@@ -79,7 +79,7 @@ struct Found {
 
 /// The way of a model to the parent.
 struct Parent {
-    streaming: Arc<Streaming>,
+    sending: Sending,
     host: Arc<Host>,
     chart: Arc<Chart>,
     dimension: Arc<Dimension>,
@@ -114,13 +114,11 @@ impl Target for Found {
             dimension: &parent.dimension.id,
         };
         let is_connected = |sender: &nd_streaming::send::Sender| sender.sending(&parent.host).1;
-        let sender = parent.streaming.sender();
-        sender
-            .filter(|sender| is_connected(sender))
-            .is_some_and(|sender| {
-                let message = encode_message(ids, model);
-                sender.send_model(&parent.chart, &parent.dimension, message.as_bytes())
-            })
+        let sender = parent.sending.sender();
+        is_connected(sender) && {
+            let message = encode_message(ids, model);
+            sender.send_model(&parent.chart, &parent.dimension, message.as_bytes())
+        }
     }
 }
 
@@ -128,14 +126,14 @@ impl Target for Found {
 struct Dimensions {
     /// Queries of users that run now.
     queries: Arc<AtomicUsize>,
-    streaming: Arc<OnceLock<Arc<Streaming>>>,
+    streaming: Arc<OnceLock<Sending>>,
 }
 
 fn target(
     host: &Arc<Host>,
     chart: &Arc<Chart>,
     dimension: &Arc<Dimension>,
-    streaming: Option<&Arc<Streaming>>,
+    sending: Option<&Sending>,
 ) -> Option<Found> {
     Some(Found {
         of: dimension.slots.get(SlotId::Ml)?,
@@ -143,8 +141,8 @@ fn target(
         update_every: chart.update_every(),
         is_replicating: chart.is_replicating(),
         samples: dimension.metrics.first()?.clone(),
-        parent: streaming.map(|streaming| Parent {
-            streaming: streaming.clone(),
+        parent: sending.map(|sending| Parent {
+            sending: sending.clone(),
             host: host.clone(),
             chart: chart.clone(),
             dimension: dimension.clone(),
@@ -187,7 +185,7 @@ pub struct Ml {
     /// New dimensions, whose models are not read yet.
     new: Mutex<Vec<Weak<Dimension>>>,
     /// It is made later.
-    streaming: Arc<OnceLock<Arc<Streaming>>>,
+    streaming: Arc<OnceLock<Sending>>,
     /// Of the state of all hosts, as of the last detection.
     bytes: AtomicU64,
 }
@@ -244,9 +242,9 @@ pub async fn open(
 }
 
 impl Ml {
-    pub fn connect(&self, streaming: &Arc<Streaming>) {
+    pub fn connect(&self, sending: &Sending) {
         // there is one
-        let _ = self.streaming.set(streaming.clone());
+        let _ = self.streaming.set(sending.clone());
     }
 
     /// The charts of the detection go to the parent too.

@@ -15,7 +15,7 @@
 //!    [`model::hosts`]: the model without a host, which the parts below keep.
 //! 3. [`functions`]: the calls, and dynamic configuration. [`registry`]. [`cloud`], which hears of all that follows.
 //! 4. [`health`] and [`ml`]: only their state, so that hosts and charts can have it.
-//! 5. [`streaming`]: the sender, which the hooks of the model need. [`contexts`], empty.
+//! 5. [`streaming`]: the side that sends. [`contexts`], empty. Then the side that receives, which refuses children for now.
 //! 6. [`model`]: its hooks are connected with all of the above, so that no host is ever without them. The local host is
 //!    created here, with its labels from the system information; then the archived hosts are loaded.
 //! 7. [`health`]: the rules, and the thread that evaluates them; then the same for [`alerts`]. [`cloud`]: the claim.

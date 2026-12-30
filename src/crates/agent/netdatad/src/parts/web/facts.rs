@@ -13,7 +13,6 @@ use nd_api::{Host, Hosts};
 use nd_base::Seconds;
 use nd_functions::HostFunctions;
 use nd_model::Chart;
-use nd_streaming::receive::Daemon;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
@@ -202,7 +201,7 @@ impl AgentFacts for Facts {
 impl DaemonFacts for Facts {
     // C answers `info` with 503 until it has started, and children wait for the same
     fn ready(&self) -> bool {
-        Daemon::accepts_children(&*self.streaming)
+        self.streaming.is_open()
     }
     fn release_channel(&self) -> &str {
         self.channel

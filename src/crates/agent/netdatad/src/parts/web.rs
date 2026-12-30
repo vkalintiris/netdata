@@ -93,9 +93,10 @@ impl Web {
     }
 }
 
-/// The handler that the server and Cloud have from the beginning. It is filled when the parts are ready.
+/// The handler that the server and Cloud have from the beginning, as the sockets open before the change of user.
 #[derive(Default)]
 pub struct Front {
+    /// Empty while the daemon starts: then the answer to all is 503. [`start`] fills it when the parts are ready.
     web: OnceLock<Web>,
     /// For the charts of the daemon.
     counters: Arc<Counters>,
@@ -132,9 +133,8 @@ impl Handler for Front {
     }
 
     fn stream(&self, request: &Request) -> StreamReply {
-        let receivers = self.web.get().and_then(|web| web.streaming.receivers());
-        match receivers {
-            Some(receivers) => receivers.accept(request),
+        match self.web.get() {
+            Some(web) => web.streaming.receivers().accept(request),
             None => StreamReply::Refuse {
                 code: 503,
                 body: Vec::new(),

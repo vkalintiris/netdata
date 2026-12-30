@@ -84,7 +84,7 @@ impl Sources {
 
     /// Bytes that wait to be sent to a parent, over all hosts.
     fn send_buffers(&self) -> Option<u64> {
-        let sender = self.streaming.sender()?;
+        let sender = self.streaming.sender();
         let hosts = self.hosts.all();
         let waiting = hosts.iter().filter_map(|host| sender.status(host));
         count(waiting.map(|status| status.buffer.0).sum())

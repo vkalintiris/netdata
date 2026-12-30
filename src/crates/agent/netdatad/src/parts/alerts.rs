@@ -178,11 +178,7 @@ impl Daemon for Agent {
 
     /// Queries of users go first, and what fills the higher tiers of a child.
     fn must_wait(&self) -> bool {
-        let is_backfilling = self
-            .streaming
-            .receivers()
-            .is_some_and(|receivers| receivers.is_backfilling());
-        is_backfilling || self.queries.load(Ordering::Relaxed) > 1
+        self.streaming.receivers().is_backfilling() || self.queries.load(Ordering::Relaxed) > 1
     }
 
     fn sender(&self, node: &str) -> Sender {

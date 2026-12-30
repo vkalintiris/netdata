@@ -16,7 +16,6 @@ use nd_pulse::{Child, ChildSession, Outbound, ParentLink};
 use nd_stream_proto::Capabilities;
 use nd_stream_proto::handshake::HandshakeReason;
 use nd_streaming::Environment;
-use nd_streaming::receive::Daemon;
 use nd_streaming::send::{Ban, Ends, ParentStatus, State};
 use nd_text::JsonWriter;
 
@@ -80,16 +79,16 @@ fn write_parent(json: &mut JsonWriter, parent: &ParentStatus, now: u64) {
 
 impl StreamFacts for Streaming {
     fn source(&self, host: &Arc<Host>) -> Option<Link> {
-        let child = self.receivers()?.status(host)?.connection?;
+        let child = self.receivers.status(host)?.connection?;
         Some(link(child.ends, child.tls, child.capabilities))
     }
 
     fn offline_reason(&self, host: &Arc<Host>) -> Option<&'static str> {
-        Some(self.receivers()?.status(host)?.reason.name())
+        Some(self.receivers.status(host)?.reason.name())
     }
 
     fn sender(&self, host: &Arc<Host>) -> Option<Shown> {
-        let status = Streaming::sender(self)?.status(host)?;
+        let status = Streaming::sender(self).status(host)?;
         if status.state == State::Disabled {
             return None;
         }
@@ -99,7 +98,7 @@ impl StreamFacts for Streaming {
             hops: status.hops,
             status: status.state.api_name(),
             since: match status.since {
-                0 => self.needs.started,
+                0 => self.sending.world.started,
                 since => since,
             },
             reason: (!status.state.is_connected()).then(|| status.reason.name()),
@@ -113,7 +112,7 @@ impl StreamFacts for Streaming {
     }
 
     fn write_parents(&self, host: &Arc<Host>, json: &mut JsonWriter) {
-        let status = Streaming::sender(self).and_then(|sender| sender.status(host));
+        let status = Streaming::sender(self).status(host);
         let now = microseconds(SystemTime::now());
         for parent in status.iter().flat_map(|status| &status.parents) {
             write_parent(json, parent, now);
@@ -121,12 +120,9 @@ impl StreamFacts for Streaming {
     }
 
     fn write_path(&self, host: &Arc<Host>, json: &mut JsonWriter) {
-        let Some(sender) = Streaming::sender(self) else {
-            return;
-        };
-        let agent = self.agent();
-        let link = sender.link(host);
-        let message = link.path_json(host, &agent, self.features(host), now_s());
+        let world = &self.sending.world;
+        let link = Streaming::sender(self).link(host);
+        let message = link.path_json(host, &world.agent(), world.features(host), now_s());
         // it is the message of the protocol, whose one member the API shows
         let array = message
             .find('[')
@@ -141,17 +137,16 @@ impl StreamFacts for Streaming {
 
 impl StreamState for Streaming {
     fn receivers(&self) -> usize {
-        Streaming::receivers(self).map_or(0, |receivers| receivers.connected())
+        self.receivers.connected()
     }
 
     fn accepts_children(&self) -> bool {
-        Daemon::accepts_children(self)
-            && Streaming::receivers(self).is_some_and(|receivers| receivers.accepts_children())
+        self.receivers.accepts_children()
     }
 
     fn status(&self, host: &nd_api::Host) -> Option<ChildStatus> {
-        let host = self.hosts.get()?.by_guid(&host.machine_guid)?;
-        let status = host.status(now_s(), self.needs.started);
+        let host = self.hosts.by_guid(&host.machine_guid)?;
+        let status = host.status(now_s(), self.sending.world.started);
         let time = |time: Seconds| u64::try_from(time).unwrap_or(0);
         Some(ChildStatus {
             db_status: if status.is_database_online {
@@ -173,11 +168,11 @@ impl nd_pulse::Streaming for Streaming {
         self.is_parent
     }
     fn is_child(&self) -> bool {
-        self.needs.settings.facts.stream_child
+        self.is_child
     }
 
     fn child(&self, host: &Host) -> Option<Child> {
-        let status = Streaming::receivers(self)?.status(host)?;
+        let status = self.receivers.status(host)?;
         Some(Child {
             bytes_in: status.bytes_in,
             bytes_out: status.bytes_out,
@@ -196,7 +191,7 @@ impl nd_pulse::Streaming for Streaming {
     }
 
     fn parent(&self, host: &Host) -> Option<ParentLink> {
-        let status = Streaming::sender(self)?.status(host)?;
+        let status = Streaming::sender(self).status(host)?;
         let traffic = status.traffic;
         Some(ParentLink {
             state: match status.state {
@@ -216,26 +211,23 @@ impl nd_pulse::Streaming for Streaming {
     }
 
     fn inbound_endings(&self) -> (u64, Vec<(HandshakeReason, u64)>) {
-        Streaming::receivers(self).map_or_else(Default::default, |r| r.endings())
+        self.receivers.endings()
     }
     fn outbound_endings(&self) -> Vec<(HandshakeReason, u64)> {
-        Streaming::sender(self).map_or_else(Vec::new, |sender| sender.endings())
+        Streaming::sender(self).endings()
     }
 }
 
 /// For the functions about streaming.
 impl Facts for Streaming {
     fn started(&self) -> Seconds {
-        self.needs.started
+        self.sending.world.started
     }
 
     fn health(&self, host: &Arc<Host>) -> nd_introspect::Health {
-        let Some(hosts) = self.hosts.get() else {
-            return nd_introspect::Health::Disabled;
-        };
         let facts = HealthFacts {
-            health: self.needs.health.clone(),
-            hosts: hosts.clone(),
+            health: self.sending.world.health.clone(),
+            hosts: self.hosts.clone(),
         };
         match facts.health(host) {
             HealthState::Disabled => nd_introspect::Health::Disabled,
