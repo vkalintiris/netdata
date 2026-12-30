@@ -280,7 +280,7 @@ impl Case {
         })
     }
 
-    fn tiers(&self) -> Tiers<'_> {
+    pub(super) fn tiers(&self) -> Tiers<'_> {
         let mut tiers: Tiers = [None; STORAGE_TIERS];
         for (slot, metric) in tiers.iter_mut().zip(&self.metrics) {
             *slot = metric
@@ -346,7 +346,7 @@ fn is_plain(case: &Case) -> bool {
 fn rows_are_as_the_words_say() {
     let (seed, cases) = first_cases();
     let (mut samples, mut buffers) = (Samples::default(), Buffers::default());
-    let (mut compared, mut rows) = (0, 0);
+    let (mut compared, mut joined, mut rows) = (0, 0, 0);
     for seed in seed..seed + cases {
         let Some(case) = Case::new(&mut Random(seed)).filter(is_plain) else {
             continue;
@@ -356,6 +356,7 @@ fn rows_are_as_the_words_say() {
             continue;
         };
         compared += 1;
+        joined += usize::from(samples.plan.entries().len() > 1);
         let mut aggregator = case.aggregator();
         let mut counted = 0;
         for row in 0..plain.rows() {
@@ -382,7 +383,7 @@ fn rows_are_as_the_words_say() {
         }
         assert_eq!(samples.stats.count, counted, "seed {seed}: samples");
     }
-    println!("{compared} of {cases} cases, {rows} rows");
+    println!("{compared} of {cases} cases, {joined} with more tiers, {rows} rows");
     assert!(compared > cases / 5);
 }
 
@@ -410,12 +411,18 @@ fn switches_of_tiers_keep_every_second() {
             Some(super::steady(width, first, last / width * width, 1.0))
         });
         let width = random.between(1, 200);
-        let grouping = random.pick(&[TimeGrouping::Sum, TimeGrouping::Average]);
+        let grouping = random.pick(&[
+            TimeGrouping::Sum,
+            TimeGrouping::Average,
+            TimeGrouping::Max,
+            TimeGrouping::PercentageOfTime,
+            TimeGrouping::PercentageOfSamples,
+        ]);
         let case = Case {
             metrics: metrics.collect(),
             window: super::window(BASE + coarse, ((last - coarse) / width) as usize, width),
             grouping,
-            grouping_options: "",
+            grouping_options: if grouping.is_condition() { ">0" } else { "" },
             options: Options::empty(),
             forced: None,
             resampling: 0,
@@ -424,8 +431,11 @@ fn switches_of_tiers_keep_every_second() {
         };
         case.run(&mut samples, &mut buffers);
         switched += usize::from(samples.plan.entries().len() > 1);
-        let sum = grouping == TimeGrouping::Sum;
-        let expected = if sum { width as f64 } else { 1.0 };
+        let expected = match grouping {
+            TimeGrouping::Sum => width as f64,
+            _ if grouping.is_condition() => 100.0,
+            _ => 1.0,
+        };
         for (row, value) in samples.values.iter().enumerate() {
             assert!(
                 (value - expected).abs() < 1e-6,

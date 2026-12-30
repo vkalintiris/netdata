@@ -44,9 +44,10 @@
 //! is cut where 3 starts. Other values keep the coarse point as it is. It closes the rows up to the start of 3, or up to
 //! its own end if 3 starts in the first of these rows.
 //!
-//! The next part also takes over before a row that ends after the end of the part. For a sum it is a row that starts
-//! there, since all its seconds must be counted. So the row of a switch has, except for a sum, only as much of the
-//! coarse tier's time as the finer tier was asked for: some points more than its part.
+//! A row can get points of both tiers only if their number does not matter to its answer ([`joins_tiers`]): a sum, a
+//! share of the time, a largest value. An average would be mostly that of the finer tier, which has many points for the
+//! same time. So it takes a row from one tier, the one that has more of its seconds. The last row with data then lacks
+//! what no coarse point has yet, if it is much wider than such a point.
 //!
 //! # Who decides what
 //!
@@ -85,6 +86,8 @@ pub(crate) struct Settings {
     anomaly_bit: bool,
     forced_tier: Option<usize>,
     pub priority: Priority,
+    /// A row can have points of more than one tier.
+    joins_tiers: bool,
     /// `latest` can answer one row from the collector.
     latest_from_collector: bool,
 }
@@ -112,12 +115,29 @@ impl Settings {
             anomaly_bit,
             forced_tier,
             priority,
+            joins_tiers: joins_tiers(grouping, anomaly_bit),
             latest_from_collector: grouping == TimeGrouping::Latest
                 && window.points == 1
                 && resampling <= 0
                 && forced_tier.is_none()
                 && !anomaly_bit,
         }
+    }
+}
+
+/// Whether the answer of a row stays right when some of its points are for much less time than others.
+fn joins_tiers(grouping: TimeGrouping, anomaly_bit: bool) -> bool {
+    match grouping {
+        // the sum of anomaly rates is one of points, not of seconds
+        TimeGrouping::Sum => !anomaly_bit,
+        TimeGrouping::PercentageOfTime
+        | TimeGrouping::NumberOfFlaps
+        | TimeGrouping::Min
+        | TimeGrouping::Max
+        | TimeGrouping::Extremes
+        | TimeGrouping::Latest
+        | TimeGrouping::IncrementalSum => true,
+        _ => false,
     }
 }
 
@@ -386,7 +406,7 @@ fn fill(
             give.close(&mut rows);
         }
         if point.end() > rows.start && !rows.are_done() {
-            give.carry(&mut rows, &point, points.has_next());
+            give.carry(&mut rows, &point);
         }
         previous = Previous::of(&point);
     }

@@ -17,8 +17,8 @@ pub(super) trait Give {
     fn share(&mut self, rows: &mut Rows, point: &Point, previous: &Previous);
     /// The next point, this one, starts after the row.
     fn nothing(&mut self, rows: &mut Rows, next: &Point);
-    /// The point ends inside this row, and closed the one before. `has_next`: the first point of the next tier is known.
-    fn carry(&mut self, rows: &mut Rows, point: &Point, has_next: bool);
+    /// The point ends inside this row, and closed the one before.
+    fn carry(&mut self, rows: &mut Rows, point: &Point);
     fn close(&mut self, rows: &mut Rows);
 }
 
@@ -95,11 +95,9 @@ impl Give for Values<'_> {
 
     fn nothing(&mut self, _: &mut Rows, _: &Point) {}
 
-    fn carry(&mut self, rows: &mut Rows, point: &Point, has_next: bool) {
+    fn carry(&mut self, rows: &mut Rows, point: &Point) {
         let total = self.mode == PointMode::Total;
         let rest = match point.given {
-            // As C: a total that starts in the row in which the next tier goes on is lost.
-            false if total && has_next => return,
             false => point.value,
             true if total => self.left,
             // the row before had its value already
@@ -176,15 +174,16 @@ impl<'a> Conditions<'a> {
         rows.start.max(self.earliest) + self.covered
     }
 
-    /// Gives the seconds up to `end` that the row did not get yet.
-    fn give(&mut self, rows: &mut Rows, point: &Point, value: f64, end: Seconds) {
+    /// Gives the seconds of the point that are in the row and that it did not get yet.
+    #[inline]
+    fn give(&mut self, rows: &mut Rows, point: &Point, value: f64) {
         let uncovered = self.uncovered(rows);
         let from = point.start().max(uncovered);
         if from > uncovered && self.wants_gaps {
             self.add_inferred_gap(from - uncovered, point.cadence);
             self.covered += from - uncovered;
         }
-        let duration = (end.min(rows.end) - from).max(0);
+        let duration = (point.end().min(rows.end) - from).max(0);
         self.covered += duration;
 
         if value.is_finite() {
@@ -268,7 +267,7 @@ impl Give for Conditions<'_> {
     }
 
     fn whole(&mut self, rows: &mut Rows, point: &Point) {
-        self.give(rows, point, point.value, point.end());
+        self.give(rows, point, point.value);
     }
 
     fn share(&mut self, rows: &mut Rows, point: &Point, previous: &Previous) {
@@ -276,20 +275,15 @@ impl Give for Conditions<'_> {
             PointMode::Linear => on_line(point, previous, rows.end),
             PointMode::Hold | PointMode::Total => None,
         };
-        let (value, end) = match line {
-            // As C: the line goes on to the end of the row, also where the next tier starts later than this point ends.
-            Some(value) => (value, rows.end),
-            None => (point.value, point.end()),
-        };
-        self.give(rows, point, value, end);
+        self.give(rows, point, line.unwrap_or(point.value));
     }
 
     fn nothing(&mut self, rows: &mut Rows, next: &Point) {
         self.add_inferred_gap(rows.end - self.uncovered(rows), next.cadence);
     }
 
-    fn carry(&mut self, rows: &mut Rows, point: &Point, _: bool) {
-        self.give(rows, point, point.value, point.end());
+    fn carry(&mut self, rows: &mut Rows, point: &Point) {
+        self.give(rows, point, point.value);
     }
 
     fn close(&mut self, rows: &mut Rows) {

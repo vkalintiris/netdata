@@ -335,6 +335,157 @@ fn the_sum_of_a_rate_is_its_volume_at_each_tier() {
 }
 
 #[test]
+fn the_newest_row_has_what_only_the_finer_tier_has_yet() {
+    // the point 60-80 of tier 1 is not complete at 75
+    let tiers = || [steady(5, 0, 75, 9.0), steady(10, 0, 60, 9.0)];
+    let explained = "row 0-75: 100
+           tier 1 0-10: 9
+           tier 1 10-20: 9
+           tier 1 20-30: 9
+           tier 1 30-40: 9
+           tier 1 40-50: 9
+           tier 0 50-55: 9
+           tier 0 55-60: 9
+           tier 0 60-65: 9
+           tier 0 65-70: 9
+           tier 0 70-75: 9";
+    let time = TimeGrouping::PercentageOfTime;
+    check(explain(time, ">5", (1, 75), &tiers()), explained);
+    let max = explained.replace("75: 100", "75: 9");
+    check(explain(TimeGrouping::Max, "", (1, 75), &tiers()), &max);
+}
+
+#[test]
+fn an_average_takes_a_row_from_the_tier_that_has_more_of_it() {
+    // in an average of both, the nine points of tier 0 would weigh more than the five of tier 1
+    let (fine, coarse) = (steady(5, 0, 75, 1.0), steady(10, 0, 60, 7.0));
+    check(
+        explain(TimeGrouping::Average, "", (1, 75), &[fine, coarse]),
+        "row 0-75: 7
+           tier 1 0-10: 7
+           tier 1 10-20: 7
+           tier 1 20-30: 7
+           tier 1 30-40: 7
+           tier 1 40-50: 7
+           tier 1 50-60: 7",
+    );
+    // the first row ends with the last point of tier 1, of the second one it has nothing
+    let (fine, coarse) = (steady(5, 0, 75, 1.0), steady(10, 0, 60, 7.0));
+    check(
+        explain(TimeGrouping::Average, "", (2, 60), &[fine, coarse]),
+        "row 0-60: 7
+           tier 1 0-10: 7
+           tier 1 10-20: 7
+           tier 1 20-30: 7
+           tier 1 30-40: 7
+           tier 1 40-50: 7
+           tier 1 50-60: 7
+         row 60-120: 1
+           tier 0 60-65: 1
+           tier 0 65-70: 1
+           tier 0 70-75: 1",
+    );
+}
+
+#[test]
+fn values_that_do_not_weigh_points_come_from_both_tiers() {
+    let mut fine: Vec<Simple> = (0..15).map(|i| (i * 5, i * 5 + 5, 1.0)).collect();
+    fine[14].2 = 9.0;
+    for (grouping, value) in [
+        (TimeGrouping::Latest, 9),
+        (TimeGrouping::Extremes, 9),
+        (TimeGrouping::Min, 1),
+        // from the first value to the last
+        (TimeGrouping::IncrementalSum, 8),
+    ] {
+        let tiers = [tier(5, &fine), steady(10, 0, 60, 1.0)];
+        let text = explain(grouping, "", (1, 75), &tiers);
+        let row = format!("row 0-75: {value}\n");
+        assert!(text.starts_with(&row), "{grouping:?}\n{text}");
+        assert!(text.contains("tier 1 0-10: 1\n"), "{grouping:?}\n{text}");
+    }
+}
+
+#[test]
+fn an_average_takes_the_finer_tier_if_both_have_as_much_of_a_row() {
+    // tier 0 is read from 35 on, five points before the end of tier 1
+    let average = |end| {
+        let tiers = [steady(5, 0, end, 1.0), steady(10, 0, 60, 7.0)];
+        explain(TimeGrouping::Average, "", (1, end), &tiers)
+    };
+    assert!(average(90).starts_with("row 0-90: 7\n"), "{}", average(90));
+    assert!(average(95).starts_with("row 0-95: 1\n"), "{}", average(95));
+}
+
+#[test]
+fn a_sum_keeps_a_coarse_point_between_a_gap_and_a_switch() {
+    let fine = steady(5, 45, 60, 1.0);
+    let coarse = tier(10, &[(0, 10, 1.0), (40, 50, 1.0)]);
+    check(
+        explain(TimeGrouping::Sum, "", (3, 20), &[fine, coarse]),
+        "row 0-20: 10
+           tier 1 0-10: 10
+         row 20-40: empty
+         row 40-60: 20
+           tier 1 40-45: 5
+           tier 0 45-50: 5
+           tier 0 50-55: 5
+           tier 0 55-60: 5",
+    );
+}
+
+#[test]
+fn the_finer_tier_goes_on_where_the_points_of_the_coarser_one_end_too_early() {
+    // tier 0 starts at 60, but the first time that it has is the end of its first point
+    let (fine, coarse) = (steady(30, 60, 120, 1.0), steady(60, 0, 60, 1.0));
+    check(
+        explain(TimeGrouping::Sum, "", (2, 60), &[fine, coarse]),
+        "row 0-60: 60
+           tier 1 0-60: 60
+         row 60-120: 60
+           tier 0 60-90: 30
+           tier 0 90-120: 30",
+    );
+}
+
+#[test]
+fn a_finer_point_that_starts_in_a_used_coarse_one_has_only_the_rest() {
+    // such tiers are left when the configuration of their intervals changes
+    let (fine, coarse) = (steady(7, 0, 56, 1.0), steady(10, 0, 50, 1.0));
+    check(
+        explain(TimeGrouping::Sum, "", (1, 56), &[fine, coarse]),
+        "row 0-56: 56
+           tier 1 0-10: 10
+           tier 1 10-20: 10
+           tier 1 20-30: 10
+           tier 1 30-40: 10
+           tier 0 40-42: 2
+           tier 0 42-49: 7
+           tier 0 49-56: 7",
+    );
+}
+
+#[test]
+fn a_gap_before_a_switch_is_not_filled() {
+    let fine = tier(5, &[(45, 50, 1.0), (50, 55, 1.0), (55, 60, 1.0)]);
+    let coarse = tier(10, &[(0, 10, 1.0), (10, 20, 2.0)]);
+    check(
+        explain(TimeGrouping::Max, "", (6, 10), &[fine, coarse]),
+        "row 0-10: 1
+           tier 1 0-10: 1
+         row 10-20: 2
+           tier 1 10-20: 2
+         row 20-30: empty
+         row 30-40: empty
+         row 40-50: 1
+           tier 0 45-50: 1
+         row 50-60: 1
+           tier 0 50-55: 1
+           tier 0 55-60: 1",
+    );
+}
+
+#[test]
 fn a_storage_that_does_not_advance_is_left() {
     // a repeated point is not used again
     let some = [
@@ -352,9 +503,24 @@ fn a_storage_that_does_not_advance_is_left() {
          row 10-20: 5
            tier 0 10-15: 5",
     );
+    // up to a hundred times, then the row ends without what follows
+    let after = |repeated: usize| {
+        let mut points = vec![(0, 5, 1.0); 1 + repeated];
+        points.push((5, 10, 7.0));
+        explain(TimeGrouping::Max, "", (1, 10), &[tier(5, &points)])
+    };
+    assert!(after(99).starts_with("row 0-10: 7\n"), "{}", after(99));
+    assert!(after(100).starts_with("row 0-10: 1\n"), "{}", after(100));
     // and one that never ends does not keep the query
     let mut endless = vec![(0, 5, 1.0); 500];
     endless.push((95, 100, 1.0));
     let text = explain(TimeGrouping::Average, "", (3, 10), &[tier(5, &endless)]);
     assert_eq!(text.lines().filter(|l| l.starts_with("row")).count(), 3);
+}
+
+#[test]
+fn smoothing_goes_on_for_eleven_rows_after_the_last_point() {
+    let text = explain(TimeGrouping::Ses, "", (40, 10), &[steady(10, 0, 20, 1.0)]);
+    let has_value = |line: &&str| line.starts_with("row") && !line.ends_with("empty");
+    assert_eq!(text.lines().filter(has_value).count(), 2 + 11, "{text}");
 }
