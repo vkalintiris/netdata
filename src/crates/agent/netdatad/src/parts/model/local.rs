@@ -5,14 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_model::{Host, HostFlags, HostLabels, Hosts, LabelSource, Labels};
-use nd_system_info::timezone::Timezone;
+use nd_system_info::timezone::{Sources, Timezone};
 use nd_system_info::{RuntimeDetection, SCRIPT_TIMEOUT, SystemInfo};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::boot::Agent;
 use crate::commands::Command;
-use crate::environment;
 use crate::frame::Parts;
 use crate::protocol::Answer;
 use crate::scripts::Scripts;
@@ -37,6 +36,8 @@ struct Local {
     scripts: Scripts,
     /// `TZ` of the children.
     tz: String,
+    /// As the start found it.
+    timezone: Timezone,
 }
 
 impl Local {
@@ -115,8 +116,9 @@ impl Local {
     }
 
     /// Daylight saving changes the offset, and an administrator the zone.
-    fn look_at_timezone(&self) {
-        let zone = environment::timezone(&self.settings, &self.tz, now_s());
+    /// Not asked of the configuration again: that remembers the first name as if the user had set it.
+    fn look_at_timezone(&self, known: &Timezone) -> Timezone {
+        let zone = known.refreshed(&Sources::system(), Some(&self.tz), now_s());
         let changed = self.host.change_info(|info| {
             info.timezone = zone.name.as_str().into();
             info.abbreviated_timezone = zone.abbreviation.as_str().into();
@@ -128,6 +130,7 @@ impl Local {
                 labels.set("_abbrev_timezone", &zone.abbreviation, LabelSource::AUTO);
             });
         }
+        zone
     }
 }
 
@@ -147,6 +150,7 @@ pub async fn start(parts: &mut Parts, agent: &Agent) {
         settings: agent.settings.clone(),
         scripts: agent.scripts.clone(),
         tz: agent.tz.clone(),
+        timezone: agent.timezone.clone(),
     });
     local.reload_labels().await;
 
@@ -164,11 +168,12 @@ pub async fn start(parts: &mut Parts, agent: &Agent) {
             ticks
         };
         let (mut system, mut timezone) = (every(SYSTEM_FIRST), every(EVERY));
+        let mut zone = local.timezone.clone();
         let work = async {
             loop {
                 tokio::select! {
                     _ = system.tick() => local.look_at_system().await,
-                    _ = timezone.tick() => local.look_at_timezone(),
+                    _ = timezone.tick() => zone = local.look_at_timezone(&zone),
                 }
             }
         };
@@ -200,6 +205,69 @@ mod tests {
         let facts = nd_config::linux::gather(crate::built::paths());
         let startup = NetdataConf::load(&config, &facts, None, false);
         Arc::new(Settings::load(config, Arc::default(), facts, startup))
+    }
+
+    /// A daemon that started with the `TZ` of `started`, and now has that of `now`.
+    fn local_in(
+        dir: &std::path::Path,
+        started: &str,
+        configured: Option<&str>,
+        now: &str,
+    ) -> Local {
+        let settings = settings(dir);
+        if let Some(name) = configured {
+            settings.config.set("global", "timezone", name);
+        }
+        let timezone = crate::environment::timezone(&settings, started, 0);
+        let hosts = Hosts::new(ModelSettings::default(), Arc::new(NoHooks));
+        let spec = HostSpec {
+            machine_guid: "11111111-1111-1111-1111-111111111111",
+            hostname: "node",
+            registry_hostname: "node",
+            os: "linux",
+            timezone: &timezone.name,
+            abbreviated_timezone: &timezone.abbreviation,
+            utc_offset: timezone.offset,
+            program_name: "netdata",
+            program_version: "v0",
+            update_every: 1,
+            ephemeral: false,
+            system: Default::default(),
+            mode: DbMode::None,
+            history: 0,
+            tiers: Vec::new().into(),
+        };
+        let localhost = hosts.define_localhost(&spec, 1).unwrap();
+        let log = TracingLog::new(|_| {});
+        Local {
+            host: localhost.clone(),
+            hosts: hosts.clone(),
+            settings,
+            scripts: Scripts {
+                spawner: Spawner::new(Arc::new(log), StderrLimits::default()).unwrap(),
+                directory: dir.to_path_buf(),
+                variables: Default::default(),
+            },
+            tz: now.to_string(),
+            timezone,
+        }
+    }
+
+    // rules in place of names, so that the answer is not that of the machine
+    #[tokio::test]
+    async fn a_new_timezone_of_the_machine_is_followed_and_a_configured_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        for (configured, name, offset) in [
+            (None, "BBB-9", 9 * 3600),
+            (Some("CCC-3"), "CCC-3", 3 * 3600),
+        ] {
+            let local = local_in(dir.path(), "AAA-1", configured, "BBB-9");
+            local.look_at_timezone(&local.timezone);
+            let info = local.host.info();
+            assert_eq!((&*info.timezone, info.utc_offset), (name, offset));
+            let label = local.host.labels().get("_timezone").map(|v| v.to_string());
+            assert_eq!(label.as_deref(), configured.is_none().then_some(name));
+        }
     }
 
     #[tokio::test]
@@ -237,6 +305,7 @@ mod tests {
                 variables: Default::default(),
             },
             tz: String::new(),
+            timezone: crate::environment::timezone(&settings(dir.path()), "AAA-1", 0),
         };
         let is_parent = || {
             let labels = localhost.labels();

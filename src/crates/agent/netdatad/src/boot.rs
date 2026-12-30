@@ -21,6 +21,7 @@ use nd_log::{Logger, fatal};
 use nd_model::{Host, Hosts};
 use nd_process::{Spawner, StderrLimits, TracingLog};
 use nd_registry::Registry;
+use nd_system_info::timezone::Timezone;
 
 use crate::commands::Commands;
 use crate::environment::Found;
@@ -52,6 +53,8 @@ pub struct Agent {
     pub guid: Guid,
     /// `TZ` of the children.
     pub tz: String,
+    /// As the start found it: it knows whether the user chose the name.
+    pub timezone: Timezone,
     pub started: Seconds,
     pub commands: Arc<Commands>,
     pub scripts: Scripts,
@@ -218,7 +221,7 @@ pub async fn open(
     };
     let about = About {
         guid: guid.text.clone(),
-        timezone,
+        timezone: timezone.clone(),
         system: info,
     };
     let localhost = model::open(&hosts, engines, &settings, &storage, about).await;
@@ -244,6 +247,7 @@ pub async fn open(
         status,
         guid,
         tz,
+        timezone,
         started,
         commands,
         scripts,
