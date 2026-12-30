@@ -209,6 +209,22 @@ fn a_parent_that_asks_and_does_not_read_is_left() {
     assert!(requests > 50, "the parent asked for {requests} charts");
 }
 
+/// What the end of a connection takes back must not be that of the next one.
+#[test]
+fn a_new_run_waits_for_the_end_of_the_old_one() {
+    let parent = Parent::new();
+    let child = Child::new(conf(&parent.text()));
+    let chart = chart(&child.local, "a", 1);
+    let stream = HostStream::of_or_new(&child.local, &child.sender.shared);
+    let old = stream.turn.try_lock().unwrap();
+    let is_connected = || status(&child).is_some_and(|status| status.connections > 0);
+    // a connection takes some milliseconds
+    assert!(!within(Duration::from_millis(500), &chart, is_connected));
+    assert!(stream.is_running());
+    drop(old);
+    assert!(within(Duration::from_secs(20), &chart, is_connected));
+}
+
 /// A child leaves and comes back at the same time: one of both is the last, and the state says which.
 #[test]
 fn stop_and_start_do_not_mix() {

@@ -264,6 +264,11 @@ impl Chunk {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        pin::pin,
+        task::{Context, Waker},
+    };
+
     use super::*;
 
     fn session(id: u64) -> Session {
@@ -271,6 +276,11 @@ mod tests {
             id,
             capabilities: Capabilities::empty(),
         }
+    }
+
+    fn is_woken(outbox: &Outbox) -> bool {
+        let mut context = Context::from_waker(Waker::noop());
+        pin!(outbox.changed()).poll(&mut context).is_ready()
     }
 
     #[test]
@@ -313,9 +323,13 @@ mod tests {
         let outbox = Outbox::default();
         outbox.open(session(2), 1000);
         outbox.commit(2, Traffic::Data, b"x").unwrap();
+        assert!(is_woken(&outbox));
         outbox.give_up(1, HandshakeReason::INTERNAL_ERROR);
         assert_eq!(outbox.session(), Some(session(2)));
+        assert!(!is_woken(&outbox));
         outbox.give_up(2, HandshakeReason::INTERNAL_ERROR);
+        // or the connection finds out only when it looks whether it still works
+        assert!(is_woken(&outbox));
         assert_eq!(outbox.closed(2), Some(HandshakeReason::INTERNAL_ERROR));
         // the first reason stays
         outbox.give_up(2, HandshakeReason::TIMEOUT);

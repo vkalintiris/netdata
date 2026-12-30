@@ -10,7 +10,8 @@
 //!   under the same lock. So each sample is either before the end, and replicated, or after it, and sent.
 //! - A definition is committed and its phase changed under the lock of [`Known`]. The answer to it waits for this lock.
 //!
-//! Locks are taken in this order: collection of the chart, [`Known`], [`Outbox`](super::outbox::Outbox).
+//! Locks are taken in this order: collection of the chart, [`Known`], [`Sending`](super::sending::Sending),
+//! [`Outbox`](super::outbox::Outbox).
 
 use std::sync::{
     Arc,
