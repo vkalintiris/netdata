@@ -68,7 +68,7 @@ pub enum CacheStat {
 }
 
 impl CacheStat {
-    fn op(self) -> i32 {
+    pub(crate) fn op(self) -> i32 {
         match self {
             Self::Hit => ffi::SQLITE_DBSTATUS_CACHE_HIT,
             Self::Miss => ffi::SQLITE_DBSTATUS_CACHE_MISS,
@@ -76,16 +76,4 @@ impl CacheStat {
             Self::Write => ffi::SQLITE_DBSTATUS_CACHE_WRITE,
         }
     }
-}
-
-/// `sqlite3_db_status()` for a page cache statistic.
-///
-/// # Safety
-///
-/// `db` must be an open connection that no other thread uses, or one opened with `SQLITE_OPEN_FULL_MUTEX`.
-pub(crate) unsafe fn db_status(db: *mut ffi::sqlite3, stat: CacheStat) -> Option<i32> {
-    let (mut current, mut highest) = (0, 0);
-    // SAFETY: the caller vouches for the handle; the two pointers are to local integers.
-    let rc = unsafe { ffi::sqlite3_db_status(db, stat.op(), &mut current, &mut highest, 0) };
-    (rc == ffi::SQLITE_OK).then_some(current)
 }

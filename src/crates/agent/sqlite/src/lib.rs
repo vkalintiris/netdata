@@ -43,6 +43,7 @@ mod recover;
 mod schema;
 mod settings;
 mod stats;
+mod sys;
 mod vacuum;
 
 pub use alerts::{open_alerts, open_alerts_reader, set_alerts_aside};
@@ -57,4 +58,5 @@ pub use open::{
 pub use rusqlite;
 pub use settings::Settings;
 pub use stats::{CacheStat, Counters, CountersSnapshot};
+pub use sys::memory_used;
 pub use vacuum::Vacuum;

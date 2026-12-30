@@ -4,15 +4,16 @@
 use crate::{
     conn::Conn,
     marker::Marker,
-    stats::{CacheStat, Counters, db_status},
+    stats::{CacheStat, Counters},
+    sys::{Held, Writer},
 };
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, OpenFlags};
 use std::{
     fmt,
     ops::Deref,
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -83,18 +84,12 @@ impl From<rusqlite::Error> for ReaderError {
     }
 }
 
-/// The handle of the writing connection, for what does not wait for the writer.
-struct Handle(*mut ffi::sqlite3);
-
-// SAFETY: the connection is opened with `SQLITE_OPEN_FULL_MUTEX`, so SQLite itself serializes the calls on it.
-unsafe impl Send for Handle {}
-
 /// An open database. See the crate documentation for the writer model.
 pub struct Database {
     name: &'static str,
     /// None for a database in memory.
     path: Option<PathBuf>,
-    writer: Mutex<Option<Conn>>,
+    writer: Writer,
     /// The threads that wait in [`Database::lock`].
     waiting: AtomicUsize,
     opened: Instant,
@@ -102,8 +97,6 @@ pub struct Database {
     last_use: AtomicU64,
     /// Only for checkpoints, see [`Database::checkpoint_apart`].
     checkpoints: Mutex<Option<Conn>>,
-    /// Emptied before the connection is closed.
-    handle: Mutex<Option<Handle>>,
     closed: AtomicBool,
     counters: Arc<Counters>,
     marker: Option<Arc<Marker>>,
@@ -111,7 +104,7 @@ pub struct Database {
 
 /// The writing connection, held by one thread.
 pub struct Guard<'a> {
-    conn: MutexGuard<'a, Option<Conn>>,
+    conn: Held<'a>,
     /// Of [`Database::lock`]: to note when it ends.
     of: Option<&'a Database>,
 }
@@ -128,7 +121,7 @@ impl Deref for Guard<'_> {
     type Target = Conn;
 
     fn deref(&self) -> &Conn {
-        self.conn.as_ref().expect("checked when the guard was made")
+        self.conn.conn().expect("checked when the guard was made")
     }
 }
 
@@ -140,13 +133,10 @@ impl Database {
         counters: Arc<Counters>,
         marker: Option<Arc<Marker>>,
     ) -> Self {
-        // SAFETY: only the pointer is taken; it is used while `conn` is open.
-        let handle = Handle(unsafe { conn.raw().handle() });
         Self {
             name,
             path,
-            handle: Mutex::new(Some(handle)),
-            writer: Mutex::new(Some(conn)),
+            writer: Writer::new(conn),
             waiting: AtomicUsize::new(0),
             opened: Instant::now(),
             last_use: AtomicU64::new(0),
@@ -200,11 +190,10 @@ impl Database {
 
     fn lock_now(&self) -> Result<Guard<'_>, Unavailable> {
         self.check()?;
-        // a panicking holder has its transaction rolled back, so the connection stays good
-        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let writer = self.writer.lock();
         // it may have started to close while this thread waited
         self.check()?;
-        if writer.is_none() {
+        if writer.conn().is_none() {
             return Err(Unavailable::Closed);
         }
         Ok(Guard {
@@ -247,8 +236,8 @@ impl Database {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
         let conn = Conn::new(db, Arc::clone(&self.counters), self.marker.clone())?;
-        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(writer) = writer.as_ref() else {
+        let writer = self.writer.lock();
+        let Some(writer) = writer.conn() else {
             return Ok(());
         };
         // the user may have chosen that nothing waits for the disk
@@ -294,10 +283,7 @@ impl Database {
     /// for the statement that is running. None once closed. For the statistics of
     /// `sql_metadata_cache_stats()` and `sql_context_cache_stats()`.
     pub fn cache_stat(&self, stat: CacheStat) -> Option<i32> {
-        let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner());
-        let handle = handle.as_ref()?;
-        // SAFETY: the connection is open while the handle is there, and it has a mutex of its own.
-        unsafe { db_status(handle.0, stat) }
+        self.writer.cache_stat(stat)
     }
 
     /// Runs `PRAGMA optimize` and closes. From the call on, nothing new is admitted.
@@ -307,14 +293,11 @@ impl Database {
     pub fn close(&self, patience: Duration) -> bool {
         self.closed.store(true, Ordering::Release);
         let until = Instant::now() + patience;
-        let mut writer = loop {
+        let writer = loop {
             match self.writer.try_lock() {
-                Ok(writer) => break writer,
-                Err(TryLockError::Poisoned(writer)) => break writer.into_inner(),
-                Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(TryLockError::WouldBlock) => {
+                Some(writer) => break writer,
+                None if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                None => {
                     tracing::warn!("{}: the database is still in use and stays open", self.name);
                     return false;
                 }
@@ -324,12 +307,11 @@ impl Database {
         if let Ok(mut apart) = self.checkpoints.try_lock() {
             *apart = None;
         }
-        if let Some(conn) = writer.take() {
+        writer.close(|conn| {
             // execute_batch() logs what fails
             let _ = conn.execute_batch("PRAGMA optimize");
             tracing::info!("{}: Closing sqlite database", self.name);
-            *self.handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
+        });
         true
     }
 

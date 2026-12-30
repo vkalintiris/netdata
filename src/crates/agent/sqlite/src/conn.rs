@@ -4,7 +4,8 @@
 use crate::{
     failure::{InitFailure, Recovery, codes, statement_id},
     marker::Marker,
-    stats::{CacheStat, Counters, db_status},
+    stats::{CacheStat, Counters},
+    sys,
 };
 use rusqlite::{
     Batch, Connection, ErrorCode, Params, Row, fallible_iterator::FallibleIterator, ffi,
@@ -227,8 +228,7 @@ impl Conn {
     ) -> InitFailure {
         let (code, extended_code) = codes(error);
         let os_errno = if code == ffi::SQLITE_CANTOPEN || code == ffi::SQLITE_IOERR {
-            // SAFETY: the handle belongs to `self.db`, which is open and used only by this thread.
-            unsafe { ffi::sqlite3_system_errno(self.db.handle()) }
+            sys::system_errno(&self.db)
         } else {
             0
         };
@@ -304,8 +304,6 @@ impl Conn {
 
     /// A page cache counter of this connection.
     pub fn cache_stat(&self, stat: CacheStat) -> Option<i32> {
-        // SAFETY: the handle belongs to `self.db`, which is open; only the thread that holds a `Conn` uses it,
-        // but for the statistics of the writer, which is opened with a mutex.
-        unsafe { db_status(self.db.handle(), stat) }
+        sys::cache_stat(&self.db, stat)
     }
 }
