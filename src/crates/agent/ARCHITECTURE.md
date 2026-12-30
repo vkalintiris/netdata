@@ -63,8 +63,8 @@ When a chart is empty, look in this order:
 2. **Was it refused?** The log has a warning with the chart and the reason for the first refused sample of a connection, then a
    sum by reason at most once a minute (`ingest/src/refusals.rs`). For the children of a parent the Function
    `netdata-streaming` has them in the column `InRefused`, and `netdata.streaming.in.refused` shows them by reason.
-3. **Was it stored?** The engine logs lost pages (`dbengine/src/engine/queue.rs`) and samples of a clock that went back
-   (`collect.rs`).
+3. **Was it stored?** The engine logs lost pages (`dbengine/src/engine/queue.rs`). The model logs a clock that was set
+   back, at which charts start again (`model/src/collect.rs`).
 4. **Is it listed?** `/api/v1/contexts` shows what the catalogue has. Queries see nothing else.
 5. **Did it go to the parent?** While a chart replicates, it sends no live samples. See below.
 
@@ -80,7 +80,7 @@ from Cloud:    cloud/src/query.rs -> cloud-nodes/src/queries.rs -> api::Site
 ```
 
 The endpoints are in `nd-api`. `site()` of `parts/web.rs` makes them, with one function for each group, and gives them what
-they need; what comes from the daemon itself is behind small traits (`parts/web/facts.rs`). Heavy requests wait for one of a
+they need; what comes from the daemon itself is behind small traits (`parts/web/for_api.rs`). Heavy requests wait for one of a
 few threads, by turns of the clients; light ones have their own.
 
 ## The way of an alert
@@ -147,7 +147,6 @@ The rules are at the head of `netdatad/src/frame.rs`. `pulse/src/process.rs` map
 | `TRAIN[n]`, `ML[detect]` | `ml` | yes |
 | `DBENGINE`, `-W<tier>`, `-C*`, `-R*`, `-N` | `dbengine`: maintenance, writer of a tier, builders of extents, readers, the one that tells of rotation | yes |
 | `METASYNC` | `metadata`: the only writer of the metadata | yes |
-| `DYNCFG_WRITE` | `dyncfg`: saves what users configured | yes |
 | `LOG[files]`, `LOG[others]` | `log` | yes |
 | `PULSE` | `pulse` | yes |
 | `EXIT_WATCHER`, `CRASHER` | `netdatad`: ends a shutdown that hangs; writes the crash report | yes |
@@ -164,14 +163,15 @@ The rules are at the head of `netdatad/src/frame.rs`. `pulse/src/process.rs` map
    signals and commands.
 3. At the stop, `Parts` runs what the parts gave to `on_stop`, `task`, `thread` and the like. The order is that of `enum Step` in
    `shutdown.rs`: first what brings work, last what stores it. Within a step, parts stop in the reverse order of their start; in
-   `RefuseWork`, `Maintenance` and `ExportersHealthWeb` they stop together. Some steps have no part: they exist
-   because crash reports of C and of this daemon use the same names.
+   `RefuseWork`, `Maintenance` and `ExportersHealthWeb` they stop together. The names of the steps are those of C, so that
+   crash reports of both speak of the same thing.
 4. Each step has a time limit, and `EXIT_WATCHER` ends the process if all takes too long.
 
 ## How the model tells the engines
 
 `nd_model::Hooks` is one trait with a method for each event: a chart was made, a dimension goes, a host was archived.
-`Engines` in `parts/model.rs` implements it and calls the engines. The comment at each method says who gets the event, and why
+`ModelHooks` in `parts/model.rs` implements it and calls the
+engines. The comment at each method says who gets the event, and why
 others do not.
 
 - One trait, not a list of listeners: the order of the engines matters, and it can be read in one place.

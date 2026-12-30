@@ -21,6 +21,11 @@ files. When a dimension starts, a higher tier can be filled from the lower ones:
 | PromQL, and so the alerts of `alerts.d` | The finest tier that has a time serves it. A query whose result stays right with larger steps may use the coarsest tier that is fine enough. | `finest`, `coarsen` in `dbengine/src/engine/series/plan.rs` |
 | Lookups of the alerts of `health.d` | Always tier 0: an alert must not change its meaning with the age of the data. | `tier0` in `query/src/lookup.rs` |
 
+**A clock that was set back.** Only the model decides it (`was_set_back` in `model/src/collect.rs`): what a chart has
+stored is more than a minute ahead of our clock, and at least a minute after the sample that comes now. Then the chart starts
+again at the new time and tells all its tiers (`Collector::restart_at`). What is stored keeps its times. With less, the chart
+waits until the times pass what it has.
+
 **Page.** The samples of one metric in one tier, one after the other, in one encoding (`dbengine::page::Page`).
 
 ```text
@@ -82,7 +87,7 @@ engine with a list of hosts looks at the flag before it adds one, with its list 
 archived host is removed when it has no samples, or when it is ephemeral and was away for `cleanup ephemeral hosts after`.
 
 **Hidden history.** Sometimes samples are on disk but the engine cannot show them: a tier did not open, or a file was set
-aside because it seemed invalid (`Engine::hides_history`). "No samples" then does not prove that there are none. So `Joined`
+aside because it seemed invalid (`Engine::hides_history`). "No samples" then does not prove that there are none. So `Retained`
 in `netdatad/src/parts/storage.rs` says `keeps_rows`, and rows of metrics without samples are not deleted from the database:
 with the row gone, the UUID would be lost, and with it the samples.
 

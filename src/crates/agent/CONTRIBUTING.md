@@ -67,7 +67,7 @@ Follow `api/src/lib.rs`. Then give it its data in `site()` of `netdatad/src/part
    keeps the hosts gets them there, before there is one. In `start`: before those that need it to run, and in the last group if it
    brings work. `agent.localhost` is there then. Say why at the call if another place would be wrong. The test
    `the_stop_is_in_the_stored_order` has the order of the stop: add the part.
-6. If it has to hear of hosts and charts: a field in `Engines` in `parts/model.rs`, which `boot.rs` fills, and a call in each hook that it
+6. If it has to hear of hosts and charts: a field in `ModelHooks` in `parts/model.rs`, which `boot.rs` fills, and a call in each hook that it
    needs. It is then made with `open` before the model. `host_changed` is called for new hosts, for those restored at the start,
    for the local one, and again for each change: expect repeats, and check `REMOVED` (`model/src/hooks.rs`). If it keeps data on
    them: a new `SlotId` in `model/src/slots.rs`; those with data on dimensions come first, up to `DIMENSION_SLOTS`.

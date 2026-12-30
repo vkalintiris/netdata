@@ -100,6 +100,7 @@ Other differences from C on purpose, for who compares the two.
 - **Limits**: `web server max sockets` and the number of statsd TCP clients are enforced; too much memory for answers gives 503 with
   `Retry-After`; dbengine drops its oldest unwritten pages when the disk is too slow for long, and says so.
 - **Numbers in `netdata.conf` with a leading 0** are decimal.
+- **The stop** has only the steps of C that have something to do here, so its log and the status file list fewer.
 - **A second daemon** with the same directories does not start.
 - **`netdatacli ping`** answers when the start is over.
 - **Lookup of an alert over a time without samples** gives NaN, not 0.
