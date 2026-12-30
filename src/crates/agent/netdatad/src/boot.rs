@@ -306,7 +306,7 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
 
     // what brings work, and last what looks at all others
     steps.next("static threads");
-    statsd::start(parts, agent).await;
+    let statsd = statsd::start(parts, agent).await;
     collectors::start(parts, agent);
     profile::start(parts, agent);
     // after the collectors, so that it stops before them
@@ -314,7 +314,7 @@ pub async fn start(parts: &mut Parts, agent: &Arc<Agent>, unstarted: Unstarted) 
     ml::start(parts, agent);
     exporting::start(parts, agent, exporting);
     cloud::start(parts, agent, cloud);
-    pulse::start(parts, agent, pulse);
+    pulse::start(parts, agent, pulse, statsd);
     memory::start(parts);
     status::watch::start(parts, &agent.status);
     agent.logger.set_flood_protection_enabled(true);

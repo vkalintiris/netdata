@@ -2,7 +2,7 @@
 //! StatsD: metrics that applications send.
 //!
 //! - Needs: `[statsd]`, the files of `statsd.d`, and the data model for the charts.
-//! - Gives: nothing.
+//! - Gives: the server's state, for the count of its traffic.
 //! - Start: after the model. Stop: [`Step::CollectorsStreaming`].
 
 use std::sync::Arc;
@@ -17,16 +17,14 @@ use crate::frame::Parts;
 use crate::shutdown::Step;
 use crate::status::now_s;
 
-pub async fn start(parts: &mut Parts, agent: &Agent) {
+pub async fn start(parts: &mut Parts, agent: &Agent) -> Option<Arc<Mutex<Statsd>>> {
     let settings = &agent.settings;
-    let Some(options) = settings.statsd() else {
-        return;
-    };
+    let options = settings.statsd()?;
     let server = match Server::bind(&options) {
         Ok(server) => server,
         Err(e) => {
             tracing::error!("STATSD: {e}");
-            return;
+            return None;
         }
     };
     let every = Duration::from_secs(options.update_every.into());
@@ -51,6 +49,7 @@ pub async fn start(parts: &mut Parts, agent: &Agent) {
         }
     });
     let mut charts = HostCharts::new(agent.localhost.clone());
+    let shown = statsd.clone();
     // on the clock: a flush that drifts leaves a second without a sample now and then
     parts.ticking(
         Step::CollectorsStreaming,
@@ -63,4 +62,5 @@ pub async fn start(parts: &mut Parts, agent: &Agent) {
             charts.apply(&flushed, Now::read());
         },
     );
+    Some(shown)
 }

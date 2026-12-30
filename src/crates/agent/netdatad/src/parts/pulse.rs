@@ -17,6 +17,8 @@ use nd_collect::{Cx, HostSink, Tick};
 use nd_config::sections::pulse;
 use nd_http::Load;
 use nd_pulse::{Counters, Dbengine, Figures, Memory, Pulse, Queue, Runtime};
+use nd_statsd::Statsd;
+use parking_lot::Mutex;
 use tokio::runtime::Handle;
 
 use self::glibc::Glibc;
@@ -30,6 +32,7 @@ use crate::sys;
 struct Sources {
     agent: Arc<Agent>,
     web: Option<Load>,
+    statsd: Option<Arc<Mutex<Statsd>>>,
     runtime: Handle,
 }
 
@@ -83,6 +86,7 @@ impl Sources {
         let line = &agent.cloud.line;
         Figures {
             health_queries: agent.rules.figures().queries,
+            statsd_bytes: self.statsd.as_ref().and_then(|s| s.lock().traffic()),
             cloud: line.online().then(|| nd_pulse::Cloud {
                 stats: line.stats(),
             }),
@@ -120,12 +124,18 @@ pub fn open(agent: &Agent, web: &Bound) -> Ready {
     }
 }
 
-pub fn start(parts: &mut Parts, agent: &Arc<Agent>, ready: Ready) {
+pub fn start(
+    parts: &mut Parts,
+    agent: &Arc<Agent>,
+    ready: Ready,
+    statsd: Option<Arc<Mutex<Statsd>>>,
+) {
     let (settings, localhost) = (&agent.settings, &agent.localhost);
     let Ready { mut pulse, web } = ready;
     let sources = Sources {
         agent: agent.clone(),
         web,
+        statsd,
         runtime: Handle::current(),
     };
     if !settings.plugins.pulse {

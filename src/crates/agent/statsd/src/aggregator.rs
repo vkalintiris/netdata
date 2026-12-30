@@ -167,6 +167,16 @@ impl Statsd {
         }
     }
 
+    /// Bytes received and sent since the start, for the daemon's own charts: none before the first one, so that
+    /// there is no chart of nothing. Nothing is ever sent to a client.
+    pub fn traffic(&self) -> Option<(u64, u64)> {
+        let received = self.network.tcp_bytes + self.network.udp_bytes;
+        u64::try_from(received)
+            .ok()
+            .filter(|bytes| *bytes > 0)
+            .map(|bytes| (bytes, 0))
+    }
+
     pub fn options(&self) -> &Options {
         &self.options
     }

@@ -160,10 +160,12 @@ async fn network() {
     let tcp = addresses.iter().find(|a| !a.0).unwrap().1;
     let statsd = Arc::new(Mutex::new(Statsd::new(options, Apps::default())));
     let running = tokio::spawn(server.run(statsd.clone()));
+    assert_eq!(statsd.lock().traffic(), None);
 
     let sender = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     sender.send_to(b"u:1|c\nu:1|c", udp).await.unwrap();
     until(&statsd, |f| total(f, "statsd_u.counter") == Some(2)).await;
+    assert_eq!(statsd.lock().traffic(), Some((11, 0)));
 
     // a line split between packets counts once, the last one needs no newline
     let mut stream = tokio::net::TcpStream::connect(tcp).await.unwrap();
