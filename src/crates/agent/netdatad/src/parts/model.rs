@@ -38,7 +38,7 @@ use nd_system_info::SystemInfo;
 use uuid::Uuid;
 
 use super::cloud::Cloud;
-use super::contexts::{Contexts, Late};
+use super::contexts::Contexts;
 use super::metadata::{Metadata, pending};
 use super::ml::Ml;
 use super::storage;
@@ -309,8 +309,14 @@ fn settings(db: &Db, backfill: Backfill) -> Settings {
     }
 }
 
+/// The hosts, before there is one. All engines keep it, and [`open`] connects it with them.
+pub fn hosts(options: &Options, storage: &storage::Joined) -> Arc<Hosts> {
+    Hosts::unconnected(settings(&options.db, storage.backfill))
+}
+
 /// What the model is made of.
 pub struct Needs {
+    pub hosts: Arc<Hosts>,
     pub settings: Arc<Options>,
     pub storage: Arc<storage::Joined>,
     pub metadata: Arc<Metadata>,
@@ -322,8 +328,6 @@ pub struct Needs {
     pub cloud: Cloud,
     pub local_functions: Arc<HostFunctions>,
     pub local_announcer: Announcer,
-    /// Filled here.
-    pub late: Late,
     pub about: local::About,
 }
 
@@ -389,9 +393,10 @@ fn restore_all(hosts: &Arc<Hosts>, needs: &Needs) {
     }
 }
 
-/// Makes the local host and the archived ones. It reads the databases.
+/// Connects the hosts with the engines, and makes the local host and the archived ones. It reads the databases.
 pub fn open(needs: &Needs) -> Joined {
     let Needs {
+        hosts,
         settings: options,
         storage,
         about,
@@ -410,9 +415,9 @@ pub fn open(needs: &Needs) -> Joined {
         local_announcer: needs.local_announcer.clone(),
         nodes_version: nodes_version.clone(),
     };
-    let hosts = Hosts::new(settings(&options.db, storage.backfill), Arc::new(engines));
-    // there is one model
-    let _ = needs.late.set(hosts.clone());
+    if let Err(e) = hosts.connect(Arc::new(engines)) {
+        fatal!("Cannot connect the engines: {e}");
+    }
 
     let registry_hostname = options.registry_hostname();
     let spec = HostSpec {
@@ -450,9 +455,9 @@ pub fn open(needs: &Needs) -> Joined {
         Some(Err(e)) => tracing::error!("METADATA: cannot read the node id of this host: {e}"),
         _ => {}
     }
-    restore_all(&hosts, needs);
+    restore_all(hosts, needs);
     Joined {
-        hosts,
+        hosts: hosts.clone(),
         localhost,
         nodes_version,
     }

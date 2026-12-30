@@ -2,15 +2,15 @@
 //! The catalogue of all metrics that have samples: `nd-contexts`.
 //!
 //! - Needs: the databases of [`metadata`](super::metadata), the tiers of [`storage`](super::storage), and the hosts of the
-//!   [`model`](super::model), which come after it: [`Late`].
+//!   [`model`](super::model), of which there is none yet.
 //! - Gives: [`Contexts`], for queries, alerts, Cloud, the API and PromQL.
 //! - Runs: one task adds up each second what changed. Two others look at the stored hosts after the start, and at the
 //!   retention after an engine dropped old samples.
-//! - Start: [`open`] before the model, which tells it of charts with its hooks; [`start`] once all hosts are known.
+//! - Start: [`open`] before the first host, as the model tells it of charts with its hooks; [`start`] once all hosts are known.
 //! - Stop: [`Step::Contexts`], with one more look that stores what the end of collection changed.
 
 use std::ops::ControlFlow;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use nd_cloud_nodes::Nodes;
@@ -31,8 +31,6 @@ use crate::shutdown::Step;
 use crate::status::now_s;
 
 pub type Contexts = Arc<Catalogue<Chart>>;
-/// The hosts, for what is made before them.
-pub type Late = Arc<OnceLock<Arc<Hosts>>>;
 
 /// Stored hosts are looked at side by side: at the start a parent has many.
 const WORKERS: usize = 2;
@@ -40,7 +38,7 @@ const EVERY: Duration = Duration::from_secs(1);
 
 struct Database {
     metadata: Arc<Metadata>,
-    hosts: Late,
+    hosts: Arc<Hosts>,
     streaming: Arc<Streaming>,
     cloud: Arc<Nodes>,
     /// Of hosts that are gone from the model.
@@ -63,7 +61,7 @@ impl Database {
     }
 
     fn with_tiers<T>(&self, host: &Uuid, work: impl FnOnce(&[HostTier]) -> T) -> T {
-        match self.hosts.get().and_then(|hosts| hosts.by_guid(host)) {
+        match self.hosts.by_guid(host) {
             Some(host) => work(&host.tiers),
             None => work(&self.tiers),
         }
@@ -211,14 +209,14 @@ impl Backend for Database {
     }
 
     fn host_surveyed(&self, host: &Uuid) {
-        if let Some(host) = self.hosts.get().and_then(|hosts| hosts.by_guid(host)) {
+        if let Some(host) = self.hosts.by_guid(host) {
             host.clear_flags(HostFlags::PENDING_CONTEXT_LOAD);
             self.cloud.contexts_loaded(&host);
         }
     }
 
     fn host_retention_changed(&self, host: &Uuid, _: Option<Span>) {
-        if let Some(host) = self.hosts.get().and_then(|hosts| hosts.by_guid(host)) {
+        if let Some(host) = self.hosts.by_guid(host) {
             self.streaming.path_changed(&host);
         }
     }
@@ -260,7 +258,7 @@ pub fn open(
     config: &Config,
     storage: &storage::Joined,
     metadata: &Arc<Metadata>,
-    hosts: &Late,
+    hosts: &Arc<Hosts>,
     streaming: &Arc<Streaming>,
     cloud: &Arc<Nodes>,
 ) -> Contexts {

@@ -12,11 +12,12 @@
 //!
 //! 1. [`storage`]: dbengine or memory. Recovery takes long and needs nobody.
 //! 2. [`metadata`]: databases and their writer. Archived hosts and charts are read from them.
+//!    [`model::hosts`]: the model without a host, which the parts below keep.
 //! 3. [`functions`]: the calls, and dynamic configuration. [`registry`]. [`cloud`], which hears of all that follows.
 //! 4. [`health`] and [`ml`]: only their state, so that hosts and charts can have it.
 //! 5. [`streaming`]: the sender, which the hooks of the model need. [`contexts`], empty.
-//! 6. [`model`]: the hosts, with the hooks that lead to all others. The local host is created here, with its labels from the
-//!    system information; then the archived hosts are loaded.
+//! 6. [`model`]: its hooks are connected with all of the above, so that no host is ever without them. The local host is
+//!    created here, with its labels from the system information; then the archived hosts are loaded.
 //! 7. [`health`]: the rules, and the thread that evaluates them; then the same for [`alerts`]. [`cloud`]: the claim.
 //! 8. [`streaming`] again: from now on children are welcome.
 //! 9. [`web`]: the endpoints, and the children, which wait at the port. It was open since before the change of user.
@@ -32,9 +33,10 @@
 //! # The circle
 //!
 //! The model tells contexts, machine learning, health, streaming and Cloud what happens, and all of these hold hosts and
-//! charts of the model. The daemon has one value that implements `nd_model::Hooks` and has an `Arc` of each of them; so they
-//! are made before the model, without it. What they need of the model they get later: [`contexts::Late`] and similar
-//! `OnceLock`s are filled once it is there. Who asks before that finds nothing. See [`model`] for the hooks.
+//! charts of the model. The daemon has one value that implements `nd_model::Hooks` and has an `Arc` of each of them. So the
+//! model is made first, without hooks and without a host (`Hosts::unconnected`), and each engine gets it when it is made.
+//! [`model::open`] gives it the hooks (`Hosts::connect`) before the first host: until then the model refuses to make one.
+//! See [`model`] for the hooks.
 //!
 //! So hosts, hooks and engines own each other, and streaming and machine learning do too. Nothing cuts this circle: the
 //! values live until the process exits, and their `Drop` never runs. What has to happen at the end, such as storing or
