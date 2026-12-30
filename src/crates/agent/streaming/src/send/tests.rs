@@ -473,6 +473,39 @@ fn the_parent_with_the_newest_samples_is_used() {
     });
 }
 
+/// The data and the alerts of a host wait at the parent for its return, so it does not wait when the connection lasted.
+#[test]
+fn a_connection_that_lasted_is_made_again_at_once() {
+    let parent = Parent::new();
+    let mut settings = conf(&parent.text());
+    // 2 seconds, as the tests count them in milliseconds
+    settings.reconnect_delay_s = 2000;
+    let child = Child::new(settings);
+    let chart = chart(&child.local, "a", 1);
+    run_until_live(&child, &chart, collect);
+    std::thread::sleep(Duration::from_millis(2100));
+    let streams = || {
+        let seen = parent.seen.lock();
+        let is_stream = |request: &&String| request.starts_with("STREAM ");
+        seen.requests.iter().filter(is_stream).count()
+    };
+    assert_eq!(streams(), 1);
+    let cut = std::time::Instant::now();
+    parent.budget.store(0, Ordering::Relaxed);
+    eventually("the connection is cut", || {
+        collect(&chart, chart.last_updated() + 1);
+        parent.budget.load(Ordering::Relaxed) < 0
+    });
+    parent.budget.store(i64::MAX, Ordering::Relaxed);
+    eventually("it connects again", || {
+        collect(&chart, chart.last_updated() + 1);
+        streams() > 1
+    });
+    // a wait of its own would be 1 to 2 seconds
+    let waited = cut.elapsed();
+    assert!(waited < Duration::from_millis(600), "{waited:?}");
+}
+
 #[test]
 fn stopping_is_final() {
     let parent = Parent::new();

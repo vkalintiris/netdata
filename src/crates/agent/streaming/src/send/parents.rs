@@ -9,6 +9,8 @@
 //!   For a minute no host asks it again, because every question that gets no answer costs seconds.
 //! - A parent that failed is left alone for a while, and one that is unreachable also by all other hosts. The waits are
 //!   random, so that many children do not come back together.
+//! - Unlike C: a parent that had the host for a while and then is not there, or is starting, is most likely restarting.
+//!   For some minutes it is tried again within the `reconnect delay`.
 
 use std::{
     collections::HashMap,
@@ -31,6 +33,8 @@ const SIMILAR: Seconds = 120;
 const WAIT_MIN: u32 = 5;
 /// Doubling stops here: 64 minutes, cut to the limits below.
 const BACKOFFS: u32 = 7;
+/// In seconds. So long after the loss of a connection that had lasted, a parent that is away is taken to be restarting.
+const RESTART: u32 = 300;
 const AN_HOUR: u32 = 3600;
 /// In seconds. So long nobody asks a parent that did not answer.
 const SILENT: u32 = 60;
@@ -84,6 +88,10 @@ struct Parent {
     attempts: u32,
     /// Times in a row that it said it collects our virtual node.
     collects_too: u32,
+    /// When the last connection to it was made.
+    connected: Option<Instant>,
+    /// Until when it is taken to be restarting if it is away, and the `reconnect delay`.
+    restarting: Option<(Instant, u32)>,
     nodes: u64,
     last_time: Seconds,
     rank: Option<Rank>,
@@ -107,6 +115,13 @@ pub(crate) struct Waits(pub Duration);
 impl Waits {
     pub fn seconds(self, count: u32) -> Duration {
         self.0.saturating_mul(count)
+    }
+    /// From half of the `reconnect delay` to all of it.
+    fn within(self, delay: u32) -> Instant {
+        let half = self.seconds(delay.max(WAIT_MIN)) / 2;
+        let now = Instant::now();
+        now.checked_add(half + half.mul_f64(random_part()))
+            .unwrap_or(now)
     }
     fn random(self, min: u32, max: u32) -> Instant {
         let min = min.max(WAIT_MIN);
@@ -168,6 +183,8 @@ impl Parents {
                 reason: HandshakeReason::NEVER,
                 since: None,
                 postponed: None,
+                connected: None,
+                restarting: None,
                 ban: None,
                 attempts: 0,
                 collects_too: 0,
@@ -185,7 +202,7 @@ impl Parents {
             clock,
         }
     }
-    /// Before the first connection and after each: all wait a little, so that the path of the host can arrive first and many hosts do not
+    /// Before the first connection: all wait a little, so that the path of the host can arrive first and many hosts do not
     /// connect together.
     pub fn reset(&mut self, reason: HandshakeReason, reconnect_delay: u32) {
         let until = self
@@ -298,7 +315,11 @@ impl Parents {
                 "not streaming to this parent: {}",
                 reason.name()
             );
-            parent.refuse(reason, clock.random(min, max));
+            let mut until = clock.random(min, max);
+            if reason == HandshakeReason::INITIALIZING {
+                until = parent.sooner(clock, until);
+            }
+            parent.refuse(reason, until);
             parent.ban = ban;
         }
         refusal.is_none()
@@ -359,15 +380,20 @@ impl Parents {
     /// from their turn.
     pub fn connected(&mut self, id: usize) {
         if let Some(at) = self.list.iter().position(|parent| parent.id == id) {
-            let parent = self.list.remove(at);
+            let mut parent = self.list.remove(at);
+            parent.connected = Some(Instant::now());
             self.list.push(parent);
             self.current = Some(id);
         }
     }
     /// The handshake ended, well or not, or the connection did.
     pub fn conclude(&mut self, reason: HandshakeReason, retry_after: u32) {
-        let until = self.clock.random(WAIT_MIN, retry_after);
+        let clock = self.clock;
+        let mut until = clock.random(WAIT_MIN, retry_after);
         if let Some(parent) = self.current.and_then(|id| self.get(id)) {
+            if reason == HandshakeReason::INITIALIZING {
+                until = parent.sooner(clock, until);
+            }
             parent.postponed = Some(until);
             parent.reason = reason;
         }
@@ -378,6 +404,29 @@ impl Parents {
         for parent in &mut self.list {
             parent.reason = reason;
             parent.postponed = None;
+        }
+    }
+    /// A connection that worked has ended. The wait that started with it stays, as in C: a connection that lasted is made again at once,
+    /// and a parent that cuts each one soon after it took it is not tried more often than the `reconnect delay` allows.
+    pub fn lost(&mut self, reason: HandshakeReason, reconnect_delay: u32) {
+        // it may still hold the connection, and would refuse a new one for up to 2 minutes, saying that it has the host already
+        let clock = self.clock;
+        let now = Instant::now();
+        let pause = now.checked_add(clock.seconds(1));
+        if let Some(parent) = self.current.and_then(|id| self.get(id)) {
+            parent.postponed = parent.postponed.max(pause);
+            let lasted = clock.seconds(reconnect_delay.max(WAIT_MIN));
+            if parent.connected.is_some_and(|at| at.elapsed() >= lasted) {
+                let until = now.checked_add(clock.seconds(RESTART));
+                parent.restarting = until.map(|until| (until, reconnect_delay));
+            }
+        }
+        self.disconnected(reason);
+        // the path has changed, so who is before us is judged again
+        for parent in &mut self.list {
+            if parent.ban == Some(Ban::BeforeUs) {
+                parent.ban = None;
+            }
         }
     }
     pub fn disconnected(&mut self, reason: HandshakeReason) {
@@ -440,6 +489,18 @@ impl Parent {
     fn waits(&self, now: Instant) -> bool {
         self.postponed.is_some_and(|until| until > now)
     }
+    /// The reconnect delay, while the parent is taken to be restarting.
+    fn restart_delay(&self) -> Option<u32> {
+        let (until, delay) = self.restarting?;
+        (until > Instant::now()).then_some(delay)
+    }
+    /// A restarting parent is not waited for as long as one that is away for other reasons.
+    fn sooner(&self, clock: Waits, long: Instant) -> Instant {
+        match self.restart_delay() {
+            Some(delay) => long.min(clock.within(delay)),
+            None => long,
+        }
+    }
     fn refuse(&mut self, reason: HandshakeReason, until: Instant) {
         self.reason = reason;
         self.since = Some(SystemTime::now());
@@ -461,9 +522,21 @@ impl Parent {
             "cannot connect to a parent for streaming: {error}"
         );
         self.is_skipped = true;
-        self.refuse(reason, clock.random(min, max));
-        if block > 0 {
-            blocked.mark(&self.address, clock.seconds(block));
+        let mut until = clock.random(min, max);
+        let mut block = clock.seconds(block);
+        // nobody listens, which is how a restart looks
+        let is_away = matches!(
+            error,
+            ConnectError::Refused | ConnectError::Timeout | ConnectError::Resolve
+        );
+        if is_away && let Some(delay) = self.restart_delay() {
+            until = self.sooner(clock, until);
+            // the shortest wait of the host itself, so that the other hosts do not keep it away
+            block = block.min(clock.seconds(delay.max(WAIT_MIN)) / 2);
+        }
+        self.refuse(reason, until);
+        if !block.is_zero() {
+            blocked.mark(&self.address, block);
         }
     }
 }
@@ -617,6 +690,59 @@ mod tests {
             a.connect_failed(0, ConnectError::Timeout, &known);
             assert!((299.0..=900.0).contains(&wait(&a)));
         }
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_the_wait_that_started_with_it() {
+        let (mut a, known) = parents("a b");
+        a.connected(0);
+        a.conclude(HandshakeReason::CONNECTED, 30);
+        a.lost(HandshakeReason::CLOSED_BY_REMOTE, 30);
+        // the other one was never tried, so it is free
+        assert_eq!(a.begin(&known), [1]);
+        let wait = a.list[1].postponed.unwrap() - Instant::now();
+        assert!((4.0..=30.0).contains(&wait.as_secs_f64()), "{wait:?}");
+        assert_eq!(a.reason(), Some(HandshakeReason::CLOSED_BY_REMOTE));
+    }
+
+    #[test]
+    fn a_parent_that_restarts_is_not_waited_for_long() {
+        // `lasted` is how long ago the connection was made
+        let after = |lasted: u64| {
+            let (mut a, known) = parents("a");
+            a.connected(0);
+            a.list[0].connected = Instant::now().checked_sub(Duration::from_secs(lasted));
+            a.conclude(HandshakeReason::CONNECTED, 15);
+            a.lost(HandshakeReason::CLOSED_BY_REMOTE, 15);
+            (a, known)
+        };
+        let (mut a, known) = after(60);
+        for error in [ConnectError::Refused, ConnectError::Timeout] {
+            a.connect_failed(0, error, &known);
+            assert!((7.0..=15.0).contains(&wait(&a)), "{}", wait(&a));
+        }
+        a.current = Some(0);
+        a.conclude(HandshakeReason::INITIALIZING, 30);
+        assert!((4.0..=15.0).contains(&wait(&a)), "{}", wait(&a));
+        // its own reasons keep the long waits
+        for _ in 0..20 {
+            a.conclude(HandshakeReason::BUSY_TRY_LATER, 120);
+            if wait(&a) > 15.0 {
+                break;
+            }
+        }
+        assert!(wait(&a) > 15.0, "{}", wait(&a));
+        a.connect_failed(0, ConnectError::Certificate, &known);
+        assert!((299.0..=600.0).contains(&wait(&a)));
+        // after some minutes it is away like any other
+        a.list[0].restarting = Some((Instant::now(), 15));
+        a.connect_failed(0, ConnectError::Refused, &known);
+        assert!((29.0..=60.0).contains(&wait(&a)));
+
+        // one that is cut soon after it took the host is not restarting
+        let (mut a, known) = after(1);
+        a.connect_failed(0, ConnectError::Refused, &known);
+        assert!((29.0..=60.0).contains(&wait(&a)));
     }
 
     #[test]

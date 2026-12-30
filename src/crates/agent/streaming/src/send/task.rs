@@ -123,9 +123,7 @@ impl Task<'_> {
                     parents.lock().conclude(HandshakeReason::CONNECTED, delay);
                     let reason = self.serve(host, accepted, destination).await;
                     self.stream.disconnect(reason);
-                    let mut parents = parents.lock();
-                    parents.disconnected(reason);
-                    parents.reset(reason, delay);
+                    parents.lock().lost(reason, delay);
                 }
             }
         }

@@ -163,9 +163,8 @@ pub struct Session<O> {
     /// Our number in `definers`.
     pub(crate) connection: u64,
     next_sweep: Seconds,
-    /// The lines of a virtual node that we cannot take are discarded.
-    pub(crate) skipping: bool,
-    pub(crate) skipped: Vec<Uuid>,
+    /// It was said that a virtual node is this host.
+    pub(crate) said_local_vnode: bool,
 }
 
 impl<O: Outward> Session<O> {
@@ -179,8 +178,7 @@ impl<O: Outward> Session<O> {
             connection: definers.connect(),
             definers,
             next_sweep: 0,
-            skipping: false,
-            skipped: Vec::new(),
+            said_local_vnode: false,
             parser: Parser::new(repertoire),
             hosts,
             peer,
@@ -333,7 +331,6 @@ impl<O: Outward> Session<O> {
             Ok(Some(Event::Command(command))) => self.command(command, reply),
             Ok(Some(Event::Body(body))) => {
                 match body.kind {
-                    BodyKind::Json(_) if self.skipping => {}
                     BodyKind::FunctionResult { .. } => self.result_end(body.data),
                     BodyKind::Json(kind) => self.json(kind, &body.data),
                 }
@@ -344,22 +341,6 @@ impl<O: Outward> Session<O> {
     }
 
     fn command(&mut self, command: Command<'_>, reply: &mut Vec<u8>) -> Result<(), Stop> {
-        // what is not of one node still counts
-        if self.skipping
-            && !matches!(
-                command,
-                Command::Host(_)
-                    | Command::HostDefine { .. }
-                    | Command::ResultBegin(_)
-                    | Command::Progress(_)
-                    | Command::Config(_)
-                    | Command::TrustDurations(_)
-                    | Command::Disable
-                    | Command::Exit
-            )
-        {
-            return Ok(());
-        }
         match command {
             Command::Begin2(line) => self.begin2(&line),
             Command::Set2(line) => self.set2(&line),

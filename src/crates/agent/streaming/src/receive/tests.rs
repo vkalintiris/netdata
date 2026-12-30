@@ -173,7 +173,7 @@ fn nothing_is_lost_when_connections_break() {
                 .receivers
                 .disconnect(&host, Reason::SIGNALED_TO_STOP, limit)
         );
-        assert!(!host.is_online());
+        // the child may be back already, as it does not wait after a connection that lasted
         // a gap in the live stream, long or short
         let mut more = round * 10;
         run(&charts, || {

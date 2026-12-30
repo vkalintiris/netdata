@@ -69,27 +69,25 @@ fn what_was_removed_is_freed_and_can_come_back() {
 }
 
 #[test]
-fn a_virtual_node_with_our_guid_is_skipped() {
+fn a_virtual_node_with_our_guid_is_this_host() {
     let daemon = Daemon::new();
     let mut session = daemon.plugin();
     let other = "55555555-5555-5555-5555-555555555555";
     let lines = format!(
         "HOST_DEFINE {LOCAL} me\nHOST_LABEL site x\nHOST_DEFINE_END\n\
-         CHART t.skipped '' T u f ctx line 1 1\nDIMENSION a\nBEGIN t.skipped\nSET a = 1\nEND\n\
-         VARIABLE HOST v = 1\nFUNCTION GLOBAL f 1 help\n\
-         HOST {LOCAL}\nCHART t.skipped_too\n\
+         CHART t.defined '' T u f ctx line 1 1\nDIMENSION a\nBEGIN t.defined\nSET a = 1\nEND\n\
          HOST_DEFINE {other} other\nHOST_DEFINE_END\nCHART t.theirs '' T u f ctx line 1 1\n\
-         HOST localhost\nCHART t.ours '' T u f ctx line 1 1\n"
+         HOST {LOCAL}\nCHART t.selected '' T u f ctx line 1 1\n"
     );
     assert_eq!(feed(&mut session, &lines), Ok(String::new()));
-    for id in ["t.skipped", "t.skipped_too", "t.theirs"] {
-        assert!(daemon.localhost.chart_by_id(id).is_none(), "{id}");
+    let local = &daemon.localhost;
+    for id in ["t.defined", "t.selected"] {
+        assert!(local.chart_by_id(id).is_some(), "{id}");
     }
-    assert!(daemon.localhost.chart_by_id("t.ours").is_some());
-    let guid = nd_model::machine_guid(other).unwrap();
-    let theirs = daemon.hosts.by_guid(&guid).unwrap();
-    assert!(theirs.chart_by_id("t.theirs").is_some());
-    assert!(session.outward().0.is_empty());
+    assert!(local.chart_by_id("t.theirs").is_none());
+    assert_eq!(&*local.info().hostname, "local");
+    assert!(local.labels().get("site").is_none());
+    assert!(!local.is_virtual());
 }
 
 /// The child may go later, so the node is not given up.

@@ -27,6 +27,7 @@ use nd_health::Health;
 use nd_introspect::Introspection;
 use nd_log::fatal;
 use nd_model::{Host, HostData, Hosts};
+use nd_stream_proto::compression::CompressionLevels;
 use nd_stream_proto::handshake::HandshakeReason;
 use nd_streaming::News;
 use nd_streaming::receive::Receivers;
@@ -128,11 +129,19 @@ pub fn open(parts: &mut Parts, needs: Needs) -> Arc<Streaming> {
         sender: OnceLock::new(),
         receivers: OnceLock::new(),
     });
-    let sender = match Sender::new(
-        conf.sender(anomaly_charts),
-        streaming.clone(),
-        Handle::current(),
-    ) {
+    let sender_settings = conf.sender(anomaly_charts);
+    let usual = if settings.defaults.fast_compression {
+        CompressionLevels::FASTEST
+    } else {
+        CompressionLevels::default()
+    };
+    // the usual value may be there because a whole configuration was copied
+    if sender_settings.stream.compression_levels.lz4 != usual.lz4 {
+        tracing::warn!(
+            "STREAM [send]: \"lz4 compression acceleration\" has no effect, as LZ4 has one speed here."
+        );
+    }
+    let sender = match Sender::new(sender_settings, streaming.clone(), Handle::current()) {
         Ok(sender) => Arc::new(sender),
         Err(e) => fatal!("Cannot start the threads of replication: {e}"),
     };
