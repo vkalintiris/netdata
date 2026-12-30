@@ -39,12 +39,13 @@ impl Locations {
         std::iter::once(&self.primary).chain(&self.fallbacks)
     }
 
-    /// The content of the newest non-empty copy; the primary directory wins a tie.
+    /// The content of the newest non-empty copy; the primary directory wins a tie. A link is no copy: a save makes
+    /// files only.
     pub(crate) fn read_newest(&self, filename: &str) -> Option<Vec<u8>> {
         let mut newest = None;
         for dir in self.all() {
             let path = dir.join(filename);
-            let Ok(m) = fs::metadata(&path) else {
+            let Ok(m) = fs::symlink_metadata(&path) else {
                 continue;
             };
             let Ok(modified) = m.modified() else {
@@ -58,7 +59,7 @@ impl Locations {
         // O_NONBLOCK keeps a FIFO that replaced the file from blocking the open
         fs::OpenOptions::new()
             .read(true)
-            .custom_flags(nix::libc::O_NONBLOCK)
+            .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
             .open(newest?.0)
             .ok()?
             .take(READ_LIMIT + 1)

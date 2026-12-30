@@ -98,6 +98,14 @@ pub fn write_pid_file(path: &Path, user: Option<u32>) -> Option<File> {
     Some(file)
 }
 
+/// Runs `make` so that what it makes has exactly the modes that it asks for. Needs a process with one thread.
+pub fn with_open_modes<T>(make: impl FnOnce() -> T) -> T {
+    let before = umask(Mode::empty());
+    let made = make();
+    umask(before);
+    made
+}
+
 /// New files are for the user and the group of the daemon only.
 pub fn restrict_new_files() {
     umask(Mode::from_bits_truncate(0o007));
@@ -354,6 +362,12 @@ fn switch_to(user: &User) -> Result<(), String> {
 
 /// Becomes the user of `[global] run as user`. As in C the daemon goes on with what it has when that fails.
 pub fn become_user(name: &str, owned: &Owned<'_>) {
+    let uid = Uid::effective();
+    if name.is_empty() && !uid.is_root() {
+        // as a container that is started with a number has it
+        tracing::info!("Running as the user with the id {uid}, which has no name here.");
+        return;
+    }
     let result = match User::from_name(name) {
         Ok(Some(user)) => {
             owned.give_to(Owner {

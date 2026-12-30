@@ -62,7 +62,7 @@ untouched() { is "$(cat "$T/root/$1") $(stat -c '%U:%G %a' "$T/root/$1")" "do no
 
 # only in the background: it takes the place of its shell, so that $! is the daemon
 daemon() { export NETDATA_RUN_DIR=$T/run DISABLE_TELEMETRY=1; exec /netdata -D -c "$T/etc/netdata.conf" -P "$T/run/netdata.pid" "$@"; }
-soon() { for _ in $(seq 100); do "$@" && return; sleep 0.1; done; return 1; }
+soon() { for _ in $(seq 600); do "$@" && return; sleep 0.1; done; return 1; }
 reopened() { grep -qs "re-opened" "$1"; }
 is_up() { [ -S "$T/run/netdata.pipe" ]; }
 wait_up() { for _ in $(seq 300); do is_up && return; sleep 0.1; done; echo "        it does not start"; cat "$T/err"; return 1; }
@@ -78,12 +78,17 @@ for round in first second; do
   check "it is netdata" is "$(uid)" "201 201 201"
   check "pid file" is "$(cat "$T/run/netdata.pid")" "$PID"
   names="run run/netdata.pid cache lib lib/netdata.lock log log/daemon.log \
-    log/collector.log log/access.log log/health.log lib/cloud.d"
-  # the first start makes the directory lib after it looked for the GUID
-  [ $round = first ] || names+=" lib/registry lib/registry/netdata.public.unique.id"
+    log/collector.log log/access.log log/health.log lib/cloud.d \
+    lib/registry lib/registry/netdata.public.unique.id"
   for name in $names; do
     check "owner of $name" is "$(owner "$T/$name")" netdata:netdata
   done
+  check "all may use the web socket" is "$(stat -c %a "$T/web.sock")" 666
+  if [ $round = first ]; then
+    GUID=$(cat "$T/lib/registry/netdata.public.unique.id")
+  else
+    check "the identity stays" is "$(cat "$T/lib/registry/netdata.public.unique.id")" "$GUID"
+  fi
   [ $round = first ] || check "the log behind the link goes on" grep -q "started on pid $PID" "$T/log/kept"
   mv "$T/log/daemon.log" "$T/log/daemon.log.1"
   kill -HUP "$PID"; soon reopened "$T/log/daemon.log"
@@ -92,6 +97,8 @@ for round in first second; do
   : > "$T/log/kept"; kill -HUP "$PID"
   check "a link after rotation" soon reopened "$T/log/kept"
   stop
+  # the identity is not to come from here
+  rm -f "$T"/{lib,cache}/status-netdata*.json /tmp/status-netdata*.json /run/status-netdata*.json
   # the link to a file of netdata stays for the second start
 done
 
@@ -103,6 +110,41 @@ for name in cache cache/dbengine cache/dbengine/x lib lib/registry log log/daemo
   check "owner of $name" is "$(owner "$T/disk/$name")" netdata:netdata
 done
 check "the links stay as they are" is "$(owner "$T/lib")" root:root
+
+echo "== in the background"
+fresh
+for round in first second; do
+  (exec 2> "$T/err"; export NETDATA_RUN_DIR=$T/run DISABLE_TELEMETRY=1
+   /netdata -c "$T/etc/netdata.conf" -P "$T/run/netdata.pid" > "$T/out")
+  check "$round start returns" test $? = 0
+  check "$round start" wait_up
+  PID=$(cat "$T/run/netdata.pid")
+  check "it is netdata" is "$(uid)" "201 201 201"
+  check "it leads no session" test "$(cut -d' ' -f6 "/proc/$PID/stat")" != "$PID"
+  check "it logs" grep -q "started on pid $PID" "$T/log/daemon.log"
+  check "owner of the pid file" is "$(owner "$T/run/netdata.pid")" netdata:netdata
+  kill -TERM "$PID"
+  gone() { [ ! -d "/proc/$PID" ]; }
+  check "it ends" soon gone
+  check "the pid file is removed" test ! -e "$T/run/netdata.pid"
+done
+
+echo "== other names of the standard streams, set as the log or in a link"
+for name in /dev/fd/1 /dev/fd/2 /proc/self/fd/1 /proc/self/fd/2; do
+  for how in set link; do
+    used
+    if [ $how = set ]; then
+      sed -i "s|^\[web\]|[logs]\n daemon = $name\n[web]|" "$T/etc/netdata.conf"
+    else
+      ln -s $name "$T/log/daemon.log"; chown -h netdata: "$T/log/daemon.log"
+    fi
+    { daemon 2>&1 & echo $! > "$T/pid"; wait; } | cat > "$T/err" &
+    wait_up || FAILED=1
+    kill -TERM "$(cat "$T/pid")"; wait
+    check "$name $how: it logs" grep -q "netdata started on pid" "$T/err"
+    check "$name $how: no complaint" is "$(grep -c "Cannot open log file" "$T/err")" 0
+  done
+done
 
 echo "== the links of the images for containers"
 for kind in pipe file terminal; do
@@ -138,7 +180,8 @@ ln -s "$T/root" "$T/lib/registry"
 chown -h netdata: "$T/run/netdata.pid" "$T/log/daemon.log" "$T/log/health.log" "$T/cache/dir" "$T/lib/registry"
 check start run
 for name in pid log hard-log hard-cache hard-lib stock; do check "$name is as before" untouched $name; done
-check "nothing was made behind a link" test ! -e "$T/root/new"
+check "nothing was made behind a link" is "$(ls "$T/root" | wc -l)" 6
+check "an identity that is not saved is told of" grep -q "level=critical.*cannot save the GUID" "$T/err"
 check "the directory is as before" is "$(owner "$T/root")" root:root
 check "the administrator is told what to do" grep -q "Cannot open log file.*netdata.conf" "$T/err"
 check "the pid file is refused" grep -q "Failed to open pidfile" "$T/err"
@@ -149,6 +192,19 @@ echo "== a pid file with several names"
 used; victim pid; ln "$T/root/pid" "$T/run/netdata.pid"
 check start run
 check "it is as before" untouched pid
+
+echo "== locks behind links"
+used; mkdir "$T/root" "$T/lib/registry"
+ln -s "$T/root/a" "$T/lib/netdata.lock"; ln -s "$T/root/b" "$T/lib/registry/netdata.public.unique.id.lock"
+chown -hR netdata: "$T/lib"
+check start run
+check "nothing was made behind them" is "$(ls "$T/root" | wc -l)" 0
+check "it is told" grep -q "Cannot lock the directory" "$T/log/daemon.log"
+
+echo "== the identity behind a link to a directory of netdata"
+used; mkdir "$T/disk"; ln -s "$T/disk" "$T/lib/registry"; chown -h netdata: "$T/disk" "$T/lib/registry"
+check start run
+check "it is saved" test -s "$T/disk/netdata.public.unique.id"
 
 echo "== entries that change during the start"
 used; victim file; mkdir "$T/cache/dir" "$T/cache/other"; ln "$T/root/file" "$T/cache/other/name"
@@ -188,6 +244,17 @@ mkdir "$T/logs"; ln -s "$T/disk/daemon.log" "$T/logs/daemon.log"
 check start run
 check "it is made behind the link" is "$(owner "$T/disk/daemon.log")" netdata:netdata
 check "it is used" grep -q "started on pid" "$T/disk/daemon.log"
+
+echo "== a user without a name"
+used; sed -i 's/run as user = netdata//' "$T/etc/netdata.conf"; chown -R 1234:1234 "$T"
+daemon_1234() { export NETDATA_RUN_DIR=$T/run DISABLE_TELEMETRY=1; exec setpriv --reuid 1234 --regid 1234 --clear-groups \
+  /netdata -D -c "$T/etc/netdata.conf" -P "$T/run/netdata.pid"; }
+daemon_1234 > "$T/out" 2> "$T/err" & PID=$!
+check start wait_up
+check "it is 1234" is "$(uid)" "1234 1234 1234"
+stop
+check "it says who it is" grep -q "with the id 1234" "$T/log/daemon.log"
+check "it does not try to switch" is "$(grep -c "Cannot switch" "$T/log/daemon.log")" 0
 
 echo "== 100000 files"
 used; mkdir "$T/cache/many"; (cd "$T/cache/many" && seq 100000 | xargs touch)

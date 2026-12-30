@@ -190,7 +190,7 @@ fn the_allocator_has_a_chart_when_pulse_is_extended() {
 }
 
 /// The ids of the charts of exporting, once an exporter has sent for a while.
-fn charts_of_exporting(pulse: &str) -> Vec<String> {
+fn charts_of_exporting(pulse: &str) -> BTreeSet<String> {
     let receiver = TcpListener::bind("127.0.0.1:0").unwrap();
     let agent = Agent::new();
     agent.configure(&format!("[plugins]\n netdata pulse = {pulse}\n"));
@@ -236,8 +236,8 @@ fn exporters_have_charts_of_their_own_only_with_pulse() {
         "netdata.exporting_mine_ops",
         "netdata.exporting_mine_thread_cpu",
     ];
-    assert_eq!(charts_of_exporting("yes"), ids);
-    assert_eq!(charts_of_exporting("no"), [""; 0]);
+    assert_eq!(charts_of_exporting("yes"), ids.map(str::to_owned).into());
+    assert_eq!(charts_of_exporting("no"), BTreeSet::new());
 }
 
 /// The names of the `NETDATA_*` variables that a script wrote to a file.

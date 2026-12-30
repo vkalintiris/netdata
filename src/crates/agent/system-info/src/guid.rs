@@ -3,11 +3,16 @@
 
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nd_text::uuid::{self, Uuid};
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, open, openat, renameat};
+use nix::sys::stat::{Mode, fstat};
+use nix::unistd::{UnlinkatFlags, fsync, geteuid, unlinkat};
 
 /// Identifiers that packages and build machines shipped by mistake. A host that has one gets a new one.
 const BLACKLIST: [&str; 27] = [
@@ -79,7 +84,10 @@ fn is_blacklisted(uuid: &Uuid) -> bool {
 }
 
 fn read_file(filename: &Path) -> Result<MachineGuid, &'static str> {
-    // without blocking, so that a fifo in its place cannot hang the daemon
+    // nothing but a file is opened, also when it is replaced in between: a fifo would hang the daemon
+    if !fs::metadata(filename).is_ok_and(|m| m.is_file()) {
+        return Err("no regular file");
+    }
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NONBLOCK)
@@ -115,91 +123,80 @@ fn read_file(filename: &Path) -> Result<MachineGuid, &'static str> {
     Ok(MachineGuid::new(uuid, modified))
 }
 
+/// Opens the directory of the GUID, or makes it. Root uses it through a link only if both ends belong to the same user:
+/// the link is in a directory of the user that the daemon runs as.
+fn open_directory(varlib_dir: &Path, directory: &Path) -> io::Result<OwnedFd> {
+    if let Err(e) = fs::DirBuilder::new().mode(0o775).create(directory)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e);
+    }
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    match open(directory, flags | OFlag::O_NOFOLLOW, Mode::empty()) {
+        Err(Errno::ELOOP | Errno::ENOTDIR) => {}
+        opened => return Ok(opened?),
+    }
+    let opened = open(directory, flags, Mode::empty())?;
+    if geteuid().is_root() && fstat(&opened)?.st_uid != fs::metadata(varlib_dir)?.uid() {
+        return Err(io::Error::other(
+            "it is a link to a directory of another user",
+        ));
+    }
+    Ok(opened)
+}
+
 /// Writes through a temporary file of its own and a rename, so that a reader sees the old or the new one.
-fn write_file(directory: &Path, filename: &Path, guid: &MachineGuid) -> io::Result<()> {
+fn write_file(directory: &OwnedFd, guid: &MachineGuid) -> io::Result<()> {
     let random = ::uuid::Uuid::new_v4().simple();
-    let mut temporary = filename.as_os_str().to_owned();
-    temporary.push(format!(".tmp.{random}"));
-    let temporary = PathBuf::from(temporary);
+    let temporary = format!("{FILE_NAME}.tmp.{random}");
 
     // read-only for everyone, less the umask
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o444)
-        .open(&temporary)?;
+    let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC;
+    let mode = Mode::from_bits_truncate(0o444);
+    let mut file = File::from(openat(directory, temporary.as_str(), flags, mode)?);
 
     let published = (|| {
         file.write_all(guid.text.as_bytes())?;
         let at: SystemTime = UNIX_EPOCH + Duration::from_micros(guid.last_modified_ut);
         if let Err(e) = file.set_times(FileTimes::new().set_accessed(at).set_modified(at)) {
-            tracing::error!(
-                "MACHINE_GUID: cannot update the timestamps of '{}': {e}",
-                temporary.display()
-            );
+            tracing::error!("MACHINE_GUID: cannot update the timestamps of '{temporary}': {e}");
         }
         file.sync_all()?;
-        fs::rename(&temporary, filename)?;
-        File::open(directory)?.sync_all()
+        renameat(directory, temporary.as_str(), directory, FILE_NAME)?;
+        fsync(directory)?;
+        Ok(())
     })();
 
     if published.is_err()
-        && let Err(e) = fs::remove_file(&temporary)
-        && e.kind() != io::ErrorKind::NotFound
+        && let Err(e) = unlinkat(directory, temporary.as_str(), UnlinkatFlags::NoRemoveDir)
+        && e != Errno::ENOENT
     {
-        tracing::error!(
-            "MACHINE_GUID: cannot remove the temporary GUID file '{}': {e}",
-            temporary.display()
-        );
+        tracing::error!("MACHINE_GUID: cannot remove the temporary GUID file '{temporary}': {e}");
     }
     published
 }
 
 /// Saves a new GUID, or returns the one another process saved first.
-fn publish(directory: &Path, filename: &Path, guid: MachineGuid) -> MachineGuid {
-    if let Err(e) = fs::DirBuilder::new().mode(0o775).create(directory)
-        && !(e.kind() == io::ErrorKind::AlreadyExists && directory.is_dir())
-    {
-        tracing::error!(
-            "MACHINE_GUID: cannot create directory '{}': {e}",
-            directory.display()
-        );
-        return guid;
-    }
-
+fn publish(
+    varlib_dir: &Path,
+    directory: &Path,
+    filename: &Path,
+    guid: &MachineGuid,
+) -> io::Result<Option<MachineGuid>> {
+    let directory = open_directory(varlib_dir, directory)?;
     // the lock file stays, so that every contender locks the same inode
-    let mut lock_filename = filename.as_os_str().to_owned();
-    lock_filename.push(".lock");
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&lock_filename)
-        .and_then(|lock| lock.lock().map(|()| lock));
-    let _lock = match lock {
-        Ok(lock) => lock,
-        Err(e) => {
-            tracing::error!(
-                "MACHINE_GUID: cannot acquire publication lock '{}': {e}",
-                Path::new(&lock_filename).display()
-            );
-            return guid;
-        }
-    };
+    let flags =
+        OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+    let lock = format!("{FILE_NAME}.lock");
+    let mode = Mode::from_bits_truncate(0o600);
+    let lock = File::from(openat(&directory, lock.as_str(), flags, mode)?);
+    lock.lock()?;
 
     if let Ok(published) = read_file(filename) {
-        return published;
+        return Ok(Some(published));
     }
-    match write_file(directory, filename, &guid) {
-        Ok(()) => tracing::info!("MACHINE_GUID: GUID saved to file '{}'", filename.display()),
-        Err(e) => tracing::error!(
-            "MACHINE_GUID: cannot save GUID to file '{}': {e}",
-            filename.display()
-        ),
-    }
-    guid
+    write_file(&directory, guid)?;
+    Ok(None)
 }
 
 /// `machine_guid_get()`: reads the GUID of this agent, or makes one and saves it. `fallback` is the GUID the status
@@ -231,7 +228,20 @@ pub fn machine_guid(varlib_dir: &Path, fallback: Option<Uuid>) -> MachineGuid {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64);
 
-    publish(&directory, &filename, MachineGuid::new(uuid, now))
+    let guid = MachineGuid::new(uuid, now);
+    match publish(varlib_dir, &directory, &filename, &guid) {
+        Ok(Some(published)) => return published,
+        Ok(None) => tracing::info!("MACHINE_GUID: GUID saved to file '{}'", filename.display()),
+        Err(e) => tracing::error!(
+            priority = "critical",
+            "MACHINE_GUID: cannot save the GUID '{}' of this node to file '{}': {e}. Unless the status file keeps it, the \
+             next start makes another one, and parents and Netdata Cloud see a new node. Make this directory writable \
+             for netdata.",
+            guid.text,
+            filename.display()
+        ),
+    }
+    guid
 }
 
 #[cfg(test)]

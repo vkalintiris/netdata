@@ -2,8 +2,6 @@
 //! Signals that ask for nothing, signals that arrive while the daemon starts, and the `-W` options that other programs
 //! give.
 
-use std::os::unix::fs::FileTypeExt;
-
 use super::*;
 
 fn send(running: &Running<'_>, signal: i32) {
@@ -41,36 +39,30 @@ fn signals_that_ask_for_nothing_do_not_end_it() {
     assert!(running.stop(Signal::SIGTERM).success());
 }
 
-/// The start is held where it writes the pid file, by a pipe that nobody reads yet.
+/// The start is held where it saves its GUID, by the lock of another process that does the same.
 fn signalled_while_it_starts(exit: Signal) {
     let agent = Agent::new();
-    let pid_file = agent.at("run/netdata.pid");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pid_file)
-            .status()
-            .unwrap()
-            .success()
-    );
+    fs::create_dir(agent.at("lib/registry")).unwrap();
+    let guid = agent.at("lib/registry/netdata.public.unique.id");
+    let lock = fs::File::create(guid.with_extension("id.lock")).unwrap();
+    lock.lock().unwrap();
     let mut running = agent.spawn();
-    wait_for("the start to write the pid file", || {
+    wait_for("the start to make a GUID", || {
         assert_eq!(running.child.try_wait().unwrap(), None);
-        agent
-            .text("lib/status-netdata.json")
-            .contains("write pid")
-            .then_some(())
+        agent.log().contains("generating a new GUID").then_some(())
     });
-    assert!(fs::metadata(&pid_file).unwrap().file_type().is_fifo());
 
     for signal in [Signal::SIGHUP, Signal::SIGUSR2, Signal::SIGUSR1, exit] {
         running.signal(signal);
     }
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(running.child.try_wait().unwrap(), None);
-    fs::read_to_string(&pid_file).unwrap();
+    assert!(!guid.exists() && !agent.log().contains("netdata started on pid"));
+    drop(lock);
 
     assert!(running.wait().success(), "{}", agent.log());
-    assert!(!pid_file.exists());
+    assert!(agent.log().contains("netdata started on pid") && guid.exists());
+    assert!(!agent.at("run/netdata.pid").exists());
     assert_eq!(agent.status()["agent"]["status"], "exited");
     assert!(agent.next_start().contains("exit instructed"));
 }

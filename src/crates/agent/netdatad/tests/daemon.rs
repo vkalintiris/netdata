@@ -397,9 +397,18 @@ fn the_next_start_knows_how_the_last_run_ended() {
     let said = agent.next_start();
     assert!(said.contains("killed hard"), "{said}");
 
-    let ended = agent.start().stop(Signal::SIGSEGV);
+    let running = agent.start();
+    let of = fs::metadata(format!("/proc/{}", running.child.id())).unwrap();
+    // root does not open the log by its path where others can replace it, as in this directory. It tells it on stderr,
+    // which goes to the log of the collectors
+    let log = if of.uid() == 0 {
+        "log/collector.log"
+    } else {
+        "log/daemon.log"
+    };
+    let ended = running.stop(Signal::SIGSEGV);
     assert_eq!(ended.signal(), Some(11));
-    let log = agent.log();
+    let log = agent.text(log);
     assert!(log.contains("netdata dies of SIGSEGV"), "{log}");
     assert!(
         agent.reasons().contains("signal-segmentation-fault"),

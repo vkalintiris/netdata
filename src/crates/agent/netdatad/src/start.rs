@@ -184,7 +184,7 @@ fn prepare(
     let variable = |name: &str| std::env::var(name).ok();
     let invocation_text = uuid::Uuid::from_bytes(invocation).simple().to_string();
 
-    directories::make_log_dir(&launch.startup.directories);
+    directories::make_early(&launch.startup.directories);
     let settings = Settings::load(launch.config, launch.cloud, launch.facts, launch.startup);
     logger.set_flood_protection_enabled(false);
     let logs = settings.log_settings();
@@ -252,6 +252,12 @@ fn prepare(
     if matches!(lock, Lock::Unavailable) {
         // the directory is there now
         lock = directories::lock(&dirs.lib);
+        if matches!(lock, Lock::Unavailable) {
+            tracing::error!(
+                "Cannot lock the directory '{}': nothing keeps a second netdata out of it.",
+                dirs.lib.display()
+            );
+        }
     }
 
     steps.next("cd to user config dir");
@@ -271,7 +277,10 @@ fn prepare(
 
     let web = if settings.has_web_server() {
         steps.next("web server sockets");
-        match web::Bound::open(settings.web_server(), settings.web_limits()) {
+        let bound = privileges::with_open_modes(|| {
+            web::Bound::open(settings.web_server(), settings.web_limits())
+        });
+        match bound {
             Ok(web) => web,
             Err(e) => {
                 status.exit.add(ExitReason::ALREADY_RUNNING);

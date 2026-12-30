@@ -92,6 +92,28 @@ fn a_directory_that_cannot_be_made_still_gives_an_identity() {
 }
 
 #[test]
+fn the_lock_is_not_made_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry");
+    fs::create_dir(&registry).unwrap();
+    let target = dir.path().join("target");
+    std::os::unix::fs::symlink(&target, registry.join(format!("{FILE_NAME}.lock"))).unwrap();
+    assert!(!uuid::is_null(&machine_guid(dir.path(), None).uuid));
+    assert!(!target.exists());
+}
+
+#[test]
+fn the_directory_may_be_a_link_to_one_of_the_same_user() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("disk")).unwrap();
+    std::os::unix::fs::symlink("disk", dir.path().join("registry")).unwrap();
+    let made = machine_guid(dir.path(), None);
+    let file = dir.path().join("disk").join(FILE_NAME);
+    assert_eq!(fs::read_to_string(file).unwrap(), made.text);
+    assert_eq!(machine_guid(dir.path(), None), made);
+}
+
+#[test]
 fn contenders_agree() {
     let dir = tempfile::tempdir().unwrap();
     let made: Vec<_> = std::thread::scope(|scope| {

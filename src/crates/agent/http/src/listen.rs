@@ -1,6 +1,7 @@
 //! The `bind to` syntax and the listening sockets, as `listen-sockets.c` sets them up.
 
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 
@@ -158,10 +159,10 @@ fn open_unix(path: &str, backlog: i32) -> std::io::Result<UnixListener> {
     {
         tracing::error!("cannot remove '{path}': {e}");
     }
+    // the file gets the mode of the socket, less the umask: its path is not used again, which others may have replaced
+    std::fs::File::from(OwnedFd::from(socket.try_clone()?))
+        .set_permissions(std::fs::Permissions::from_mode(0o666))?;
     socket.bind(&SockAddr::unix(path)?)?;
-    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666)) {
-        tracing::error!("cannot chmod '{path}': {e}");
-    }
     socket.listen(backlog)?;
     Ok(socket.into())
 }
@@ -228,7 +229,8 @@ pub(crate) fn open(bind_to: &str, default_port: u16, backlog: i32) -> Vec<Listen
         let addresses = match resolve(&binding) {
             Ok(addresses) => addresses,
             Err(e) => {
-                tracing::error!("cannot resolve {:?}:{}: {e}", binding.host, binding.port);
+                let host = binding.host.as_deref().unwrap_or("*");
+                tracing::error!("cannot resolve '{host}', port '{}': {e}", binding.port);
                 continue;
             }
         };
@@ -356,6 +358,28 @@ mod tests {
             assert_eq!(Binding::parse(entry, 19999), expected, "{entry}");
         }
         assert_eq!(Binding::parse_list(" a, b\t,c ", 1).len(), 3);
+    }
+
+    #[test]
+    fn a_unix_socket_has_its_mode_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        // what the umask leaves of all bits
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        let mode = |name: &str| {
+            let of = std::fs::symlink_metadata(dir.path().join(name)).unwrap();
+            of.permissions().mode() & 0o777
+        };
+        // the second time there is an old socket
+        for _ in 0..2 {
+            open_unix(path.to_str().unwrap(), 5).unwrap();
+            assert_eq!(mode("sock"), mode("file"));
+        }
+        // a link is replaced, not followed
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("file"), &path).unwrap();
+        open_unix(path.to_str().unwrap(), 5).unwrap();
+        assert!(dir.path().join("file").metadata().unwrap().is_file());
     }
 
     #[test]

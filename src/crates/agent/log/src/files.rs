@@ -30,9 +30,11 @@ const MOST_LEVELS: usize = 64;
 const MOST_PROBLEMS: usize = 20;
 
 /// The names of the standard streams, with what is opened for them.
-const STREAMS: [(&str, &str); 5] = [
+const STREAMS: [(&str, &str); 7] = [
     ("/dev/stdout", "/proc/self/fd/1"),
     ("/dev/stderr", "/proc/self/fd/2"),
+    ("/dev/fd/1", "/proc/self/fd/1"),
+    ("/dev/fd/2", "/proc/self/fd/2"),
     ("/dev/null", "/dev/null"),
     ("/proc/self/fd/1", "/proc/self/fd/1"),
     ("/proc/self/fd/2", "/proc/self/fd/2"),
@@ -254,6 +256,7 @@ fn check_log(entry: &Entry, user: Option<u32>, stat: Option<&FileStat>) -> io::R
     let regular = stat.filter(|s| is(s, libc::S_IFREG));
     let of_user = regular.is_some_and(|s| match user {
         Some(user) => s.st_uid == user,
+        // a name that the user made while the directory was the user's is not told from one that root made
         None => s.st_uid == 0 && entry.root_alone,
     });
     if entry.astray && !of_user {
@@ -515,7 +518,8 @@ mod tests {
     }
 
     impl Place {
-        fn new() -> Self {
+        /// `None`, with a line that says so, for a root that knows no other user: in a user namespace with one user.
+        fn new() -> Option<Self> {
             let dir = tempfile::tempdir().unwrap();
             let meta = dir.path().metadata().unwrap();
             let id = |id: u32| if id == 0 { 12345 } else { id };
@@ -523,9 +527,12 @@ mod tests {
                 uid: id(meta.uid()),
                 gid: id(meta.gid()),
             };
-            let place = Self { dir, user };
-            place.own("");
-            place
+            if let Err(e) = lchown(dir.path(), Some(user.uid), Some(user.gid)) {
+                assert_eq!(e.raw_os_error(), Some(libc::EINVAL), "{e}");
+                eprintln!("SKIPPED: there is no user {} here", user.uid);
+                return None;
+            }
+            Some(Self { dir, user })
         }
 
         fn at(&self, name: &str) -> PathBuf {
@@ -582,7 +589,7 @@ mod tests {
 
     #[test]
     fn a_log_is_made_or_continued() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         for user in [place.user, place.other()] {
             place
                 .log("a.log", user)
@@ -597,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_link_of_others_leads_only_to_files_of_the_user() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         place.file("file", "old\n");
         place.link("file", "a.log");
         place.link(place.at("a.log"), "b.log");
@@ -618,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_link_to_a_standard_stream_is_one_whoever_made_it() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         for (name, opened) in STREAMS {
             place.link(name, "a.log");
             let found = find(
@@ -641,7 +648,7 @@ mod tests {
 
     #[test]
     fn a_directory_behind_a_link_of_others_must_be_the_users() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         place.dir("dir");
         place.link("dir", "link");
         place.log("link/a.log", place.user).unwrap();
@@ -656,7 +663,7 @@ mod tests {
 
     #[test]
     fn files_with_several_names_are_used_only_by_their_user() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         place.file("file", "old");
         fs::hard_link(place.at("file"), place.at("a.log")).unwrap();
         place.log("a.log", place.user).unwrap();
@@ -671,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_pid_file_is_a_file_of_its_own() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         place.file("file", "old");
         place.link("file", "link");
         place.link("missing", "dangling");
@@ -692,12 +699,13 @@ mod tests {
     #[test]
     fn a_pipe_stays_whose_it_is() {
         let pipe = io::pipe().unwrap().0;
-        give(&pipe, Place::new().other()).unwrap();
+        let nobody = Owner { uid: 1, gid: 1 };
+        give(&pipe, nobody).unwrap();
     }
 
     #[test]
     fn what_is_the_users_already_is_left_alone() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         place.dir("dir");
         place.file("dir/file", "");
         fs::hard_link(place.at("dir/file"), place.at("name")).unwrap();
@@ -714,7 +722,7 @@ mod tests {
 
     #[test]
     fn a_tree_that_is_too_deep_or_full_of_problems_ends() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         let mut deep = String::new();
         for _ in 0..MOST_LEVELS + 5 {
             deep.push_str("d/");
@@ -751,7 +759,7 @@ mod tests {
 
     #[test]
     fn a_directory_that_all_can_write_is_not_for_root_alone() {
-        let place = Place::new();
+        let Some(place) = Place::new() else { return };
         assert!(!is_for_root_alone(&place.at("file")));
         assert!(!is_for_root_alone(Path::new("/none/at/all")));
     }

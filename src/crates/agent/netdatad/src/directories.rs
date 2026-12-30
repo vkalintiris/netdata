@@ -73,10 +73,13 @@ pub fn require_all(dirs: &Directories) -> Result<(), String> {
     require("CLAIMING_DIR", &dirs.cloud, Some(0o770))
 }
 
-/// The logs open before the directories are checked, so the first start makes their directory early. What fails here is
-/// reported by [`require_all`].
-pub fn make_log_dir(dirs: &Directories) {
-    let _ = make(&dirs.log, 0o775);
+/// Makes the directories that are used before [`require_all`], which reports what fails here: of the logs, and of the
+/// lock, the status file and the machine GUID. Without the last one, a node could have another identity after its first
+/// start.
+pub fn make_early(dirs: &Directories) {
+    for dir in [&dirs.log, &dirs.lib] {
+        let _ = make(dir, 0o775);
+    }
 }
 
 /// What came of [`lock`].
@@ -96,6 +99,8 @@ pub fn lock(lib: &Path) -> Lock {
         .create(true)
         .truncate(false)
         .mode(0o600)
+        // the directory belongs to the user of the daemon, and this can be root
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .open(lib.join(LOCK_FILE));
     let Ok(file) = opened else {
         return Lock::Unavailable;
@@ -145,5 +150,14 @@ mod tests {
         drop(first);
         assert!(matches!(lock(dir.path()), Lock::Taken(_)));
         assert!(matches!(lock(&dir.path().join("none")), Lock::Unavailable));
+    }
+
+    #[test]
+    fn the_lock_is_not_taken_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::os::unix::fs::symlink(&target, dir.path().join(LOCK_FILE)).unwrap();
+        assert!(matches!(lock(dir.path()), Lock::Unavailable));
+        assert!(!target.exists());
     }
 }

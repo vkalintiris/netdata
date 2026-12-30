@@ -415,11 +415,12 @@ fn wait_for(ms: u32, done: impl Fn() -> bool) {
     }
 }
 
-/// Opens the temporary file as C does: a regular file left by an interrupted save is reused, an absent one is
-/// created, and nothing else is opened, so that a FIFO cannot block the handler. Async-signal-safe.
+/// Opens the temporary file: a regular file left by an interrupted save is reused if it has no other name, an absent
+/// one is created, and nothing else is opened, so that a FIFO cannot block the handler. Async-signal-safe.
 fn open_temp(path: &CStr, mode: Mode) -> Option<OwnedFd> {
-    let regular =
-        |s: &FileStat| SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG;
+    let regular = |s: &FileStat| {
+        SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG && s.st_nlink == 1
+    };
     let before = match lstat(path) {
         Ok(found) if regular(&found) => Some(found),
         Err(Errno::ENOENT) => None,
@@ -629,6 +630,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_temporary_file_with_another_name_is_not_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, temp) = (dir.path().join("file"), dir.path().join("temp"));
+        std::fs::write(&file, "keep").unwrap();
+        std::fs::hard_link(&file, &temp).unwrap();
+        let path = CString::new(temp.as_os_str().as_bytes()).unwrap();
+        assert!(open_temp(&path, Mode::S_IRUSR).is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        // the one name that is left is reused
+        std::fs::remove_file(&file).unwrap();
+        assert!(open_temp(&path, Mode::S_IRUSR).is_some());
+        assert_eq!(std::fs::read_to_string(&temp).unwrap(), "");
+    }
 
     #[test]
     fn a_crash_is_written_after_a_save_that_is_renaming() {
