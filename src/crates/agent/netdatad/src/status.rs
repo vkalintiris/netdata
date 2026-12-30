@@ -171,7 +171,8 @@ pub struct Guid {
 
 impl StatusFile {
     /// Loads what the last run left, then the machine GUID, which that can replace when its own file is damaged.
-    pub fn open(settings: &Settings, invocation: [u8; 16]) -> (Arc<Self>, Guid) {
+    /// `user` is who the daemon will run as.
+    pub fn open(settings: &Settings, invocation: [u8; 16], user: Option<u32>) -> (Arc<Self>, Guid) {
         let dirs = &settings.directories;
         let identity = Identity {
             version: built::VERSION.to_owned(),
@@ -189,10 +190,15 @@ impl StatusFile {
             id: [0; 16],
             since_ut: 0,
         };
-        let session = Session::start(Locations::new(&dirs.lib, &dirs.cache), identity, nobody);
+        let runs_as = user.unwrap_or_else(|| nix::unistd::geteuid().as_raw());
+        let session = Session::start(
+            Locations::new(&dirs.lib, &dirs.cache, runs_as),
+            identity,
+            nobody,
+        );
         let last = session.last().agent.id;
         let fallback = (!last.is_zero()).then_some(last.0);
-        let guid = nd_system_info::machine_guid(&dirs.lib, fallback);
+        let guid = nd_system_info::machine_guid(&dirs.lib, fallback, user);
 
         let binary = std::env::current_exe().ok();
         let profile = settings.profile;
@@ -529,6 +535,7 @@ pub(crate) mod tests {
         StatusFile::open(
             &Settings::load(config, Arc::default(), facts, startup),
             [1; 16],
+            None,
         )
         .0
     }

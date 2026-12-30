@@ -30,7 +30,7 @@ use nix::sys::signal::Signal;
 use crate::cmdline::{self, Launch, Outcome};
 use crate::directories::{self, Lock};
 use crate::parts::web;
-use crate::privileges::{self, Owned};
+use crate::privileges::{self, Account, Owned};
 use crate::settings::Settings;
 use crate::status::{Guid, StatusFile, now_ut};
 use crate::{commands, daemon, environment, init, protocol, report, sys};
@@ -214,7 +214,8 @@ fn prepare(
     let settings = Settings::load(launch.config, launch.cloud, launch.facts, launch.startup);
     logger.set_flood_protection_enabled(false);
     let logs = settings.log_settings();
-    let user = privileges::uid_of(&settings.run_as_user);
+    let account = Account::find(&settings.run_as_user);
+    let user = account.uid();
     if let Some(user) = user {
         logger.will_run_as(user);
     }
@@ -233,7 +234,7 @@ fn prepare(
         );
     }
 
-    let (status, guid) = StatusFile::open(&settings, invocation);
+    let (status, guid) = StatusFile::open(&settings, invocation, user);
     // only the first one is ever set
     let _ = known.set(status.clone());
     let leftovers = Leftovers::default();
@@ -253,7 +254,10 @@ fn prepare(
     });
 
     steps.next("run dir");
-    let run_dir = protocol::run_dir(variable("NETDATA_RUN_DIR").as_deref(), true);
+    let run_dir = protocol::run_dir(
+        variable("NETDATA_RUN_DIR").as_deref(),
+        Some(user.unwrap_or_else(|| nix::unistd::geteuid().as_raw())),
+    );
     let Some(run_dir) = run_dir else {
         fatal!("Cannot find or create a directory for the files of this run.");
     };
@@ -304,7 +308,11 @@ fn prepare(
     let web = if settings.has_web_server() {
         steps.next("web server sockets");
         let bound = privileges::with_open_modes(|| {
-            web::Bound::open(settings.web_server(), settings.web_limits())
+            let config = nd_http::Config {
+                user,
+                ..settings.web_server()
+            };
+            web::Bound::open(config, settings.web_limits())
         });
         match bound {
             Ok(web) => web,
@@ -336,21 +344,18 @@ fn prepare(
     status.startup_step("become daemon - sched");
     privileges::set_scheduling(&settings.config);
     status.startup_step("become daemon - user");
-    privileges::become_user(
-        &settings.run_as_user,
-        &Owned {
-            directories: dirs,
-            run_dir: &run_dir,
-            // the last two have files that an earlier run as another user made
-            others: [
-                settings.registry_dir(),
-                dirs.lib.join("config"),
-                dirs.lib.join("bearer_tokens"),
-            ],
-            pid_file: pid_file.as_ref(),
-            logger: &logger,
-        },
-    );
+    account.become_it(&Owned {
+        directories: dirs,
+        run_dir: &run_dir,
+        // the last two have files that an earlier run as another user made
+        others: [
+            settings.registry_dir(),
+            dirs.lib.join("config"),
+            dirs.lib.join("bearer_tokens"),
+        ],
+        pid_file: pid_file.as_ref(),
+        logger: &logger,
+    });
     // until here a crash is told of on stderr
     sys::log_crashes_to(privileges::crash_log(log_file(&logs.daemon)));
     tracing::info!("netdata started on pid {}.", std::process::id());

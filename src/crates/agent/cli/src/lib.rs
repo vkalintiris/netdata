@@ -110,7 +110,7 @@ pub fn socket_path(variable: Option<String>, run_dir: &Path) -> PathBuf {
 /// [`socket_path`] of the daemon with the environment of this process, for a client.
 pub fn socket_of_daemon() -> PathBuf {
     let variable = |name: &str| std::env::var(name).ok();
-    let run_dir = run_dir(variable("NETDATA_RUN_DIR").as_deref(), false)
+    let run_dir = run_dir(variable("NETDATA_RUN_DIR").as_deref(), None)
         // where the daemon would make it
         .unwrap_or_else(|| "/run/netdata".into());
     socket_path(variable("NETDATA_PIPENAME"), &run_dir)
@@ -124,8 +124,11 @@ fn writable(dir: &Path) -> bool {
     dir.is_dir() && access(dir, AccessFlags::W_OK).is_ok()
 }
 
-/// The directory of the pid file and of the socket for commands. `create` for the daemon; `netdatacli` only searches.
-pub fn run_dir(environment: Option<&str>, create: bool) -> Option<PathBuf> {
+/// The directory of the pid file and of the socket for commands. The daemon gives in `create` who it
+/// will run as, and gets one that is made if need be; `netdatacli` only searches.
+pub fn run_dir(environment: Option<&str>, create: Option<u32>) -> Option<PathBuf> {
+    let user = create;
+    let create = user.is_some();
     let good = |dir: &Path| {
         if create { writable(dir) } else { dir.is_dir() }
     };
@@ -148,8 +151,9 @@ pub fn run_dir(environment: Option<&str>, create: bool) -> Option<PathBuf> {
         let _ = make(&dir, 0o755);
     }
     // anybody can make a directory in /tmp: one of somebody else would get our files
-    let ours = fs::symlink_metadata(&dir)
-        .is_ok_and(|m| m.is_dir() && (!create || m.uid() == nix::unistd::geteuid().as_raw()));
+    let is_ours = |uid| uid == nix::unistd::geteuid().as_raw() || Some(uid) == user;
+    let ours =
+        fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && (!create || is_ours(m.uid())));
     (ours && good(&dir)).then_some(dir)
 }
 
@@ -210,9 +214,9 @@ mod tests {
     fn the_run_directory_of_the_environment_comes_first() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
-        assert_eq!(run_dir(Some(path), true).as_deref(), Some(dir.path()));
+        assert_eq!(run_dir(Some(path), Some(0)).as_deref(), Some(dir.path()));
         assert_ne!(
-            run_dir(Some("/nonexistent"), false).as_deref(),
+            run_dir(Some("/nonexistent"), None).as_deref(),
             Some(Path::new("/nonexistent"))
         );
     }

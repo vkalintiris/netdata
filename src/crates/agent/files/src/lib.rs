@@ -2,24 +2,28 @@
 //! How root opens files for the user that the daemon becomes, and how it gives them to that user.
 //!
 //! - A path is walked with one descriptor for each directory. A link on the way is followed where nobody but root can
-//!   replace the entries. Any other link may only lead to what belongs to the user of the daemon already.
+//!   replace the entries, and where root made it in a directory of root that a group can write, as `/var/log` often is.
+//!   Any other link may only lead to what belongs to the user of the daemon already.
 //! - What is open is checked, not what the path named before. Only then it is emptied or given away.
 //! - A file with several names is used and given away only if it belongs to the user already.
+//!
+//! `user` is always who the daemon will run as. For a process that is not root the system itself keeps these rules, and
+//! the paths are opened as they are.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{OpenOptionsExt as _, fchown};
+use std::io::{self, Read as _};
+use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
+use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _, fchown};
 use std::path::{Component, Path, PathBuf};
 
 use nix::NixPath;
 use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
-use nix::sys::stat::{FileStat, Mode, fstat, fstatat};
-use nix::unistd::{Gid, Uid, fchownat};
+use nix::sys::stat::{FileStat, Mode, fstat, fstatat, stat};
+use nix::unistd::{Gid, Uid, UnlinkatFlags, fchownat, geteuid, unlinkat};
 
 /// As many as the kernel follows.
 const MOST_LINKS: usize = 40;
@@ -29,16 +33,39 @@ const TRIES: usize = 5;
 const MOST_LEVELS: usize = 64;
 const MOST_PROBLEMS: usize = 20;
 
-/// The names of the standard streams, with what is opened for them.
-const STREAMS: [(&str, &str); 7] = [
-    ("/dev/stdout", "/proc/self/fd/1"),
-    ("/dev/stderr", "/proc/self/fd/2"),
-    ("/dev/fd/1", "/proc/self/fd/1"),
-    ("/dev/fd/2", "/proc/self/fd/2"),
-    ("/dev/null", "/dev/null"),
-    ("/proc/self/fd/1", "/proc/self/fd/1"),
-    ("/proc/self/fd/2", "/proc/self/fd/2"),
+/// An output that the process was started with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stream {
+    Output,
+    Error,
+}
+
+/// What a well-known name in `/dev` means, whoever made a link to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Known {
+    Stream(Stream),
+    Null,
+}
+
+const NULL: &str = "/dev/null";
+
+const KNOWN: [(&str, Known); 7] = [
+    ("/dev/stdout", Known::Stream(Stream::Output)),
+    ("/dev/stderr", Known::Stream(Stream::Error)),
+    ("/dev/fd/1", Known::Stream(Stream::Output)),
+    ("/dev/fd/2", Known::Stream(Stream::Error)),
+    ("/proc/self/fd/1", Known::Stream(Stream::Output)),
+    ("/proc/self/fd/2", Known::Stream(Stream::Error)),
+    (NULL, Known::Null),
 ];
+
+/// What a path of a log leads to.
+#[derive(Debug)]
+pub enum Log {
+    /// It is open already. Its file may be one that only root can open.
+    Stream(Stream),
+    File(File),
+}
 
 /// The user and the group that files are given to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,9 +88,9 @@ fn refused(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why)
 }
 
-fn stream(path: &Path) -> Option<&'static str> {
-    let known = STREAMS.iter().find(|(name, _)| Path::new(name) == path);
-    known.map(|(_, opened)| *opened)
+fn known(path: &Path) -> Option<Known> {
+    let found = KNOWN.iter().find(|(name, _)| Path::new(name) == path);
+    found.map(|(_, known)| *known)
 }
 
 /// The last entry of a path, in its open directory.
@@ -93,12 +120,41 @@ enum LastLink {
 }
 
 enum Found {
-    Stream(&'static str),
-    Entry(Entry),
+    Known(Known),
+    Entry(Box<Entry>),
 }
 
-fn is_for_root(dir: &FileStat) -> bool {
-    dir.st_uid == 0 && dir.st_mode & 0o022 == 0
+/// Who decides what is in the directories of a path.
+#[derive(Clone, Copy)]
+struct Hands {
+    /// Nobody but root can replace anything.
+    root_alone: bool,
+    /// They belong to root, and at most a group can write there besides.
+    of_root: bool,
+}
+
+impl Hands {
+    fn of(dir: &FileStat) -> Self {
+        let root = dir.st_uid == 0;
+        Self {
+            root_alone: root && dir.st_mode & 0o022 == 0,
+            of_root: root && dir.st_mode & 0o002 == 0,
+        }
+    }
+
+    fn and(self, dir: &FileStat) -> Self {
+        let more = Self::of(dir);
+        Self {
+            root_alone: self.root_alone && more.root_alone,
+            of_root: self.of_root && more.of_root,
+        }
+    }
+
+    /// Whether root made a link, which has one name only. A member of the group can replace it by a link of their own,
+    /// which is told by its owner, or by another link that root made in a directory that the member can write.
+    fn made(self, link: &FileStat) -> bool {
+        self.root_alone || self.of_root && link.st_uid == 0 && link.st_nlink == 1
+    }
 }
 
 /// The parts of a path in the order they are walked.
@@ -110,11 +166,11 @@ fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> {
     })
 }
 
-fn root() -> io::Result<(OwnedFd, bool)> {
+fn root() -> io::Result<(OwnedFd, Hands)> {
     let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
     let dir = nix::fcntl::open("/", flags, Mode::empty())?;
-    let for_root = is_for_root(&fstat(&dir)?);
-    Ok((dir, for_root))
+    let hands = Hands::of(&fstat(&dir)?);
+    Ok((dir, hands))
 }
 
 fn look<P: ?Sized + NixPath>(dir: impl AsFd, name: &P) -> nix::Result<(OwnedFd, FileStat)> {
@@ -124,12 +180,12 @@ fn look<P: ?Sized + NixPath>(dir: impl AsFd, name: &P) -> nix::Result<(OwnedFd, 
     Ok((found, stat))
 }
 
-/// Walks to the last entry of a path. `user` is who the daemon will run as, if that is not root.
+/// Walks to the last entry of a path. `user` is `None` for a daemon that stays root.
 fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found> {
     let absolute = std::path::absolute(path)?;
     let mut rest: VecDeque<OsString> = parts(&absolute).collect();
     let mut shown = PathBuf::from("/");
-    let (mut dir, mut root_alone) = root()?;
+    let (mut dir, mut hands) = root()?;
     let (mut linked, mut links) = (false, 0);
     // once a link of others was followed, nothing after it is for root alone
     let mut others = false;
@@ -139,15 +195,15 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
         let name = rest.pop_front().unwrap_or_else(|| ".".into());
         let last = rest.is_empty();
         let end = |dir, name: OsString, stat| {
-            Found::Entry(Entry {
+            Found::Entry(Box::new(Entry {
                 dir,
                 path: shown.join(&name),
                 name,
                 stat,
-                root_alone: root_alone && !others,
+                root_alone: hands.root_alone && !others,
                 linked,
                 astray: astray || last_is_of_others,
-            })
+            }))
         };
         let (found, stat) = match look(&dir, name.as_os_str()) {
             Ok(found) => found,
@@ -166,10 +222,10 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
                 return Err(Errno::ELOOP.into());
             }
             let target = PathBuf::from(readlinkat(&found, "")?);
-            let mut of_others = !root_alone || others;
+            let mut of_others = others || !hands.made(&stat);
             if last {
-                if let Some(stream) = stream(&target) {
-                    return Ok(Found::Stream(stream));
+                if let Some(known) = known(&target) {
+                    return Ok(Found::Known(known));
                 }
                 linked = true;
                 if last_link == LastLink::JudgeByOwner && stat.st_uid != 0 {
@@ -180,7 +236,7 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
             others |= of_others;
             astray = others;
             if target.is_absolute() {
-                (dir, root_alone) = root()?;
+                (dir, hands) = root()?;
                 shown = PathBuf::from("/");
             }
             for part in parts(&target).rev() {
@@ -194,7 +250,7 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
         if !is(&stat, libc::S_IFDIR) {
             return Err(Errno::ENOTDIR.into());
         }
-        root_alone &= is_for_root(&stat);
+        hands = hands.and(&stat);
         // what is in a directory of the user is the user's to decide, whatever led there
         astray = others && user != Some(stat.st_uid);
         shown.push(&name);
@@ -207,7 +263,7 @@ pub fn is_for_root_alone(path: &Path) -> bool {
     matches!(find(path, None, LastLink::Refuse), Ok(Found::Entry(entry)) if entry.root_alone)
 }
 
-/// Checks and opens an entry, or makes it. The check is done again on what is open.
+/// Checks and opens an entry, or makes it to write to it. The check is done again on what is open.
 fn open_entry(
     entry: &Entry,
     flags: OFlag,
@@ -215,12 +271,8 @@ fn open_entry(
     check: impl Fn(Option<&FileStat>) -> io::Result<()>,
 ) -> io::Result<File> {
     check(entry.stat.as_ref())?;
-    let mut flags = flags
-        | OFlag::O_WRONLY
-        | OFlag::O_NOFOLLOW
-        | OFlag::O_NONBLOCK
-        | OFlag::O_NOCTTY
-        | OFlag::O_CLOEXEC;
+    let mut flags =
+        flags | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
     if entry.stat.is_none() {
         flags |= OFlag::O_CREAT | OFlag::O_EXCL;
     }
@@ -231,10 +283,7 @@ fn open_entry(
 }
 
 /// Finds and opens again when the entry was made, removed or replaced in between.
-fn persist(
-    path: &Path,
-    open: impl Fn() -> io::Result<Result<File, io::Error>>,
-) -> io::Result<File> {
+fn persist<T>(path: &Path, open: impl Fn() -> io::Result<io::Result<T>>) -> io::Result<T> {
     for _ in 0..TRIES {
         match open()? {
             Err(e)
@@ -281,25 +330,45 @@ fn check_log(entry: &Entry, user: Option<u32>, stat: Option<&FileStat>) -> io::R
     Ok(())
 }
 
-fn open_stream(path: &str) -> io::Result<File> {
+fn append_to(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .append(true)
+        .create(true)
+        .mode(0o664)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
 }
 
-/// Opens a log file as root, without blocking. `user` is who the daemon will run as.
-pub(crate) fn open_log(path: &Path, user: Option<u32>) -> io::Result<File> {
-    let user = user.filter(|uid| *uid != 0);
-    if let Some(stream) = stream(path) {
-        return open_stream(stream);
+fn open_known(known: Known) -> io::Result<Log> {
+    Ok(match known {
+        Known::Stream(stream) => Log::Stream(stream),
+        Known::Null => Log::File(append_to(Path::new(NULL))?),
+    })
+}
+
+/// Opens a log file, without blocking.
+pub fn open_log(path: &Path, user: Option<u32>) -> io::Result<Log> {
+    if let Some(known) = known(path) {
+        return open_known(known);
     }
+    if geteuid().is_root() {
+        return open_log_as_root(path, user.filter(|uid| *uid != 0));
+    }
+    match find(path, user, LastLink::Follow) {
+        Ok(Found::Known(known)) => open_known(known),
+        _ => append_to(path).map(Log::File),
+    }
+}
+
+fn open_log_as_root(path: &Path, user: Option<u32>) -> io::Result<Log> {
     persist(path, || {
         Ok(match find(path, user, LastLink::JudgeByOwner)? {
-            Found::Stream(stream) => open_stream(stream),
-            Found::Entry(entry) => open_entry(&entry, OFlag::O_APPEND, 0o664, |stat| {
-                check_log(&entry, user, stat)
-            }),
+            Found::Known(known) => open_known(known),
+            Found::Entry(entry) => {
+                let flags = OFlag::O_WRONLY | OFlag::O_APPEND;
+                open_entry(&entry, flags, 0o664, |stat| check_log(&entry, user, stat))
+                    .map(Log::File)
+            }
         })
     })
 }
@@ -317,7 +386,7 @@ pub fn open_pid_file(path: &Path, user: Option<u32>) -> io::Result<File> {
                 "a link that others than root can change leads to '{shown}'. Set a path without that link"
             )));
         }
-        Ok(open_entry(&entry, OFlag::empty(), 0o644, |stat| {
+        Ok(open_entry(&entry, OFlag::O_WRONLY, 0o644, |stat| {
             if stat.is_none_or(|s| is(s, libc::S_IFREG) && s.st_nlink == 1) {
                 return Ok(());
             }
@@ -328,6 +397,185 @@ pub fn open_pid_file(path: &Path, user: Option<u32>) -> io::Result<File> {
     })?;
     file.set_len(0)?;
     Ok(file)
+}
+
+fn is_the_null_device(stat: &FileStat) -> bool {
+    is(stat, libc::S_IFCHR) && stat.st_rdev == libc::makedev(1, 3)
+}
+
+fn check_regular(stat: &FileStat) -> io::Result<()> {
+    if is(stat, libc::S_IFREG) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "it is not a regular file",
+    ))
+}
+
+/// Opens a regular file, or the null device, without waiting for anybody.
+fn open_to_read(path: &Path) -> io::Result<(File, FileStat)> {
+    let check = |stat: &FileStat| match is_the_null_device(stat) {
+        true => Ok(()),
+        false => check_regular(stat),
+    };
+    check(&stat(path)?)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let stat = fstat(&file)?;
+    check(&stat)?;
+    Ok((file, stat))
+}
+
+/// Reads a whole configuration file of at most `most` bytes. Nothing but a regular file is read; `/dev/null` is an empty
+/// one.
+pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let (file, _) = open_to_read(path)?;
+    let mut data = Vec::new();
+    file.take(most.saturating_add(1)).read_to_end(&mut data)?;
+    if u64::try_from(data.len()).is_ok_and(|length| length <= most) {
+        return Ok(data);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        format!("it has more than {most} bytes"),
+    ))
+}
+
+/// [`read`], for a text.
+pub fn read_text(path: &Path, most: u64) -> io::Result<String> {
+    Ok(String::from_utf8_lossy(&read(path, most)?).into_owned())
+}
+
+/// Opens a regular file of the daemon to read it.
+pub fn open_own_file(path: &Path, user: Option<u32>) -> io::Result<File> {
+    if geteuid().is_root() {
+        return open_own_file_as_root(path, user.filter(|uid| *uid != 0));
+    }
+    let (file, stat) = open_to_read(path)?;
+    check_regular(&stat)?;
+    Ok(file)
+}
+
+fn open_own_file_as_root(path: &Path, user: Option<u32>) -> io::Result<File> {
+    persist(path, || {
+        let Found::Entry(entry) = find(path, user, LastLink::JudgeByOwner)? else {
+            return Err(refused("it is a link to a device".to_owned()));
+        };
+        if entry.stat.is_none() {
+            return Err(Errno::ENOENT.into());
+        }
+        Ok(open_entry(&entry, OFlag::O_RDONLY, 0, |stat| {
+            stat.map_or(Ok(()), |stat| {
+                check_regular(stat)?;
+                check_astray(&entry, user, stat)
+            })
+        }))
+    })
+}
+
+fn check_astray(entry: &Entry, user: Option<u32>, stat: &FileStat) -> io::Result<()> {
+    if !entry.astray || user == Some(stat.st_uid) {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "a link that others than root can change leads to '{}', which does not belong to the user that the daemon runs \
+         as",
+        entry.path.display()
+    )))
+}
+
+/// Opens a directory of the daemon.
+pub fn open_own_dir(path: &Path, user: Option<u32>) -> io::Result<OwnedFd> {
+    if geteuid().is_root() {
+        return open_own_dir_as_root(path, user.filter(|uid| *uid != 0));
+    }
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    Ok(nix::fcntl::open(path, flags, Mode::empty())?)
+}
+
+fn open_own_dir_as_root(path: &Path, user: Option<u32>) -> io::Result<OwnedFd> {
+    let Found::Entry(entry) = find(path, user, LastLink::JudgeByOwner)? else {
+        return Err(Errno::ENOTDIR.into());
+    };
+    let (dir, stat) = open_dir(&entry.dir, entry.name.as_os_str())?;
+    check_astray(&entry, user, &stat)?;
+    Ok(dir)
+}
+
+/// Where a unix socket is to be made.
+pub struct SocketPlace {
+    path: PathBuf,
+    /// The path can lead through it.
+    _dir: Option<OwnedFd>,
+}
+
+impl SocketPlace {
+    /// To be used while this lives.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn check_old_socket(path: &Path, is_socket: bool) -> io::Result<()> {
+    if is_socket {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "'{}' is there already and is not a socket. Remove it, or set another path",
+        path.display()
+    )))
+}
+
+/// Removes the socket that an earlier run left at a path, but nothing else, and tells where to make the new one. Where
+/// others than root decide what the path means, that is a path through the open directory.
+pub fn make_place_for_socket(path: &Path, user: Option<u32>) -> io::Result<SocketPlace> {
+    if geteuid().is_root() {
+        return make_place_as_root(path, user.filter(|uid| *uid != 0));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(old) => {
+            check_old_socket(path, old.file_type().is_socket())?;
+            std::fs::remove_file(path)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(SocketPlace {
+        path: path.to_owned(),
+        _dir: None,
+    })
+}
+
+fn make_place_as_root(path: &Path, user: Option<u32>) -> io::Result<SocketPlace> {
+    let Found::Entry(entry) = find(path, user, LastLink::Refuse)? else {
+        return Err(Errno::ELOOP.into());
+    };
+    if entry.astray {
+        return Err(refused(format!(
+            "a link that others than root can change leads to '{}'. Set a path without that link",
+            entry.path.display()
+        )));
+    }
+    if let Some(old) = &entry.stat {
+        check_old_socket(&entry.path, is(old, libc::S_IFSOCK))?;
+        let name = entry.name.as_os_str();
+        match unlinkat(&entry.dir, name, UnlinkatFlags::NoRemoveDir) {
+            Err(e) if e != Errno::ENOENT => return Err(e.into()),
+            _ => {}
+        }
+    }
+    let path = if entry.root_alone {
+        entry.path
+    } else {
+        PathBuf::from(format!("/proc/self/fd/{}", entry.dir.as_raw_fd())).join(&entry.name)
+    };
+    Ok(SocketPlace {
+        path,
+        _dir: Some(entry.dir),
+    })
 }
 
 fn check_gift(stat: &FileStat, owner: Owner) -> io::Result<()> {
@@ -508,6 +756,7 @@ mod tests {
     use std::fs;
     use std::io::Write as _;
     use std::os::unix::fs::{MetadataExt as _, lchown, symlink};
+    use std::os::unix::net::UnixListener;
 
     use super::*;
 
@@ -572,7 +821,10 @@ mod tests {
         }
 
         fn log(&self, name: &str, user: Owner) -> io::Result<File> {
-            open_log(&self.at(name), Some(user.uid))
+            open_log_as_root(&self.at(name), Some(user.uid)).map(|log| match log {
+                Log::File(file) => file,
+                Log::Stream(stream) => panic!("{stream:?}"),
+            })
         }
 
         fn pid(&self, name: &str, user: Owner) -> io::Result<File> {
@@ -626,7 +878,7 @@ mod tests {
     #[test]
     fn a_link_to_a_standard_stream_is_one_whoever_made_it() {
         let Some(place) = Place::new() else { return };
-        for (name, opened) in STREAMS {
+        for (name, meaning) in KNOWN {
             place.link(name, "a.log");
             let found = find(
                 &place.at("a.log"),
@@ -634,7 +886,10 @@ mod tests {
                 LastLink::JudgeByOwner,
             )
             .unwrap();
-            assert!(matches!(found, Found::Stream(to) if to == opened), "{name}");
+            assert!(
+                matches!(found, Found::Known(known) if known == meaning),
+                "{name}"
+            );
             fs::remove_file(place.at("a.log")).unwrap();
         }
         place.link("/dev/null", "null.log");
@@ -755,6 +1010,96 @@ mod tests {
             fs::metadata(place.at("full/0")).unwrap().uid(),
             place.user.uid
         );
+    }
+
+    #[test]
+    fn a_link_of_root_beside_a_group_that_can_write_is_trusted() {
+        let made = |mode: libc::mode_t, uid: u32, names: libc::nlink_t| {
+            let mut stat = fstat(File::open("/").unwrap()).unwrap();
+            (stat.st_mode, stat.st_uid, stat.st_nlink) = (mode, uid, names);
+            stat
+        };
+        let dir = |mode, uid| made(libc::S_IFDIR | mode, uid, 2);
+        let link = |uid, names| made(libc::S_IFLNK | 0o777, uid, names);
+        let top = Hands::of(&dir(0o755, 0));
+        for (dirs, link, trusted) in [
+            (&[dir(0o775, 0)][..], link(0, 1), true),
+            (&[dir(0o775, 0)], link(0, 2), false),
+            (&[dir(0o775, 0)], link(1000, 1), false),
+            (&[dir(0o775, 1000)], link(0, 1), false),
+            (&[dir(0o1777, 0)], link(0, 1), false),
+            (&[dir(0o775, 0), dir(0o755, 0)], link(0, 1), true),
+            (&[dir(0o755, 1000), dir(0o755, 0)], link(0, 1), false),
+            (&[dir(0o755, 0)], link(1000, 1), true),
+        ] {
+            let hands = dirs.iter().fold(top, |hands, dir| hands.and(dir));
+            assert_eq!(hands.made(&link), trusted);
+        }
+    }
+
+    #[test]
+    fn only_a_file_of_a_sane_size_is_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("file"), "12345").unwrap();
+        symlink("file", at("link")).unwrap();
+        nix::unistd::mkfifo(&at("fifo"), Mode::S_IRWXU).unwrap();
+        symlink("/dev/zero", at("zero")).unwrap();
+        symlink("/dev/null", at("null")).unwrap();
+        assert_eq!(read(&at("link"), 5).unwrap(), b"12345");
+        assert_eq!(read(&at("null"), 5).unwrap(), b"");
+        let refused = |name: &str, most| read(&at(name), most).unwrap_err().kind();
+        assert_eq!(refused("file", 4), io::ErrorKind::FileTooLarge);
+        assert_eq!(refused("missing", 5), io::ErrorKind::NotFound);
+        for name in ["fifo", "zero", "."] {
+            assert_eq!(refused(name, 5), io::ErrorKind::InvalidInput, "{name}");
+        }
+    }
+
+    #[test]
+    fn what_the_daemon_reads_is_judged_as_its_logs() {
+        let Some(place) = Place::new() else { return };
+        place.dir("dir");
+        place.file("dir/file", "old");
+        place.link("dir/file", "link");
+        place.link("dir", "to-dir");
+        nix::unistd::mkfifo(&place.at("fifo"), Mode::S_IRWXU).unwrap();
+        let file = |name: &str, user: Owner| open_own_file_as_root(&place.at(name), Some(user.uid));
+        let dir = |name: &str, user: Owner| open_own_dir_as_root(&place.at(name), Some(user.uid));
+        for name in ["dir/file", "link", "to-dir/file"] {
+            file(name, place.user).unwrap();
+        }
+        file("dir/file", place.other()).unwrap();
+        dir("to-dir", place.user).unwrap();
+        for name in ["link", "to-dir/file"] {
+            assert!(why(file(name, place.other())).contains("does not belong"));
+        }
+        assert!(why(dir("to-dir", place.other())).contains("does not belong"));
+        assert!(file("fifo", place.user).is_err());
+        assert_eq!(
+            file("none", place.user).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn only_an_old_socket_makes_place_for_a_new_one() {
+        let Some(place) = Place::new() else { return };
+        place.dir("dir");
+        place.file("dir/file", "old");
+        place.link("file", "dir/link");
+        place.link("dir", "to-dir");
+        let make = |name: &str, user: Owner| make_place_as_root(&place.at(name), Some(user.uid));
+        for _ in 0..2 {
+            let made = make("to-dir/sock", place.user).unwrap();
+            UnixListener::bind(made.path()).unwrap();
+            let kind = fs::symlink_metadata(place.at("dir/sock")).unwrap();
+            assert!(kind.file_type().is_socket());
+        }
+        assert!(make("to-dir/sock", place.other()).is_err());
+        assert!(why(make("dir/file", place.user).map(drop)).contains("not a socket"));
+        assert!(why(make("dir/link", place.user).map(drop)).contains("is a link"));
+        assert_eq!(fs::read_dir(place.at("dir")).unwrap().count(), 3);
     }
 
     #[test]

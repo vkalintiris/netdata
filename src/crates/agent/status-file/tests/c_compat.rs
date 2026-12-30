@@ -79,6 +79,7 @@ fn exits_are_classified_and_reported_as_c_does() {
         let locations = Locations {
             primary: dir.path().to_path_buf(),
             fallbacks: vec![],
+            user: 0,
         };
         let identity = Identity {
             version: current.agent.version.clone(),
@@ -140,6 +141,7 @@ fn identified(root: &Path, system_info: SystemInfo<'_>) -> Status {
     let locations = Locations {
         primary: root.to_path_buf(),
         fallbacks: vec![],
+        user: 0,
     };
     let identity = Identity {
         version: String::new(),

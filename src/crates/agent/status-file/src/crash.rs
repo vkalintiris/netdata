@@ -652,6 +652,7 @@ mod tests {
         let locations = Locations {
             primary: dir.path().to_owned(),
             fallbacks: Vec::new(),
+            user: 0,
         };
         let writer = CrashWriter::new(&locations);
         writer.publish(&Status::default());

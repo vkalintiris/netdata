@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 nd-cloud-proto = { workspace = true }
+nd-files = { workspace = true }
 nd-log = { workspace = true }
 nd-mqtt = { workspace = true }
 nd-text = { workspace = true }

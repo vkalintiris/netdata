@@ -18,7 +18,7 @@ use nd_text::pattern::Separators;
 use nd_text::{PatternMatch, PrefixMode, SimplePattern};
 
 use crate::cmdline::CommandLine;
-use crate::{built, settings};
+use crate::{built, privileges, settings};
 
 /// The value of an option of netdata.conf, or of cloud.conf when `file` is `cloud`, after the sections with calculated
 /// defaults were read.
@@ -196,7 +196,9 @@ fn end_deleted_alerts(databases: &nd_sqlite::Config) -> Result<(), String> {
 }
 
 pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
-    let (config, _, startup) = line.loaded();
+    let (config, facts, startup) = line.loaded();
+    // the daemon must be able to use what is made here, and root is not to follow what is in a directory of its user
+    privileges::work_as(&global::run_as_user(&config, &facts));
     let cache = startup.directories.cache;
     let result = nd_sqlite::init_library()
         .map_err(|e| e.to_string())

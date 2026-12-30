@@ -7,7 +7,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::ini::Ini;
+use crate::ini::{FILE_LIMIT, Ini};
 
 pub const DEFAULT_URL: &str = "https://app.netdata.cloud";
 const GLOBAL: &str = "global";
@@ -145,7 +145,7 @@ pub(crate) fn claimed_id(conf: &CloudConf, dir: &Path) -> Option<Uuid> {
 
 fn claimed_id_of_file(dir: &Path) -> Option<Uuid> {
     let path = dir.join("claimed_id");
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = nd_files::read_text(&path, FILE_LIMIT).ok()?;
     parse_claimed_id(&text, &path.display().to_string())
 }
 

@@ -1,0 +1,17 @@
+[package]
+name = "nd-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "How the daemon opens files while it is root, and gives them to the user that it becomes"
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+nix = { workspace = true, features = ["dir", "fs", "user"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

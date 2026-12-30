@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reading a file: `[section]` and `name = value` lines; no quoting, no escaping, no inline comments.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
 use super::{Config, Inner};
+
+/// A generated netdata.conf has less than a thousandth of it.
+const LARGEST_FILE: u64 = 64 * 1024 * 1024;
 
 const EXPORTING_GLOBAL: [&str; 2] = ["exporting:global", "prometheus:exporter"];
 
@@ -129,12 +131,12 @@ impl Config {
     }
 
     fn load_file(&self, file: &Path, overwrite_used: bool, only_section: Option<&str>) -> bool {
-        let data = match fs::read(file) {
+        let data = match nd_files::read(file, LARGEST_FILE) {
             Ok(data) => data,
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
                     tracing::info!(
-                        "CONFIG: cannot open file '{}': {error}. Using internal defaults.",
+                        "CONFIG: cannot read file '{}': {error}. Using internal defaults.",
                         file.display()
                     );
                 }

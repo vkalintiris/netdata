@@ -4,6 +4,7 @@ use std::net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
+use std::path::Path;
 
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
@@ -149,20 +150,15 @@ pub struct Listener {
     pub(crate) socket: ListenSocket,
 }
 
-fn open_unix(path: &str, backlog: i32) -> std::io::Result<UnixListener> {
+fn open_unix(path: &str, backlog: i32, user: Option<u32>) -> std::io::Result<UnixListener> {
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
     socket.set_nonblocking(true)?;
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
-    // a socket file left behind by a previous run
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::error!("cannot remove '{path}': {e}");
-    }
+    let place = nd_files::make_place_for_socket(Path::new(path), user)?;
     // the file gets the mode of the socket, less the umask: its path is not used again, which others may have replaced
     std::fs::File::from(OwnedFd::from(socket.try_clone()?))
         .set_permissions(std::fs::Permissions::from_mode(0o666))?;
-    socket.bind(&SockAddr::unix(path)?)?;
+    socket.bind(&SockAddr::unix(place.path())?)?;
     socket.listen(backlog)?;
     Ok(socket.into())
 }
@@ -210,12 +206,17 @@ fn name(kind: BindKind, address: SocketAddr) -> String {
 }
 
 /// Opens every address of every entry. An entry that fails is logged and skipped.
-pub(crate) fn open(bind_to: &str, default_port: u16, backlog: i32) -> Vec<Listener> {
+pub(crate) fn open(
+    bind_to: &str,
+    default_port: u16,
+    backlog: i32,
+    user: Option<u32>,
+) -> Vec<Listener> {
     let mut listeners = Vec::new();
     for binding in Binding::parse_list(bind_to, default_port) {
         if binding.kind == BindKind::Unix {
             let path = binding.host.as_deref().unwrap_or_default();
-            match open_unix(path, backlog) {
+            match open_unix(path, backlog, user) {
                 Ok(socket) => listeners.push(Listener {
                     name: format!("unix:{path}"),
                     acl: binding.acl,
@@ -372,14 +373,17 @@ mod tests {
         };
         // the second time there is an old socket
         for _ in 0..2 {
-            open_unix(path.to_str().unwrap(), 5).unwrap();
+            open_unix(path.to_str().unwrap(), 5, None).unwrap();
             assert_eq!(mode("sock"), mode("file"));
         }
-        // a link is replaced, not followed
+        // nothing but a socket is replaced
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(dir.path().join("file"), &path).unwrap();
-        open_unix(path.to_str().unwrap(), 5).unwrap();
-        assert!(dir.path().join("file").metadata().unwrap().is_file());
+        for name in ["sock", "file"] {
+            let path = dir.path().join(name);
+            assert!(open_unix(path.to_str().unwrap(), 5, None).is_err());
+            assert!(path.metadata().unwrap().is_file());
+        }
     }
 
     #[test]

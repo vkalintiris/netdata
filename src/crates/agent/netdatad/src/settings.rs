@@ -234,6 +234,7 @@ impl Settings {
             bind_to: listen.bind_to,
             default_port: listen.default_port,
             backlog: listen.backlog,
+            user: None,
             max_sockets: usize::try_from(max_sockets).unwrap_or(0),
             idle_timeout: seconds(web.idle_timeout_seconds),
             first_request_timeout: seconds(web.first_request_timeout_seconds),
@@ -423,7 +424,8 @@ impl Settings {
 }
 
 fn release_channel(config_dir: &Path) -> &'static str {
-    let noted = std::fs::read_to_string(config_dir.join(".environment")).unwrap_or_default();
+    let noted =
+        nd_files::read_text(&config_dir.join(".environment"), 1024 * 1024).unwrap_or_default();
     let channel = noted
         .lines()
         .filter_map(|line| line.split_once('='))

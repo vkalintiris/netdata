@@ -53,6 +53,8 @@ pub struct Config {
     pub bind_to: String,
     pub default_port: u16,
     pub backlog: i32,
+    /// Who the process will run as, when it is root now.
+    pub user: Option<u32>,
     /// Connections and listeners together; 0 takes a quarter of the open files limit.
     pub max_sockets: usize,
     /// Zero disables a timeout.
@@ -71,6 +73,7 @@ impl Default for Config {
             bind_to: "*".into(),
             default_port: DEFAULT_PORT,
             backlog: 4096,
+            user: None,
             max_sockets: 0,
             idle_timeout: Duration::from_secs(60),
             first_request_timeout: Duration::from_secs(60),
@@ -202,7 +205,7 @@ impl Server {
             0 => DEFAULT_PORT,
             port => port,
         };
-        let listeners = crate::listen::open(&config.bind_to, port, config.backlog);
+        let listeners = crate::listen::open(&config.bind_to, port, config.backlog, config.user);
         if listeners.is_empty() {
             return Err(ServerError::NoListener(config.bind_to));
         }

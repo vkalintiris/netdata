@@ -12,9 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
+use nd_files::{Log, Stream};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
-use crate::{files, sys};
+use crate::sys;
 
 #[derive(Default)]
 pub(crate) struct StreamState {
@@ -123,31 +124,49 @@ pub(crate) fn write_line(
     !state.stalled
 }
 
+/// A copy of an output that the process was started with. Its user may not be allowed to open it again, and stderr goes to
+/// the collector log later. `before` is a log that had this stderr: a daemon in the background keeps no other copy.
+fn copy(stream: Stream, before: Option<&LogFile>) -> io::Result<File> {
+    if stream == Stream::Output {
+        return Ok(io::stdout().as_fd().try_clone_to_owned()?.into());
+    }
+    if let Some(before) = before {
+        return before.file.try_clone();
+    }
+    let copied = match sys::given_stderr() {
+        Some(given) => given.try_clone()?,
+        None => io::stderr().as_fd().try_clone_to_owned()?,
+    };
+    Ok(copied.into())
+}
+
 pub(crate) struct LogFile {
     file: File,
+    /// It is an output of the process, not a file of the daemon.
+    stream: Option<Stream>,
     state: Mutex<StreamState>,
 }
 
 impl LogFile {
     /// `user` is who the daemon will run as. It matters as long as this process is root.
-    pub(crate) fn open(path: &Path, user: Option<u32>) -> io::Result<Self> {
-        // a FIFO without a reader must not block the daemon
-        let file = if nix::unistd::geteuid().is_root() {
-            files::open_log(path, user)?
-        } else {
-            OpenOptions::new()
-                .append(true)
-                .create(true)
-                .mode(0o664)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-                .open(path)?
+    pub(crate) fn open(path: &Path, user: Option<u32>, before: Option<&Self>) -> io::Result<Self> {
+        let (file, stream) = match nd_files::open_log(path, user)? {
+            Log::Stream(stream) => (copy(stream, before)?, Some(stream)),
+            Log::File(file) => {
+                // only the open must not block: children inherit this file, and expect it to
+                fcntl(&file, FcntlArg::F_SETFL(OFlag::O_APPEND))?;
+                (file, None)
+            }
         };
-        // only the open must not block: children inherit this file, and expect it to
-        fcntl(&file, FcntlArg::F_SETFL(OFlag::O_APPEND))?;
         Ok(Self {
             file,
+            stream,
             state: Mutex::default(),
         })
+    }
+
+    pub(crate) fn stream(&self) -> Option<Stream> {
+        self.stream
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -230,6 +249,12 @@ pub(crate) fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<D
         .chain(searched)
         .filter(|p| is_socket(p))
         .find_map(|p| Datagrams::connect(&p).ok())
+}
+
+/// The file, pipe or terminal behind stderr, for messages.
+pub(crate) fn name_of_stderr() -> String {
+    std::fs::read_link("/proc/self/fd/2")
+        .map_or_else(|_| "stderr".to_owned(), |to| to.display().to_string())
 }
 
 pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) -> bool {

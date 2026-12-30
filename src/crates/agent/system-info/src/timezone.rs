@@ -9,8 +9,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 const ZONEINFO: &str = "/usr/share/zoneinfo/";
-/// `FILENAME_MAX` of C, which bounds what is read of a name.
-const NAME_MAX: usize = 4096;
+/// `FILENAME_MAX` of C, which bounds the file of a name.
+const NAME_MAX: u64 = 4096;
 /// The size of the C abbreviation buffers.
 const ABBREVIATION_MAX: usize = 63;
 
@@ -94,15 +94,7 @@ pub fn detect_name(sources: &Sources) -> Option<String> {
         });
     let raw = match from_link {
         Some(name) => name,
-        None => {
-            let mut text = Vec::new();
-            File::open(&sources.timezone_file)
-                .ok()?
-                .take(NAME_MAX as u64)
-                .read_to_end(&mut text)
-                .ok()?;
-            text
-        }
+        None => nd_files::read(&sources.timezone_file, NAME_MAX).ok()?,
     };
     let name: String = raw
         .into_iter()

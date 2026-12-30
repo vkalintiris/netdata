@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 /// A file is a few lines; anything this large is not one.
-const FILE_LIMIT: u64 = 1024 * 1024;
+pub(crate) const FILE_LIMIT: u64 = 1024 * 1024;
 
 // no `Debug`: the files hold claiming tokens
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -41,15 +41,11 @@ impl Ini {
 
     /// `Ok(None)` when there is no such file.
     pub(crate) fn load(path: &Path) -> io::Result<Option<Self>> {
-        use std::io::Read;
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let mut bytes = Vec::new();
-        file.take(FILE_LIMIT).read_to_end(&mut bytes)?;
-        Ok(Some(Self::parse(&String::from_utf8_lossy(&bytes))))
+        match nd_files::read_text(path, FILE_LIMIT) {
+            Ok(text) => Ok(Some(Self::parse(&text))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub(crate) fn get(&self, section: &str, name: &str) -> Option<&str> {

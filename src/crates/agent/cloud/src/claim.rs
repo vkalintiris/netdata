@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::conf::{self, CloudConf};
-use crate::ini::Ini;
+use crate::ini::{FILE_LIMIT, Ini};
 use crate::{Environment, keys};
 
 const RESPONSE_LIMIT: usize = 10 * 1024 * 1024;
@@ -104,7 +104,7 @@ impl Claimer {
     async fn send(&self, request: &ClaimRequest, conf: &mut CloudConf) -> Result<Uuid, ClaimError> {
         let claim_id = Uuid::new_v4();
         let public_path = self.cloud_dir.join("public.pem");
-        let public_key = std::fs::read_to_string(&public_path).map_err(|_| {
+        let public_key = nd_files::read_text(&public_path, FILE_LIMIT).map_err(|_| {
             fail(
                 format!("cannot read public key file '{}'", public_path.display()),
                 false,
@@ -114,7 +114,7 @@ impl Claimer {
         let trusted = ["trusted.pem", "cloud_fullchain.pem"]
             .into_iter()
             .map(|name| self.cloud_dir.join(name))
-            .find_map(|path| match std::fs::read(&path) {
+            .find_map(|path| match nd_files::read(&path, FILE_LIMIT) {
                 Ok(pem) => Some((path, pem)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => {
@@ -287,7 +287,7 @@ impl Claimer {
         let token_path = self.cloud_dir.join("token");
         let rooms_path = self.cloud_dir.join("rooms");
         let read = |path: &PathBuf| {
-            std::fs::read_to_string(path)
+            nd_files::read_text(path, FILE_LIMIT)
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())

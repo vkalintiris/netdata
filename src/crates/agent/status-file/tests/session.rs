@@ -16,6 +16,7 @@ fn locations(root: &Path) -> Locations {
     Locations {
         primary: root.join("lib"),
         fallbacks: vec![root.join("cache")],
+        user: 0,
     }
 }
 

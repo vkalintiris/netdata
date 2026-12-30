@@ -79,6 +79,7 @@ members = [
     "agent/dbengine",
     "agent/dyncfg",
     "agent/exporting",
+    "agent/files",
     "agent/functions",
     "agent/http",
     "agent/health",
@@ -189,6 +190,7 @@ nd-contexts = { path = "agent/contexts" }
 nd-dbengine = { path = "agent/dbengine" }
 nd-dyncfg = { path = "agent/dyncfg" }
 nd-exporting = { path = "agent/exporting" }
+nd-files = { path = "agent/files" }
 nd-functions = { path = "agent/functions" }
 nd-http = { path = "agent/http" }
 nd-health = { path = "agent/health" }

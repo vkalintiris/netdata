@@ -3,9 +3,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::TlsAcceptor;
+
+/// Of a chain of certificates.
+const LARGEST_FILE: u64 = 1024 * 1024;
 
 /// The `ssl key`, `ssl certificate`, `tls version` and `tls ciphers` settings.
 #[derive(Debug, Clone)]
@@ -40,14 +43,17 @@ pub(crate) fn acceptor(config: &TlsConfig) -> Option<TlsAcceptor> {
 }
 
 fn load(config: &TlsConfig) -> Result<TlsAcceptor, TlsError> {
-    let failed = |path: &PathBuf, e: rustls::pki_types::pem::Error| TlsError::Load {
+    let failed = |path: &PathBuf, e: pem::Error| TlsError::Load {
         path: path.clone(),
         reason: e.to_string(),
     };
-    let chain = CertificateDer::pem_file_iter(&config.certificate)
-        .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+    let read = |path: &PathBuf| nd_files::read(path, LARGEST_FILE).map_err(pem::Error::Io);
+    let chain = read(&config.certificate)
+        .and_then(|pem| CertificateDer::pem_slice_iter(&pem).collect::<Result<Vec<_>, _>>())
         .map_err(|e| failed(&config.certificate, e))?;
-    let key = PrivateKeyDer::from_pem_file(&config.key).map_err(|e| failed(&config.key, e))?;
+    let key = read(&config.key)
+        .and_then(|pem| PrivateKeyDer::from_pem_slice(&pem))
+        .map_err(|e| failed(&config.key, e))?;
 
     let versions: &[_] = match config.version.as_str() {
         "1" | "1.0" | "1.1" => {

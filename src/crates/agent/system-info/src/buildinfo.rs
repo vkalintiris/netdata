@@ -2,8 +2,6 @@
 //! The build information of `-W buildinfo`, `-W buildinfojson` and the API, under the keys of C. The values describe
 //! this build.
 
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use nd_text::{JsonOptions, JsonWriter};
@@ -155,7 +153,7 @@ pub struct BuildInputs {
 }
 
 /// The installer writes a few short lines.
-const INSTALL_TYPE_FILE_MAX: u64 = 4096;
+const INSTALL_TYPE_FILE_MAX: u64 = 64 * 1024;
 
 /// `.install-type` of the user configuration directory, written by the installer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -169,12 +167,10 @@ impl InstallType {
     /// `get_install_type_internal()`: lines such as `INSTALL_TYPE='custom'`.
     pub fn read(user_config_dir: &Path) -> Self {
         let mut found = Self::default();
-        let mut text = Vec::new();
-        let read = File::open(user_config_dir.join(".install-type"))
-            .and_then(|file| file.take(INSTALL_TYPE_FILE_MAX).read_to_end(&mut text));
-        if read.is_err() {
+        let file = user_config_dir.join(".install-type");
+        let Ok(text) = nd_files::read(&file, INSTALL_TYPE_FILE_MAX) else {
             return found;
-        }
+        };
         for line in String::from_utf8_lossy(&text).lines() {
             let Some((name, value)) = line.trim().split_once('=') else {
                 continue;

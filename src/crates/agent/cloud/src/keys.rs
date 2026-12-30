@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::conf::write_private;
+use crate::ini::FILE_LIMIT;
 
 const PEM_LINE: usize = 64;
 
@@ -41,7 +42,7 @@ impl PrivateKey {
     }
 
     pub(crate) fn load(dir: &Path) -> Result<Self, KeyError> {
-        Self::from_pem(&std::fs::read_to_string(dir.join("private.pem"))?)
+        Self::from_pem(&nd_files::read_text(&dir.join("private.pem"), FILE_LIMIT)?)
     }
 
     pub(crate) fn decrypt(&self, challenge: &[u8]) -> Result<Vec<u8>, KeyError> {

@@ -3,8 +3,9 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::crash::CrashWriter;
 
@@ -24,14 +25,17 @@ pub struct Locations {
     pub primary: PathBuf,
     /// In the order they are tried.
     pub fallbacks: Vec<PathBuf>,
+    /// Who the daemon runs as. In a directory of others only files of this user and of root are ours.
+    pub user: u32,
 }
 
 impl Locations {
     /// The directories where the C daemon keeps its files.
-    pub fn new(varlib_dir: impl Into<PathBuf>, cache_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(varlib_dir: impl Into<PathBuf>, cache_dir: impl Into<PathBuf>, user: u32) -> Self {
         Self {
             primary: varlib_dir.into(),
             fallbacks: vec![cache_dir.into(), "/tmp".into(), "/run".into()],
+            user,
         }
     }
 
@@ -39,32 +43,38 @@ impl Locations {
         std::iter::once(&self.primary).chain(&self.fallbacks)
     }
 
-    /// The content of the newest non-empty copy; the primary directory wins a tie. A link is no copy: a save makes
-    /// files only.
+    /// Opens a copy, if it is one: a save makes regular files only. `/tmp` is for everybody, so the owner of a file
+    /// there is asked.
+    fn open(&self, dir: &Path, filename: &str) -> Option<(fs::File, SystemTime)> {
+        let path = dir.join(filename);
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        // O_NONBLOCK keeps a FIFO that replaced the file from blocking the open
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?;
+        let found = file.metadata().ok()?;
+        let ours = [0, self.user].contains(&found.uid())
+            || fs::metadata(dir).is_ok_and(|dir| dir.uid() == found.uid());
+        let modified = found.modified().ok()?;
+        (found.is_file() && found.len() > 0 && ours).then_some((file, modified))
+    }
+
+    /// The content of the newest non-empty copy; the primary directory wins a tie.
     pub(crate) fn read_newest(&self, filename: &str) -> Option<Vec<u8>> {
-        let mut newest = None;
+        let mut newest: Option<(fs::File, SystemTime)> = None;
         for dir in self.all() {
-            let path = dir.join(filename);
-            let Ok(m) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            let Ok(modified) = m.modified() else {
-                continue;
-            };
-            if m.is_file() && m.len() > 0 && newest.as_ref().is_none_or(|(_, t)| modified > *t) {
-                newest = Some((path, modified));
+            if let Some(found) = self.open(dir, filename)
+                && newest.as_ref().is_none_or(|(_, time)| found.1 > *time)
+            {
+                newest = Some(found);
             }
         }
         let mut data = Vec::new();
-        // O_NONBLOCK keeps a FIFO that replaced the file from blocking the open
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
-            .open(newest?.0)
-            .ok()?
-            .take(READ_LIMIT + 1)
-            .read_to_end(&mut data)
-            .ok()?;
+        newest?.0.take(READ_LIMIT + 1).read_to_end(&mut data).ok()?;
         (data.len() as u64 <= READ_LIMIT).then_some(data)
     }
 

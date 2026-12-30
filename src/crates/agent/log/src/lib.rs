@@ -88,7 +88,6 @@ mod config;
 #[doc(hidden)]
 pub mod fatal;
 mod field;
-pub mod files;
 mod flood;
 mod format;
 mod logger;

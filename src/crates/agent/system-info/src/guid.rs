@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The machine GUID: the identity of this agent, kept in `<varlib>/registry/netdata.public.unique.id`.
 
-use std::fs::{self, File, FileTimes, OpenOptions};
+use std::fs::{self, File, FileTimes, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nd_text::uuid::{self, Uuid};
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open, openat, renameat};
-use nix::sys::stat::{Mode, fstat};
-use nix::unistd::{UnlinkatFlags, fsync, geteuid, unlinkat};
+use nix::fcntl::{OFlag, openat, renameat};
+use nix::sys::stat::Mode;
+use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
 
 /// Identifiers that packages and build machines shipped by mistake. A host that has one gets a new one.
 const BLACKLIST: [&str; 27] = [
@@ -49,6 +49,8 @@ const BLACKLIST: [&str; 27] = [
 
 const FILE_NAME: &str = "netdata.public.unique.id";
 const TEXT_LENGTH: usize = 36;
+/// The holder of the lock only writes a small file.
+const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineGuid {
@@ -83,20 +85,9 @@ fn is_blacklisted(uuid: &Uuid) -> bool {
     found
 }
 
-fn read_file(filename: &Path) -> Result<MachineGuid, &'static str> {
-    // nothing but a file is opened, also when it is replaced in between: a fifo would hang the daemon
-    if !fs::metadata(filename).is_ok_and(|m| m.is_file()) {
-        return Err("no regular file");
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NONBLOCK)
-        .open(filename)
-        .map_err(|_| "cannot open")?;
-    let metadata = file.metadata().map_err(|_| "cannot stat")?;
-    if !metadata.is_file() {
-        return Err("not a regular file");
-    }
+fn read_file(filename: &Path, user: Option<u32>) -> Result<MachineGuid, String> {
+    let mut file = nd_files::open_own_file(filename, user).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
 
     let mut text = [0; TEXT_LENGTH];
     let read = loop {
@@ -106,14 +97,14 @@ fn read_file(filename: &Path) -> Result<MachineGuid, &'static str> {
         }
     };
     if read.ok() != Some(TEXT_LENGTH) {
-        return Err("cannot read");
+        return Err("it is too short".to_owned());
     }
-    let uuid = uuid::parse(text).ok_or("cannot parse")?;
+    let uuid = uuid::parse(text).ok_or("cannot parse it")?;
     if uuid::is_null(&uuid) {
-        return Err("zero GUID in");
+        return Err("it has a zero GUID".to_owned());
     }
     if is_blacklisted(&uuid) {
-        return Err("blacklisted GUID in");
+        return Err("its GUID is blacklisted".to_owned());
     }
 
     let modified = (metadata.mtime() as u64)
@@ -123,26 +114,32 @@ fn read_file(filename: &Path) -> Result<MachineGuid, &'static str> {
     Ok(MachineGuid::new(uuid, modified))
 }
 
-/// Opens the directory of the GUID, or makes it. Root uses it through a link only if both ends belong to the same user:
-/// the link is in a directory of the user that the daemon runs as.
-fn open_directory(varlib_dir: &Path, directory: &Path) -> io::Result<OwnedFd> {
+/// Opens the directory of the GUID, or makes it.
+fn open_directory(directory: &Path, user: Option<u32>) -> io::Result<OwnedFd> {
     if let Err(e) = fs::DirBuilder::new().mode(0o775).create(directory)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(e);
     }
-    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
-    match open(directory, flags | OFlag::O_NOFOLLOW, Mode::empty()) {
-        Err(Errno::ELOOP | Errno::ENOTDIR) => {}
-        opened => return Ok(opened?),
+    nd_files::open_own_dir(directory, user)
+}
+
+/// Waits for the lock, but not for a holder that hangs.
+fn take(lock: &File) -> io::Result<()> {
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if start.elapsed() >= LOCK_PATIENCE => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("another process holds the lock '{FILE_NAME}.lock'"),
+                ));
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+        }
     }
-    let opened = open(directory, flags, Mode::empty())?;
-    if geteuid().is_root() && fstat(&opened)?.st_uid != fs::metadata(varlib_dir)?.uid() {
-        return Err(io::Error::other(
-            "it is a link to a directory of another user",
-        ));
-    }
-    Ok(opened)
 }
 
 /// Writes through a temporary file of its own and a rename, so that a reader sees the old or the new one.
@@ -178,21 +175,21 @@ fn write_file(directory: &OwnedFd, guid: &MachineGuid) -> io::Result<()> {
 
 /// Saves a new GUID, or returns the one another process saved first.
 fn publish(
-    varlib_dir: &Path,
     directory: &Path,
     filename: &Path,
     guid: &MachineGuid,
+    user: Option<u32>,
 ) -> io::Result<Option<MachineGuid>> {
-    let directory = open_directory(varlib_dir, directory)?;
+    let directory = open_directory(directory, user)?;
     // the lock file stays, so that every contender locks the same inode
     let flags =
         OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
     let lock = format!("{FILE_NAME}.lock");
     let mode = Mode::from_bits_truncate(0o600);
     let lock = File::from(openat(&directory, lock.as_str(), flags, mode)?);
-    lock.lock()?;
+    take(&lock)?;
 
-    if let Ok(published) = read_file(filename) {
+    if let Ok(published) = read_file(filename, user) {
         return Ok(Some(published));
     }
     write_file(&directory, guid)?;
@@ -201,12 +198,13 @@ fn publish(
 
 /// `machine_guid_get()`: reads the GUID of this agent, or makes one and saves it. `fallback` is the GUID the status
 /// file remembers. It always returns one, saved or not. The daemon calls it once and exports the text as
-/// `NETDATA_REGISTRY_UNIQUE_ID`. It blocks while another process holds the lock.
-pub fn machine_guid(varlib_dir: &Path, fallback: Option<Uuid>) -> MachineGuid {
+/// `NETDATA_REGISTRY_UNIQUE_ID`. It waits some seconds for another process that holds the lock. `user` is who the daemon
+/// will run as.
+pub fn machine_guid(varlib_dir: &Path, fallback: Option<Uuid>, user: Option<u32>) -> MachineGuid {
     let directory = varlib_dir.join("registry");
     let filename = directory.join(FILE_NAME);
 
-    match read_file(&filename) {
+    match read_file(&filename, user) {
         Ok(guid) => return guid,
         Err(why) => tracing::error!(
             "MACHINE_GUID: failed to read GUID from file '{}': {why}",
@@ -229,7 +227,7 @@ pub fn machine_guid(varlib_dir: &Path, fallback: Option<Uuid>) -> MachineGuid {
         .map_or(0, |d| d.as_micros() as u64);
 
     let guid = MachineGuid::new(uuid, now);
-    match publish(varlib_dir, &directory, &filename, &guid) {
+    match publish(&directory, &filename, &guid, user) {
         Ok(Some(published)) => return published,
         Ok(None) => tracing::info!("MACHINE_GUID: GUID saved to file '{}'", filename.display()),
         Err(e) => tracing::error!(

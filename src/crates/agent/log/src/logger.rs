@@ -5,11 +5,12 @@ use std::cell::Cell;
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::LocalKey;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use nd_files::{Owner, Stream};
 use nd_text::uuid::{Uuid, unparse_lower_compact};
 use tracing::field::{Field as TracingField, Visit};
 use tracing::span::{Attributes, Id, Record as SpanRecord};
@@ -22,7 +23,6 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::config::{Config, Output, Settings};
 use crate::fatal::{self, Fatal};
 use crate::field::{Collect, Field, Record, UNLIMITED, Value};
-use crate::files::{self, Owner};
 use crate::flood::Window;
 use crate::queue::{OF_PROCESS, Queue, Queues, Work};
 use crate::sink::{self, Datagrams, LogFile, StreamState, find_journal};
@@ -60,21 +60,20 @@ impl State {
     }
 
     /// Opens the outputs. A file that cannot be opened is replaced by stderr, and reported.
-    fn open(config: Config, user: Option<u32>) -> (Self, Vec<String>) {
+    /// `before` is a log that goes to the stderr of the start.
+    fn open(config: Config, user: Option<u32>, before: Option<&LogFile>) -> (Self, Vec<String>) {
         let mut errors = Vec::new();
+        let mut failed = Vec::new();
         let mut journal: Option<Option<Arc<Datagrams>>> = None;
         let mut syslog: Option<Option<Arc<Datagrams>>> = None;
         let sinks = Source::ALL.map(|source| match &config.source(source).output {
             Output::Off => Sink::Off,
             Output::Stderr => Sink::Stderr,
             Output::Stdout => Sink::Stdout,
-            Output::File(path) => match LogFile::open(path, user) {
+            Output::File(path) => match LogFile::open(path, user, before) {
                 Ok(file) => Sink::File(Arc::new(file)),
                 Err(e) => {
-                    errors.push(format!(
-                        "Cannot open log file '{}': {e}. Falling back to stderr.",
-                        path.display()
-                    ));
+                    failed.push(format!("Cannot open log file '{}': {e}.", path.display()));
                     Sink::Stderr
                 }
             },
@@ -100,6 +99,11 @@ impl State {
         {
             errors.push(format!("Cannot redirect stderr to the collector log: {e}"));
         }
+        // only now stderr is where it stays
+        errors.extend(failed.into_iter().map(|why| {
+            let stderr = sink::name_of_stderr();
+            format!("{why} Falling back to stderr, which leads to '{stderr}'.")
+        }));
         (state, errors)
     }
 }
@@ -115,8 +119,8 @@ struct Inner {
     stderr: Mutex<StreamState>,
     stdout: Mutex<StreamState>,
     hook: OnceLock<Hook>,
-    /// Who the process will run as, while it is root.
-    user: OnceLock<u32>,
+    /// Who the process will run as, while it is root. 0 when it stays root.
+    user: AtomicU32,
     /// Until there are writers, the threads that log write.
     queues: OnceLock<Arc<Queues>>,
 }
@@ -212,7 +216,7 @@ impl Logger {
     ///
     /// `program` is the `comm` field; [`crate::invocation_id`] gives the second argument.
     pub fn new(program: &str, invocation_id: Uuid) -> Self {
-        let (state, _) = State::open(Config::early(), None);
+        let (state, _) = State::open(Config::early(), None, None);
         Self(Arc::new(Inner {
             program: program.to_owned(),
             invocation_id: unparse_lower_compact(&invocation_id),
@@ -223,7 +227,7 @@ impl Logger {
             stderr: Mutex::default(),
             stdout: Mutex::default(),
             hook: OnceLock::new(),
-            user: OnceLock::new(),
+            user: AtomicU32::new(0),
             queues: OnceLock::new(),
         }))
     }
@@ -291,9 +295,9 @@ impl Logger {
     }
 
     /// Tells a process of root the user that it will run as: a link to a log file may lead to a file of that user. To be
-    /// called once, before [`Logger::configure`].
+    /// called before [`Logger::configure`], and again with 0 when it stays root after all.
     pub fn will_run_as(&self, uid: u32) {
-        let _ = self.0.user.set(uid);
+        self.0.user.store(uid, Ordering::Relaxed);
     }
 
     /// Applies the `[logs]` settings and reports what is wrong with them in the new logs.
@@ -368,14 +372,18 @@ impl Logger {
         }
     }
 
-    /// Gives the log files to the user the daemon is about to become.
+    /// Gives the log files to the user the daemon is about to become. An output that the process was started with stays
+    /// whose it is.
     pub fn chown(&self, owner: Owner) {
         let state = self.state();
         for source in Source::ALL {
             let Sink::File(file) = state.sink(source) else {
                 continue;
             };
-            if let Err(e) = files::give(file.file(), owner) {
+            if file.stream().is_some() {
+                continue;
+            }
+            if let Err(e) = nd_files::give(file.file(), owner) {
                 self.report(vec![format!(
                     "Cannot change the owner of the {} log: {e}",
                     source.name()
@@ -393,7 +401,13 @@ impl Logger {
     }
 
     fn open(&self, config: Config) -> Vec<String> {
-        let (state, errors) = State::open(config, self.0.user.get().copied());
+        let user = Some(self.0.user.load(Ordering::Relaxed)).filter(|uid| *uid != 0);
+        let now = self.state();
+        let before = now.sinks.iter().find_map(|sink| match sink {
+            Sink::File(file) if file.stream() == Some(Stream::Error) => Some(file.as_ref()),
+            _ => None,
+        });
+        let (state, errors) = State::open(config, user, before);
         let most_verbose = Source::ALL
             .iter()
             .map(|s| state.config.source(*s).level.number())

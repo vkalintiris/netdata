@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 nd-base = { workspace = true }
+nd-files = { workspace = true }
 nd-text = { workspace = true }
 nix = { workspace = true, features = ["fs", "signal", "user"] }
 tokio = { workspace = true }
