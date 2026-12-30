@@ -26,8 +26,8 @@ const MAX_BEHIND: Duration = Duration::from_secs(120);
 /// A look at both clocks: the time since the start, and that of the system.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
-    pub uptime: Duration,
-    pub clock: Seconds,
+    pub(crate) uptime: Duration,
+    pub(crate) clock: Seconds,
 }
 
 #[derive(Debug, Default)]

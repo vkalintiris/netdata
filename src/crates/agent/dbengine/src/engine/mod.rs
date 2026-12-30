@@ -53,12 +53,12 @@ use tracing::{error, warn};
 
 pub use cache::CacheStatistics;
 pub use error::{ReadCause, ReadError};
-pub use memory::available_memory;
+pub(crate) use memory::available_memory;
 use queue::LEAST_ROOM;
 pub use queue::WriterState;
 pub use series::{
-    Cancelled, Counter, Found, MAX_SPANS, MemorySamples, ReadGroup, ReaderOptions, ReaderWork,
-    Resolution, Series, SeriesReader, SeriesRequest, Slot, SlotError, SlotState, Span, Stretch,
+    Counter, Found, MemorySamples, ReadGroup, ReaderOptions, ReaderWork, Resolution, Series,
+    SeriesReader, SeriesRequest, Slot, SlotError, SlotState, Span, Stretch,
 };
 
 use crate::format::extent::free_compressors;
@@ -74,11 +74,6 @@ use pool::{Pool, Rest};
 use sync::{join_until, lock};
 use tier::{DbTier, TierState};
 use writer::Writer;
-
-/// The smallest disk quota that the daemon accepts, 0 aside. The engine itself takes any.
-pub const MIN_DISK_BYTES: u64 = 25 << 20;
-/// The smallest `dbengine page cache size`.
-pub const MIN_PAGE_CACHE_BYTES: u64 = 8 << 20;
 
 /// One tier. Zero and `None` mean without a limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,7 +109,7 @@ pub struct EngineConfig {
     pub journal_integrity_check: bool,
     /// Threads that read ahead for queries.
     pub reader_threads: usize,
-    /// How much memory the system has left; see [`available_memory`].
+    /// How much memory the system has left; see `available_memory`.
     pub available_memory: fn() -> Option<u64>,
     /// Called with the number of a tier after it has deleted a datafile. It runs on a thread that the engine never waits for:
     /// it may use the engine, wait, or drop the last reference to it. A call can still run after a shutdown.
@@ -422,8 +417,9 @@ impl Engine {
         &self.missing
     }
 
+    #[cfg(test)]
     /// The tiers that work, from tier 0 on.
-    pub fn tier_count(&self) -> usize {
+    pub(crate) fn tier_count(&self) -> usize {
         self.tiers.len()
     }
 
@@ -510,21 +506,22 @@ impl Engine {
     /// Stores all samples and ends the threads. Collectors that still exist store nothing more; queries still work.
     ///
     /// A disk that refuses the samples gets three attempts. One that does not answer is waited for without end; see
-    /// [`shutdown_within`](Self::shutdown_within).
+    /// `shutdown_within`.
     pub fn shutdown(&self) {
         self.stop(None, None);
     }
 
+    #[cfg(test)]
     /// As [`shutdown`](Self::shutdown), but it gives up after `limit`, and returns how many pages were not written. A thread
     /// that is stuck in the disk is left behind; it keeps the lock on the directory until it is free or the process ends.
     ///
     /// While another call stops the engine, or after it has, this one waits for its result, but not longer than `limit`. Then
     /// it returns how many pages are not written yet.
-    pub fn shutdown_within(&self, limit: Duration) -> u64 {
+    pub(crate) fn shutdown_within(&self, limit: Duration) -> u64 {
         self.stop(Some(Instant::now() + limit), None)
     }
 
-    /// As [`shutdown_within`](Self::shutdown_within), but it gives up earlier on a disk that takes nothing for `patience`. So
+    /// As `shutdown_within`, but it gives up earlier on a disk that takes nothing for `patience`. So
     /// `limit` can be all the time there is: only a disk that gets on takes it, when there is much to write.
     pub fn shutdown_while_writing(&self, patience: Duration, limit: Duration) -> u64 {
         self.stop(Some(Instant::now() + limit), Some(patience))

@@ -30,7 +30,7 @@ pub struct ReadError {
     pub cause: ReadCause,
     /// The error number of the system, for [`ReadCause::Io`].
     pub os_error: Option<i32>,
-    pub tier: usize,
+    pub(crate) tier: usize,
     /// The number of the datafile.
     pub file: Option<u32>,
     /// Where the extent starts in the datafile.

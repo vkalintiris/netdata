@@ -70,10 +70,10 @@ pub enum Damage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Replayed {
     /// The highest transaction id seen, at least 1. The next one is one more.
-    pub max_id: u64,
+    pub(crate) max_id: u64,
     pub damage: Vec<Damage>,
     /// A read failed: the rest of the journal was not replayed.
-    pub read_error: Option<io::ErrorKind>,
+    pub(crate) read_error: Option<io::ErrorKind>,
 }
 
 /// Replays the transactions of a journal of `size` bytes, a multiple of the block size. `read` fills the buffer

@@ -187,8 +187,8 @@ impl Shard {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStatistics {
     pub bytes: u64,
-    pub capacity: u64,
-    pub entries: u64,
+    pub(crate) capacity: u64,
+    pub(crate) entries: u64,
     pub hits: u64,
     pub misses: u64,
     pub evicted: u64,

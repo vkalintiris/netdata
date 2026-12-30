@@ -20,22 +20,22 @@ pub use journal_v2::JournalV2;
 pub use recovery::{MetricTable, Registry, recover};
 
 /// Alignment of extents, superblocks and journal transactions.
-pub const BLOCK_SIZE: usize = 4096;
+pub(crate) const BLOCK_SIZE: usize = 4096;
 /// Pages one extent can hold: more would not fit the one block of its journal transaction.
-pub const MAX_PAGES_PER_EXTENT: usize = 109;
+pub(crate) const MAX_PAGES_PER_EXTENT: usize = 109;
 /// Bytes of the largest extent payload, uncompressed.
-pub const MAX_EXTENT_PAYLOAD: usize =
+pub(crate) const MAX_EXTENT_PAYLOAD: usize =
     MAX_PAGES_PER_EXTENT * crate::page::PageType::Gorilla32Counter.max_disk_len();
 /// Files a tier can hold.
-pub const MAX_DATAFILES: usize = 65536 * 4;
+pub(crate) const MAX_DATAFILES: usize = 65536 * 4;
 
 /// Rounds up to a multiple of [`BLOCK_SIZE`].
-pub const fn block_ceil(bytes: u64) -> u64 {
+pub(crate) const fn block_ceil(bytes: u64) -> u64 {
     bytes.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64
 }
 
 /// Rounds down to a multiple of [`BLOCK_SIZE`].
-pub const fn block_floor(bytes: u64) -> u64 {
+pub(crate) const fn block_floor(bytes: u64) -> u64 {
     bytes / BLOCK_SIZE as u64 * BLOCK_SIZE as u64
 }
 

@@ -4,7 +4,7 @@
 //!
 //! C deletes what it judges invalid: journals without a datafile, and the whole pair of a datafile that cannot be
 //! opened or has a bad superblock, or whose journal cannot be replayed and has no usable journal v2. Here such files
-//! are renamed instead ([`TierDir::set_aside`]), so that a wrong judgement does not destroy history. [`Event`]
+//! are renamed instead (`TierDir::set_aside`), so that a wrong judgement does not destroy history. [`Event`]
 //! reports each of them. The space they take is not charged to the tier.
 //!
 //! A file that cannot be renamed keeps its name and its content: nothing is written over it or removes it, and new
@@ -93,16 +93,16 @@ impl Registry for MetricTable {
 pub struct Options {
     /// The tier number. Tier 0 does not keep appending to day-old data.
     pub tier: usize,
-    /// The size datafiles are filled to; see [`target_datafile_size`].
+    /// The size datafiles are filled to; see `target_datafile_size`.
     pub target_datafile_size: u64,
     /// Verify every checksum of every journal v2 while loading.
     pub journal_integrity_check: bool,
-    /// The current time. Pages past [`latest_acceptable_time_s`] of it are told of.
+    /// The current time. Pages past `latest_acceptable_time_s` of it are told of.
     pub now_s: Seconds,
 }
 
 /// The size a datafile is filled to for a tier's disk quota (0 = unlimited): C's `rrdeng_target_data_file_size`.
-pub fn target_datafile_size(max_disk_space: u64) -> u64 {
+pub(crate) fn target_datafile_size(max_disk_space: u64) -> u64 {
     const MIN: u64 = 512 * 1024;
     const MAX: u64 = 1 << 40;
     if max_disk_space == 0 {
@@ -171,10 +171,10 @@ impl PairError {
 
 /// The journal v2 of a datafile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IndexFile {
-    pub size: u64,
-    pub first_time_s: Seconds,
-    pub last_time_s: Seconds,
+pub(crate) struct IndexFile {
+    pub(crate) size: u64,
+    pub(crate) first_time_s: Seconds,
+    pub(crate) last_time_s: Seconds,
 }
 
 /// A datafile after recovery.
@@ -185,7 +185,7 @@ pub struct RecoveredDatafile {
     pub position: u64,
     /// The disk space charged for its journal v1: where its next transaction would go.
     pub journal_position: u64,
-    pub journal_v2: Option<IndexFile>,
+    pub(crate) journal_v2: Option<IndexFile>,
     /// The size of a journal v2 that is on disk but cannot be used.
     pub rejected_v2_size: u64,
     /// Pages replayed from the journal v1 that no journal v2 covers: the content of the open cache.
@@ -196,10 +196,10 @@ pub struct RecoveredDatafile {
     pub replayed: bool,
     /// Not all of its pages are known, because a journal could not be read for now. An index of those that are known
     /// would hide the others for good.
-    pub incomplete: bool,
+    pub(crate) incomplete: bool,
     /// Times of the replayed pages, 0 when there were none.
-    pub first_time_s: Seconds,
-    pub last_time_s: Seconds,
+    pub(crate) first_time_s: Seconds,
+    pub(crate) last_time_s: Seconds,
 }
 
 impl RecoveredDatafile {

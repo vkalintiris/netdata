@@ -30,37 +30,37 @@ use crate::page::PageType;
 /// Counters since the start.
 #[derive(Debug, Default)]
 pub struct Counters {
-    pub extents_written: AtomicU64,
-    pub bytes_written: AtomicU64,
-    pub bytes_read: AtomicU64,
-    pub bytes_before_compression: AtomicU64,
-    pub bytes_after_compression: AtomicU64,
-    pub write_errors: AtomicU64,
-    pub open_errors: AtomicU64,
-    pub read_errors: AtomicU64,
-    pub extents_read: AtomicU64,
+    pub(crate) extents_written: AtomicU64,
+    pub(crate) bytes_written: AtomicU64,
+    pub(crate) bytes_read: AtomicU64,
+    pub(crate) bytes_before_compression: AtomicU64,
+    pub(crate) bytes_after_compression: AtomicU64,
+    pub(crate) write_errors: AtomicU64,
+    pub(crate) open_errors: AtomicU64,
+    pub(crate) read_errors: AtomicU64,
+    pub(crate) extents_read: AtomicU64,
     /// Pages that could not be written anywhere, and their samples.
-    pub pages_lost: AtomicU64,
-    pub samples_lost: AtomicU64,
+    pub(crate) pages_lost: AtomicU64,
+    pub(crate) samples_lost: AtomicU64,
     /// Samples that waited for the disk.
-    pub collection_waits: AtomicU64,
+    pub(crate) collection_waits: AtomicU64,
     /// Panics in the writer.
-    pub writer_panics: AtomicU64,
+    pub(crate) writer_panics: AtomicU64,
     /// Collectors for a metric that had one.
-    pub duplicate_collectors: AtomicU64,
-    pub files_created: AtomicU64,
-    pub files_deleted: AtomicU64,
+    pub(crate) duplicate_collectors: AtomicU64,
+    pub(crate) files_created: AtomicU64,
+    pub(crate) files_deleted: AtomicU64,
 }
 
 /// What may go wrong again and again.
 #[derive(Debug)]
 pub struct Logs {
-    pub writes: RateLimit,
-    pub losses: RateLimit,
-    pub waits: RateLimit,
-    pub duplicates: RateLimit,
-    pub counters: RateLimit,
-    pub index: RateLimit,
+    pub(crate) writes: RateLimit,
+    pub(crate) losses: RateLimit,
+    pub(crate) waits: RateLimit,
+    pub(crate) duplicates: RateLimit,
+    pub(crate) counters: RateLimit,
+    pub(crate) index: RateLimit,
 }
 
 impl Default for Logs {
@@ -78,31 +78,31 @@ impl Default for Logs {
 }
 
 pub struct TierState {
-    pub number: usize,
-    pub config: TierConfig,
+    pub(crate) number: usize,
+    pub(crate) config: TierConfig,
     /// The size that a datafile is filled to.
-    pub target_file_bytes: u64,
-    pub dir: TierDir,
-    pub page_type: PageType,
-    pub shared: Arc<Shared>,
-    pub registry: Registry,
+    pub(crate) target_file_bytes: u64,
+    pub(crate) dir: TierDir,
+    pub(crate) page_type: PageType,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) registry: Registry,
     /// In file number order. Replaced as a whole, so that readers need no lock.
     files: RwLock<Arc<Vec<Arc<DataFile>>>>,
     /// Held while the times of metrics are set to what the files have. Taken before all other locks.
-    pub settling_times: Mutex<()>,
-    pub queue: Mutex<Queue>,
+    pub(crate) settling_times: Mutex<()>,
+    pub(crate) queue: Mutex<Queue>,
     /// For the writer: there is something to do.
-    pub work: Condvar,
+    pub(crate) work: Condvar,
     /// For everyone else: the writer has finished something.
-    pub written: Condvar,
+    pub(crate) written: Condvar,
     /// No sample is accepted any more.
-    pub closing: AtomicBool,
-    pub collected: AtomicU64,
-    pub opened_at: Seconds,
-    pub counters: Arc<Counters>,
+    pub(crate) closing: AtomicBool,
+    pub(crate) collected: AtomicU64,
+    pub(crate) opened_at: Seconds,
+    pub(crate) counters: Arc<Counters>,
     /// The disk was slow to tell where a counter stands.
-    pub slow_counters: AtomicBool,
-    pub logs: Logs,
+    pub(crate) slow_counters: AtomicBool,
+    pub(crate) logs: Logs,
 }
 
 impl TierState {

@@ -19,7 +19,11 @@ pub struct ValidPage {
 }
 
 /// Samples a time range holds at a collection frequency (C: `page_entries_by_time`).
-pub fn entries_by_time(start_time_s: Seconds, end_time_s: Seconds, update_every_s: u32) -> u64 {
+pub(crate) fn entries_by_time(
+    start_time_s: Seconds,
+    end_time_s: Seconds,
+    update_every_s: u32,
+) -> u64 {
     if update_every_s == 0 {
         return 1;
     }
@@ -29,12 +33,12 @@ pub fn entries_by_time(start_time_s: Seconds, end_time_s: Seconds, update_every_
 
 /// The latest end time believed at the current time `now_s`. Collection may stamp a sample up to a second ahead
 /// (C: `max_acceptable_collected_time`).
-pub fn latest_acceptable_time_s(now_s: Seconds) -> Seconds {
+pub(crate) fn latest_acceptable_time_s(now_s: Seconds) -> Seconds {
     now_s.saturating_add(1)
 }
 
 /// Validates a stored descriptor. `known_update_every_s` is the metric's frequency, or 0 when unknown.
-/// `latest_end_s` bounds the end time and is usually [`latest_acceptable_time_s`]; 0 disables the check.
+/// `latest_end_s` bounds the end time and is usually `latest_acceptable_time_s`; 0 disables the check.
 /// `None` means the page must not be used. Counter pages store their frequency, so they are never repaired.
 pub fn validate(
     descriptor: &PageDescriptor,

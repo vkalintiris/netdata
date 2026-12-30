@@ -9,7 +9,7 @@ use crate::format::BLOCK_SIZE;
 use gorilla::Gorilla;
 
 /// The largest page a tier collects, in bytes of plain array form (C: `tier_page_size`).
-pub const TIER_PAGE_SIZE: [usize; STORAGE_TIERS] = [4096, 2048, 384, 384, 384];
+pub(crate) const TIER_PAGE_SIZE: [usize; STORAGE_TIERS] = [4096, 2048, 384, 384, 384];
 
 /// Bytes before the samples of a counter page: the counter before its first sample, an `f64`.
 const COUNTER_HEADER_BYTES: usize = 8;
@@ -34,7 +34,7 @@ pub enum PageType {
 }
 
 impl PageType {
-    pub const fn from_u8(value: u8) -> Option<Self> {
+    pub(crate) const fn from_u8(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Array32),
             1 => Some(Self::ArrayTier1),
@@ -46,7 +46,7 @@ impl PageType {
         }
     }
 
-    pub const fn is_counter(self) -> bool {
+    pub(crate) const fn is_counter(self) -> bool {
         matches!(
             self,
             Self::Array32Counter | Self::ArrayTier1Counter | Self::Gorilla32Counter
@@ -71,7 +71,7 @@ impl PageType {
     }
 
     /// Bytes of one decoded slot.
-    pub const fn point_size(self) -> usize {
+    pub(crate) const fn point_size(self) -> usize {
         match self {
             Self::Array32 | Self::Gorilla32 | Self::Array32Counter | Self::Gorilla32Counter => 4,
             Self::ArrayTier1 => size_of::<StorageNumberTier1>(),
@@ -80,7 +80,7 @@ impl PageType {
     }
 
     /// Bytes stored before the samples.
-    pub const fn header_len(self) -> usize {
+    pub(crate) const fn header_len(self) -> usize {
         if self.is_counter() {
             COUNTER_HEADER_BYTES
         } else {
@@ -89,7 +89,7 @@ impl PageType {
     }
 
     /// Bytes of the largest page an extent takes. Gorilla pages grow by whole buffers and may need more than a block.
-    pub const fn max_disk_len(self) -> usize {
+    pub(crate) const fn max_disk_len(self) -> usize {
         if self.is_gorilla() {
             BLOCK_SIZE + 2 * gorilla::BUFFER_BYTES + self.header_len()
         } else {
@@ -442,7 +442,7 @@ impl Page {
     }
 
     /// Bytes of memory the samples take.
-    pub fn memory_len(&self) -> usize {
+    pub(crate) fn memory_len(&self) -> usize {
         size_of::<Self>()
             + match &self.data {
                 Data::Array(bytes) => bytes.capacity(),
@@ -527,12 +527,12 @@ impl Cursor {
     }
 
     /// The slot the next point comes from.
-    pub fn position(&self) -> u32 {
+    pub(crate) fn position(&self) -> u32 {
         self.position
     }
 
     /// Of a counter page: the counter before the next slot. `None` when it is not known.
-    pub fn counter(&self) -> Option<f64> {
+    pub(crate) fn counter(&self) -> Option<f64> {
         self.counter
             .and_then(|(_, counter)| counter)
             .filter(|counter| counter.is_finite())

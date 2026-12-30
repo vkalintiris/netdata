@@ -51,13 +51,13 @@ pub enum Place {
 /// A page of a metric, found but maybe not read.
 #[derive(Clone, Debug)]
 pub struct PageRef {
-    pub start: Seconds,
+    pub(crate) start: Seconds,
     pub end: Seconds,
-    pub update_every: u32,
+    pub(crate) update_every: u32,
     /// The later a page was closed, the higher: the number of its file and its place there, or its number among those in
     /// memory.
-    pub written: (u32, u64),
-    pub place: Place,
+    pub(crate) written: (u32, u64),
+    pub(crate) place: Place,
 }
 
 impl PageRef {
@@ -127,7 +127,7 @@ struct IndexFile {
 pub struct DataFile {
     /// Unique in this process.
     id: u64,
-    pub fileno: u32,
+    pub(crate) fileno: u32,
     tier: usize,
     dir: TierDir,
     /// Those of the tier.
@@ -136,28 +136,28 @@ pub struct DataFile {
     index_file: Mutex<Option<Arc<IndexFile>>>,
     pages: RwLock<Pages>,
     /// The bytes of the datafile.
-    pub data_bytes: AtomicU64,
+    pub(crate) data_bytes: AtomicU64,
     /// The bytes of its journal v1.
-    pub journal_bytes: AtomicU64,
+    pub(crate) journal_bytes: AtomicU64,
     /// Bytes of a journal v2 that cannot be used and could not be set aside.
-    pub rejected_index_bytes: u64,
+    pub(crate) rejected_index_bytes: u64,
     /// False when an index is in the way, or when the pages that are known are not all.
-    pub may_index: bool,
+    pub(crate) may_index: bool,
     /// Rotation has removed it.
     retired: AtomicBool,
 }
 
 /// What a file is made of.
 pub struct FileParts {
-    pub fileno: u32,
-    pub data_bytes: u64,
-    pub journal_bytes: u64,
-    pub rejected_index_bytes: u64,
-    pub may_index: bool,
+    pub(crate) fileno: u32,
+    pub(crate) data_bytes: u64,
+    pub(crate) journal_bytes: u64,
+    pub(crate) rejected_index_bytes: u64,
+    pub(crate) may_index: bool,
     /// Size, first and last time of the journal v2.
-    pub sealed: Option<(u64, Seconds, Seconds)>,
-    pub open_pages: Vec<IndexPage>,
-    pub samples: u64,
+    pub(crate) sealed: Option<(u64, Seconds, Seconds)>,
+    pub(crate) open_pages: Vec<IndexPage>,
+    pub(crate) samples: u64,
 }
 
 impl DataFile {

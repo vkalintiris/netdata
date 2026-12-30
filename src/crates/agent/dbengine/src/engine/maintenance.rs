@@ -18,9 +18,9 @@ const KEEP_GROWTH: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_secs(60);
 
 pub struct Maintenance {
-    pub shared: Arc<Shared>,
-    pub tiers: Vec<Arc<TierState>>,
-    pub stop: Arc<(Mutex<bool>, Condvar)>,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) tiers: Vec<Arc<TierState>>,
+    pub(crate) stop: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Maintenance {

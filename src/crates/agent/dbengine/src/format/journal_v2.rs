@@ -44,18 +44,18 @@ pub enum Rejected {
 /// The header fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
-    pub start_time_ut: u64,
-    pub end_time_ut: u64,
+    pub(crate) start_time_ut: u64,
+    pub(crate) end_time_ut: u64,
     pub extent_count: u32,
-    pub extent_offset: u32,
+    pub(crate) extent_offset: u32,
     pub metric_count: u32,
-    pub metric_offset: u32,
+    pub(crate) metric_offset: u32,
     pub page_count: u32,
-    pub page_offset: u32,
-    pub extent_trailer_offset: u32,
-    pub metric_trailer_offset: u32,
-    pub journal_v1_file_size: u32,
-    pub journal_v2_file_size: u32,
+    pub(crate) page_offset: u32,
+    pub(crate) extent_trailer_offset: u32,
+    pub(crate) metric_trailer_offset: u32,
+    pub(crate) journal_v1_file_size: u32,
+    pub(crate) journal_v2_file_size: u32,
 }
 
 impl Header {
@@ -89,38 +89,38 @@ impl Header {
 pub struct ExtentEntry {
     pub datafile_offset: u64,
     /// Without padding.
-    pub datafile_size: u32,
-    pub file_index: u16,
+    pub(crate) datafile_size: u32,
+    pub(crate) file_index: u16,
     /// Pages of the extent that are indexed.
-    pub pages: u8,
+    pub(crate) pages: u8,
 }
 
-/// A metric of the file. Times are seconds after [`Header::start_time_ut`].
+/// A metric of the file. Times are seconds after `Header::start_time_ut`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetricEntry {
     pub uuid: Uuid,
-    pub entries: u32,
-    pub page_offset: u32,
-    pub delta_start_s: u32,
-    pub delta_end_s: u32,
-    pub update_every_s: u32,
+    pub(crate) entries: u32,
+    pub(crate) page_offset: u32,
+    pub(crate) delta_start_s: u32,
+    pub(crate) delta_end_s: u32,
+    pub(crate) update_every_s: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageEntry {
-    pub delta_start_s: u32,
-    pub delta_end_s: u32,
-    pub extent_index: u32,
-    pub update_every_s: u32,
+    pub(crate) delta_start_s: u32,
+    pub(crate) delta_end_s: u32,
+    pub(crate) extent_index: u32,
+    pub(crate) update_every_s: u32,
     /// Written as 0, like the type: the extent has both.
-    pub page_length: u16,
-    pub page_type: u8,
+    pub(crate) page_length: u16,
+    pub(crate) page_type: u8,
 }
 
 /// A page a query must read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageLocation {
-    pub start_time_s: Seconds,
+    pub(crate) start_time_s: Seconds,
     pub end_time_s: Seconds,
     pub update_every_s: u32,
     pub extent_offset: u64,
@@ -128,10 +128,10 @@ pub struct PageLocation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SamplesDescriptor {
-    pub count: u32,
-    pub samples: u64,
-    pub offset: u32,
+pub(crate) struct SamplesDescriptor {
+    pub(crate) count: u32,
+    pub(crate) samples: u64,
+    pub(crate) offset: u32,
 }
 
 /// The bytes of a journal v2 whose header, size and extent list have been verified.
@@ -181,12 +181,8 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
         &self.header
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.data.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
     }
 
     pub fn first_time_s(&self) -> Seconds {
@@ -248,7 +244,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
             .map(|m| metric_entry(m))
     }
 
-    pub fn metric(&self, uuid: &Uuid) -> Option<MetricEntry> {
+    pub(crate) fn metric(&self, uuid: &Uuid) -> Option<MetricEntry> {
         let list = self.metric_list();
         let (mut low, mut high) = (0, list.len() / METRIC_BYTES);
         while low < high {
@@ -318,7 +314,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
     }
 
     /// The samples descriptor, when the file has a valid one.
-    pub fn samples_descriptor(&self) -> Option<SamplesDescriptor> {
+    pub(crate) fn samples_descriptor(&self) -> Option<SamplesDescriptor> {
         let bytes: &[u8] = &self.data;
         if bytes.len() < BLOCK_SIZE {
             return None;
@@ -387,7 +383,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
 }
 
 /// The slots a metric's time range would hold, and never fewer than its pages.
-pub fn estimated_samples(metric: &MetricEntry) -> u64 {
+pub(crate) fn estimated_samples(metric: &MetricEntry) -> u64 {
     let entries = u64::from(metric.entries);
     if metric.update_every_s == 0 || metric.delta_end_s < metric.delta_start_s {
         return entries;
@@ -471,10 +467,10 @@ pub struct Index {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct IndexedPage {
-    pub start_time_s: Seconds,
-    pub end_time_s: Seconds,
-    pub update_every_s: u32,
-    pub extent_index: u32,
+    pub(crate) start_time_s: Seconds,
+    pub(crate) end_time_s: Seconds,
+    pub(crate) update_every_s: u32,
+    pub(crate) extent_index: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -486,7 +482,7 @@ pub struct TooLarge;
 pub struct Encoded {
     pub bytes: Vec<u8>,
     /// The stored samples, when the file has a samples section.
-    pub samples: Option<u64>,
+    pub(crate) samples: Option<u64>,
 }
 
 impl Index {

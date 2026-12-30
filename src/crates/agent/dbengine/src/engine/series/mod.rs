@@ -15,10 +15,11 @@ use std::sync::Arc;
 use nd_base::{Seconds, StorageNumber};
 
 pub use group::ReadGroup;
-pub use plan::{MAX_SPANS, Span};
+pub use plan::Span;
+#[cfg(test)]
+use reader::Cancelled;
 pub use reader::{
-    Cancelled, Counter, Found, ReaderOptions, ReaderWork, SeriesReader, Slot, SlotError, SlotState,
-    Stretch,
+    Counter, Found, ReaderOptions, ReaderWork, SeriesReader, Slot, SlotError, SlotState, Stretch,
 };
 
 use super::error::{ReadCause, ReadError};

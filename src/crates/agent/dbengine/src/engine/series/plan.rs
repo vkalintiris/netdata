@@ -4,15 +4,15 @@
 use nd_base::{STORAGE_TIERS, Seconds};
 
 /// The largest number of spans of a series.
-pub const MAX_SPANS: usize = 2 * STORAGE_TIERS - 1;
+pub(crate) const MAX_SPANS: usize = 2 * STORAGE_TIERS - 1;
 
 /// What a tier has of the metric.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stored {
-    pub first: Seconds,
-    pub last: Seconds,
+    pub(crate) first: Seconds,
+    pub(crate) last: Seconds,
     /// The seconds from one sample to the next, at least 1.
-    pub cadence: u32,
+    pub(crate) cadence: u32,
 }
 
 /// A part of the range that one tier serves.
@@ -31,7 +31,7 @@ pub struct Span {
 
 impl Span {
     /// The end of its last sample.
-    pub fn reach(&self) -> Seconds {
+    pub(crate) fn reach(&self) -> Seconds {
         self.last + Seconds::from(self.boundary)
     }
 }

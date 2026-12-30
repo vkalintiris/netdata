@@ -5,7 +5,7 @@ use super::{put, u32_at, u64_at};
 use crate::Uuid;
 
 /// Bytes of an encoded descriptor.
-pub const DESCRIPTOR_BYTES: usize = 37;
+pub(crate) const DESCRIPTOR_BYTES: usize = 37;
 
 /// A page description as stored: nothing here is validated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,11 +26,11 @@ impl PageDescriptor {
         u64::from(entries) | u64::from(seconds) << 32
     }
 
-    pub fn tail_entries(&self) -> u32 {
+    pub(crate) fn tail_entries(&self) -> u32 {
         self.tail as u32
     }
 
-    pub fn tail_seconds(&self) -> u32 {
+    pub(crate) fn tail_seconds(&self) -> u32 {
         (self.tail >> 32) as u32
     }
 

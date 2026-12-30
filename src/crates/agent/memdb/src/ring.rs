@@ -36,11 +36,11 @@ pub struct RingCopy {
 
 /// What a query reads.
 pub(crate) struct Window {
-    pub samples: Vec<StorageNumber>,
+    pub(crate) samples: Vec<StorageNumber>,
     /// The time of the first of `samples`.
-    pub first: Seconds,
+    pub(crate) first: Seconds,
     /// The time of the newest sample in the ring. Before `first` when there is nothing to read.
-    pub last: Seconds,
+    pub(crate) last: Seconds,
 }
 
 pub(crate) struct Ring {

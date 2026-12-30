@@ -32,24 +32,24 @@ const MAX_WRITE: u64 = 1 << 20;
 
 /// The pair that takes new extents.
 pub struct Active {
-    pub file: Arc<DataFile>,
-    pub data: Datafile,
-    pub journal: Journal,
+    pub(crate) file: Arc<DataFile>,
+    pub(crate) data: Datafile,
+    pub(crate) journal: Journal,
 }
 
 pub struct Writer {
-    pub tier: Arc<TierState>,
+    pub(crate) tier: Arc<TierState>,
     /// `None` after a failed write: the next extent goes to a new pair.
-    pub active: Option<Active>,
-    pub last_fileno: u32,
-    pub next_transaction: u64,
+    pub(crate) active: Option<Active>,
+    pub(crate) last_fileno: u32,
+    pub(crate) next_transaction: u64,
     /// Metrics whose first sample could not be determined, because a file could not be read, sorted. It is tried again.
-    pub unsure: Vec<Uuid>,
-    pub aging: Aging,
+    pub(crate) unsure: Vec<Uuid>,
+    pub(crate) aging: Aging,
     /// Another thread takes pages that were written out of memory.
-    pub settling: Option<Receiver<()>>,
+    pub(crate) settling: Option<Receiver<()>>,
     /// Nobody else changes the files as long as this lives.
-    pub _lock: DirLock,
+    pub(crate) _lock: DirLock,
 }
 
 /// The pages of an extent on their way through the hands of the writer.

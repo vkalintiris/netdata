@@ -14,7 +14,7 @@ use super::{Inner, ReadGroup, Series, Span, chunk, group, is_retired};
 use crate::page;
 
 /// Asked before each read of a page. True ends the call with [`ReadCause::Cancelled`].
-pub type Cancelled<'a> = &'a dyn Fn() -> bool;
+pub(crate) type Cancelled<'a> = &'a dyn Fn() -> bool;
 
 /// How a [`SeriesReader`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +99,7 @@ pub struct ReaderWork {
     /// Pages that were taken from memory, the cache or the disk, again or not.
     pub lookups: u64,
     /// Pages that [`SeriesReader::next_page`] has given.
-    pub pages: u64,
+    pub(crate) pages: u64,
     /// Slots that a replay has given.
     pub replayed: u64,
     /// Slots that were decoded only to get to a later one of the same page.

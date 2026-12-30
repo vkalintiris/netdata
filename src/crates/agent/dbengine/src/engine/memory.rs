@@ -9,7 +9,7 @@ const CGROUPS: &str = "/sys/fs/cgroup";
 
 /// Bytes, or `None` when the system does not say. In a container with a limit, what is left of the limit.
 #[cfg(target_os = "linux")]
-pub fn available_memory() -> Option<u64> {
+pub(crate) fn available_memory() -> Option<u64> {
     let system = meminfo(&fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")?;
     let group = cgroup(Path::new(CGROUPS));
     Some(group.map_or(system, |group| group.free().min(system)))

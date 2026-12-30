@@ -44,7 +44,7 @@ impl FileKind {
     }
 
     /// The kind and number of an exact file name. Anything else is not a dbengine file.
-    pub fn parse(name: &str) -> Option<(Self, u32)> {
+    pub(crate) fn parse(name: &str) -> Option<(Self, u32)> {
         Self::ALL.into_iter().find_map(|kind| {
             let (prefix, suffix) = kind.affixes();
             let digits = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
@@ -73,7 +73,7 @@ impl TierDir {
     }
 
     /// The directory of tier `tier` under the cache directory.
-    pub fn of_tier(cache_dir: &Path, tier: usize, direct_io: bool) -> Self {
+    pub(crate) fn of_tier(cache_dir: &Path, tier: usize, direct_io: bool) -> Self {
         let name = if tier == 0 {
             "dbengine".to_owned()
         } else {
@@ -100,7 +100,7 @@ impl TierDir {
 
     /// Renames an invalid file so that neither this daemon nor the C daemon takes it for a database file, and returns
     /// its new name. An older file set aside under the same number is kept.
-    pub fn set_aside(&self, kind: FileKind, fileno: u32) -> io::Result<PathBuf> {
+    pub(crate) fn set_aside(&self, kind: FileKind, fileno: u32) -> io::Result<PathBuf> {
         let from = self.file(kind, fileno);
         let name = kind.file_name(fileno);
         let mut to = self.path.join(format!("{name}.invalid"));
@@ -135,14 +135,14 @@ impl TierDir {
 /// Keeps other engines away from a tier directory. It is a `flock` on the directory itself, so there is no file that C would
 /// wonder about. C takes no lock and sees none.
 #[derive(Debug)]
-pub struct DirLock {
+pub(crate) struct DirLock {
     directory: File,
     unsupported: Option<io::Error>,
 }
 
 impl DirLock {
     /// `None` when another engine has it, of this process or of another.
-    pub fn take(dir: &TierDir) -> io::Result<Option<Self>> {
+    pub(crate) fn take(dir: &TierDir) -> io::Result<Option<Self>> {
         let directory = File::open(dir.path())?;
         let unsupported = match directory.try_lock() {
             Ok(()) => None,
@@ -157,7 +157,7 @@ impl DirLock {
     }
 
     /// Why the filesystem does not lock the directory, if it does not.
-    pub fn unsupported(&self) -> Option<&io::Error> {
+    pub(crate) fn unsupported(&self) -> Option<&io::Error> {
         self.unsupported.as_ref()
     }
 }
@@ -313,7 +313,7 @@ impl Appender {
 pub struct Datafile(Appender);
 
 impl Datafile {
-    pub fn create(dir: &TierDir, fileno: u32) -> io::Result<Self> {
+    pub(crate) fn create(dir: &TierDir, fileno: u32) -> io::Result<Self> {
         let path = dir.file(FileKind::Datafile, fileno);
         Appender::create(dir, &path, &superblock(DATAFILE_MAGIC, Some(FILE_TIER))).map(Self)
     }
@@ -325,7 +325,7 @@ impl Datafile {
     }
 
     /// Where the next extent goes.
-    pub fn position(&self) -> u64 {
+    pub(crate) fn position(&self) -> u64 {
         self.0.position
     }
 
@@ -360,13 +360,13 @@ impl Datafile {
 pub struct Journal(Appender);
 
 impl Journal {
-    pub fn create(dir: &TierDir, fileno: u32) -> io::Result<Self> {
+    pub(crate) fn create(dir: &TierDir, fileno: u32) -> io::Result<Self> {
         let path = dir.file(FileKind::Journal, fileno);
         Appender::create(dir, &path, &superblock(JOURNAL_MAGIC, None)).map(Self)
     }
 
     /// Opens an existing journal whose next transaction goes at `position`.
-    pub fn open(dir: &TierDir, fileno: u32, position: u64) -> io::Result<Self> {
+    pub(crate) fn open(dir: &TierDir, fileno: u32, position: u64) -> io::Result<Self> {
         let file = dir.open(&dir.file(FileKind::Journal, fileno), false)?;
         Ok(Self(Appender { file, position }))
     }

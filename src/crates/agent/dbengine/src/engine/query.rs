@@ -19,9 +19,9 @@ const AHEAD: usize = 8;
 
 /// A page, and the first and the last of its samples that are served.
 pub struct Part {
-    pub page: PageRef,
-    pub first: Seconds,
-    pub last: Seconds,
+    pub(crate) page: PageRef,
+    pub(crate) first: Seconds,
+    pub(crate) last: Seconds,
 }
 
 /// Where to look for the next page after the end of one.

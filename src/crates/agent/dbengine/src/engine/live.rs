@@ -21,14 +21,14 @@ use crate::page::Page;
 /// A page with its times. A clone shares the samples.
 #[derive(Clone, Debug)]
 pub struct PageData {
-    pub start: Seconds,
+    pub(crate) start: Seconds,
     /// Of the last sample.
     pub end: Seconds,
     /// Zero only for a page with one sample whose frequency nobody knows.
-    pub update_every: u32,
+    pub(crate) update_every: u32,
     /// The samples that the description of the page promises.
-    pub entries: u32,
-    pub page: Arc<Page>,
+    pub(crate) entries: u32,
+    pub(crate) page: Arc<Page>,
 }
 
 impl PageData {
@@ -59,12 +59,12 @@ impl PageData {
 /// The page that is being collected. Readers that share it make the next append copy it.
 #[derive(Debug)]
 pub struct Hot {
-    pub page: Arc<Page>,
-    pub start: Seconds,
-    pub last: Seconds,
-    pub update_every: u32,
+    pub(crate) page: Arc<Page>,
+    pub(crate) start: Seconds,
+    pub(crate) last: Seconds,
+    pub(crate) update_every: u32,
     /// Its bytes among those of all pages being collected.
-    pub charge: Charge,
+    pub(crate) charge: Charge,
 }
 
 impl Hot {
@@ -81,26 +81,26 @@ impl Hot {
 
 #[derive(Debug, Default)]
 pub struct Live {
-    pub hot: Option<Hot>,
+    pub(crate) hot: Option<Hot>,
     /// Closed pages that wait for the writer, in the order in which they are written. After the clock was set back, a later
     /// one can have earlier samples.
-    pub closed: Vec<PageData>,
+    pub(crate) closed: Vec<PageData>,
 }
 
 /// The page that is being collected, and those that wait for the writer, are looked up: so one that is lost leaves no trace
 /// in `times`, which is about the disk.
 #[derive(Debug, Default)]
 pub struct State {
-    pub times: Times,
-    pub update_every: u32,
+    pub(crate) times: Times,
+    pub(crate) update_every: u32,
     live: Option<Box<Live>>,
 }
 
 /// What a reader sees of a metric.
 pub struct Seen {
-    pub retention: Option<Retention>,
+    pub(crate) retention: Option<Retention>,
     /// The files have to be asked, see [`Times::unsure_from`]. Until then the retention can be too long.
-    pub is_unsure: bool,
+    pub(crate) is_unsure: bool,
 }
 
 impl State {
@@ -235,7 +235,7 @@ impl State {
 /// A metric of one tier.
 #[derive(Debug)]
 pub struct Entry {
-    pub uuid: Uuid,
+    pub(crate) uuid: Uuid,
     refs: AtomicU32,
     state: Mutex<State>,
 }
@@ -362,8 +362,8 @@ impl Registry {
 
 /// Keeps a metric registered. When the last one goes and the metric has no samples, it is forgotten.
 pub struct MetricRef {
-    pub tier: Arc<TierState>,
-    pub entry: Arc<Entry>,
+    pub(crate) tier: Arc<TierState>,
+    pub(crate) entry: Arc<Entry>,
 }
 
 impl MetricRef {

@@ -36,14 +36,14 @@ const ATTEMPTS_AT_STOP: u32 = 3;
 
 /// A closed page that its metric still holds, unless it was deleted in the meantime.
 pub struct Dirty {
-    pub metric: MetricRef,
-    pub page: Arc<Page>,
+    pub(crate) metric: MetricRef,
+    pub(crate) page: Arc<Page>,
     charge: Charge,
     /// Counts from 1 in each tier.
     number: u64,
     /// It overlaps an earlier one of its metric, because the clock was set back. The place on disk must tell which is the
     /// later one, so it begins another extent.
-    pub is_apart: bool,
+    pub(crate) is_apart: bool,
 }
 
 /// Pages that the writer has taken for one extent: the number of the first one.

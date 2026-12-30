@@ -48,12 +48,12 @@ pub(crate) fn free_compressors() {
 }
 
 /// The smallest and largest extent sizes a journal may name.
-pub const MIN_EXTENT_SIZE: usize = HEADER_BYTES + DESCRIPTOR_BYTES + TRAILER_BYTES;
-pub const MAX_EXTENT_SIZE: usize =
+pub(crate) const MIN_EXTENT_SIZE: usize = HEADER_BYTES + DESCRIPTOR_BYTES + TRAILER_BYTES;
+pub(crate) const MAX_EXTENT_SIZE: usize =
     HEADER_BYTES + DESCRIPTOR_BYTES * MAX_PAGES_PER_EXTENT + MAX_EXTENT_PAYLOAD + TRAILER_BYTES;
 
 /// Whether a stored extent size is possible.
-pub fn valid_extent_size(size: u64) -> bool {
+pub(crate) fn valid_extent_size(size: u64) -> bool {
     size >= MIN_EXTENT_SIZE as u64 && size <= MAX_EXTENT_SIZE as u64
 }
 
@@ -70,7 +70,7 @@ pub enum Compression {
 }
 
 impl Compression {
-    pub const fn from_u8(value: u8) -> Option<Self> {
+    pub(crate) const fn from_u8(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::None),
             1 => Some(Self::Lz4),
@@ -296,7 +296,7 @@ impl<'a> DecodedExtent<'a> {
     }
 
     /// The same extent without the bytes it was decoded from.
-    pub fn into_owned(self) -> DecodedExtent<'static> {
+    pub(crate) fn into_owned(self) -> DecodedExtent<'static> {
         DecodedExtent {
             descriptors: self.descriptors,
             compression: self.compression,
@@ -306,7 +306,7 @@ impl<'a> DecodedExtent<'a> {
     }
 
     /// Bytes of memory it holds.
-    pub fn memory_len(&self) -> usize {
+    pub(crate) fn memory_len(&self) -> usize {
         self.payload.len() + self.descriptors.len() * size_of::<PageDescriptor>()
     }
 

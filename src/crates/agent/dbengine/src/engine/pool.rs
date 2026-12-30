@@ -57,8 +57,8 @@ struct Shared {
 /// What a thread does once when it had no job for some time.
 #[derive(Clone, Copy)]
 pub struct Rest {
-    pub after: Duration,
-    pub work: fn(),
+    pub(crate) after: Duration,
+    pub(crate) work: fn(),
 }
 
 /// Nobody may depend on a job: those that did not start when the pool stops are dropped.
