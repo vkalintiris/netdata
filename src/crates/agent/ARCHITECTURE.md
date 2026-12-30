@@ -157,7 +157,8 @@ The rules are at the head of `netdatad/src/frame.rs`. `pulse/src/process.rs` map
 1. `netdatad/src/start.rs`: what must happen while there is one thread: logs, configuration, lock, status file, sockets, change
    of user. The head of the file has the order and the reasons. The result is a `Ground`.
 2. `run` in `netdatad/src/daemon.rs` calls `open` and `start` of the parts. The head of `parts/mod.rs` has the order: stores first,
-   then the engines, then the hosts, and at last all that brings work: web server, plugins, connections.
+   then the engines, then the hosts, and at last all that brings work: web server, plugins, connections. The engines get
+   `nd_model::Hosts` when they are made. It is empty then, and refuses hosts until `model::open` has connected the engines.
 3. At the stop, `Parts` runs what the parts gave to `on_stop`, `task`, `thread` and the like. The order is that of `enum Step` in
    `shutdown.rs`: first what brings work, last what stores it. Within a step, parts stop in the reverse order of their start; in
    `RefuseWork`, `Maintenance` and `ExportersHealthWeb` they stop together. Some steps have no part: they exist
@@ -177,5 +178,7 @@ others do not.
   and `parts/metadata/pending.rs` looks for them each second, so that thousands of changes make one transaction.
 - Data of an engine about a chart are in a slot of the chart (`model/src/slots.rs`), and go with it. So most engines need no hook
   for the end of a chart.
-- Model and engines hold each other. The section "The circle" in `parts/mod.rs` says how that is started, and why `Drop` is not a
-  place for the work of a shutdown.
+- Model and engines hold each other. `Hosts::unconnected` makes the model without hooks, for the engines. `Hosts::connect` gives
+  it the hooks, once, before the first host. Hosts and charts have a copy of them, so a sample looks for nothing. The section
+  "The circle" in `parts/mod.rs` says why `Drop` is not a place for the work of a shutdown, and the one after it what else is
+  connected later.

@@ -14,8 +14,8 @@ in the order of the reads. So read an option once, at one place, at each start, 
 2. Read it with a typed getter of `Config` (`config/src/ini/values.rs`), such as `get_duration_seconds`.
 3. Pass the value to the engine in its settings struct. Crates have no global configuration. For the model:
    `config/src/sections/db.rs` -> `settings` in `parts/model.rs` -> `nd_model::Settings`; what is
-   needed for each sample is copied to `Shared` in `model/src/points.rs`. Tests of other crates build `Settings` too; the compiler
-   shows them.
+   needed for each sample is copied to `Shared` in `model/src/points.rs`. Tests use `Settings::default()` and
+   name only what they are about.
 4. Tests: one in the engine for the effect. For the sections above, `config/tests/netdata_conf.rs` compares the generated file with
    the one of C and shows a new option as `only ours`: make an exception for it there.
 5. Describe it in the user documentation, `src/daemon/config/README.md` or the page of the feature.
@@ -56,7 +56,8 @@ from `daemon::run` through `web::Needs`.
 4. Choose the `Step` of the stop in `netdatad/src/shutdown.rs`: not after the step of a part that it writes to. In the
    same step, the part that started later stops first. Do not add a step: crash reports use the names.
 5. Call it in `run` of `netdatad/src/daemon.rs`, after all that it needs. The head of `parts/mod.rs` has the order: add a line
-   there. A part that has to know hosts and charts starts after `model::open`.
+   there. A part that keeps the hosts gets them in `open`, before there is one. What has to find the local host starts after
+   `model::open`.
 6. If it has to hear of hosts and charts: a field in `Engines` and in `Needs` in `parts/model.rs`, and a call in each hook that it
    needs. It is then made with `open` before the model. `host_changed` is called for new hosts, for those restored at the start,
    for the local one, and again for each change: expect repeats, and check `REMOVED` (`model/src/hooks.rs`). If it keeps data on

@@ -42,7 +42,7 @@ use super::contexts::Contexts;
 use super::metadata::{Metadata, pending};
 use super::ml::Ml;
 use super::storage;
-use super::streaming::{Announcer, Streaming};
+use super::streaming::{Announcer, LocalAnnouncer, Streaming};
 use crate::built;
 use crate::frame::Parts;
 use crate::settings::Settings as Options;
@@ -77,7 +77,7 @@ struct Engines {
     cloud: Cloud,
     /// Those of the local host exist before it.
     local_functions: Arc<HostFunctions>,
-    local_announcer: Announcer,
+    local_announcer: LocalAnnouncer,
     /// Changes when a host comes or goes.
     nodes_version: Arc<AtomicU64>,
 }
@@ -121,9 +121,7 @@ impl Engines {
                 self.local_announcer.connect(host, &self.streaming);
                 self.local_functions.clone()
             } else {
-                let announcer = Announcer::default();
-                announcer.connect(host, &self.streaming);
-                self.functions.host(announcer)
+                self.functions.host(Announcer::new(host, &self.streaming))
             };
             host.slots.set(SlotId::Functions, functions);
         }
@@ -319,7 +317,7 @@ pub struct Needs {
     pub streaming: Arc<Streaming>,
     pub cloud: Cloud,
     pub local_functions: Arc<HostFunctions>,
-    pub local_announcer: Announcer,
+    pub local_announcer: LocalAnnouncer,
     pub about: local::About,
 }
 

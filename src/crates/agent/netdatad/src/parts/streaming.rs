@@ -80,35 +80,57 @@ pub struct Streaming {
     is_child: bool,
 }
 
-/// Tells the parent and Cloud when the functions of a host change. Those of the local host exist before the host does.
-#[derive(Clone, Default)]
-pub struct Announcer(Arc<OnceLock<(Weak<Host>, Weak<Streaming>)>>);
+/// Tells the parent and Cloud when the functions of a host change.
+pub struct Announcer {
+    host: Weak<Host>,
+    streaming: Weak<Streaming>,
+}
 
 impl Announcer {
-    pub fn connect(&self, host: &Arc<Host>, streaming: &Arc<Streaming>) {
-        // there is one of each
-        let _ = self
-            .0
-            .set((Arc::downgrade(host), Arc::downgrade(streaming)));
-    }
-    fn with<T>(&self, act: impl FnOnce(&Host, &Streaming) -> T) -> Option<T> {
-        let (host, streaming) = self.0.get()?;
-        Some(act(&*host.upgrade()?, &*streaming.upgrade()?))
+    pub fn new(host: &Arc<Host>, streaming: &Arc<Streaming>) -> Self {
+        Self {
+            host: Arc::downgrade(host),
+            streaming: Arc::downgrade(streaming),
+        }
     }
 }
 
 impl HostHooks for Announcer {
     fn changed(&self, manifest: bool) {
-        self.with(|host, streaming| {
-            streaming.sender().functions_changed(host);
-            if manifest {
-                streaming.sending.world.cloud.nodes.functions_changed(host);
-            }
-        });
+        let (Some(host), Some(streaming)) = (self.host.upgrade(), self.streaming.upgrade()) else {
+            return;
+        };
+        streaming.sender().functions_changed(&host);
+        if manifest {
+            streaming.sending.world.cloud.nodes.functions_changed(&host);
+        }
     }
     fn wants_removals(&self) -> bool {
-        self.with(|host, streaming| streaming.sender().sending(host).1)
-            .unwrap_or(false)
+        let there = self.host.upgrade().zip(self.streaming.upgrade());
+        there.is_some_and(|(host, streaming)| streaming.sender().sending(&host).1)
+    }
+}
+
+/// The same for the local host, whose functions exist before it. Until [`Self::connect`] nobody has heard of the host, so there
+/// is nobody to tell.
+#[derive(Clone, Default)]
+pub struct LocalAnnouncer(Arc<OnceLock<Announcer>>);
+
+impl LocalAnnouncer {
+    pub fn connect(&self, host: &Arc<Host>, streaming: &Arc<Streaming>) {
+        // there is one of each
+        let _ = self.0.set(Announcer::new(host, streaming));
+    }
+}
+
+impl HostHooks for LocalAnnouncer {
+    fn changed(&self, manifest: bool) {
+        if let Some(announcer) = self.0.get() {
+            announcer.changed(manifest);
+        }
+    }
+    fn wants_removals(&self) -> bool {
+        self.0.get().is_some_and(HostHooks::wants_removals)
     }
 }
 
@@ -259,5 +281,18 @@ impl Streaming {
     pub fn complete(&self, host: &Host, data: &mut HostData) {
         (data.sending, data.is_streaming) = self.sender().sending(host);
         data.receiving = self.receivers.receiving(host);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dynamic configuration registers its function before there is a local host.
+    #[test]
+    fn functions_without_a_host_are_told_to_nobody() {
+        let announcer = LocalAnnouncer::default();
+        announcer.changed(true);
+        assert!(!announcer.wants_removals());
     }
 }

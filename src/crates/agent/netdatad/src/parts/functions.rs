@@ -7,7 +7,7 @@
 //! - Start: before everything that registers a function. Stop: [`Step::RefuseWork`], which ends the running calls; so
 //!   nobody waits for a plugin that is stopped later. Then [`Step::Workers`], after all who change configurations, which
 //!   waits for the disk to take what they saved.
-//! - The model makes one [`HostFunctions`] for each host. Its [`Announcer`] tells the parent and Cloud of changes.
+//! - The model makes one [`HostFunctions`] for each host. Its [`Announcer`](super::streaming::Announcer) tells the parent and Cloud of changes.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use nd_cloud_nodes::Nodes;
 use nd_dyncfg::{Agent, DynCfg};
 use nd_functions::{Access, Functions, HostFunctions, Limits, Request, status};
 
-use super::streaming::Announcer;
+use super::streaming::LocalAnnouncer;
 use crate::commands::{Command, Commands};
 use crate::frame::Parts;
 use crate::protocol::Answer;
@@ -32,12 +32,12 @@ pub struct Joined {
     pub calls: Arc<Functions>,
     pub localhost: Arc<HostFunctions>,
     /// Tells the parent of them, once there is a local host.
-    pub announcer: Announcer,
+    pub announcer: LocalAnnouncer,
 }
 
 pub fn start(parts: &mut Parts) -> Joined {
     let calls = Arc::new(Functions::new(Limits::default()));
-    let announcer = Announcer::default();
+    let announcer = LocalAnnouncer::default();
     let localhost = calls.host(announcer.clone());
     let stopped = calls.clone();
     parts.on_stop(Step::RefuseWork, "functions", move || async move {

@@ -743,6 +743,21 @@ pub async fn start(parts: &mut Parts, bound: Bound, needs: Needs) {
 mod tests {
     use super::*;
 
+    /// Cloud and children can ask while the daemon starts.
+    #[test]
+    fn until_the_endpoints_are_there_the_answer_is_503() {
+        let front = Front::default();
+        let request = Request::default();
+        let mut response = Response::default();
+        Handler::handle(&front, &request, &mut response);
+        assert_eq!(response.code, 503);
+        assert!(matches!(
+            front.stream(&request),
+            StreamReply::Refuse { code: 503, .. }
+        ));
+        assert!(front.websocket(&request, Protocol::Mcp).is_none());
+    }
+
     #[test]
     fn a_smoothing_window_that_smooths_nothing_is_replaced() {
         let config = Config::new();
