@@ -1002,8 +1002,8 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
         let tier = Arc::clone(&engine.tiers[0]);
         let files = tier.files();
         let first = |metric| {
-            let retention = tier.registry.retention(id(metric).as_bytes());
-            retention.map(|retention| retention.first)
+            let entry = tier.registry.get(id(metric).as_bytes())?;
+            tier.retention(&entry).map(|retention| retention.first)
         };
         let first_in = |file: &DataFile, metric| {
             let metrics = file.metrics().unwrap();
@@ -1257,17 +1257,15 @@ fn a_time_has_the_same_points_wherever_the_query_starts() {
             .collect::<Vec<_>>()
     };
     let all = query(1, 200);
-    let mut expected: Vec<_> = (1..=5).map(|i| (i * 10 - 10, i * 10, 1.0)).collect();
-    expected.extend((51..=60).map(|time| (time - 1, time, 2.0)));
+    // the first point of the later page, at 50, is for a part of the coarse one there
+    let mut expected: Vec<_> = (1..=4).map(|i| (i * 10 - 10, i * 10, 1.0)).collect();
+    expected.extend((50..=60).map(|time| (time - 1, time, 2.0)));
     expected.extend((7..=10).map(|i| (i * 10 - 10, i * 10, 1.0)));
     assert_eq!(all, expected);
     for after in 1..=100 {
         let some = query(after, 200);
         let expected: Vec<_> = all.iter().copied().filter(|p| p.1 >= after).collect();
-        // at 50 both pages have a sample
-        if after != 50 {
-            assert_eq!(some, expected, "from {after}");
-        }
+        assert_eq!(some, expected, "from {after}");
         assert_eq!(some.last(), Some(&(90, 100, 1.0)));
     }
 }
@@ -1304,7 +1302,10 @@ fn collection_goes_on_after_a_clock_that_was_ahead() {
         }
         let what = format!("metric {metric}");
         let retention = tier.retention(&id(metric)).unwrap();
-        assert_eq!((retention.first, retention.last), (now - 20, now), "{what}");
+        assert_eq!(retention.first, now - 20, "{what}");
+        // 300 s are jumped over on the same page, which has gaps up to there
+        let end = if metric >= 3 { now + 1 } else { now };
+        assert_eq!(retention.last, end, "{what}");
         let real: Vec<_> = values(&tier, metric)
             .into_iter()
             .filter(|(_, value)| !value.is_nan())
@@ -1316,7 +1317,7 @@ fn collection_goes_on_after_a_clock_that_was_ahead() {
         assert_eq!(real, expected, "{what}");
         // an old sample is still refused
         collector.store(sample(now - 7, 3.0));
-        assert_eq!(tier.retention(&id(metric)).unwrap().last, now, "{what}");
+        assert_eq!(tier.retention(&id(metric)).unwrap().last, end, "{what}");
         drop(collector);
     }
     assert_eq!(engine.statistics().hot_bytes, 0);

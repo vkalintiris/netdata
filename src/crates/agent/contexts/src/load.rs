@@ -191,6 +191,7 @@ impl<L: LiveChart> Host<L> {
         let complete = contexts.and(charts).and(dimensions);
         // what could not be read is read again before an identity is made
         *self.retry.lock() = complete.is_err().then(Instant::now);
+        self.partly_loaded.store(complete.is_err(), Relaxed);
         self.identities_read.store(self.now(), Relaxed);
 
         loading.current = None;

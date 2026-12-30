@@ -54,10 +54,24 @@ pub struct PageRef {
     pub start: Seconds,
     pub end: Seconds,
     pub update_every: u32,
+    /// The later a page was closed, the higher: the number of its file and its place there, or its number among those in
+    /// memory.
+    pub written: (u32, u64),
     pub place: Place,
 }
 
 impl PageRef {
+    /// The pages of a metric in memory are numbered in the order in which they were closed.
+    pub fn in_memory(data: PageData, number: u64) -> Self {
+        Self {
+            start: data.start,
+            end: data.end,
+            update_every: data.update_every,
+            written: (u32::MAX, number),
+            place: Place::Memory(data),
+        }
+    }
+
     /// Of a page in memory.
     pub fn data(&self) -> Option<&PageData> {
         match &self.place {
@@ -71,17 +85,6 @@ impl PageRef {
         match &self.place {
             Place::Memory(_) => None,
             Place::Disk { file, offset, .. } => Some((file.fileno, *offset)),
-        }
-    }
-}
-
-impl From<PageData> for PageRef {
-    fn from(data: PageData) -> Self {
-        Self {
-            start: data.start,
-            end: data.end,
-            update_every: data.update_every,
-            place: Place::Memory(data),
         }
     }
 }
@@ -214,6 +217,14 @@ impl DataFile {
         }
     }
 
+    /// Whether one of these metrics has a page with this start. Only of a file that is not indexed yet.
+    pub fn has_any(&self, mut starts: impl Iterator<Item = (Uuid, Seconds)>) -> bool {
+        match &read(&self.pages).index {
+            Index::Open(open) => starts.any(|page| open.contains_key(&page)),
+            Index::Sealed => false,
+        }
+    }
+
     pub fn key(&self, uuid: Uuid, start: Seconds) -> Key {
         self.key_maker()(uuid, start)
     }
@@ -330,6 +341,7 @@ impl DataFile {
             start,
             end,
             update_every,
+            written: (self.fileno, offset),
             place: Place::Disk {
                 file: Arc::clone(self),
                 offset,

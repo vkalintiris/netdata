@@ -12,7 +12,6 @@ use tracing::{error, warn};
 
 use super::charge::Charge;
 use super::live::{Hot, MetricRef, State};
-use super::now_s;
 use super::tier::TierState;
 use crate::page::{self, Cursor, Page, PageType, TIER_PAGE_SIZE};
 
@@ -41,6 +40,8 @@ pub struct PageCollector {
 
 impl PageCollector {
     pub fn new(metric: MetricRef, update_every: u32, seed: u64) -> Self {
+        // after a wrong clock it may take the files to know where to go on; otherwise this does nothing
+        metric.retention();
         let mut collector = Self {
             metric,
             is_first: false,
@@ -67,14 +68,11 @@ impl PageCollector {
 
     /// Becomes the collector of the metric if there is no other.
     fn take_over(&mut self) -> bool {
-        let mut state = self.metric.state();
-        if state.collected {
+        let clock = self.metric.tier.shared.now_s();
+        let Some(last) = self.metric.state().begin(self.update_every, clock) else {
             return false;
-        }
-        state.collected = true;
-        state.update_every = self.update_every;
-        self.last = state.latest();
-        drop(state);
+        };
+        self.last = last;
         self.metric.tier.collected.fetch_add(1, Relaxed);
         self.is_first = true;
         true
@@ -90,7 +88,7 @@ impl PageCollector {
     fn has_counter(&mut self) -> bool {
         if self.counter.is_none() {
             self.counter = Some(0.0);
-            self.base = recover_counter(&self.metric);
+            self.base = recover_counter(&self.metric, self.last);
             if let Some(base) = &self.base {
                 // once one collector has waited in vain, the others do not
                 let slow = &self.metric.tier.slow_counters;
@@ -130,46 +128,26 @@ impl PageCollector {
         }
     }
 
-    /// After a clock that was ahead was set back, no sample would be newer than the last one. So this forgets the samples of
-    /// the future. False when the clock was not ahead.
-    fn rewind(&mut self, time: Seconds) -> bool {
-        let now = now_s();
+    /// After a clock that was ahead was set back, no sample would be newer than the last one. So this goes on from `time`.
+    /// False when the clock was not ahead.
+    fn set_back(&mut self, time: Seconds) -> bool {
         let tier = &self.metric.tier;
-        let mut state = self.metric.state();
-        let last = self.last.max(state.latest());
-        if last <= now + MAX_AHEAD || time > now + 1 {
+        let now = tier.shared.now_s();
+        if self.last <= now + MAX_AHEAD || time > now + 1 {
             return false;
         }
-        let (hot, closed) = state.rewind(now, time);
-        let mut lost = 0;
-        // what was collected before the clock jumped can be on the same page
-        for data in closed {
-            lost += u64::from(data.slots());
-            if let Some(hot) = Hot::until(&data, now, &tier.shared.hot_bytes) {
-                lost -= u64::from(hot.page.used());
-                TierState::close(&self.metric, &mut state, hot);
-            }
-        }
-        if let Some(hot) = hot {
-            let data = hot.data();
-            hot.charge.end(&tier.shared.hot_bytes);
-            lost += u64::from(data.slots());
-            if let Some(hot) = Hot::until(&data, now, &tier.shared.hot_bytes) {
-                lost -= u64::from(hot.page.used());
-                TierState::close(&self.metric, &mut state, hot);
-            }
-        }
-        state.tidy();
-        self.last = state.latest();
+        let mut state = self.metric.state();
+        TierState::close_page(&self.metric, &mut state);
+        state.times.set_back(time);
         drop(state);
-        tier.counters.samples_lost.fetch_add(lost, Relaxed);
         if tier.logs.clock.ready() {
             warn!(
                 tier = tier.number,
-                "DBENGINE: the clock was set back by {} seconds; samples of the future are dropped",
-                last - time
+                "DBENGINE: the clock was set back by {} seconds; later samples are hidden until their time",
+                self.last - time
             );
         }
+        self.last = time - 1;
         true
     }
 }
@@ -191,7 +169,7 @@ impl Collector for PageCollector {
             // may wait for the disk, so not under the lock
             is_counter = self.has_counter();
         }
-        if time <= self.last && !self.rewind(time) {
+        if time <= self.last && !self.set_back(time) {
             return;
         }
 
@@ -199,7 +177,11 @@ impl Collector for PageCollector {
         let kind = tier.page_type.for_counter(is_counter);
         let update_every = Seconds::from(self.update_every);
         let mut state = self.metric.state();
-        if time <= self.last.max(state.latest()) || tier.closing.load(Relaxed) {
+        if tier.closing.load(Relaxed) {
+            return;
+        }
+        // a gap must not hide what was stored before the clock was set back
+        if sample.sum.is_nan() && state.may_have_between(time - update_every, time + 1) {
             return;
         }
 
@@ -215,7 +197,7 @@ impl Collector for PageCollector {
             let room = Seconds::from(hot.page.slots() - hot.page.used());
             if hot.page.kind() != kind
                 || distance % update_every != 0
-                || (slots > 1 && slots >= room)
+                || (slots > 1 && (slots >= room || state.may_have_between(hot.last, time)))
             {
                 TierState::close_page(&self.metric, &mut state);
             } else {
@@ -252,6 +234,7 @@ impl Collector for PageCollector {
                 flags: sample.flags,
             },
         );
+        state.times.collected(time);
         drop(state);
         self.last = time;
         if starts_page {
@@ -276,7 +259,7 @@ impl Collector for PageCollector {
 
     fn finish(self: Box<Self>) -> bool {
         self.close();
-        self.metric.state().retention().is_some()
+        self.metric.state().has_samples()
     }
 }
 
@@ -284,7 +267,7 @@ impl Drop for PageCollector {
     fn drop(&mut self) {
         if self.is_first {
             self.close();
-            self.metric.state().collected = false;
+            self.metric.state().times.end_collection();
             self.metric.tier.collected.fetch_sub(1, Relaxed);
         }
     }
@@ -357,19 +340,15 @@ fn slots_of_new_page(
 
 /// Finds the counter after the last stored sample of a metric. `None` when there is no sample, so that it starts from zero.
 /// Another thread reads, because a disk that hangs must not stop collection.
-fn recover_counter(metric: &MetricRef) -> Option<Receiver<Option<f64>>> {
-    let (last, is_in_memory) = {
-        let state = metric.state();
-        let live = state.live();
-        let last = state.latest();
-        (
-            last,
-            live.is_some_and(|live| live.closed.last().is_some_and(|page| page.end == last)),
-        )
-    };
+fn recover_counter(metric: &MetricRef, last: Seconds) -> Option<Receiver<Option<f64>>> {
     if last == 0 {
         return None;
     }
+    let is_in_memory = {
+        let state = metric.state();
+        let live = state.live();
+        live.is_some_and(|live| live.closed.last().is_some_and(|page| page.end == last))
+    };
     let (sender, receiver) = mpsc::sync_channel(1);
     if is_in_memory {
         let _ = sender.send(counter_at(metric, last));
@@ -387,7 +366,8 @@ fn recover_counter(metric: &MetricRef) -> Option<Receiver<Option<f64>>> {
 fn counter_at(metric: &MetricRef, last: Seconds) -> Option<f64> {
     let tier = &metric.tier;
     let (pages, _) = tier.pages(&metric.entry, last, last);
-    let data = tier.load(&metric.entry, pages.last()?).ok()?;
+    let page = pages.iter().max_by_key(|page| page.written)?;
+    let data = tier.load(&metric.entry, page).ok()?;
     data.page.counter_anchor()?;
     let mut cursor = Cursor::new(&data.page, 0, data.update_every);
     for _ in 0..data.slots() {

@@ -78,6 +78,8 @@ pub(crate) struct Gone {
     /// `type.id`.
     pub chart: Text,
     pub chart_uuid: Uuid,
+    /// Its instance has no metric any more.
+    pub chart_left: bool,
 }
 
 /// What became of an instance that was added up.
@@ -250,11 +252,13 @@ impl<L: LiveChart> Instance<L> {
         let removed = self.metrics.remove_if(|m| m.is_gone());
         if !removed.is_empty() {
             let chart_uuid = self.info.load().uuid;
+            let chart_left = self.metrics.is_empty();
             gone.extend(removed.iter().map(|m| Gone {
                 uuid: m.uuid,
                 id: m.id.clone(),
                 chart: self.id.clone(),
                 chart_uuid,
+                chart_left,
             }));
         }
         let mut all: Option<Span> = None;

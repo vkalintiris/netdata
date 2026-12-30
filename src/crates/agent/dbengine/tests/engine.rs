@@ -365,6 +365,94 @@ fn rotation_keeps_the_quota_and_the_retention() {
     }
 }
 
+/// Stored by a clock that is ahead of the one of the next start, which looks like a clock that is behind then. Each
+/// sample is `value`.
+fn session(
+    dir: &std::path::Path,
+    metric: u128,
+    times: std::ops::RangeInclusive<Seconds>,
+    value: f64,
+) {
+    let (engine, tier) = open(config(dir, &[quota(0)]));
+    let mut collector = collect(&tier, metric, 1);
+    for time in times {
+        collector.store(gauge(time, value));
+    }
+    assert!(collector.finish());
+    engine.flush();
+}
+
+#[test]
+fn rotation_with_a_clock_behind_the_samples_forgets_no_metric() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = now() + 1_000_000;
+    let end = start + 30_000;
+    let noise =
+        |n: usize, time: Seconds| ((time as u64 * 7919 + n as u64 * 104_729) % 99_991) as f64;
+    {
+        let (engine, tier) = open(config(temp.path(), &[quota(100 << 20)]));
+        let mut collectors: Vec<_> = (0..109).map(|n| collect(&tier, n, 1)).collect();
+        for time in start..=end {
+            for (n, collector) in collectors.iter_mut().enumerate() {
+                collector.store(gauge(time, noise(n, time)));
+            }
+        }
+        engine.flush();
+    }
+    let max = 4 << 20;
+    let (engine, tier) = open(config(temp.path(), &[quota(max)]));
+    engine.check_files();
+    engine.flush();
+    assert!(engine.statistics().tiers[0].files_deleted > 0);
+    for n in [0, 50, 108] {
+        // its own times, also for who looks for what was just collected
+        let retention = tier.retention(&id(n)).unwrap();
+        assert!(retention.first > start && retention.last == end);
+        let expected = expect(retention.first, end, |time| noise(n as usize, time));
+        same(&values(&tier, n, 0, i64::MAX), &expected, "ahead");
+    }
+}
+
+#[test]
+fn a_page_that_the_clock_is_inside_of_is_served_up_to_the_clock() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = now() - 100;
+    session(temp.path(), 1, start..=start + 1000, 1.0);
+    let (_engine, tier) = open(config(temp.path(), &[quota(0)]));
+    let found = values(&tier, 1, 0, i64::MAX);
+    assert!(found.len() > 100 && found.len() < 200, "{}", found.len());
+    assert!(found.iter().all(|point| point.1 == Some(1.0)));
+}
+
+/// It would look just collected after each start.
+#[test]
+fn a_metric_with_all_samples_ahead_keeps_its_own_times() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = now() + 1000;
+    session(temp.path(), 1, start..=start + 600, 1.0);
+    let (_engine, tier) = open(config(temp.path(), &[quota(0)]));
+    let retention = tier.retention(&id(1)).unwrap();
+    assert_eq!((retention.first, retention.last), (start, start + 600));
+}
+
+/// A clock that was ahead left pages where later ones are.
+#[test]
+fn of_overlapping_pages_the_one_written_later_wins() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = now() + 1000;
+    session(temp.path(), 1, start..=start + 600, 1.0);
+    session(temp.path(), 1, start + 100..=start + 400, 2.0);
+    let (_engine, tier) = open(config(temp.path(), &[quota(0)]));
+    let expected = expect(start, start + 600, |time| {
+        if (start + 100..=start + 400).contains(&time) {
+            2.0
+        } else {
+            1.0
+        }
+    });
+    same(&values(&tier, 1, 0, i64::MAX), &expected, "overlap");
+}
+
 #[test]
 fn rotation_by_time() {
     let temp = tempfile::tempdir().unwrap();
@@ -456,13 +544,13 @@ fn a_deleted_metric_has_no_samples() {
 
 #[test]
 fn a_directory_that_takes_no_files_stops_nothing() {
+    if !without_rights("a_directory_that_takes_no_files_stops_nothing") {
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let (engine, tier) = open(config(temp.path(), &[quota(100 << 20)]));
     let dir = temp.path().join("dbengine");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-    if fs::write(dir.join("x"), "").is_ok() {
-        return; // root
-    }
     let start = now() - 50_000;
     let mut collectors: Vec<_> = (0..109).map(|n| collect(&tier, n, 1)).collect();
     for time in start..start + 10_000 {

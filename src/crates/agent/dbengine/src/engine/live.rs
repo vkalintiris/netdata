@@ -13,6 +13,7 @@ use nd_storage::Retention;
 use super::charge::Charge;
 use super::sync::lock;
 use super::tier::TierState;
+use super::times::{Extent, Times};
 use crate::Uuid;
 use crate::format::validate::ValidPage;
 use crate::page::Page;
@@ -67,23 +68,6 @@ pub struct Hot {
 }
 
 impl Hot {
-    /// A copy of a page with only the samples up to `now`, if there are any.
-    pub fn until(data: &PageData, now: Seconds, hot_bytes: &AtomicU64) -> Option<Self> {
-        if data.start > now {
-            return None;
-        }
-        let step = Seconds::from(data.update_every.max(1));
-        let slots = u16::try_from((now - data.start) / step + 1).ok()?;
-        let page = data.page.truncated(slots)?;
-        Some(Self {
-            charge: Charge::new(hot_bytes, page.memory_len()),
-            start: data.start,
-            last: data.start + Seconds::from(page.used() - 1) * step,
-            update_every: data.update_every,
-            page: Arc::new(page),
-        })
-    }
-
     pub fn data(&self) -> PageData {
         PageData {
             start: self.start,
@@ -98,58 +82,68 @@ impl Hot {
 #[derive(Debug, Default)]
 pub struct Live {
     pub hot: Option<Hot>,
-    /// Closed pages that wait for the writer, oldest first.
+    /// Closed pages that wait for the writer, in the order in which they are written. After the clock was set back, a later
+    /// one can have earlier samples.
     pub closed: Vec<PageData>,
 }
 
-/// Times are kept in 32 bits, because there can be millions of metrics.
+/// The page that is being collected, and those that wait for the writer, are looked up: so one that is lost leaves no trace
+/// in `times`, which is about the disk.
 #[derive(Debug, Default)]
 pub struct State {
-    /// The first and last sample on disk, zero when there is none. Those in memory are looked up, so that a page that is
-    /// lost leaves no trace here.
-    first: u32,
-    last: u32,
+    pub times: Times,
     pub update_every: u32,
-    /// A collector stores samples. There can be only one.
-    pub collected: bool,
     live: Option<Box<Live>>,
 }
 
-fn second(time: Seconds) -> u32 {
-    u32::try_from(time.max(0)).unwrap_or(u32::MAX)
+/// What a reader sees of a metric.
+pub struct Seen {
+    pub retention: Option<Retention>,
+    /// The files have to be asked, see [`Times::unsure_from`]. Until then the retention can be too long.
+    pub is_unsure: bool,
 }
 
 impl State {
-    /// The first sample, zero when there is none.
-    pub fn first(&self) -> Seconds {
-        let in_memory = self.live.as_deref().and_then(|live| {
-            let closed = live.closed.first().map(|page| page.start);
-            let hot = live.hot.as_ref().filter(|hot| !hot.page.is_empty());
-            closed.or(hot.map(|hot| hot.start))
-        });
-        match (Seconds::from(self.first), in_memory) {
-            (0, first) => first.unwrap_or(0),
-            (disk, first) => first.map_or(disk, |first| first.min(disk)),
+    /// The samples up to the limit at this time of the clock. The rules are those of [`Times`].
+    pub fn seen(&self, clock: Seconds) -> Seen {
+        let limit = self.times.limit(clock);
+        let (mut seen, mut ahead) = self.times.split(limit);
+        if let Some(live) = self.live() {
+            for page in &live.closed {
+                let page = Extent::new(page.start, page.end).split(page.update_every, limit);
+                (seen, ahead) = (seen.and(page.0), ahead.and(page.1));
+            }
+            if let Some(hot) = &live.hot {
+                let page = Extent::new(hot.start, hot.last).split(hot.update_every, limit);
+                // nothing begins with gaps
+                if !hot.page.is_empty() || !seen.is_empty() {
+                    (seen, ahead) = (seen.and(page.0), ahead.and(page.1));
+                }
+            }
+        }
+        let extent = if seen.is_empty() { ahead } else { seen };
+        Seen {
+            retention: (!extent.is_empty()).then_some(Retention {
+                first: extent.first(),
+                last: extent.last(),
+            }),
+            is_unsure: self.times.unsure_from(limit).is_some(),
         }
     }
 
-    /// The first sample on disk, zero when there is none.
-    pub fn first_on_disk(&self) -> Seconds {
-        self.first.into()
-    }
-
-    /// The last sample, also when it is only in the page being collected.
-    pub fn latest(&self) -> Seconds {
-        let in_memory = self.live.as_deref().map_or(0, |live| {
-            let closed = live.closed.last().map_or(0, |page| page.end);
-            live.hot.as_ref().map_or(0, |hot| hot.last).max(closed)
-        });
-        in_memory.max(self.last.into())
-    }
-
-    pub fn retention(&self) -> Option<Retention> {
-        let (first, last) = (self.first(), self.latest());
-        (first != 0 && first <= last).then_some(Retention { first, last })
+    /// Begins the only collector of the metric, and returns the time after which it may store. `None` when there is one.
+    pub fn begin(&mut self, update_every: u32, clock: Seconds) -> Option<Seconds> {
+        if self.times.is_collected() {
+            return None;
+        }
+        self.update_every = update_every;
+        let limit = self.times.limit(clock);
+        let seen = self.seen(clock).retention;
+        let last = seen.map_or(0, |seen| seen.last);
+        // of a metric that is ahead as a whole nothing counts
+        let last = if last > limit { 0 } else { last };
+        self.times.collected(last);
+        Some(last)
     }
 
     pub fn live(&self) -> Option<&Live> {
@@ -186,72 +180,55 @@ impl State {
     }
 
     /// A closed page is on disk now.
-    pub fn stored(&mut self, page: &Arc<Page>) {
+    pub fn stored(&mut self, page: &Arc<Page>, clock: impl FnOnce() -> Seconds) {
         if let Some(data) = self.remove_closed(page) {
-            self.lower_first(data.start);
-            self.raise_last(data.end);
+            self.times.add(Extent::new(data.start, data.end), clock);
         }
         self.tidy();
     }
 
-    /// Forgets everything after `now`, for a clock that was ahead. The next sample is at `next`. Returns the pages that end
-    /// after `now`, taken out of the metric: the one being collected, and closed ones.
-    pub fn rewind(&mut self, now: Seconds, next: Seconds) -> (Option<Hot>, Vec<PageData>) {
-        let live = self.live.as_deref_mut();
-        let pages = live.map_or_else(Default::default, |live| {
-            let hot = live.hot.take_if(|hot| hot.last > now);
-            (
-                hot,
-                live.closed.extract_if(.., |page| page.end > now).collect(),
-            )
-        });
-        if Seconds::from(self.last) > now {
-            self.last = second(now.min(next - 1));
-            if self.first > self.last {
-                (self.first, self.last) = (0, 0);
-            }
-        }
-        pages
-    }
-
-    fn lower_first(&mut self, time: Seconds) {
-        let time = second(time);
-        if time != 0 && (self.first == 0 || time < self.first) {
-            self.first = time;
+    /// Adds what a file has. The latest data that counts decides the frequency.
+    pub fn expand(&mut self, pages: Extent, update_every: u32, clock: Seconds) {
+        let is_newer = self.times.are_latest(pages, clock);
+        self.times.add(pages, || clock);
+        if is_newer || self.update_every == 0 {
+            self.propose_update_every(update_every);
         }
     }
 
-    fn raise_last(&mut self, time: Seconds) {
-        self.last = self.last.max(second(time));
-    }
-
-    /// Adds what a file has. Zero times mean unknown. The latest data decides the frequency.
-    pub fn expand(&mut self, first: Seconds, last: Seconds, update_every: u32) {
-        self.lower_first(first);
-        let newer = last > Seconds::from(self.last);
-        self.raise_last(last);
-        if update_every != 0 && (newer || self.update_every == 0) {
+    /// Zero is for unknown.
+    fn propose_update_every(&mut self, update_every: u32) {
+        if update_every != 0 {
             self.update_every = update_every;
-        }
-    }
-
-    /// Nothing is on disk any more before `first`, or at all. What is in memory stays.
-    pub fn set_oldest_on_disk(&mut self, first: Option<Seconds>) {
-        match first {
-            Some(first) if self.first != 0 => self.first = self.first.max(second(first)),
-            Some(_) => {}
-            None => (self.first, self.last) = (0, 0),
         }
     }
 
     /// Forgets all samples, and returns the page being collected. The writer finds the closed pages gone.
     pub fn delete(&mut self) -> Option<Hot> {
-        (self.first, self.last) = (0, 0);
+        self.times.clear();
         self.live.take().and_then(|live| live.hot)
     }
 
     fn is_unused(&self) -> bool {
-        self.live.is_none() && self.retention().is_none()
+        self.live.is_none() && self.times.on_disk().is_empty()
+    }
+
+    /// Whether there can be older samples after `after` and before `before`, besides those of the page being collected.
+    pub fn may_have_between(&self, after: Seconds, before: Seconds) -> bool {
+        let is_between = |page: &PageData| page.end > after && page.start < before;
+        self.times.may_have_between(after, before)
+            || self
+                .live()
+                .is_some_and(|live| live.closed.iter().any(is_between))
+    }
+
+    /// Whether there are samples, at whatever time.
+    pub fn has_samples(&self) -> bool {
+        let in_memory = self.live().is_some_and(|live| {
+            let hot = live.hot.as_ref();
+            !live.closed.is_empty() || hot.is_some_and(|hot| !hot.page.is_empty())
+        });
+        in_memory || !self.times.on_disk().is_empty()
     }
 }
 
@@ -330,9 +307,9 @@ impl Registry {
         }
     }
 
-    pub fn expand(&self, uuid: &Uuid, first: Seconds, last: Seconds, update_every: u32) {
+    pub fn expand(&self, uuid: &Uuid, pages: Extent, update_every: u32, clock: Seconds) {
         self.find_or_create(uuid, |entry| {
-            entry.state().expand(first, last, update_every);
+            entry.state().expand(pages, update_every, clock);
         });
     }
 
@@ -341,8 +318,13 @@ impl Registry {
             .unwrap_or(0)
     }
 
-    pub fn retention(&self, uuid: &Uuid) -> Option<Retention> {
-        self.find(uuid, |entry| entry.state().retention())?
+    pub fn get(&self, uuid: &Uuid) -> Option<Arc<Entry>> {
+        self.find(uuid, Arc::clone)
+    }
+
+    pub fn has_samples(&self, uuid: &Uuid) -> bool {
+        self.find(uuid, |entry| entry.state().has_samples())
+            .unwrap_or(false)
     }
 
     /// Calls `work` for every metric.
@@ -358,7 +340,7 @@ impl Registry {
     pub fn stored_until(&self, time: Seconds) -> Vec<Uuid> {
         let mut found = Vec::new();
         self.for_each(|entry| {
-            if (1..=time).contains(&entry.state().first_on_disk()) {
+            if (1..=time).contains(&entry.state().times.on_disk().first()) {
                 found.push(entry.uuid);
             }
         });
@@ -404,6 +386,10 @@ impl MetricRef {
 
     pub fn state(&self) -> MutexGuard<'_, State> {
         self.entry.state()
+    }
+
+    pub fn retention(&self) -> Option<Retention> {
+        self.tier.retention(&self.entry)
     }
 }
 

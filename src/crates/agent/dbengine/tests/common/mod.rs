@@ -8,7 +8,8 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::path::Path;
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+use std::path::{Path, PathBuf};
 
 use nd_dbengine::Uuid;
 use nd_dbengine::format::recovery::{Options, Recovered};
@@ -75,7 +76,6 @@ pub fn names(dir: &TierDir) -> Vec<String> {
 
 // ---- the engine
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use nd_base::{Microseconds, Seconds, SnFlags, StoragePoint};
@@ -200,4 +200,47 @@ pub fn same<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T], what: 
         near(actual),
         near(expected),
     );
+}
+
+/// Runs the test `name` where permissions stop it. Root may ignore them: it runs the test again in a second process
+/// that lost this right. True where the case is to be run.
+pub fn without_rights(name: &str) -> bool {
+    /// Set for the second process.
+    const AGAIN: &str = "ND_TEST_WITHOUT_RIGHTS";
+    const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
+    const CAP_DAC_READ_SEARCH: libc::c_ulong = 2;
+
+    let temp = tempfile::tempdir().unwrap();
+    let locked = temp.path().join("locked");
+    std::fs::write(&locked, "").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&locked).is_err() {
+        return true;
+    }
+    assert!(
+        std::env::var_os(AGAIN).is_none(),
+        "{name}: the right to ignore permissions is still there"
+    );
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again.args(["--exact", name, "--nocapture"]).env(AGAIN, "1");
+    // SAFETY: between fork and exec it only makes system calls. What root gets at the exec is limited by this set.
+    unsafe {
+        again.pre_exec(|| {
+            for right in [CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH] {
+                if libc::prctl(libc::PR_CAPBSET_DROP, right, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let output = again.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    // a name that is not that of the test would run none, and pass
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{name} without the rights of root: {text}{errors}"
+    );
+    false
 }

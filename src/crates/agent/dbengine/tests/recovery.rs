@@ -318,10 +318,14 @@ fn only_the_newest_datafile_is_lost() {
     assert!(state.datafiles[0].is_sealed());
 }
 
-/// C bounds end times by `max_acceptable_collected_time`, one second past the clock, and drops what is later. It is kept
-/// here, and said. The fixtures end at `FIRST + 108`.
+/// C bounds end times by `max_acceptable_collected_time`, one second past the clock, and drops what is later. Here
+/// the real times are kept, and what is later is said. The fixtures end at `FIRST + 108`.
 #[test]
 fn a_sample_stamped_a_second_ahead_is_not_ahead() {
+    let (_temp, dir) = two();
+    let mut real = MetricTable::default();
+    nd_dbengine::format::recover(&dir, options(0), &mut real).unwrap();
+
     for (ahead, said) in [(1, false), (2, true)] {
         let mut options = options(0);
         options.now_s = FIRST + 108 - ahead;
@@ -329,7 +333,7 @@ fn a_sample_stamped_a_second_ahead_is_not_ahead() {
         let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
         let mut table = MetricTable::default();
         let state = nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
-        assert_eq!(table.0[&plain()].last_time_s, options.now_s + 1);
+        assert_eq!(table.0[&plain()].last_time_s, FIRST + 108);
         assert_eq!(state.datafiles[0].open_pages.len(), 8);
         let found = state
             .events
@@ -337,11 +341,11 @@ fn a_sample_stamped_a_second_ahead_is_not_ahead() {
             .any(|e| matches!(e, Event::PagesAhead { .. }));
         assert_eq!(found, said);
 
-        // the last time of a journal v2 is clamped to the same bound
+        // also from a journal v2
         let (_temp, dir) = two();
         let mut table = MetricTable::default();
         nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
-        assert_eq!(table.0[&plain()].last_time_s, options.now_s + 1);
+        assert_eq!(table.0[&plain()], real.0[&plain()]);
     }
 }
 
@@ -429,15 +433,14 @@ fn a_journal_v2_that_cannot_be_read_is_reported() {
 /// A file that cannot be moved keeps its number, so that a new pair does not overwrite it.
 #[test]
 fn files_that_cannot_be_moved_are_not_overwritten() {
+    if !without_rights("files_that_cannot_be_moved_are_not_overwritten") {
+        return;
+    }
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
     edit(&dir, DATA, 1, |d| d[0] ^= 1);
     let bad = fs::read(dir.file(DATA, 1)).unwrap();
     let writable = fs::metadata(dir.path()).unwrap().permissions();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-    // root is not stopped by permissions
-    if fs::write(dir.path().join("probe"), []).is_ok() {
-        return;
-    }
     let mut table = MetricTable::default();
     let result = nd_dbengine::format::recover(&dir, options(0), &mut table);
     fs::set_permissions(dir.path(), writable).unwrap();
@@ -448,13 +451,12 @@ fn files_that_cannot_be_moved_are_not_overwritten() {
 /// The newest datafile is a day old, so new samples need a new pair. The directory takes no new files.
 #[test]
 fn a_pair_that_cannot_be_created_is_reported() {
+    if !without_rights("a_pair_that_cannot_be_created_is_reported") {
+        return;
+    }
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
     let writable = fs::metadata(dir.path()).unwrap().permissions();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-    // root is not stopped by permissions
-    if fs::write(dir.path().join("probe"), []).is_ok() {
-        return;
-    }
     let mut options = options(0);
     options.now_s = FIRST + 200_000;
     let state = nd_dbengine::format::recover(&dir, options, &mut MetricTable::default());
@@ -494,6 +496,9 @@ fn journals_without_any_datafile_are_not_overwritten() {
 /// The directory takes no renames and no new files, but the files in it can still be written.
 #[test]
 fn an_invalid_index_that_cannot_be_moved_is_not_overwritten() {
+    if !without_rights("an_invalid_index_that_cannot_be_moved_is_not_overwritten") {
+        return;
+    }
     // found invalid before the replay, and found invalid while filling the registry
     for at in [24, 4096 + 16 + 4 + 20] {
         let (_temp, dir) = two();
@@ -502,10 +507,6 @@ fn an_invalid_index_that_cannot_be_moved_is_not_overwritten() {
         let bad = fs::read(dir.file(V2, 1)).unwrap();
         let writable = fs::metadata(dir.path()).unwrap().permissions();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-        // root is not stopped by permissions
-        if fs::write(dir.path().join("probe"), []).is_ok() {
-            return;
-        }
         let mut table = MetricTable::default();
         let state = nd_dbengine::format::recover(&dir, options(0), &mut table);
         fs::set_permissions(dir.path(), writable).unwrap();
@@ -588,16 +589,15 @@ fn a_new_pair_skips_the_number_of_an_orphan_that_cannot_be_moved() {
 /// Permissions, a full table of open files or a disk with errors may be better at the next start.
 #[test]
 fn a_pair_that_cannot_be_read_for_now_is_left_where_it_is() {
+    if !without_rights("a_pair_that_cannot_be_read_for_now_is_left_where_it_is") {
+        return;
+    }
     for kind in [DATA, V1] {
         for newest in [false, true] {
             let (_temp, dir) = tier(&[(4, "gorilla-tier0", false), (7, "raw-tier0", false)]);
             let fileno = if newest { 7 } else { 4 };
             let path = dir.file(kind, fileno);
             fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
-            // root is not stopped by permissions
-            if fs::File::open(&path).is_ok() {
-                return;
-            }
             let (state, _) = run(&dir, 0);
             let denied = ErrorKind::PermissionDenied;
             let error = match kind {
@@ -623,12 +623,12 @@ fn a_pair_that_cannot_be_read_for_now_is_left_where_it_is() {
 
 #[test]
 fn a_tier_whose_files_cannot_be_read_numbers_its_new_one_above_them() {
+    if !without_rights("a_tier_whose_files_cannot_be_read_numbers_its_new_one_above_them") {
+        return;
+    }
     let (_temp, dir) = tier(&[(4, "gorilla-tier0", false)]);
     let path = dir.file(DATA, 4);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
-    if fs::File::open(&path).is_ok() {
-        return;
-    }
     let (state, _) = run(&dir, 0);
     assert_eq!((state.datafiles.len(), state.last_fileno), (1, 5));
     assert_eq!(files(&dir, 4), [true, true, false]);
@@ -636,13 +636,13 @@ fn a_tier_whose_files_cannot_be_read_numbers_its_new_one_above_them() {
 
 #[test]
 fn an_index_that_cannot_be_read_for_now_is_neither_replaced_nor_moved() {
+    if !without_rights("an_index_that_cannot_be_read_for_now_is_neither_replaced_nor_moved") {
+        return;
+    }
     let (_temp, dir) = two();
     let path = dir.file(V2, 1);
     let index = fs::read(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
-    if fs::File::open(&path).is_ok() {
-        return;
-    }
     // the journal v1 has the same
     let (state, table) = run(&dir, 0);
     assert!(table.0.contains_key(&plain()));

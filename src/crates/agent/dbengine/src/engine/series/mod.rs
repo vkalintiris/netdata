@@ -24,7 +24,7 @@ pub use reader::{
 use super::error::{ReadCause, ReadError};
 use super::file::{PageRef, Place};
 use super::live::{MetricRef, PageData};
-use super::query::select;
+use super::query::{After, Part, choose};
 use crate::page::{Cursor, Page, PageType};
 use plan::{Stored, coarsen, finest, reserve_boundaries};
 
@@ -101,13 +101,14 @@ impl MemorySamples {
                 anchor = end.counter().unwrap_or(f64::NAN);
             }
             let end = start + (part.len() as Seconds - 1) * step;
-            pages.push(PageRef::from(PageData {
+            let data = PageData {
                 start,
                 end,
                 update_every,
                 entries: part.len() as u32,
                 page: Arc::new(page),
-            }));
+            };
+            pages.push(PageRef::in_memory(data, pages.len() as u64));
             start = end + step;
         }
         Some(Self {
@@ -172,12 +173,11 @@ impl Series {
                     cadence: samples.update_every,
                 }),
                 Source::Stored(metric) => {
-                    let state = metric.state();
-                    let retention = state.retention()?;
+                    let retention = metric.retention()?;
                     Some(Stored {
                         first: retention.first,
                         last: retention.last,
-                        cadence: state.update_every.max(1),
+                        cadence: metric.state().update_every.max(1),
                     })
                 }
             })
@@ -254,7 +254,14 @@ impl Inner {
     }
 
     /// The pages of a tier that serve `first..=last`. Rotation since the series was planned makes it fail, not leave a hole.
-    fn pages(&self, tier: usize, first: Seconds, last: Seconds) -> Result<Vec<PageRef>, ReadError> {
+    /// With `goes_on` the last page is served to its end, so another one can follow inside of it.
+    fn pages(
+        &self,
+        tier: usize,
+        first: Seconds,
+        last: Seconds,
+        goes_on: bool,
+    ) -> Result<Vec<Part>, ReadError> {
         let pages = match self.source(tier) {
             None => Vec::new(),
             Some(Source::Memory(samples)) => samples
@@ -264,12 +271,15 @@ impl Inner {
                 .cloned()
                 .collect(),
             Some(Source::Stored(metric)) => {
-                let (mut pages, error) = metric.tier.pages(&metric.entry, first, last);
+                let find = |last| metric.tier.pages(&metric.entry, first, last);
+                let (mut pages, mut error) = find(last);
+                let end = pages.iter().map(|page| page.end).max().unwrap_or(0);
+                if goes_on && end > last {
+                    (pages, error) = find(end);
+                }
                 // the retention is raised before files go, so it is looked at after them
-                let (retention, cadence) = {
-                    let state = metric.state();
-                    (state.retention(), state.update_every.max(1))
-                };
+                let retention = metric.retention();
+                let cadence = metric.state().update_every.max(1);
                 if retention.is_none_or(|r| r.first > first) {
                     return Err(ReadError::new(ReadCause::Expired, tier));
                 }
@@ -283,7 +293,7 @@ impl Inner {
                 pages
             }
         };
-        Ok(select(pages, first, last))
+        Ok(choose(pages, first, last, After::Second))
     }
 
     /// Whether all pages from the start of a span up to `last` have its cadence, and one has a sample at `endpoint`.
@@ -301,7 +311,7 @@ impl Inner {
                 return Err(ReadError::new(ReadCause::Cancelled, span.tier));
             }
             let end = last.min(first + chunk(span.cadence));
-            for page in self.pages(span.tier, first, end)? {
+            for Part { page, .. } in self.pages(span.tier, first, end, false)? {
                 if page.update_every != span.cadence {
                     return Ok(false);
                 }

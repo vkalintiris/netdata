@@ -521,6 +521,40 @@ fn identities_are_read_again_after_a_failure_but_not_for_each_chart() {
     );
 }
 
+/// What could not be loaded is known only by its identity.
+#[test]
+fn identities_stay_after_a_load_that_failed() {
+    let world = Arc::new(World::default());
+    let before = Run::new(&Arc::new(World::default()), T);
+    let chart = Collector::start(&before.host, "a.a", "cx.a", &["one"], |_| {});
+    chart.save(&world, HOST);
+    world.broken.store(true, Relaxed);
+    let all = catalogue(&world, Settings::default(), T);
+    all.tick(T, Cloud::Unclaimed);
+    let host = all.add_host(HOST, identity("here"), true);
+    let open = host.open();
+    world.broken.store(false, Relaxed);
+    assert!(open.known_chart("cx.a", "a.a").is_some());
+    all.tick(T + 7200, Cloud::Unclaimed);
+    assert!(open.known_chart("cx.a", "a.a").is_some());
+}
+
+/// The instance that is left keeps the identity: a chart of the same id elsewhere is another one.
+#[test]
+fn a_freed_dimension_does_not_give_away_the_identity_of_its_chart() {
+    let world = Arc::new(World::default());
+    world.keeps.store(true, Relaxed);
+    let mut run = Run::new(&world, T);
+    let chart = run.start("a.a", "cx.a", &["one", "two"]);
+    let (uuid, one) = (chart.uuids().0, chart.dimensions[0].uuid);
+    world.sample(chart.dimensions[1].uuid, T);
+    chart.remove(&run.host);
+    run.seconds(3, &[]);
+    assert!(world.deleted_metrics.lock().unwrap().contains(&one));
+    let other = run.start("a.a", "cx.b", &["one"]);
+    assert_ne!(other.uuids().0, uuid);
+}
+
 #[test]
 fn identities_are_freed_when_the_rows_are_gone() {
     for keeps in [false, true] {
@@ -612,6 +646,28 @@ fn a_chart_that_moves_meets_its_past() {
     run.seconds(5, &[&second]);
     assert_eq!(run.metrics("cx.a"), ["a.a/one -9 0*", "a.a/gone -14 -10"]);
     assert_eq!(run.ids(), ["cx.a"]);
+}
+
+/// An engine shows no samples ahead of the clock, so they come and go with it.
+#[test]
+fn the_retention_is_read_again_when_the_clock_was_set() {
+    let world = Arc::new(World::default());
+    let before = Run::new(&Arc::new(World::default()), T);
+    let chart = Collector::start(&before.host, "a.a", "cx.a", &["one"], |_| {});
+    chart.save(&world, HOST);
+    let metric = chart.dimensions[0].uuid;
+    world.sample(metric, T);
+    let mut run = Run::new(&world, T);
+    let last = |run: &Run| run.host.span().map(|span| span.last);
+    assert_eq!(last(&run), Some(T));
+    world.sample(metric, T + 3000);
+    run.seconds(10, &[]);
+    while run.all.work() {}
+    assert_eq!(last(&run), Some(T));
+    run.now += 3600;
+    run.seconds(1, &[]);
+    while run.all.work() {}
+    assert_eq!(last(&run), Some(T + 3000));
 }
 
 #[test]

@@ -258,13 +258,15 @@ impl<L: LiveChart> Context<L> {
                 gone.iter()
                     .for_each(|m| host.backend().delete_metric(&m.uuid));
             }
-            if !gone.is_empty() && host.backend().keeps_rows() {
+            if !gone.is_empty() && host.backend().keeps_identities() {
                 // the next definition must find what the row has
                 let mut identities = host.identities.lock();
                 for m in &gone {
                     identities.keep_dimension(m.chart_uuid, &m.id, m.uuid);
-                    // looked at only while no instance of this id is listed
-                    identities.add_chart(&m.chart, m.chart_uuid);
+                    // not while the instance has others: the chart could come back in another context
+                    if m.chart_left {
+                        identities.add_chart(&m.chart, m.chart_uuid);
+                    }
                 }
             }
             if excess.instances.is_empty() {

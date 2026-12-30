@@ -23,6 +23,8 @@ use crate::{
 /// Engines that keep samples only in memory never tell: with every sample they may drop one, and all of them when the last
 /// user of a metric goes. So their metrics are looked at this often.
 const RECHECK_AFTER: Seconds = 120;
+/// More than this between two ticks is a clock that was set, or a machine that slept.
+const CLOCK_STEP: Seconds = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -118,7 +120,13 @@ impl<L: LiveChart> Catalogue<L> {
 
     /// Adds up what changed, stores it and tells Cloud. Once per second, from one thread.
     pub fn tick(&self, now: Seconds, cloud: Cloud) {
-        self.shared.now.store(now, Relaxed);
+        let before = self.shared.now.swap(now, Relaxed);
+        // The engines show what is stored up to the clock, so another clock can show more, or less.
+        if (now - before).abs() > CLOCK_STEP {
+            for host in self.hosts().filter(|host| host.is_surveyed()) {
+                host.request_check(Recheck::All);
+            }
+        }
         for host in self.hosts() {
             host.settle();
             host.publish(now, cloud);

@@ -156,8 +156,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Nothing is left of a metric that was in the catalogue: its row can be removed, and its chart with the last one.
     fn delete_metric(&self, metric: &Uuid);
 
-    /// Whether rows of metrics without samples stay in the database. Their identities must then be found again.
-    fn keeps_rows(&self) -> bool {
+    /// Whether the identities of metrics without samples must be found again: their rows may stay in the database, or
+    /// no engine can tell what a chart had.
+    fn keeps_identities(&self) -> bool {
         false
     }
 

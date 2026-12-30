@@ -12,6 +12,8 @@
 
 mod cache;
 mod charge;
+#[cfg(test)]
+mod clock_tests;
 mod collect;
 mod error;
 #[cfg(all(test, target_os = "linux"))]
@@ -29,11 +31,14 @@ mod queue;
 mod series;
 mod sync;
 mod tier;
+mod times;
 mod writer;
 
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -109,6 +114,9 @@ pub struct EngineConfig {
     /// Called with the number of a tier after it has deleted a datafile. It runs on a thread that the engine never waits for:
     /// it may use the engine, wait, or drop the last reference to it. A call can still run after a shutdown.
     pub on_rotation: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// The time by the clock of a test, 0 for that of the system.
+    #[cfg(test)]
+    clock: Arc<AtomicI64>,
 }
 
 impl EngineConfig {
@@ -129,6 +137,8 @@ impl EngineConfig {
             reader_threads: thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)),
             available_memory,
             on_rotation: None,
+            #[cfg(test)]
+            clock: Arc::default(),
         }
     }
 }
@@ -200,7 +210,7 @@ pub struct IoStatistics {
     pub extents_read: u64,
     /// Pages that were lost because no file took them.
     pub pages_lost: u64,
-    /// The samples of these pages, and those that a clock which was ahead had put into the future.
+    /// The samples of these pages.
     pub samples_lost: u64,
     /// Whether the tier stores what it collects now.
     pub writer: WriterState,
@@ -651,6 +661,17 @@ const BUILDERS_REST: Rest = Rest {
 /// Enough for any disk, together with what else the daemon does.
 fn builder_threads() -> usize {
     thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
+}
+
+impl Shared {
+    /// The time by the clock of the engine.
+    pub fn now_s(&self) -> Seconds {
+        #[cfg(test)]
+        if let now @ 1.. = self.config.clock.load(Relaxed) {
+            return now;
+        }
+        now_s()
+    }
 }
 
 /// The time by the clock of the system.

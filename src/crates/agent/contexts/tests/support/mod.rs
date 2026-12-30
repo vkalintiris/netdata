@@ -286,7 +286,7 @@ impl Backend for Shared {
         let key = (*host, context.to_owned());
         self.0.contexts.lock().unwrap().remove(&key);
     }
-    fn keeps_rows(&self) -> bool {
+    fn keeps_identities(&self) -> bool {
         self.0.keeps.load(Relaxed)
     }
     fn delete_metric(&self, metric: &Uuid) {

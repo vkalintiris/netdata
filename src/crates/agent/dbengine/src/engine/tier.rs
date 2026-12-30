@@ -19,8 +19,9 @@ use super::guard::RateLimit;
 use super::live::{Entry, MetricRef, PageData, Registry};
 use super::query::QueryCursor;
 use super::queue::Queue;
-use super::sync::{read, write};
-use super::{Shared, TierConfig, now_s};
+use super::sync::{lock, read, write};
+use super::times::{Extent, Times};
+use super::{Shared, TierConfig};
 use crate::Uuid;
 use crate::format::TierDir;
 use crate::format::extent::DecodedExtent;
@@ -89,6 +90,8 @@ pub struct TierState {
     pub registry: Registry,
     /// In file number order. Replaced as a whole, so that readers need no lock.
     files: RwLock<Arc<Vec<Arc<DataFile>>>>,
+    /// Held while the times of metrics are set to what the files have. Taken before all other locks.
+    pub settling_times: Mutex<()>,
     pub queue: Mutex<Queue>,
     /// For the writer: there is something to do.
     pub work: Condvar,
@@ -123,16 +126,17 @@ impl TierState {
             target_file_bytes,
             dir,
             page_type,
+            opened_at: shared.now_s(),
             shared,
             registry,
             files: RwLock::new(Arc::new(files)),
+            settling_times: Mutex::default(),
             // the writer starts with a look at the files
             queue: Mutex::new(Queue::with_check()),
             work: Condvar::new(),
             written: Condvar::new(),
             closing: AtomicBool::new(false),
             collected: AtomicU64::new(0),
-            opened_at: now_s(),
             counters,
             slow_counters: AtomicBool::new(false),
             logs: Logs::default(),
@@ -155,8 +159,51 @@ impl TierState {
         &self.shared.dirty_bytes[self.number]
     }
 
-    /// The pages of a metric that overlap `first..=last`: one for each start time, in order. An index that cannot be
-    /// read is left out and reported.
+    /// What a reader sees of a metric now.
+    pub fn retention(&self, entry: &Entry) -> Option<Retention> {
+        let clock = self.shared.now_s();
+        let seen = entry.state().seen(clock);
+        if !seen.is_unsure {
+            return seen.retention;
+        }
+        let guard = lock(&self.settling_times);
+        self.settle_times(entry, &self.files(), clock, Times::unsure_from);
+        drop(guard);
+        entry.state().seen(clock).retention
+    }
+
+    /// Asks the files what is on which side of the limit, from the time that `from` tells for the limit. When a file cannot be
+    /// read, or the metric has changed meanwhile, the times stay as they are. The caller holds `settling_times`.
+    pub fn settle_times(
+        &self,
+        entry: &Entry,
+        files: &[Arc<DataFile>],
+        clock: Seconds,
+        from: impl Fn(&Times, Seconds) -> Option<Seconds>,
+    ) {
+        let before = entry.state().times;
+        let limit = before.limit(clock);
+        let Some(from) = from(&before, limit) else {
+            return;
+        };
+        let to = Seconds::from(u32::MAX);
+        let mut pages = Vec::new();
+        for file in files {
+            let found = file.find_pages(&self.shared.cache, &entry.uuid, from, to, &mut pages);
+            if found.is_err() {
+                return;
+            }
+        }
+        let mut state = entry.state();
+        if state.times.has_same_extents(&before) {
+            let split =
+                |page: &PageRef| Extent::new(page.start, page.end).split(page.update_every, limit);
+            state.times.settle(from, pages.iter().map(split));
+        }
+    }
+
+    /// The pages of a metric that overlap `first..=last`, by their start. They can overlap each other, and one that was just
+    /// written is there twice. An index that cannot be read is left out and reported.
     pub fn pages(
         &self,
         entry: &Entry,
@@ -166,31 +213,27 @@ impl TierState {
         let overlaps = |page: &PageRef| page.end >= first && page.start <= last;
         let mut pages: Vec<PageRef> = Vec::new();
         // The memory comes before the files: the writer publishes a page in a file before it takes it out of here.
-        if let Some(live) = entry.state().live() {
+        let state = entry.state();
+        if let Some(live) = state.live() {
             let hot = live.hot.as_ref().map(|hot| hot.data());
+            let live = live.closed.iter().cloned().chain(hot);
             pages.extend(
-                live.closed
-                    .iter()
-                    .cloned()
-                    .chain(hot)
-                    .map(PageRef::from)
+                live.zip(0..)
+                    .map(|(data, number)| PageRef::in_memory(data, number))
                     .filter(overlaps),
             );
         }
-        // all of it is in memory
-        if pages.first().is_some_and(|page| page.start <= first) {
-            return (pages, None);
-        }
+        let is_on_disk = state.times.on_disk().last() >= first;
+        drop(state);
         let mut error = None;
-        for file in self.files().iter() {
+        let files = is_on_disk.then(|| self.files());
+        for file in files.iter().flat_map(|files| files.iter()) {
             let found = file.find_pages(&self.shared.cache, &entry.uuid, first, last, &mut pages);
             if let Err(e) = found {
                 error.get_or_insert(e);
             }
         }
-        let rank = |page: &PageRef| (matches!(page.place, Place::Disk { .. }), -page.end);
-        pages.sort_by_key(|page| (page.start, rank(page)));
-        pages.dedup_by_key(|page| page.start);
+        pages.sort_by_key(|page| page.start);
         (pages, error)
     }
 
@@ -237,7 +280,8 @@ impl TierState {
             .position(|d| d.uuid == *uuid && (d.start_time_ut / 1_000_000) as Seconds == start)
             .ok_or_else(|| wrong(ReadCause::Descriptor))?;
         let loaded = extent
-            .load_page(index, known_update_every, now_s())
+            // times ahead of the clock are kept: the query ends at what the retention says
+            .load_page(index, known_update_every, Seconds::from(u32::MAX))
             .ok_or_else(|| wrong(ReadCause::Descriptor))?;
         let valid = loaded.valid.ok_or_else(|| wrong(ReadCause::Descriptor))?;
         let page = loaded.page.ok_or_else(|| wrong(ReadCause::Payload))?;
@@ -276,12 +320,13 @@ impl Tier for DbTier {
         _entries: u32,
     ) -> Arc<dyn Metric> {
         let metric = MetricRef::find_or_create(&self.0, id.as_bytes());
-        metric.state().expand(0, 0, update_every);
+        metric.state().expand(Extent::default(), update_every, 0);
         Arc::new(DbMetric(metric))
     }
 
     fn retention(&self, id: &uuid::Uuid) -> Option<Retention> {
-        self.0.registry.retention(id.as_bytes())
+        let entry = self.0.registry.get(id.as_bytes())?;
+        self.0.retention(&entry)
     }
 
     fn delete_retention(&self, id: &uuid::Uuid) {
@@ -328,7 +373,7 @@ impl Metric for DbMetric {
     }
 
     fn retention(&self) -> Option<Retention> {
-        self.0.state().retention()
+        self.0.retention()
     }
 
     fn update_every(&self) -> u32 {

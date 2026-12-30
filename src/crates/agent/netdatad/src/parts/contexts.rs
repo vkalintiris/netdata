@@ -47,6 +47,8 @@ struct Database {
     tiers: Box<[HostTier]>,
     /// Set when the clean-up keeps the row of a metric without samples: dbengine hides some, or may run again.
     keeps_rows: bool,
+    /// Also set without a dbengine tier.
+    keeps_identities: bool,
 }
 
 impl Database {
@@ -196,8 +198,8 @@ impl Backend for Database {
             .submit_or_log(vec![Write::DeleteDimension(*metric)]);
     }
 
-    fn keeps_rows(&self) -> bool {
-        self.keeps_rows
+    fn keeps_identities(&self) -> bool {
+        self.keeps_identities
     }
 
     fn send_updates(&self, host: &Uuid, updates: Vec<ContextRecord>, version_hash: u64) {
@@ -269,6 +271,7 @@ pub fn open(
         cloud: cloud.clone(),
         tiers: storage.tiers.clone(),
         keeps_rows: storage.keeps_rows(),
+        keeps_identities: storage.keeps_identities(),
     };
     let has_higher_tiers = storage.mode == nd_base::DbMode::DbEngine && storage.tiers.len() > 1;
     let contexts = Arc::new(Catalogue::new(

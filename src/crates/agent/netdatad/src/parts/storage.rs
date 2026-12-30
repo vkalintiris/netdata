@@ -156,6 +156,13 @@ impl Joined {
         self.keeps_rows.load(Ordering::Relaxed)
     }
 
+    /// Whether the contexts must remember what a chart without samples was: its rows may stay, or no dbengine tier can
+    /// tell that a chart which comes late had none.
+    pub fn keeps_identities(&self) -> bool {
+        let has_engine = |tier: &HostTier| tier.engine.mode() == DbMode::DbEngine;
+        self.keeps_rows() || !self.tiers.iter().any(has_engine)
+    }
+
     /// Tells the contexts when old samples were dropped.
     pub fn tell(&self, contexts: &Arc<Catalogue<Chart>>) {
         // there is one catalogue
@@ -373,6 +380,8 @@ mod tests {
         assert_eq!(answer(id), DimensionRetention::Stored);
         drop(held);
         assert_eq!(answer(id), DimensionRetention::NoEngine);
+        // a chart that comes later than the others still finds what it was
+        assert!(joined.keeps_identities());
         std::fs::create_dir(dir.path().join("dbengine")).unwrap();
         assert_eq!(answer(id), DimensionRetention::Stored);
     }

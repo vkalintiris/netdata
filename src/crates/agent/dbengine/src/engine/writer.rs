@@ -16,8 +16,8 @@ use super::cache::{Key, Value};
 use super::file::{DataFile, FileParts};
 use super::guard::contain;
 use super::live::{MetricRef, PageData};
-use super::now_s;
 use super::queue::{BatchId, Dirty, Work};
+use super::sync::lock;
 use super::tier::TierState;
 use crate::Uuid;
 use crate::format::extent::{Extent, StoredPage};
@@ -53,12 +53,38 @@ pub struct Writer {
 /// The pages of an extent on their way through the hands of the writer.
 struct Prepared {
     batch: BatchId,
+    /// See [`Dirty::is_apart`].
+    is_apart: bool,
     dirty: Vec<Dirty>,
     /// What the metrics hold of them.
     pages: Vec<PageData>,
     /// `None` when all pages were deleted. An error is for pages that cannot be stored anywhere.
     extent: Result<Option<Extent>, String>,
     panicked: bool,
+}
+
+/// A metric whose first sample on disk is looked for.
+struct Wanted {
+    uuid: Uuid,
+    first: Option<Seconds>,
+    /// A file that cannot be read may have an earlier one.
+    is_unsure: bool,
+}
+
+impl From<Uuid> for Wanted {
+    fn from(uuid: Uuid) -> Self {
+        Self {
+            uuid,
+            first: None,
+            is_unsure: false,
+        }
+    }
+}
+
+impl Wanted {
+    fn found(&mut self, first: Seconds) {
+        self.first = Some(self.first.map_or(first, |before| before.min(first)));
+    }
 }
 
 /// Extents that are being built, oldest first.
@@ -218,24 +244,31 @@ impl Writer {
         let target = self.tier.target_file_bytes;
         let fitting = |active: &Active| {
             let mut position = active.data.position();
-            let fits = |extent: &&&Extent| {
-                position += extent.padded_len();
+            let fits = |(number, prepared): &(usize, &Prepared)| {
+                let extent = prepared.extent.as_ref().ok().and_then(Option::as_ref);
+                position += extent.map_or(0, Extent::padded_len);
+                // a page that waits to be written may be the one that it overlaps
                 position <= target
+                    && (*number == 0 || !prepared.is_apart)
+                    && !active.file.has_any(prepared.starts())
             };
-            extents.iter().take_while(fits).count()
+            ready.iter().enumerate().take_while(fits).count()
         };
-        if self.active.as_ref().is_none_or(|active| fitting(active) == 0)
-            && let Err(e) = self.new_pair()
-            // better too large a file than no file
-            && self.active.is_none()
-        {
-            return Err(e);
+        let mut count = self.active.as_ref().map_or(0, fitting);
+        if count == 0 {
+            if let Err(e) = self.new_pair()
+                // better too large a file than no file
+                && self.active.is_none()
+            {
+                return Err(e);
+            }
+            count = self.active.as_ref().map_or(0, fitting);
         }
         let Some(active) = &mut self.active else {
             return Err(io::Error::other("there is no datafile"));
         };
-        let count = fitting(active).max(1).min(extents.len());
-        let extents = &extents[..count];
+        let extents = &extents[..count.max(1).min(extents.len())];
+        let count = extents.len();
         let first_transaction = self.next_transaction;
         self.next_transaction += count as u64;
         let tier = &self.tier;
@@ -415,7 +448,7 @@ impl Writer {
             if file.is_sealed() || !file.may_index {
                 continue;
             }
-            let builder = file.index_builder(|uuid| self.tier.registry.retention(uuid).is_some());
+            let builder = file.index_builder(|uuid| self.tier.registry.has_samples(uuid));
             let Some(index) = builder.finish() else {
                 continue;
             };
@@ -467,6 +500,8 @@ impl Writer {
                 "DBENGINE: deleting datafile {}: {reason}", oldest.fileno
             );
             self.settle();
+            let tier = Arc::clone(&self.tier);
+            let settling = lock(&tier.settling_times);
             self.update_retention(oldest, files.get(1..).unwrap_or_default());
             // Readers see the new retention first: a page that they do not find any more is then known to be deleted.
             oldest.keep_readable();
@@ -474,6 +509,7 @@ impl Writer {
             self.tier.change_files(|files| {
                 files.remove(0);
             });
+            drop(settling);
             self.delete(oldest);
             self.tier.progress();
             if let Some(notifier) = &self.tier.shared.notifier {
@@ -484,7 +520,7 @@ impl Writer {
 
     fn exceeded(&self, files: &[Arc<DataFile>]) -> Option<&'static str> {
         if let Some(limit) = self.tier.config.max_retention {
-            let now = now_s();
+            let now = self.tier.shared.now_s();
             // A file with samples of the future, from a clock that was ahead, is not newer than those after it.
             let last = files
                 .iter()
@@ -521,7 +557,7 @@ impl Writer {
         }
         metrics.sort_unstable();
         metrics.dedup();
-        self.look_for(metrics, remaining);
+        self.look_for(metrics, remaining, going.last_time());
     }
 
     /// Looks again for the metrics that a file which could not be read may have.
@@ -529,56 +565,79 @@ impl Writer {
         let unsure = std::mem::take(&mut self.unsure);
         if !unsure.is_empty() {
             self.settle();
-            self.look_for(unsure, &self.tier.files());
+            let tier = Arc::clone(&self.tier);
+            let _settling = lock(&tier.settling_times);
+            self.look_for(unsure, &self.tier.files(), 0);
         }
     }
 
     /// Finds the first sample on disk of each metric. A damaged file has nothing to offer. One that cannot be read for now
-    /// may have older samples, so the metrics are not forgotten, and are looked for again later.
-    fn look_for(&mut self, mut missing: Vec<Uuid>, files: &[Arc<DataFile>]) {
-        let update = |uuid: &Uuid, first| {
-            if let Some(metric) = MetricRef::find(&self.tier, uuid) {
-                metric.state().set_oldest_on_disk(first);
-            }
-        };
-        let mut unread: Option<Seconds> = None;
-        for file in files {
+    /// may have older samples, so the metrics are not forgotten, and are looked for again later. `gone` is the last time of the
+    /// file that goes.
+    fn look_for(&mut self, missing: Vec<Uuid>, files: &[Arc<DataFile>], gone: Seconds) {
+        let mut missing: Vec<_> = missing.into_iter().map(Wanted::from).collect();
+        for (number, file) in files.iter().enumerate() {
             if missing.is_empty() {
                 break;
             }
-            let metrics = match file.metrics() {
-                Ok(metrics) => metrics,
+            match file.metrics() {
+                Ok(metrics) => {
+                    // both lists are sorted
+                    let mut metrics = metrics.into_iter().peekable();
+                    for wanted in &mut missing {
+                        while metrics.next_if(|(uuid, _)| *uuid < wanted.uuid).is_some() {}
+                        if let Some((_, first)) = metrics.next_if(|(uuid, _)| *uuid == wanted.uuid)
+                        {
+                            wanted.found(first);
+                        }
+                    }
+                }
                 Err(e) => {
                     warn!(
                         tier = self.tier.number,
                         "DBENGINE: retention is updated without a file: {e}"
                     );
-                    if e.may_pass() {
-                        unread = unread.or(file.first_time());
+                    if e.may_pass()
+                        && let Some(first) = file.first_time()
+                    {
+                        for wanted in &mut missing {
+                            wanted.found(first);
+                            wanted.is_unsure = true;
+                        }
                     }
-                    continue;
                 }
+            }
+            // a clock that was wrong can have left earlier samples in a later file
+            let later = files.iter().skip(number + 1);
+            let earliest = later.filter_map(|file| file.first_time()).min();
+            let earliest = earliest.unwrap_or(Seconds::MAX);
+            let is_done = |wanted: &mut Wanted| wanted.first.is_some_and(|first| first <= earliest);
+            missing
+                .extract_if(.., is_done)
+                .for_each(|wanted| self.cut(&wanted, files, gone));
+        }
+        missing
+            .iter()
+            .for_each(|wanted| self.cut(wanted, files, gone));
+        self.unsure.sort_unstable();
+    }
+
+    fn cut(&mut self, wanted: &Wanted, files: &[Arc<DataFile>], gone: Seconds) {
+        if let Some(metric) = MetricRef::find(&self.tier, &wanted.uuid) {
+            let may_have_lost_end = {
+                let times = &mut metric.state().times;
+                times.cut(wanted.first);
+                times.has_end_up_to(gone)
             };
-            // both lists are sorted
-            let mut metrics = metrics.into_iter().peekable();
-            missing.retain(|uuid| {
-                while metrics.next_if(|(other, _)| other < uuid).is_some() {}
-                let Some((_, first)) = metrics.next_if(|(other, _)| other == uuid) else {
-                    return true;
-                };
-                update(uuid, Some(unread.map_or(first, |unread| unread.min(first))));
-                if unread.is_some() {
-                    self.unsure.push(*uuid);
-                }
-                false
-            });
+            if may_have_lost_end {
+                let clock = self.tier.shared.now_s();
+                let entry = &metric.entry;
+                self.tier
+                    .settle_times(entry, files, clock, |_, _| wanted.first);
+            }
         }
-        for uuid in &missing {
-            update(uuid, unread);
-        }
-        if unread.is_some() {
-            self.unsure.append(&mut missing);
-            self.unsure.sort_unstable();
+        if wanted.is_unsure {
+            self.unsure.push(wanted.uuid);
         }
     }
 
@@ -608,7 +667,13 @@ fn prepare(tier: &Arc<TierState>, batch: BatchId, pages: Vec<Dirty>) -> Receiver
 }
 
 impl Prepared {
+    fn starts(&self) -> impl Iterator<Item = (Uuid, Seconds)> {
+        let uuids = self.dirty.iter().map(|dirty| dirty.metric.entry.uuid);
+        uuids.zip(self.pages.iter().map(|page| page.start))
+    }
+
     fn new(tier: &TierState, batch: BatchId, pages: Vec<Dirty>) -> Self {
+        let is_apart = pages.first().is_some_and(|page| page.is_apart);
         let mut dirty = Vec::with_capacity(pages.len());
         let mut data = Vec::with_capacity(pages.len());
         for page in pages {
@@ -624,6 +689,7 @@ impl Prepared {
         let built = contain(|| build(&dirty, &data, tier.shared.config.compression));
         Self {
             batch,
+            is_apart,
             dirty,
             pages: data,
             panicked: built.is_err(),
@@ -642,7 +708,8 @@ impl Prepared {
                 let key = key(dirty.metric.entry.uuid, page.start);
                 shared.cache.insert(key, Value::Page(page));
             }
-            dirty.metric.state().stored(&dirty.page);
+            let clock = || shared.now_s();
+            dirty.metric.state().stored(&dirty.page, clock);
         }
         tier.release(self.dirty);
     }

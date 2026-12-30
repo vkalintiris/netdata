@@ -12,8 +12,9 @@ use tracing::{info, warn};
 use super::file::{DataFile, FileParts};
 use super::live::Registry;
 use super::tier::{Counters, TierState};
+use super::times::Extent;
 use super::writer::{Active, Writer};
-use super::{EngineConfig, Shared, now_s};
+use super::{EngineConfig, Shared};
 use crate::Uuid;
 use crate::format::files::{DirLock, remove_unfinished};
 use crate::format::recovery::{self, Event, Options, Recovered, target_datafile_size};
@@ -21,15 +22,19 @@ use crate::format::{Datafile, Journal, TierDir, recover};
 use crate::page::PageType;
 
 /// Fills the registry of a tier.
-struct Recovering<'a>(&'a Registry);
+struct Recovering<'a> {
+    registry: &'a Registry,
+    clock: Seconds,
+}
 
 impl recovery::Registry for Recovering<'_> {
     fn update_every_s(&self, uuid: &Uuid) -> u32 {
-        self.0.update_every(uuid)
+        self.registry.update_every(uuid)
     }
 
     fn expand_retention(&mut self, uuid: &Uuid, first: Seconds, last: Seconds, update_every: u32) {
-        self.0.expand(uuid, first, last, update_every);
+        let pages = Extent::new(first, last);
+        self.registry.expand(uuid, pages, update_every, self.clock);
     }
 }
 
@@ -79,13 +84,21 @@ pub fn open_tier(
     }
     let target_file_bytes = target_file_bytes(config.max_disk_bytes);
     let registry = Registry::default();
+    let clock = shared.now_s();
     let options = Options {
         tier: number,
         target_datafile_size: target_file_bytes,
         journal_integrity_check: shared.config.journal_integrity_check,
-        now_s: now_s(),
+        now_s: clock,
     };
-    let recovered = recover(&dir, options, &mut Recovering(&registry))?;
+    let recovered = recover(
+        &dir,
+        options,
+        &mut Recovering {
+            registry: &registry,
+            clock,
+        },
+    )?;
     let counters = Arc::new(Counters::default());
     for event in &recovered.events {
         if matches!(event, Event::PairLeftOut(..)) {

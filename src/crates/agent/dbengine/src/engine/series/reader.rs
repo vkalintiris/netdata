@@ -9,6 +9,7 @@ use super::super::collect::without_unknown_count;
 use super::super::error::{ReadCause, ReadError};
 use super::super::file::PageRef;
 use super::super::live::PageData;
+use super::super::query::Part;
 use super::{Inner, ReadGroup, Series, Span, chunk, group, is_retired};
 use crate::page;
 
@@ -165,12 +166,14 @@ struct SpanReader {
     next: Seconds,
     /// The pages up to here were looked up.
     found_to: Seconds,
-    pages: VecDeque<PageRef>,
+    pages: VecDeque<Part>,
     error: Option<ReadError>,
 }
 
 struct Block {
     stretch: Stretch,
+    /// The slots of the page before the first one that is served.
+    skipped: u32,
     /// A hole has none.
     page: Option<PageRef>,
     /// `None` when it has to be loaded again.
@@ -682,35 +685,45 @@ impl SpanReader {
     ) -> Result<Option<Block>, ReadError> {
         let (tier, reach) = (self.span.tier, self.span.reach());
         while self.next <= reach {
-            if let Some(page) = self.pages.front()
-                && page.start > self.next
+            if let Some(Part { page, first, .. }) = self.pages.front()
+                && *first > self.next
             {
                 return Ok(Some(Block {
                     stretch: Stretch {
                         first: self.next,
-                        last: page.start - 1,
+                        last: first - 1,
                         cadence: page.update_every.max(1),
                         entries: 0,
                     },
+                    skipped: 0,
                     page: None,
                     data: None,
                 }));
             }
-            if let Some(page) = self.pages.pop_front() {
-                if page.end < self.next {
+            if let Some(Part { page, first, last }) = self.pages.pop_front() {
+                if last < self.next {
                     continue;
                 }
                 let data = self.load(context, &page, cancelled)?;
+                let cadence = match data.update_every {
+                    0 => self.span.cadence,
+                    cadence => cadence,
+                };
+                // nearly always all of the page
+                let slots = |time: Seconds| {
+                    let slots = time.max(0) / Seconds::from(cadence);
+                    u32::try_from(slots).unwrap_or(u32::MAX)
+                };
+                let skipped = slots(first - data.start);
+                let left_out = slots(data.end - last);
                 return Ok(Some(Block {
                     stretch: Stretch {
-                        first: data.start,
-                        last: data.end,
-                        cadence: match data.update_every {
-                            0 => self.span.cadence,
-                            cadence => cadence,
-                        },
-                        entries: data.entries,
+                        first,
+                        last: last.min(data.end),
+                        cadence,
+                        entries: data.entries.saturating_sub(skipped + left_out),
                     },
+                    skipped,
                     page: Some(page),
                     data: Some(data),
                 }));
@@ -727,10 +740,30 @@ impl SpanReader {
             if first <= reach {
                 last = last.min(reach);
             }
-            self.pages = context.series.pages(tier, first, last)?.into();
+            self.pages = context
+                .series
+                .pages(tier, first, last, last < reach)?
+                .into();
+            self.skip_what_was_read();
             self.found_to = last;
         }
         Ok(None)
+    }
+
+    /// The first page of a lookup comes with all that it has before. In the middle of a span that was read already, or is
+    /// hidden by a page written later.
+    fn skip_what_was_read(&mut self) {
+        let is_begun = self.next > self.span.first;
+        if let Some(part) = self.pages.front_mut()
+            && is_begun
+            && part.first < self.next
+        {
+            let step = Seconds::from(part.page.update_every.max(1));
+            part.first = self.next + (part.first - self.next).rem_euclid(step);
+            if part.first > part.last {
+                self.pages.pop_front();
+            }
+        }
     }
 
     fn load(
@@ -782,8 +815,10 @@ impl SpanReader {
     }
 
     fn payload_error(&self, number: u64, position: u32) -> ReadError {
-        let error = self.error(ReadCause::Payload).slot(position);
-        match self.block(number).and_then(|block| block.page.as_ref()) {
+        let block = self.block(number);
+        let skipped = block.map_or(0, |block| block.skipped);
+        let error = self.error(ReadCause::Payload).slot(skipped + position);
+        match block.and_then(|block| block.page.as_ref()) {
             Some(page) => at_page(error, page),
             None => error,
         }
@@ -841,7 +876,7 @@ impl SpanReader {
         else {
             return Err(self.error(ReadCause::Descriptor));
         };
-        if position >= data.entries {
+        if position >= block.stretch.entries {
             return Err(self.error(ReadCause::Descriptor));
         }
         let way = match &mut self.replay {
@@ -849,7 +884,7 @@ impl SpanReader {
             _ => &mut self.forward,
         };
         let is_counter = data.page.kind().is_counter();
-        let (decoder, skipped) = way.go(number, data, position);
+        let (decoder, skipped) = way.go(number, data, block.skipped + position);
         context.work.skipped += u64::from(skipped);
         if is_counter {
             context.work.skipped_counters += u64::from(skipped);

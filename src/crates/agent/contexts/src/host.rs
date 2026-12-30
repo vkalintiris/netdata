@@ -83,6 +83,8 @@ pub struct Host<L: LiveChart> {
     pub(crate) identities: Mutex<Identities>,
     /// When the identities were read.
     pub(crate) identities_read: AtomicI64,
+    /// The load could not read everything: the identities are all that is known of the rest.
+    pub(crate) partly_loaded: AtomicBool,
     /// Set while not all could be read: when to try again.
     pub(crate) retry: Mutex<Option<Instant>>,
     pub(crate) subscription: Mutex<Subscription>,
@@ -361,6 +363,7 @@ impl<L: LiveChart> Host<L> {
             hidden: Mutex::default(),
             identities: Mutex::default(),
             identities_read: AtomicI64::new(0),
+            partly_loaded: AtomicBool::new(false),
             retry: Mutex::default(),
             subscription: Mutex::default(),
             span: Mutex::default(),
@@ -387,8 +390,9 @@ impl<L: LiveChart> Host<L> {
     /// unless rows are kept.
     pub(crate) fn forget_identities(&self, now: Seconds) {
         if now.saturating_sub(self.identities_read.load(Relaxed)) >= KEEP_IDENTITIES
-            && !self.backend().keeps_rows()
+            && !self.backend().keeps_identities()
             && self.retry.lock().is_none()
+            && !self.partly_loaded.load(Relaxed)
         {
             *self.identities.lock() = Identities::default();
         }

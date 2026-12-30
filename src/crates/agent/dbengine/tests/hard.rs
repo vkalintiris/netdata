@@ -257,6 +257,8 @@ fn a_daemon_that_is_killed_loses_only_what_was_in_memory() {
     let temp = tempfile::tempdir().unwrap();
     let mut random = u64::from(std::process::id());
     let mut lasts = vec![0; CHILD_METRICS as usize];
+    // the newest datafile that had pages of a metric: rotation takes a metric with it
+    let mut newest_file = vec![0; CHILD_METRICS as usize];
     for round in 0..25 {
         random = random
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -273,9 +275,22 @@ fn a_daemon_that_is_killed_loses_only_what_was_in_memory() {
 
         let (engine, tier) = open(config(temp.path(), &[quota(3 << 20)]));
         engine.flush();
+        let journals = journals(temp.path());
+        let oldest_file = journals.first().map_or(0, |journal| journal.0);
         for n in 0..CHILD_METRICS {
+            let id_bytes = *id(n).as_bytes();
+            let holds = |bytes: &[u8]| bytes.windows(16).any(|window| window == id_bytes);
+            if let Some((fileno, _)) = journals.iter().rev().find(|(_, bytes)| holds(bytes)) {
+                newest_file[n as usize] = *fileno;
+            }
             let Some(retention) = tier.retention(&id(n)) else {
-                assert_eq!(lasts[n as usize], 0, "round {round}: metric {n} is lost");
+                // A metric whose later samples were only in memory in every run since is rotated out like any other.
+                let rotated = newest_file[n as usize] < oldest_file;
+                assert!(
+                    lasts[n as usize] == 0 || rotated,
+                    "round {round}: metric {n} is lost"
+                );
+                lasts[n as usize] = 0;
                 continue;
             };
             let what = format!("round {round}, metric {n}");
@@ -298,7 +313,22 @@ fn a_daemon_that_is_killed_loses_only_what_was_in_memory() {
             assert!(!name.ends_with(".new"), "{name}");
         }
     }
-    assert!(lasts.iter().all(|&last| last > 0));
+    assert!(lasts.iter().filter(|&&last| last > 0).count() > 100);
+}
+
+/// The journals of tier 0, oldest first. Each names the metrics of its datafile.
+fn journals(dir: &Path) -> Vec<(u32, Vec<u8>)> {
+    let mut journals: Vec<_> = fs::read_dir(dir.join("dbengine"))
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name()?.to_str()?;
+            let fileno = name.strip_prefix("journalfile-1-")?.strip_suffix(".njf")?;
+            Some((fileno.parse().unwrap(), fs::read(&path).unwrap()))
+        })
+        .collect();
+    journals.sort();
+    journals
 }
 
 // ---- a disk that fails

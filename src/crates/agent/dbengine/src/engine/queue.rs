@@ -41,6 +41,9 @@ pub struct Dirty {
     charge: Charge,
     /// Counts from 1 in each tier.
     number: u64,
+    /// It overlaps an earlier one of its metric, because the clock was set back. The place on disk must tell which is the
+    /// later one, so it begins another extent.
+    pub is_apart: bool,
 }
 
 /// Pages that the writer has taken for one extent: the number of the first one.
@@ -235,13 +238,16 @@ impl TierState {
         }
         queue.closed += 1;
         let number = queue.closed;
+        let closed = &mut state.live_mut().closed;
+        let is_apart = closed.iter().any(|earlier| earlier.end >= data.start);
         queue.pages.push_back(Dirty {
             metric: metric.clone(),
             page: Arc::clone(&data.page),
             charge,
             number,
+            is_apart,
         });
-        state.live_mut().closed.push(data);
+        closed.push(data);
         let ready = match queue.trouble {
             None => queue.pages.len() >= tier.shared.config.pages_per_extent,
             // the writer does not know when to try again while it has nothing to try with
@@ -456,7 +462,9 @@ impl TierState {
             if may_try && (count >= batch || (partial && count > 0)) {
                 queue.retry = false;
                 queue.busy_since.get_or_insert(now);
-                let pages: Vec<_> = queue.pages.drain(..count.min(batch)).collect();
+                let together = queue.pages.iter().skip(1).take(batch - 1);
+                let count = 1 + together.take_while(|dirty| !dirty.is_apart).count();
+                let pages: Vec<_> = queue.pages.drain(..count).collect();
                 let batch = BatchId(pages.first().map_or(0, |first| first.number));
                 queue.in_flight.push_back((batch, pages.len()));
                 return Work::Pages(batch, pages);

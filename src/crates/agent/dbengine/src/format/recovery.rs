@@ -97,7 +97,7 @@ pub struct Options {
     pub target_datafile_size: u64,
     /// Verify every checksum of every journal v2 while loading.
     pub journal_integrity_check: bool,
-    /// The current time. Stored times past [`latest_acceptable_time_s`] of it are not believed.
+    /// The current time. Pages past [`latest_acceptable_time_s`] of it are told of.
     pub now_s: Seconds,
 }
 
@@ -750,15 +750,16 @@ impl<R: Registry> Recovery<'_, R> {
         };
 
         let base = journal.first_time_s();
-        let latest_s = latest_acceptable_time_s(self.options.now_s);
+        // the real times also when they are ahead of the clock, which may be behind: a reader limits them
         for metric in journal.metrics() {
-            let (first, last) = clamp(
-                base.wrapping_add(Seconds::from(metric.delta_start_s)),
-                base.wrapping_add(Seconds::from(metric.delta_end_s)),
-                latest_s,
+            let first = base.wrapping_add(Seconds::from(metric.delta_start_s));
+            let last = base.wrapping_add(Seconds::from(metric.delta_end_s));
+            self.registry.expand_retention(
+                &metric.uuid,
+                first.min(last),
+                last,
+                metric.update_every_s,
             );
-            self.registry
-                .expand_retention(&metric.uuid, first, last, metric.update_every_s);
         }
         (datafile.samples, datafile.samples_estimated) = journal.total_samples();
         // a header without a start time says nothing about the age of the tier
@@ -812,12 +813,6 @@ impl<R: Registry> Recovery<'_, R> {
     }
 }
 
-/// C's `mrg_update_metric_retention_and_granularity_by_uuid`: no time in the future, first not after last.
-fn clamp(first: Seconds, last: Seconds, latest_s: Seconds) -> (Seconds, Seconds) {
-    let last = last.min(latest_s);
-    (first.min(last), last)
-}
-
 /// The open pages of one datafile: one per metric and start time. A longer page replaces a shorter one.
 #[derive(Default)]
 struct OpenPages {
@@ -867,8 +862,12 @@ fn apply<R: Registry>(
             *ahead += 1;
         }
         datafile.samples = datafile.samples.saturating_add(valid.entries);
-        let (first, last) = clamp(valid.start_time_s, valid.end_time_s, latest_s);
-        registry.expand_retention(&descriptor.uuid, first, last, valid.update_every_s);
+        registry.expand_retention(
+            &descriptor.uuid,
+            valid.start_time_s,
+            valid.end_time_s,
+            valid.update_every_s,
+        );
         open.add(IndexPage {
             uuid: descriptor.uuid,
             start_time_s: valid.start_time_s,
