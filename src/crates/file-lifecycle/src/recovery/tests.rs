@@ -1751,13 +1751,12 @@ impl Storage for Partly {
     }
     async fn read(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         assert_eq!(key, self.catalog.0);
-        let left = &self.refused_reads;
-        let one_less = |n: usize| n.checked_sub(1);
         let relaxed = std::sync::atomic::Ordering::Relaxed;
-        match left.fetch_update(relaxed, relaxed, one_less) {
-            Ok(_) => Err(StorageError::Other(anyhow::anyhow!("denied"))),
-            Err(_) => Ok(self.catalog.1.clone()),
+        if self.refused_reads.load(relaxed) == 0 {
+            return Ok(self.catalog.1.clone());
         }
+        self.refused_reads.fetch_sub(1, relaxed);
+        Err(StorageError::Other(anyhow::anyhow!("denied")))
     }
     async fn read_soon(&self, _: &str) -> Result<Vec<u8>, StorageError> {
         unreachable!("no query here")
