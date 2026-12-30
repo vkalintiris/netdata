@@ -3,7 +3,8 @@
 //!
 //! - [`start`] is what happens before there is more than one thread: the command line, the configuration, the
 //!   directories, the status file, the sockets, the change of user.
-//! - [`daemon`] starts the [`parts`] in order, waits for signals and commands, and stops them.
+//! - [`boot`] makes the engines and starts the [`parts`] in order.
+//! - [`daemon`] waits for signals and commands, and stops the parts.
 //! - [`frame`] and [`shutdown`] are how parts are started, run periodically and stopped.
 //! - [`commands`] and [`protocol`] are for `netdatacli`, the second binary.
 //!
@@ -17,6 +18,7 @@
 
 pub use nd_cli as protocol;
 
+pub mod boot;
 pub mod built;
 pub mod cmdline;
 pub mod commands;

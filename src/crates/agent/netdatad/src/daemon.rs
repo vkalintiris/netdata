@@ -1,32 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The daemon once it has threads: the order in which the parts start, and what it does until it stops.
+//! The daemon once it has threads: its own commands, and the signals that it waits for until it stops. What starts, and in
+//! which order, is in [`crate::boot`].
 
+use std::path::Path;
 use std::sync::Arc;
 
-use nd_api::endpoints::{AllMetricsEndpoint, HealthFacts};
-use nd_exporting::{AllMetrics, ModelSource};
 use nd_log::{Logger, fatal};
-use nd_process::{Spawner, StderrLimits, TracingLog};
 use nd_status_file::ExitReason;
-use nd_system_info::{InstallType, SystemInfo};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
+use crate::boot::{self, Agent};
 use crate::commands::{Command, Commands, Socket};
-use crate::environment::Found;
 use crate::frame::Parts;
-use crate::parts::model::Engines;
-use crate::parts::model::local::{self, About, Local};
-use crate::parts::{
-    alerts, cloud, collectors, contexts, exporting, functions, health, metadata, ml, model,
-    profile, pulse, registry, statsd, storage, streaming, web,
-};
 use crate::protocol::Answer;
 use crate::settings::Settings;
 use crate::shutdown::{Step, Timeline};
-use crate::start::Ground;
-use crate::status::now_s;
-use crate::{logind, memory, status, sys, system, tools};
+use crate::start::{Ground, Leftovers};
+use crate::{logind, sys, system};
 
 fn listen(kind: SignalKind) -> Signal {
     match signal(kind) {
@@ -71,15 +62,33 @@ impl Signals {
     }
 }
 
-/// The commands of the daemon itself. Those of the parts are given by them.
-fn own_commands(
-    commands: &Commands,
-    settings: &Arc<Settings>,
-    logger: &Logger,
-    exit: mpsc::UnboundedSender<ExitReason>,
+/// Clients get answers from now on: until the daemon is ready, that it is starting.
+fn serve_commands(
+    parts: &mut Parts,
+    commands: &Arc<Commands>,
+    socket: &Path,
+    leftovers: &Leftovers,
 ) {
+    match Socket::bind(socket) {
+        Ok(listening) => {
+            leftovers.add(socket);
+            let commands = commands.clone();
+            parts.task(Step::RefuseWork, "commands", |stopping| {
+                listening.serve(commands, stopping)
+            });
+        }
+        Err(e) => tracing::error!(
+            "Cannot listen on the command socket '{}': {e}. netdatacli will not work.",
+            socket.display()
+        ),
+    }
+}
+
+/// The commands of the daemon itself. Those of the parts are given by them.
+fn own_commands(agent: &Agent, exit: mpsc::UnboundedSender<ExitReason>) {
+    let commands = &agent.commands;
     commands.on(Command::ReopenLogs, {
-        let logger = logger.clone();
+        let logger = agent.logger.clone();
         move |_| {
             reopen(&logger);
             Answer::silent()
@@ -95,9 +104,14 @@ fn own_commands(
         fatal!("COMMAND: netdata now exits.")
     });
     commands.on(Command::DumpConfig, {
-        let settings = settings.clone();
+        let settings = agent.settings.clone();
         move |_| Answer::ok(settings.generated())
     });
+    let files = Files {
+        settings: agent.settings.clone(),
+        cloud: agent.cloud.line.clone(),
+    };
+    files.commands(commands);
 }
 
 /// The configurations that `read-config` and `write-config` can name.
@@ -199,329 +213,24 @@ fn log_exit(reasons: ExitReason) {
 }
 
 /// Runs the daemon to its end. `false` when a part had to be given up and may still run.
-pub async fn run(ground: Ground) -> bool {
-    let Ground {
-        settings,
-        logger,
-        status,
-        guid,
-        run_dir,
-        home,
-        tz,
-        timezone,
-        socket,
-        web: bound,
-        leftovers,
-        mut steps,
-        lock: _lock,
-    } = ground;
+pub async fn run(mut ground: Ground) -> bool {
     // the signals that arrive during the start wait for its end
     let mut signals = Signals::new();
     sys::raise_held();
-    let settings = Arc::new(settings);
-    let started = now_s();
     let mut parts = Parts::default();
 
-    steps.next("commands liveness support");
+    ground.steps.next("commands liveness support");
     let commands = Arc::new(Commands::default());
     let (exit, mut exits) = mpsc::unbounded_channel();
     tokio::spawn(logind::run(exit.clone()));
-    own_commands(&commands, &settings, &logger, exit);
-    match Socket::bind(&socket) {
-        Ok(listening) => {
-            leftovers.add(&socket);
-            let commands = commands.clone();
-            parts.task(Step::RefuseWork, "commands", |stopping| {
-                listening.serve(commands, stopping)
-            });
-        }
-        Err(e) => tracing::error!(
-            "Cannot listen on the command socket '{}': {e}. netdatacli will not work.",
-            socket.display()
-        ),
-    }
+    let leftovers = ground.leftovers.clone();
+    serve_commands(&mut parts, &commands, &ground.socket, &leftovers);
 
-    steps.next("plugins spawn server");
-    let raw = logger.clone();
-    let log = TracingLog::new(move |line| raw.collector_line(line.to_vec()));
-    let spawner = match Spawner::new(Arc::new(log), StderrLimits::default()) {
-        Ok(spawner) => spawner,
-        Err(e) => fatal!("Cannot start child processes: {e}"),
-    };
-
-    steps.next("system info");
-    let found = Found {
-        guid: &guid.text,
-        run_dir: &run_dir,
-        home,
-        tz: tz.clone(),
-        socket: &socket,
-        log: logger.child_env(),
-    };
-    let (scripts, info) = system::describe(&settings, found, &spawner, &status).await;
-    let variables = scripts.variables.clone();
-
-    steps.next("dbengine");
-    let storage = Arc::new(storage::start(&mut parts, &settings, &status).await);
-
-    steps.next("sqlite");
-    let retained = storage.retained(&settings.directories.cache);
-    let metadata =
-        metadata::start(&mut parts, &settings, &status, guid.uuid, retained.clone()).await;
-
-    // the engines keep it from here on. Its first host comes when all of them are there: `model::open`.
-    let hosts = model::hosts(&settings, &storage);
-
-    steps.next("inflight functions");
-    let functions = functions::start(&mut parts);
-
-    steps.next("cloud configuration");
-    let front = bound.front().clone();
-    let opened = cloud::open(&settings, &hosts, &guid, &metadata, &front, started);
-    let cloud = opened.cloud.clone();
-    let files = Files {
-        settings: settings.clone(),
-        cloud: cloud.line.clone(),
-    };
-    files.commands(&commands);
-
-    steps.next("dyncfg");
-    let dyncfg = functions::dyncfg(
-        &mut parts,
-        &settings,
-        &functions,
-        &guid,
-        &commands,
-        cloud.nodes.clone(),
-    );
-
-    steps.next("registry");
-    let registry = registry::start(&settings).await;
-
-    steps.next("health");
-    let health = health::open(&health::Needs {
-        settings: &settings,
-        hosts: &hosts,
-        database: metadata.database().clone(),
-        dyncfg: &dyncfg,
-        spawner: &spawner,
-        variables: &variables,
-        cloud: cloud.nodes.clone(),
-    });
-
-    steps.next("ML");
-    let queries = Arc::default();
-    let ml_options = ml::options(&settings);
-    // parents and Cloud learn it from the system information
-    let mut info = SystemInfo::clone(&info);
-    info.set_install_type(&InstallType::read(&settings.directories.config));
-    info.ml_capable = true;
-    info.ml_enabled = ml_options
-        .as_ref()
-        .is_some_and(|ml| ml.host_enabled(&settings.host.hostname));
-    let info = Arc::new(info);
-
-    let sending = streaming::open(
-        &mut parts,
-        streaming::Needs {
-            settings: settings.clone(),
-            functions: functions.calls.clone(),
-            health: health.clone(),
-            metadata: metadata.clone(),
-            cloud: cloud.clone(),
-            queries: Arc::clone(&queries),
-            started,
-            anomaly_charts: ml_options
-                .as_ref()
-                .is_some_and(|ml| ml.stream_anomaly_charts),
-        },
-    );
-    let ml = match ml_options {
-        Some(options) => Some(ml::open(&mut parts, &settings, options, &queries, &sending).await),
-        None => None,
-    };
-
-    steps.next("RRD structures");
-    let contexts = contexts::open(
-        &settings.config,
-        &storage,
-        &retained,
-        &metadata,
-        &hosts,
-        &sending,
-        &cloud.nodes,
-    );
-    let streaming = streaming::receive(&settings, sending, &hosts, &storage, ml.as_ref());
-    let unjoined = opened.connect(&streaming);
-    let nodes_version = Arc::default();
-    let engines = Engines {
-        contexts: contexts.clone(),
-        metadata: metadata.clone(),
-        functions: functions.clone(),
-        health: health.clone(),
-        ml: ml.clone(),
-        streaming: streaming.clone(),
-        cloud: cloud.clone(),
-        nodes_version: Arc::clone(&nodes_version),
-    };
-    let about = About {
-        guid: guid.text.clone(),
-        timezone,
-        system: info,
-    };
-    let localhost = model::open(&hosts, engines, &settings, &storage, about).await;
-    model::start(&mut parts, &hosts, &status);
-    contexts::start(&mut parts, &contexts, &cloud.nodes);
-    model::removal::start(&commands, &hosts, &metadata, &cloud);
-
-    steps.next("localhost labels");
-    let local = Local {
-        host: localhost.clone(),
-        hosts: hosts.clone(),
-        settings: settings.clone(),
-        scripts: scripts.clone(),
-        tz,
-    };
-    local::start(&mut parts, local, &commands).await;
-    metadata::pending::start(&mut parts, &metadata, &hosts, &health);
-    let rules = alerts::open(&alerts::Needs {
-        settings: &settings,
-        hosts: &hosts,
-        contexts: &contexts,
-        storage: &storage,
-        metadata: &metadata,
-        health: &health,
-        streaming: &streaming,
-        cloud: &cloud.nodes,
-        dyncfg: &dyncfg,
-        spawner: &spawner,
-        variables: &variables,
-        queries: &queries,
-        started,
-    });
-    health::start(&mut parts, &health, &rules, &commands).await;
-    alerts::start(&mut parts, &rules, &commands).await;
-
-    let pulse = pulse::open(&settings, &hosts, front.counters());
-
-    steps.next("claiming info");
-    let ready = cloud::join(cloud.clone(), unjoined, &contexts, &health, &commands).await;
-
-    let dirs = &settings.directories;
-    let exporting =
-        exporting::configuration(&dirs.config, &dirs.stock_config, &settings.host.hostname);
-    let connectors = exporting.enabled.then(|| exporting.info_connectors());
-    let facts = HealthFacts {
-        health: health.clone(),
-        hosts: hosts.clone(),
-    };
-    let source = Arc::new(ModelSource::new(hosts.clone(), facts.exporting()));
-
-    steps.next("web server api");
-    let web_load = bound.load();
-    let notification_methods = Arc::default();
-    web::ask_notification_methods(&mut parts, scripts, Arc::clone(&notification_methods));
-    let build = tools::describe_build(&settings.config, &settings.facts, &settings.directories);
-    let disk_quota_mib = storage.disk_quota;
-    let needs = web::Needs {
-        settings: settings.clone(),
-        guid: guid.uuid,
-        status: status.clone(),
-        functions: functions.calls.clone(),
-        registry: registry.clone(),
-        hosts: hosts.clone(),
-        contexts: contexts.clone(),
-        storage: storage.clone(),
-        build: Arc::new(build),
-        ml: ml.clone(),
-        health: health.clone(),
-        rules: rules.clone(),
-        queries,
-        counters: front.counters().clone(),
-        all_metrics: AllMetricsEndpoint {
-            metrics: AllMetrics::new(exporting.prometheus, &settings.host.access_prefix),
-            source: source.clone(),
-        },
-        known: web::Known {
-            nodes: web::nodes(&hosts),
-            nodes_version,
-            notification_methods,
-            disk_quota_mib,
-            started,
-            streaming: streaming.clone(),
-            cloud: cloud.line.clone(),
-            exporting: connectors,
-        },
-    };
-    // before the web server: children wait in its sockets since these were bound, and one that is refused stays away for minutes
-    streaming::start(&mut parts, &streaming, &contexts);
-    web::start(&mut parts, bound, needs).await;
-
-    steps.next("static threads");
-    statsd::start(&mut parts, &settings, &localhost).await;
-    let needs = collectors::Needs {
-        settings: &settings,
-        hosts: &hosts,
-        localhost: &localhost,
-        dyncfg: &dyncfg,
-        spawner: &spawner,
-        variables: &variables,
-    };
-    collectors::start(&mut parts, &needs);
-    profile::start(&mut parts, &settings, &localhost);
-    streaming::stop_first(&mut parts, &streaming);
-    if let Some(ml) = &ml {
-        ml::start(&mut parts, ml, &hosts, &localhost);
-    }
-    exporting::start(
-        &mut parts,
-        exporting.instances,
-        source,
-        &localhost,
-        settings.plugins.pulse,
-    );
-    let watched = cloud::Watched {
-        hosts: hosts.clone(),
-        health: health.clone(),
-        streaming: streaming.clone(),
-        status: status.clone(),
-    };
-    cloud::start(&mut parts, ready, watched);
-    let sources = pulse::Sources {
-        hosts: hosts.clone(),
-        cloud,
-        memory: storage.leaves_memory.then(|| status.clone()),
-        storage,
-        metadata: metadata.clone(),
-        registry,
-        functions: functions.calls.clone(),
-        health,
-        rules,
-        ml,
-        streaming,
-        web: web_load,
-        runtime: tokio::runtime::Handle::current(),
-    };
-    pulse::start(&mut parts, &settings, pulse, &localhost, sources);
-    memory::start(&mut parts);
-    status::watch::start(&mut parts, &status);
-    logger.set_flood_protection_enabled(true);
-
-    steps.next("agent start timings");
-    let took = steps.started.elapsed();
-    let median = metadata.start_time_median(took).await;
-    tracing::info!(
-        "NETDATA STARTUP: version '{}', sqlite '{}', completed in {} ms (median start up time is {} ms). Netdata, \
-         full-stack observability: the AI SRE that learns your stack!",
-        crate::built::VERSION,
-        nd_sqlite::rusqlite::version(),
-        took.as_millis(),
-        median.unwrap_or(took).as_millis(),
-    );
-    steps.next("done");
-    status.running();
+    let (agent, unstarted) = boot::open(&mut parts, ground, commands).await;
+    own_commands(&agent, exit);
+    boot::start(&mut parts, &agent, unstarted).await;
     // after the status file: who sees it ready may end it at once, and that is no failed start
-    commands.set_ready();
+    agent.commands.set_ready();
 
     let reason = loop {
         let event = tokio::select! {
@@ -536,28 +245,28 @@ pub async fn run(ground: Ground) -> bool {
             Event::ReopenLogs => {
                 tracing::info!("SIGNAL: Received SIGHUP. Reopening all log files...");
                 // it waits for a line that is being written
-                let logger = logger.clone();
+                let logger = agent.logger.clone();
                 tokio::task::spawn_blocking(move || reopen(&logger));
             }
             Event::ReloadHealth => {
                 tracing::info!("SIGNAL: Received SIGUSR2. Reloading HEALTH configuration...");
-                let commands = commands.clone();
+                let commands = agent.commands.clone();
                 tokio::task::spawn_blocking(move || commands.run(Command::ReloadHealth, ""));
             }
         }
     };
 
-    if reason == ExitReason::SIGTERM && system::is_stopping(&spawner).await {
+    let status = &agent.status;
+    if reason == ExitReason::SIGTERM && system::is_stopping(&agent.scripts.spawner).await {
         status.exit.add(ExitReason::SYSTEM_SHUTDOWN);
     }
     // `set` also sees the marks of a system that stops, and a binary that was replaced
     status.exit.set(reason);
-    logger.set_flood_protection_enabled(false);
+    agent.logger.set_flood_protection_enabled(false);
     log_exit(status.exit.get());
     parts.on_stop_blocking(Step::PidFile, "pid file", move || leftovers.remove());
-    let timeline = Timeline::begin(status);
+    let timeline = Timeline::begin(status.clone());
     let complete = parts.stop(&timeline).await;
-    drop(spawner);
     timeline.end();
     complete
 }

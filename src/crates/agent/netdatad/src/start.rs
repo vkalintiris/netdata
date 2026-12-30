@@ -100,8 +100,6 @@ pub struct Ground {
     pub web: web::Bound,
     pub leftovers: Leftovers,
     pub steps: Steps,
-    /// Held as long as the process lives.
-    pub lock: Lock,
 }
 
 /// How long the threads of the runtime may take to run, after the system has accepted to make them.
@@ -173,7 +171,8 @@ pub fn main() -> ExitCode {
     let known = Arc::new(OnceLock::new());
     log_panics(known.clone());
     let run = std::panic::AssertUnwindSafe(|| {
-        let ground = prepare(launch, logger, invocation, started, &known);
+        // held as long as the process lives
+        let (ground, _lock) = prepare(launch, logger, invocation, started, &known);
         run(ground)
     });
     match std::panic::catch_unwind(run) {
@@ -205,7 +204,7 @@ fn prepare(
     invocation: [u8; 16],
     started: Instant,
     known: &OnceLock<Arc<StatusFile>>,
-) -> Ground {
+) -> (Ground, Lock) {
     close_stdin();
     let variable = |name: &str| std::env::var(name).ok();
     let invocation_text = uuid::Uuid::from_bytes(invocation).simple().to_string();
@@ -369,7 +368,7 @@ fn prepare(
     let home = settings.config.get_path("directories", "home", &home);
 
     let socket = protocol::socket_path(variable("NETDATA_PIPENAME"), &run_dir);
-    Ground {
+    let ground = Ground {
         settings,
         logger,
         status,
@@ -382,8 +381,8 @@ fn prepare(
         web,
         leftovers,
         steps,
-        lock,
-    }
+    };
+    (ground, lock)
 }
 
 fn run(ground: Ground) -> ExitCode {
