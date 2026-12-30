@@ -80,6 +80,8 @@ impl Gorilla {
         if self.try_push(value) {
             return false;
         }
+        // A `Vec` would take room for four at once: 1 KB that nobody uses in each page that has just got its second one.
+        self.buffers.reserve_exact(1);
         // every buffer restarts the encoder state
         self.buffers.push(Buffer::EMPTY);
         self.previous = 0;
