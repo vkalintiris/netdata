@@ -4,11 +4,15 @@
 
 use std::io;
 
+use nix::unistd::{SysconfVar, sysconf};
+
 /// Bytes of a page of memory.
 pub(crate) fn page_size() -> u64 {
-    // SAFETY: no pointers are involved
-    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    u64::try_from(size).unwrap_or(4096)
+    sysconf(SysconfVar::PAGE_SIZE)
+        .ok()
+        .flatten()
+        .and_then(|size| u64::try_from(size).ok())
+        .unwrap_or(4096)
 }
 
 /// What `adjtimex` says about the clock.

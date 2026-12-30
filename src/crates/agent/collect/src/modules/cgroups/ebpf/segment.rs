@@ -15,7 +15,7 @@ use std::{
 
 use super::{
     layout::{HEADER, Header, ROW, ROWS_MAX, Row},
-    sys::{self, Semaphore},
+    sys::Semaphore,
 };
 
 /// The segment and the semaphore of version 6. Another version has other names.
@@ -54,7 +54,7 @@ pub(super) type OpenLock = Box<dyn Fn() -> Result<Box<dyn Lock>, Refusal> + Send
 /// The semaphore as the plugin makes it. One that somebody else may write to could be cut under our feet.
 fn open_semaphore(dir: &Path) -> Result<Box<dyn Lock>, Refusal> {
     let file = fs::symlink_metadata(dir.join(format!("sem.{SEMAPHORE}"))).map_err(refusal)?;
-    let owner = file.uid() == 0 || file.uid() == sys::user();
+    let owner = file.uid() == 0 || file.uid() == nix::unistd::getuid().as_raw();
     let whole = file.len() >= std::mem::size_of::<libc::sem_t>() as u64;
     if !file.is_file() || !owner || !whole || file.mode() & 0o002 != 0 {
         return Err(Some(
@@ -184,7 +184,7 @@ impl Segment {
         if !meta.is_file() {
             return Err(Some("it is not a regular file"));
         }
-        if meta.uid() != sys::user() {
+        if meta.uid() != nix::unistd::getuid().as_raw() {
             return Err(Some("it is of another user"));
         }
         // empty between its creation and its sizing

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The only `unsafe` of this module: POSIX named semaphores and the id of the user, which `std` does not offer.
+//! The only `unsafe` of this module: POSIX named semaphores, which `std` does not offer.
 
 use std::{ffi::CStr, io, ptr::NonNull};
 
@@ -45,10 +45,4 @@ impl Drop for Semaphore {
         // SAFETY: opened once, closed once.
         unsafe { libc::sem_close(self.0.as_ptr()) };
     }
-}
-
-/// The real user id of the process.
-pub(super) fn user() -> u32 {
-    // SAFETY: it has no arguments and cannot fail.
-    unsafe { libc::getuid() }
 }
