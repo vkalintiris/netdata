@@ -159,7 +159,10 @@ impl TierState {
 
     /// What a reader sees of a metric now.
     pub fn retention(&self, entry: &Entry) -> Option<Retention> {
-        let clock = self.shared.now_s();
+        self.retention_at(entry, self.shared.now_s())
+    }
+
+    fn retention_at(&self, entry: &Entry, clock: Seconds) -> Option<Retention> {
         let seen = entry.state().seen(clock);
         if !seen.is_unsure {
             return seen.retention;
@@ -372,6 +375,10 @@ impl Metric for DbMetric {
 
     fn retention(&self) -> Option<Retention> {
         self.0.retention()
+    }
+
+    fn retention_at(&self, clock: Seconds) -> Option<Retention> {
+        self.0.tier.retention_at(&self.0.entry, clock)
     }
 
     fn update_every(&self) -> u32 {

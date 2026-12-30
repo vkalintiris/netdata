@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use nd_base::Seconds;
 use nd_storage::{Priority, Retention};
 
@@ -7,9 +9,13 @@ use crate::{Chart, Dimension};
 impl Dimension {
     /// Over all tiers.
     pub fn retention(&self) -> Option<Retention> {
+        self.retention_at(clock())
+    }
+
+    fn retention_at(&self, clock: Seconds) -> Option<Retention> {
         self.metrics
             .iter()
-            .filter_map(|metric| metric.retention())
+            .filter_map(|metric| metric.retention_at(clock))
             .reduce(cover)
     }
 
@@ -52,12 +58,14 @@ impl Chart {
     /// What can be queried: over all dimensions, of one tier or of all. For a chart that is collected it ends with the
     /// last update, which the engines may not show yet.
     pub fn retention(&self, tier: Option<usize>, now: Seconds) -> Option<Retention> {
+        // one reading for all the metrics of the chart: lists of thousands of them are asked for
+        let clock = clock();
         let stored = self
             .dimensions()
             .iter()
             .filter_map(|dimension| match tier {
-                Some(tier) => dimension.metrics.get(tier)?.retention(),
-                None => dimension.retention(),
+                Some(tier) => dimension.metrics.get(tier)?.retention_at(clock),
+                None => dimension.retention_at(clock),
             })
             .reduce(cover);
         let last = match self.last_updated() {
@@ -71,6 +79,13 @@ impl Chart {
             .unwrap_or_else(|| last.saturating_sub(self.update_every().into()));
         Some(Retention { first, last })
     }
+}
+
+/// The system's time, in seconds: what a metric is asked with.
+fn clock() -> Seconds {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() as Seconds)
 }
 
 fn cover(a: Retention, b: Retention) -> Retention {

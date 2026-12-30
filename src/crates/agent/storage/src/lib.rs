@@ -75,6 +75,11 @@ pub trait MetricGroup: Any + Send + Sync {}
 pub trait Metric: Send + Sync {
     fn id(&self) -> Uuid;
     fn retention(&self) -> Option<Retention>;
+    /// As [`retention`](Self::retention), with a reading of the clock that the caller made: whoever asks many metrics
+    /// reads it once. Engines that do not look at the clock need not implement it.
+    fn retention_at(&self, _clock: Seconds) -> Option<Retention> {
+        self.retention()
+    }
     fn update_every(&self) -> u32;
     /// Starts collection. A metric has one collector at a time.
     fn collect(&self, update_every: u32, group: &Arc<dyn MetricGroup>) -> Box<dyn Collector>;
