@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The steps of a shutdown, and the watcher that ends one that hangs.
 //!
-//! The steps, their order, their names in the logs and in the status file, and their time limits are those of C. A
-//! part says in which step it stops, see [`crate::frame::Parts`]. What does not finish within the limit of its step is
-//! abandoned and the shutdown goes on. The watcher is for what the limits cannot reach, such as a disk that hangs: it
-//! is a thread of its own, not a task, because the runtime may be what hangs.
+//! The steps, their order, their names in the logs and in the status file, and their time limits are those of C,
+//! without the steps of C for which this daemon has nothing to stop. A part says in which step it stops, see
+//! [`crate::frame::Parts`]. What does not finish within the limit of its step is abandoned and the shutdown goes on. The
+//! watcher is for what the limits cannot reach, such as a disk that hangs: it is a thread of its own, not a task,
+//! because the runtime may be what hangs.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -51,25 +52,19 @@ steps! {
         "disable maintenance, new queries, new web requests, new streaming connections and aclk", 5;
     Maintenance = "stop maintenance thread", 5;
     ExportersHealthWeb = "stop exporters, health and web servers threads", 3;
-    WebSockets = "stop websocket threads", 5;
     CollectorsStreaming = "stop collectors and streaming threads", 20;
     Replication = "stop replication threads", 5;
     MachineLearning = "disable ML detection and training threads", 5;
     Contexts = "stop context thread", 5;
-    WebClientCache = "clear web client cache", 5;
     CloudSync = "stop ACLK sync thread", 5;
     CloudConnection = "stop ACLK MQTT connection thread", 3;
     Workers = "stop all remaining worker threads", 20;
     MainThreads = "cancel main threads", 5;
     HostCollection = "stop collection for all hosts", ALL_THERE_IS;
-    StorageCollectors = "wait for dbengine collectors to finish", ALL_THERE_IS;
     Storage = "stop dbengine tiers", ALL_THERE_IS;
     Metadata = "stop metasync threads", ALL_THERE_IS;
-    JoinThreads = "join static threads", 5;
     Databases = "close SQL databases", ALL_THERE_IS;
     PidFile = "remove pid file", 5;
-    Tls = "free openssl structures", 5;
-    MemorySampler = "stop system memory sampler", 5;
 }
 
 impl Step {

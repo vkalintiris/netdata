@@ -169,7 +169,6 @@ const STOP: &[&str] = &[
     "  slow alert rules",
     "  alert rules", // told to end here, waited for in Metadata: what it stores must not hold up the steps between
     "  health",      // as the alert rules
-    "WebSockets",
     "CollectorsStreaming",
     "  streams to parents", // before the collectors, whose charts have to stay at the parents
     "  profile plugin",
@@ -190,7 +189,6 @@ const STOP: &[&str] = &[
     "  retention of contexts",
     "  contexts",
     "  changes of the contexts", // one more look, which stores what the end of collection changed
-    "WebClientCache",
     "CloudSync", // ends what tells of nodes; the goodbye to Cloud is the step after
     "  alerts for Cloud",
     "  nodes for Cloud",
@@ -205,7 +203,6 @@ const STOP: &[&str] = &[
     "  notification methods",
     "HostCollection",
     "  collection of the hosts", // closes all metrics before the engine closes
-    "StorageCollectors",
     "Storage",
     "  dbengine", // stores the open pages: nothing may collect any more
     "Metadata",
@@ -214,14 +211,11 @@ const STOP: &[&str] = &[
     "  last events of the alerts", // what others did to the alerts after the thread of health ended
     "  last changes of the metadata", // they are all submitted before the writer stops
     "  metadata",                  // the writer: after everything that submits
-    "JoinThreads",
     "Databases", // after their writers
     "  ml.db",
     "  databases",
     "PidFile",
     "  pid file",
-    "Tls",
-    "MemorySampler",
 ];
 
 #[test]
