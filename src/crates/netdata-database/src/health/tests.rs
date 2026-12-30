@@ -44,6 +44,9 @@ impl Test {
         let rule = Rule {
             id: RULE.into(),
             warning: Some(b"$this > 1"),
+            class: Some(b"class"),
+            component: Some(b"component"),
+            kind: Some(b"type"),
             ..Rule::default()
         };
         test.meta.store_rule(&rule, 1).unwrap();
