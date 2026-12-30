@@ -79,7 +79,14 @@ fn post(url: &str, body: Vec<u8>) -> bool {
         return false;
     };
     let request = async {
-        let response = reqwest::Client::new()
+        let mut client = reqwest::Client::builder();
+        // as every other TLS client: a static build trusts the directory of its OpenSSL too (decision 27)
+        let certificates = nd_cloud::system_certificates();
+        if !certificates.is_empty() {
+            client = client.tls_certs_only(certificates);
+        }
+        let response = client
+            .build()?
             .post(url)
             .header("Content-Type", "application/json")
             .body(body)

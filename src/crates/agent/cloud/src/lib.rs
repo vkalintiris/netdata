@@ -36,7 +36,7 @@ pub use agent::{
     Agent, AgentCapabilities, AlertSync, HttpReply, NodeCapabilities, NodeReport, Parent,
     QueryControl, QueryExecutor,
 };
-pub use claim::{ClaimError, ClaimRequest};
+pub use claim::{ClaimError, ClaimRequest, system_certificates};
 pub use claim_api::{ClaimApiReply, ClaimApiRequest};
 pub use conf::DEFAULT_URL;
 pub use messages::{Commands, Inbound, Outbound, SendError};
