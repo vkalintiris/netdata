@@ -164,10 +164,6 @@ pub(crate) fn parse_challenge(body: &[u8]) -> Option<Vec<u8>> {
 /// The topics of this Agent. Those without the place for the claim id are unusable and absent.
 pub(crate) type Topics = HashMap<Topic, String>;
 
-/// The topics this crate subscribes or publishes to whatever the daemon does. Without them the
-/// session is useless.
-const REQUIRED: [Topic; 3] = [Topic::Command, Topic::CommandV1, Topic::AgentConnection];
-
 /// The login of one session, wiped when dropped.
 pub(crate) struct Password {
     pub(crate) client_id: Zeroizing<String>,
@@ -202,7 +198,9 @@ pub(crate) fn parse_password(body: &[u8], claim_id: Uuid) -> Result<Password, &'
                 .or_insert_with(|| template.replacen("#{claim_id}", &claim_id, 1));
         }
     }
-    if let Some(missing) = REQUIRED.iter().find(|t| !topics.contains_key(t)) {
+    // C takes no session that lacks one: without it something of the node would never reach Cloud
+    let mut compulsory = Topic::ALL.iter().filter(|t| t.is_compulsory());
+    if let Some(missing) = compulsory.find(|t| !topics.contains_key(t)) {
         tracing::error!("ACLK: missing compulsory topic \"{}\"", missing.name());
         return Err("missing compulsory topic");
     }
@@ -245,6 +243,30 @@ mod tests {
         let texts = r#""errorCode":"c","errorMsgKey":"k","errorMessage":"m""#;
         let r = parse_refusal(format!("{{{texts},{members}}}").as_bytes());
         (r.ban, r.retry_delay_s)
+    }
+
+    #[test]
+    fn a_password_reply_needs_every_compulsory_topic() {
+        let reply = |lacking: Option<Topic>| {
+            let topics: Vec<Value> = Topic::ALL
+                .iter()
+                .filter(|topic| Some(**topic) != lacking)
+                .map(|t| serde_json::json!({"name": t.name(), "topic": "/#{claim_id}/t"}))
+                .collect();
+            let body = serde_json::json!({
+                "clientID": "c", "username": "u", "password": "p", "topics": topics,
+            });
+            parse_password(body.to_string().as_bytes(), Uuid::nil()).is_ok()
+        };
+        assert!(reply(None));
+        for topic in Topic::ALL {
+            assert_eq!(
+                reply(Some(*topic)),
+                !topic.is_compulsory(),
+                "{}",
+                topic.name()
+            );
+        }
     }
 
     #[test]
