@@ -2,7 +2,8 @@
 //! The living engine: collection, caching, writing, rotation and queries of all tiers.
 //!
 //! - [`Engine`] owns the tiers, the cache, the threads that read ahead, and the clock of the maintenance.
-//! - A tier has one writer thread; nobody else changes its files. Collection does not depend on it: see `queue`.
+//! - A tier has one writer thread; nobody else changes its files. Threads that all tiers share build the extents for it, and
+//!   take what is written out of memory. Collection does not depend on it: see `queue`.
 //! - Pages do not change once they are shared, and files stay readable while someone holds them. So readers take no locks
 //!   while they read, and nobody waits for them.
 //!
@@ -159,8 +160,12 @@ pub(crate) struct Shared {
     config: EngineConfig,
     cache: Cache,
     pool: Pool,
+    /// Compresses what the writers write.
+    builders: Pool,
     /// Memory of the pages being collected.
     hot_bytes: AtomicU64,
+    /// The most that it was since the writers have last caught up.
+    hot_peak: AtomicU64,
     /// Memory of the pages that wait for the writers, by tier.
     dirty_bytes: [AtomicU64; STORAGE_TIERS],
     /// The memory that these pages may always take.
@@ -270,8 +275,10 @@ impl Engine {
         let on_rotation = config.on_rotation.take();
         let shared = Arc::new(Shared {
             cache: Cache::new(cache_bytes(&config, 0, 0, 0, None)),
-            pool: Pool::new(config.reader_threads).map_err(OpenError::Thread)?,
+            pool: Pool::new("DBENGINE-R", config.reader_threads).map_err(OpenError::Thread)?,
+            builders: Pool::new("DBENGINE-C", builder_threads()).map_err(OpenError::Thread)?,
             hot_bytes: AtomicU64::new(0),
+            hot_peak: AtomicU64::new(0),
             dirty_bytes: Default::default(),
             least_room: AtomicU64::new(LEAST_ROOM),
             notifier: on_rotation
@@ -443,41 +450,42 @@ impl Engine {
     /// A disk that refuses the samples gets three attempts. One that does not answer is waited for without end; see
     /// [`shutdown_within`](Self::shutdown_within).
     pub fn shutdown(&self) {
-        self.stop(None);
+        self.stop(None, None);
     }
 
     /// As [`shutdown`](Self::shutdown), but it gives up after `limit`, and returns how many pages were not written. A thread
     /// that is stuck in the disk is left behind; it keeps the lock on the directory until it is free or the process ends.
     pub fn shutdown_within(&self, limit: Duration) -> u64 {
-        self.stop(Some(Instant::now() + limit))
+        self.stop(Some(Instant::now() + limit), None)
     }
 
-    fn stop(&self, deadline: Option<Instant>) -> u64 {
+    /// As [`shutdown_within`](Self::shutdown_within), but it gives up earlier on a disk that takes nothing for `patience`. So
+    /// `limit` can be all the time there is: only a disk that gets on takes it, when there is much to write.
+    pub fn shutdown_while_writing(&self, patience: Duration, limit: Duration) -> u64 {
+        self.stop(Some(Instant::now() + limit), Some(patience))
+    }
+
+    fn stop(&self, deadline: Option<Instant>, patience: Option<Duration>) -> u64 {
         let mut threads = lock(&self.threads);
         let Some(threads) = threads.take() else {
             return 0;
         };
+        let began = Instant::now();
         let lost = || -> u64 {
             let lost = |tier: &Arc<TierState>| tier.counters.pages_lost.load(Relaxed);
             self.tiers.iter().map(lost).sum()
         };
         let lost_before = lost();
-        let mut given_up = 0;
         for tier in &self.tiers {
             tier.closing.store(true, Relaxed);
-            // `closing` is read under the lock of each metric, so nothing is collected behind this loop
-            tier.registry.for_each(|entry| {
-                let mut state = entry.state();
-                if state.live().is_some_and(|live| live.hot.is_some()) {
-                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                        given_up += 1;
-                        return;
-                    }
-                    let metric = MetricRef::new(tier, entry);
-                    TierState::close_page(&metric, &mut state);
-                    drop(state);
-                }
-            });
+        }
+        let mut total = 0;
+        let mut given_up = 0;
+        for tier in &self.tiers {
+            total += lock(&tier.queue).unwritten();
+            let (closed, left) = close_all(tier, deadline);
+            total += closed + left;
+            given_up += left;
             tier.stop_writer();
         }
         *lock(&self.stop.0) = true;
@@ -485,34 +493,70 @@ impl Engine {
         if let Some(notifier) = &self.shared.notifier {
             notifier.stop();
         }
+        let mut late = Vec::new();
         for (tier, writer) in self.tiers.iter().zip(threads.writers) {
-            if tier.wait_for_end(deadline) {
+            if tier.wait_for_end(deadline, patience) {
                 // it does nothing more, but its end frees the lock on the directory
                 join_until(writer, None);
             } else {
+                late.push(tier.number);
                 given_up += tier.abandon();
-                warn!(
-                    tier = tier.number,
-                    "DBENGINE: the writer has not finished in time; it is left behind"
-                );
             }
         }
+        // the other threads get no more time than the writers
+        let deadline = match late.is_empty() {
+            true => deadline,
+            false => Some(Instant::now()),
+        };
         if let Some(maintenance) = threads.maintenance {
             join_until(maintenance, deadline);
         }
+        self.shared.builders.stop(deadline);
         self.shared.pool.stop(deadline);
         let given_up = given_up + lost() - lost_before;
         if given_up > 0 {
-            error!("DBENGINE: {given_up} pages were not stored before the end");
+            let seconds = began.elapsed().as_secs();
+            let why = match late.is_empty() {
+                true => "the disk refused them".to_owned(),
+                false => format!("tiers {late:?} were not ready after {seconds} seconds"),
+            };
+            error!(
+                "DBENGINE: the samples of {given_up} pages are lost, of {total} that were in memory at the end: {why}"
+            );
         }
         given_up
     }
+}
+
+/// Closes the pages that a tier collects. Returns how many it has closed, and how many are left at the deadline.
+fn close_all(tier: &Arc<TierState>, deadline: Option<Instant>) -> (u64, u64) {
+    let (mut closed, mut left) = (0, 0);
+    // `closing` is read under the lock of each metric, so nothing is collected behind this loop
+    tier.registry.for_each(|entry| {
+        let mut state = entry.state();
+        if state.live().is_some_and(|live| live.hot.is_some()) {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                left += 1;
+                return;
+            }
+            closed += 1;
+            let metric = MetricRef::new(tier, entry);
+            TierState::close_page(&metric, &mut state);
+            drop(state);
+        }
+    });
+    (closed, left)
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Enough for any disk, together with what else the daemon does.
+fn builder_threads() -> usize {
+    thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
 }
 
 /// The time by the clock of the system.

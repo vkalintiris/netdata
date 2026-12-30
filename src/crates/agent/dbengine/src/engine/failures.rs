@@ -369,6 +369,126 @@ fn collection_goes_on_while_the_disk_hangs() {
     collection_goes_on(Fault::HangWrite, WriterState::Stalled);
 }
 
+/// Values that hardly compress.
+fn noise(time: Seconds, metric: usize) -> f64 {
+    ((time * 7919 + metric as Seconds * 104_729) % 99_991) as f64
+}
+
+/// Starts a page of each of these metrics, from metric 1000 on, with several threads, and returns the collectors.
+fn many_open_pages(
+    tier: &Arc<dyn Tier>,
+    metrics: u128,
+    start: Seconds,
+) -> Vec<Vec<Box<dyn Collector>>> {
+    const THREADS: u128 = 8;
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|part| {
+                scope.spawn(move || {
+                    let mine = (1000 + part..1000 + metrics).step_by(THREADS as usize);
+                    let mut collectors: Vec<_> = mine.map(|n| collect(tier, n)).collect();
+                    for (n, collector) in collectors.iter_mut().enumerate() {
+                        for time in start..start + 100 {
+                            collector.store(sample(time, noise(time, n)));
+                        }
+                    }
+                    collectors
+                })
+            })
+            .collect();
+        let join = |thread: thread::ScopedJoinHandle<'_, _>| thread.join().unwrap();
+        threads.into_iter().map(join).collect()
+    })
+}
+
+/// Ends all collectors, and returns how long that took.
+fn end_all(collectors: Vec<Vec<Box<dyn Collector>>>) -> Duration {
+    let began = Instant::now();
+    thread::scope(|scope| {
+        for part in collectors {
+            scope.spawn(move || drop(part));
+        }
+    });
+    began.elapsed()
+}
+
+#[test]
+fn the_end_of_many_metrics_loses_nothing_and_waits_for_nobody() {
+    for fault in [Fault::SlowWrite(10 << 20), Fault::HangWrite] {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, tier, dir) = open(temp.path());
+        let start = now_s() - 100_000;
+        let ending = many_open_pages(&tier, 10_000, start);
+        let before = engine.shared.unsaved();
+        assert!(before > 10 << 20, "{before}");
+        let mut going_on: Vec<_> = (0..METRICS).map(|n| collect(&tier, n)).collect();
+        for collector in &mut going_on {
+            collector.store(sample(start, 1.0));
+        }
+
+        let broken = Broken::new(&dir, fault);
+        let took = end_all(ending);
+        // at 100 ms for each page it would be minutes
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        // others start and end pages all the time
+        for time in start + 1..start + 5000 {
+            for collector in &mut going_on {
+                collector.store(sample(time, 1.0));
+            }
+        }
+        assert_eq!(of_tier(&engine).pages_lost, 0, "{fault:?}");
+        drop(broken);
+        drop(going_on);
+        engine.flush();
+        assert_eq!(engine.statistics().dirty_bytes, 0);
+        // the memory of that time is not for ever
+        let (most, _) = engine.shared.limits();
+        assert!(most < 2 << 20, "{most}");
+        drop((engine, tier));
+        let (_engine, tier, _) = open(temp.path());
+        for metric in (1000..11_000).step_by(97) {
+            assert_eq!(values(&tier, metric).len(), 100, "metric {metric}");
+        }
+        assert_eq!(values(&tier, 1).len(), 5000);
+    }
+}
+
+#[test]
+fn the_memory_has_a_limit_after_many_metrics_ended() {
+    for fault in [Fault::SlowWrite(1 << 20), Fault::HangWrite] {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, tier, dir) = open(temp.path());
+        let start = now_s() - 100_000;
+        let ending = many_open_pages(&tier, 1500, start);
+        let peak = engine.shared.unsaved();
+        let _broken = Broken::new(&dir, fault);
+        end_all(ending);
+        // more than fits, by metrics that take little at a time
+        let mut collectors: Vec<_> = (0..METRICS).map(|n| collect(&tier, n)).collect();
+        let mut largest = 0;
+        let mut longest = Duration::ZERO;
+        for time in start..start + 30_000 {
+            for (n, collector) in collectors.iter_mut().enumerate() {
+                let before = Instant::now();
+                collector.store(sample(time, noise(time, n)));
+                longest = longest.max(before.elapsed());
+            }
+            largest = largest.max(engine.shared.unsaved());
+        }
+        // 100 ms, and what a loaded machine needs to wake a thread
+        assert!(longest < Duration::from_secs(2), "{longest:?}");
+        // what was collected, once more for the disk, a quarter of it, and pages of the last second
+        let limit = peak * 9 / 4 + (1 << 20);
+        assert!(largest < limit, "{largest} of {limit}");
+        let statistics = of_tier(&engine);
+        if fault == Fault::HangWrite {
+            assert!(statistics.pages_lost > 100, "{statistics:?}");
+        }
+        let last = start + 29_999;
+        assert_eq!(values(&tier, 7).last(), Some(&(last, noise(last, 7))));
+    }
+}
+
 #[test]
 fn a_disk_that_fails_for_a_short_time_loses_nothing() {
     let temp = tempfile::tempdir().unwrap();
@@ -509,6 +629,49 @@ fn a_shutdown_with_time_left_stores_everything() {
     drop((engine, tier));
     let (_engine, tier, _) = open(temp.path());
     assert_eq!(values(&tier, 3).len(), 10);
+}
+
+#[test]
+fn a_shutdown_takes_its_time_while_the_disk_gets_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, tier, dir) = open(temp.path());
+    let start = now_s() - 100_000;
+    drop(many_open_pages(&tier, 5000, start));
+    let _open = many_open_pages(&tier, 5000, start + 1000);
+    let broken = Broken::new(&dir, Fault::SlowWrite(1 << 20));
+    let began = Instant::now();
+    let patience = Duration::from_secs(2);
+    let lost = engine.shutdown_while_writing(patience, Duration::from_secs(60));
+    assert_eq!(lost, 0);
+    assert!(began.elapsed() > patience, "{began:?}");
+    drop(broken);
+    assert_eq!(engine.statistics().dirty_bytes, 0);
+    drop((engine, tier));
+    let (_engine, tier, _) = open(temp.path());
+    for metric in (1000..6000).step_by(97) {
+        assert_eq!(values(&tier, metric).len(), 200, "metric {metric}");
+    }
+}
+
+#[test]
+fn a_shutdown_gives_up_a_disk_that_hangs_or_takes_too_long() {
+    for (fault, patience, limit) in [
+        (Fault::HangWrite, 300, 60_000),
+        (Fault::SlowWrite(512 << 10), 60_000, 3000),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, tier, dir) = open(temp.path());
+        let _open = many_open_pages(&tier, 10_000, now_s() - 100_000);
+        let _broken = Broken::new(&dir, fault);
+        let began = Instant::now();
+        let millis = Duration::from_millis;
+        let lost = engine.shutdown_while_writing(millis(patience), millis(limit));
+        assert!(began.elapsed() < Duration::from_secs(10), "{began:?}");
+        // each page is stored or told as lost, but those that the writer has can still be stored
+        let stored = of_tier(&engine).extents_written * 109;
+        assert!(lost + stored >= 10_000, "{lost} and {stored}");
+        assert_eq!(lost == 10_000, fault == Fault::HangWrite, "{lost}");
+    }
 }
 
 // ---- callbacks
@@ -731,6 +894,7 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
             last_fileno: 100,
             next_transaction: 1000,
             unsure: Vec::new(),
+            settling: None,
             _lock: lock.unwrap().unwrap(),
         };
         writer.update_retention(&files[0], &files[1..]);

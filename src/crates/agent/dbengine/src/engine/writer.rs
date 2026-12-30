@@ -1,27 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The writer of a tier: the only one that changes its files.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use nd_base::Seconds;
+use nd_storage::Priority;
 use tracing::{error, info, warn};
 
-use super::cache::Value;
+use super::cache::{Key, Value};
 use super::file::{DataFile, FileParts};
 use super::guard::contain;
 use super::live::{MetricRef, PageData};
 use super::now_s;
-use super::queue::{Dirty, Work};
+use super::queue::{BatchId, Dirty, Work};
 use super::tier::TierState;
 use crate::Uuid;
 use crate::format::extent::{Extent, StoredPage};
 use crate::format::files::{DirLock, create_pair, write_journal_v2};
 use crate::format::index::IndexPage;
 use crate::format::journal_v1::Transaction;
-use crate::format::{Datafile, FileKind, Journal};
+use crate::format::{Compression, Datafile, FileKind, Journal};
+
+/// One write takes extents until it has this much: large enough for a disk, and short enough for those that wait for it.
+const MAX_WRITE: u64 = 1 << 20;
 
 /// The pair that takes new extents.
 pub struct Active {
@@ -38,19 +44,25 @@ pub struct Writer {
     pub next_transaction: u64,
     /// Metrics whose first sample could not be determined, because a file could not be read, sorted. It is tried again.
     pub unsure: Vec<Uuid>,
+    /// Another thread takes pages that were written out of memory.
+    pub settling: Option<Receiver<()>>,
     /// Nobody else changes the files as long as this lives.
     pub _lock: DirLock,
 }
 
-/// The pages of an extent.
-type Batch = [(MetricRef, PageData)];
-
-enum Refused {
-    /// The disk does not take the pages.
-    Disk(io::Error),
-    /// They cannot be stored anywhere.
-    Pages(String),
+/// The pages of an extent on their way through the hands of the writer.
+struct Prepared {
+    batch: BatchId,
+    dirty: Vec<Dirty>,
+    /// What the metrics hold of them.
+    pages: Vec<PageData>,
+    /// `None` when all pages were deleted. An error is for pages that cannot be stored anywhere.
+    extent: Result<Option<Extent>, String>,
+    panicked: bool,
 }
+
+/// Extents that are being built, oldest first.
+type Building = VecDeque<Receiver<Prepared>>;
 
 /// Tells the others that no writer is left, whatever has ended it.
 struct Leaving<'a>(&'a TierState);
@@ -62,11 +74,14 @@ impl Drop for Leaving<'_> {
 }
 
 impl Writer {
+    /// Extents are built by several threads, and written here in order. The next ones are built during a write.
     pub fn run(mut self) {
         let tier = Arc::clone(&self.tier);
         let _leaving = Leaving(&tier);
-        while let Some(work) = tier.next_work() {
-            match work {
+        let ahead = 4 * tier.shared.builders.threads();
+        let mut building = Building::new();
+        loop {
+            match tier.next_work(building.len(), ahead) {
                 Work::Check(number) => {
                     // a panic is logged
                     let _ = self.contained(|writer| {
@@ -76,7 +91,9 @@ impl Writer {
                     });
                     tier.checked(number);
                 }
-                Work::Pages(pages) => self.store(pages),
+                Work::Pages(batch, pages) => building.push_back(prepare(&tier, batch, pages)),
+                Work::Nothing => self.store(&mut building),
+                Work::End => return,
             }
         }
     }
@@ -95,107 +112,136 @@ impl Writer {
         result
     }
 
-    fn store(&mut self, dirty: Vec<Dirty>) {
+    /// Writes the oldest extents that are ready, at least one.
+    fn store(&mut self, building: &mut Building) {
         let tier = Arc::clone(&self.tier);
-        let mut batch = Vec::with_capacity(dirty.len());
-        let mut wanted = Vec::with_capacity(dirty.len());
-        let mut deleted = Vec::new();
-        for dirty in dirty {
-            let page = dirty.metric.state().closed(&dirty.page).cloned();
-            if let Some(page) = page {
-                batch.push((dirty.metric.clone(), page));
-                wanted.push(dirty);
-            } else {
-                deleted.push(dirty);
+        let mut bytes = 0;
+        let mut ready = Vec::new();
+        while let Some(first) = building.front() {
+            let prepared = match first.try_recv() {
+                Err(TryRecvError::Empty) if !ready.is_empty() => break,
+                Err(TryRecvError::Empty) => first.recv().ok(),
+                prepared => prepared.ok(),
+            };
+            building.pop_front();
+            // the builders end before the writer only when nobody waits for it any more
+            let Some(prepared) = prepared else {
+                continue;
+            };
+            match &prepared.extent {
+                Ok(Some(extent)) => {
+                    bytes += extent.padded_len();
+                    ready.push(prepared);
+                }
+                Ok(None) => tier.batch_done(prepared.batch),
+                Err(error) => {
+                    if prepared.panicked {
+                        tier.counters.writer_panics.fetch_add(1, Relaxed);
+                    }
+                    error!(
+                        tier = tier.number,
+                        "DBENGINE: cannot build an extent: {error}"
+                    );
+                    tier.lose_all(prepared.batch, prepared.dirty);
+                }
+            }
+            if bytes >= MAX_WRITE {
+                break;
             }
         }
-        tier.release(deleted);
-        if batch.is_empty() {
-            tier.batch_done(false);
+        if ready.is_empty() {
             return;
         }
-        let refused = match self.contained(|writer| writer.write_batch(&batch)) {
-            Ok(Ok(())) => {
-                for dirty in &wanted {
-                    dirty.metric.state().stored(&dirty.page);
-                }
-                tier.release(wanted);
-                let _ = self.contained(|writer| writer.rotate());
-                tier.batch_done(true);
-                return;
-            }
-            Ok(Err(refused)) => refused,
-            // the panic is logged
-            Err(_) => return tier.batch_lost(wanted),
-        };
-        match refused {
-            Refused::Disk(error) => tier.batch_refused(wanted, &error),
-            Refused::Pages(error) => {
-                error!(
-                    tier = tier.number,
-                    "DBENGINE: cannot build an extent: {error}"
+        match self.contained(|writer| writer.write(&mut ready)) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                // in order, so that the oldest are the first to be tried again
+                ready.extend(
+                    building
+                        .drain(..)
+                        .filter_map(|prepared| prepared.recv().ok()),
                 );
-                tier.batch_lost(wanted);
+                let refused = ready
+                    .into_iter()
+                    .map(|refused| (refused.batch, refused.dirty));
+                tier.refused(refused.collect(), &error);
+            }
+            // the panic is logged
+            Err(_) => {
+                for prepared in ready {
+                    tier.lose_all(prepared.batch, prepared.dirty);
+                }
             }
         }
     }
 
-    fn write_batch(&mut self, batch: &Batch) -> Result<(), Refused> {
-        let micros = |time: Seconds| time.unsigned_abs() * 1_000_000;
-        let stored: Vec<_> = batch
-            .iter()
-            .map(|(metric, page)| StoredPage {
-                uuid: metric.entry.uuid,
-                start_time_ut: micros(page.start),
-                end_time_ut: micros(page.end),
-                update_every_s: page.update_every,
-                page: &page.page,
-            })
-            .collect();
-        let extent = Extent::build(&stored, self.tier.shared.config.compression)
-            .map_err(|error| Refused::Pages(error.to_string()))?;
-        loop {
+    /// Writes extents, and takes out those that are stored.
+    fn write(&mut self, ready: &mut Vec<Prepared>) -> io::Result<()> {
+        let mut most = ready.len();
+        while !ready.is_empty() {
             // what fails on the pair that is there can work on a new one
             let try_again = self.active.is_some();
-            match self.append(&extent) {
-                Ok((file, offset)) => {
-                    self.publish(&file, offset, &extent, batch);
-                    return Ok(());
+            match self.append(ready.get(..most).unwrap_or(ready)) {
+                Ok((file, offsets)) => {
+                    self.tier.disk_works();
+                    let written = ready.drain(..offsets.len()).zip(offsets).collect();
+                    self.publish(&file, written);
                 }
                 Err(error) => {
                     self.tier.counters.write_errors.fetch_add(1, Relaxed);
                     if !try_again {
-                        return Err(Refused::Disk(error));
+                        return Err(error);
                     }
+                    // there may be a place for a little
+                    most = 1;
                 }
             }
         }
+        Ok(())
     }
 
-    /// Writes the extent and its journal record, and returns where it is. After a failure the pair takes no more.
-    fn append(&mut self, extent: &Extent) -> io::Result<(Arc<DataFile>, u64)> {
-        let is_full = |active: &Active| {
-            active.data.position() + extent.padded_len() > self.tier.target_file_bytes
+    /// Writes the first extents, as many as fit into the pair, and their journal records. Returns where they are. After a
+    /// failure the pair takes no more.
+    fn append(&mut self, ready: &[Prepared]) -> io::Result<(Arc<DataFile>, Vec<u64>)> {
+        let extents: Vec<_> = ready
+            .iter()
+            .filter_map(|prepared| prepared.extent.as_ref().ok()?.as_ref())
+            .collect();
+        let target = self.tier.target_file_bytes;
+        let fitting = |active: &Active| {
+            let mut position = active.data.position();
+            let fits = |extent: &&&Extent| {
+                position += extent.padded_len();
+                position <= target
+            };
+            extents.iter().take_while(fits).count()
         };
-        if self.active.as_ref().is_none_or(is_full)
+        if self.active.as_ref().is_none_or(|active| fitting(active) == 0)
             && let Err(e) = self.new_pair()
             // better too large a file than no file
             && self.active.is_none()
         {
             return Err(e);
         }
-        let transaction = self.next_transaction;
         let Some(active) = &mut self.active else {
             return Err(io::Error::other("there is no datafile"));
         };
-        let written = active.data.append(extent).and_then(|offset| {
-            active.journal.append(&Transaction {
-                id: transaction,
-                extent_offset: offset,
-                extent_size: extent.bytes().len() as u32,
-                descriptors: extent.descriptors().to_vec(),
-            })?;
-            Ok(offset)
+        let count = fitting(active).max(1).min(extents.len());
+        let extents = &extents[..count];
+        let first_transaction = self.next_transaction;
+        // the journal only after the extents that it names
+        let written = active.data.append(extents).and_then(|offsets| {
+            let transactions: Vec<_> = (first_transaction..)
+                .zip(extents.iter().zip(&offsets))
+                .map(|(id, (extent, &offset))| Transaction {
+                    id,
+                    extent_offset: offset,
+                    extent_size: extent.bytes().len() as u32,
+                    descriptors: extent.descriptors().to_vec(),
+                })
+                .collect();
+            active.journal.append(&transactions)?;
+            Ok(offsets)
         });
         active
             .file
@@ -205,10 +251,10 @@ impl Writer {
             .file
             .journal_bytes
             .store(active.journal.position(), Relaxed);
-        self.next_transaction += 1;
+        self.next_transaction += count as u64;
         let file = Arc::clone(&active.file);
         match written {
-            Ok(offset) => Ok((file, offset)),
+            Ok(offsets) => Ok((file, offsets)),
             Err(e) => {
                 self.active = None;
                 // a full disk must not collect pairs without content
@@ -222,40 +268,74 @@ impl Writer {
         }
     }
 
-    fn publish(&self, file: &DataFile, offset: u64, extent: &Extent, batch: &Batch) {
-        let size = extent.bytes().len() as u32;
-        let pages: Vec<_> = batch
-            .iter()
-            .map(|(metric, page)| IndexPage {
-                uuid: metric.entry.uuid,
-                start_time_s: page.start,
-                end_time_s: page.end,
-                update_every_s: page.update_every,
-                extent_offset: offset,
-                extent_size: size,
-            })
-            .collect();
-        let samples = batch.iter().map(|(_, page)| u64::from(page.slots())).sum();
-        file.add(&pages, samples);
-        for (metric, page) in batch {
-            let key = file.key(metric.entry.uuid, page.start);
-            self.tier
-                .shared
-                .cache
-                .insert(key, Value::Page(page.clone()));
-        }
+    /// The pages of these extents are on disk: readers find them there from now on. Another thread takes them out of memory.
+    fn publish(&mut self, file: &DataFile, written: Vec<(Prepared, u64)>) {
         let counters = &self.tier.counters;
-        let before: usize = batch.iter().map(|(_, p)| p.page.disk_len()).sum();
-        counters.extents_written.fetch_add(1, Relaxed);
-        counters
-            .bytes_written
-            .fetch_add(extent.padded_len(), Relaxed);
-        counters
-            .bytes_before_compression
-            .fetch_add(before as u64, Relaxed);
-        counters
-            .bytes_after_compression
-            .fetch_add(u64::from(size), Relaxed);
+        let mut stored = Vec::with_capacity(written.len());
+        for (prepared, offset) in written {
+            let Ok(Some(extent)) = &prepared.extent else {
+                continue;
+            };
+            let size = extent.bytes().len() as u32;
+            let pages = &prepared.pages;
+            let index: Vec<_> = prepared
+                .dirty
+                .iter()
+                .zip(pages)
+                .map(|(dirty, page)| IndexPage {
+                    uuid: dirty.metric.entry.uuid,
+                    start_time_s: page.start,
+                    end_time_s: page.end,
+                    update_every_s: page.update_every,
+                    extent_offset: offset,
+                    extent_size: size,
+                })
+                .collect();
+            let samples = pages.iter().map(|page| u64::from(page.slots())).sum();
+            file.add(&index, samples);
+            let before: usize = pages.iter().map(|page| page.page.disk_len()).sum();
+            counters.extents_written.fetch_add(1, Relaxed);
+            counters
+                .bytes_written
+                .fetch_add(extent.padded_len(), Relaxed);
+            counters
+                .bytes_before_compression
+                .fetch_add(before as u64, Relaxed);
+            counters
+                .bytes_after_compression
+                .fetch_add(u64::from(size), Relaxed);
+            stored.push(prepared);
+        }
+
+        // one after the other, so that the pages of a metric leave its memory in their order
+        self.settle();
+        // whoever waits for these pages finds the disk within its quota
+        let _ = self.contained(|writer| writer.rotate());
+        let (done, settling) = mpsc::sync_channel(1);
+        self.settling = Some(settling);
+        let tier = Arc::clone(&self.tier);
+        let key = file.key_maker();
+        let release = move || {
+            for prepared in stored {
+                let batch = prepared.batch;
+                // the pages are safe whatever happens here, and a flush must not wait for ever
+                let _ = contain(|| prepared.release(&tier, &key));
+                tier.batch_done(batch);
+            }
+            let _ = done.send(());
+        };
+        self.tier
+            .shared
+            .builders
+            .submit(Priority::Internal, release);
+    }
+
+    /// Waits until the metrics know what was written. Before that, rotation cannot tell them what is gone.
+    fn settle(&mut self) {
+        if let Some(settling) = self.settling.take() {
+            // an error is the end of the engine
+            let _ = settling.recv();
+        }
     }
 
     fn new_pair(&mut self) -> io::Result<()> {
@@ -302,6 +382,10 @@ impl Writer {
 
     /// Writes the journal v2 of every file but the newest that has none. What fails is tried again at the next check.
     fn index_closed_files(&self) {
+        // Pages wait to be written, and there may be little time. The next start does it, as with C.
+        if self.tier.closing.load(Relaxed) {
+            return;
+        }
         let files = self.tier.files();
         let Some((_, closed)) = files.split_last() else {
             return;
@@ -361,8 +445,10 @@ impl Writer {
                 tier = self.tier.number,
                 "DBENGINE: deleting datafile {}: {reason}", oldest.fileno
             );
+            self.settle();
             self.update_retention(oldest, files.get(1..).unwrap_or_default());
             // Readers see the new retention first: a page that they do not find any more is then known to be deleted.
+            oldest.keep_readable();
             oldest.retire();
             self.tier.change_files(|files| {
                 files.remove(0);
@@ -420,6 +506,7 @@ impl Writer {
     pub fn settle_retention(&mut self) {
         let unsure = std::mem::take(&mut self.unsure);
         if !unsure.is_empty() {
+            self.settle();
             self.look_for(unsure, &self.tier.files());
         }
     }
@@ -485,4 +572,81 @@ impl Writer {
         }
         self.tier.counters.files_deleted.fetch_add(1, Relaxed);
     }
+}
+
+/// Lets another thread build the extent of these pages.
+fn prepare(tier: &Arc<TierState>, batch: BatchId, pages: Vec<Dirty>) -> Receiver<Prepared> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let of_job = Arc::clone(tier);
+    tier.shared.builders.submit(Priority::Normal, move || {
+        // nobody waits for it when the writer has ended
+        let _ = sender.send(Prepared::new(&of_job, batch, pages));
+    });
+    receiver
+}
+
+impl Prepared {
+    fn new(tier: &TierState, batch: BatchId, pages: Vec<Dirty>) -> Self {
+        let mut dirty = Vec::with_capacity(pages.len());
+        let mut data = Vec::with_capacity(pages.len());
+        for page in pages {
+            let held = page.metric.state().closed(&page.page).cloned();
+            if let Some(held) = held {
+                data.push(held);
+                dirty.push(page);
+            } else {
+                // it was deleted
+                tier.release([page]);
+            }
+        }
+        let built = contain(|| build(&dirty, &data, tier.shared.config.compression));
+        Self {
+            batch,
+            dirty,
+            pages: data,
+            panicked: built.is_err(),
+            extent: built.flatten(),
+        }
+    }
+
+    /// Takes pages that are on disk out of memory.
+    fn release(self, tier: &TierState, key: impl Fn(Uuid, Seconds) -> Key) {
+        let shared = &tier.shared;
+        // those that come behind them would push them out at once
+        let is_cached =
+            shared.dirty_total() < shared.cache.capacity() && !tier.closing.load(Relaxed);
+        for (dirty, page) in self.dirty.iter().zip(self.pages) {
+            if is_cached {
+                let key = key(dirty.metric.entry.uuid, page.start);
+                shared.cache.insert(key, Value::Page(page));
+            }
+            dirty.metric.state().stored(&dirty.page);
+        }
+        tier.release(self.dirty);
+    }
+}
+
+fn build(
+    dirty: &[Dirty],
+    pages: &[PageData],
+    compression: Compression,
+) -> Result<Option<Extent>, String> {
+    if pages.is_empty() {
+        return Ok(None);
+    }
+    let micros = |time: Seconds| time.unsigned_abs() * 1_000_000;
+    let stored: Vec<_> = dirty
+        .iter()
+        .zip(pages)
+        .map(|(dirty, page)| StoredPage {
+            uuid: dirty.metric.entry.uuid,
+            start_time_ut: micros(page.start),
+            end_time_ut: micros(page.end),
+            update_every_s: page.update_every,
+            page: &page.page,
+        })
+        .collect();
+    Extent::build(&stored, compression)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }

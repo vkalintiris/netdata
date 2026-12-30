@@ -56,14 +56,14 @@ fn write_and_recover() {
         {
             let uuid = (fileno * 10) as u8 + i as u8;
             let extent = Extent::build(&[stored(uuid, &pages[i])], compression).unwrap();
-            let offset = data.append(&extent).unwrap();
+            let offset = data.append(&[&extent]).unwrap()[0];
             journal
-                .append(&Transaction {
+                .append(&[Transaction {
                     id,
                     extent_offset: offset,
                     extent_size: extent.bytes().len() as u32,
                     descriptors: extent.descriptors().to_vec(),
-                })
+                }])
                 .unwrap();
             id += 1;
 

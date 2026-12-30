@@ -4,8 +4,10 @@
 //! `u32 payload_length, u8 compression, u8 pages`, the page descriptors, the payload, `u32 crc` of all before it.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 use nd_base::Seconds;
+use zstd::bulk::Compressor;
 
 use super::descriptor::{DESCRIPTOR_BYTES, PageDescriptor};
 use super::validate::{ValidPage, latest_acceptable_time_s, validate};
@@ -19,6 +21,20 @@ use crate::page::{Page, PageType, gorilla};
 pub(crate) const HEADER_BYTES: usize = 6;
 pub(crate) const TRAILER_BYTES: usize = 4;
 const ZSTD_LEVEL: i32 = 3;
+
+thread_local! {
+    /// To set up its tables costs more than to compress an extent of short pages.
+    static ZSTD: RefCell<Option<Compressor<'static>>> = const { RefCell::new(None) };
+}
+
+fn zstd_compress(input: &[u8]) -> Option<Vec<u8>> {
+    ZSTD.with_borrow_mut(|place| {
+        if place.is_none() {
+            *place = Compressor::new(ZSTD_LEVEL).ok();
+        }
+        place.as_mut()?.compress(input).ok()
+    })
+}
 
 /// The smallest and largest extent sizes a journal may name.
 pub const MIN_EXTENT_SIZE: usize = HEADER_BYTES + DESCRIPTOR_BYTES + TRAILER_BYTES;
@@ -57,7 +73,7 @@ impl Compression {
         let output = match self {
             Self::None => return None,
             Self::Lz4 => lz4_flex::block::compress(input),
-            Self::Zstd => zstd::bulk::compress(input, ZSTD_LEVEL).ok()?,
+            Self::Zstd => zstd_compress(input)?,
         };
         (!output.is_empty() && output.len() < input.len()).then_some(output)
     }
@@ -183,6 +199,12 @@ impl Extent {
 
     pub fn descriptors(&self) -> &[PageDescriptor] {
         &self.descriptors
+    }
+}
+
+impl AsRef<[u8]> for Extent {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
     }
 }
 

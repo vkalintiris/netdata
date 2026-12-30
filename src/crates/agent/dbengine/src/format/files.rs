@@ -186,11 +186,6 @@ impl Aligned {
             length,
         }
     }
-    pub fn copy_of(bytes: &[u8]) -> Self {
-        let mut aligned = Self::zeroed(block_ceil(bytes.len() as u64) as usize);
-        put(aligned.bytes_mut(), 0, bytes);
-        aligned
-    }
     pub fn bytes(&self) -> &[u8] {
         &self.storage[self.start..self.start + self.length]
     }
@@ -223,7 +218,7 @@ pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Re
 /// Writes once. C tries for 2.4 seconds here; the writer of the engine keeps the pages in memory and tries again later.
 fn write_blocks(file: &File, offset: u64, bytes: &Aligned) -> io::Result<()> {
     #[cfg(all(test, target_os = "linux"))]
-    faults::on_write(file)?;
+    faults::on_write(file, bytes.bytes().len())?;
     file.write_all_at(bytes.bytes(), offset)
 }
 
@@ -277,13 +272,22 @@ impl Appender {
         })
     }
 
-    /// The space is taken even when the write fails.
-    fn append(&mut self, bytes: &[u8]) -> io::Result<u64> {
-        let block = Aligned::copy_of(bytes);
-        let offset = self.position;
-        self.position += block.bytes().len() as u64;
-        write_blocks(&self.file, offset, &block)?;
-        Ok(offset)
+    /// Writes all parts at once, each from the start of a block, and returns where they are. The space is taken even when
+    /// the write fails.
+    fn append<T: AsRef<[u8]>>(&mut self, parts: &[T]) -> io::Result<Vec<u64>> {
+        let padded = |part: &T| block_ceil(part.as_ref().len() as u64) as usize;
+        let mut blocks = Aligned::zeroed(parts.iter().map(padded).sum());
+        let mut offsets = Vec::with_capacity(parts.len());
+        let mut at = 0;
+        for part in parts {
+            put(blocks.bytes_mut(), at, part.as_ref());
+            offsets.push(self.position + at as u64);
+            at += padded(part);
+        }
+        let start = self.position;
+        self.position += at as u64;
+        write_blocks(&self.file, start, &blocks)?;
+        Ok(offsets)
     }
 }
 
@@ -308,9 +312,9 @@ impl Datafile {
         self.0.position
     }
 
-    /// Appends an extent and returns its offset.
-    pub fn append(&mut self, extent: &Extent) -> io::Result<u64> {
-        self.0.append(extent.bytes())
+    /// Appends extents with one write, and returns the offset of each.
+    pub fn append(&mut self, extents: &[&Extent]) -> io::Result<Vec<u64>> {
+        self.0.append(extents)
     }
 
     /// The bytes of the extent of `size` bytes at `offset`, for [`super::extent::DecodedExtent::decode`].
@@ -351,8 +355,10 @@ impl Journal {
         self.0.position
     }
 
-    pub fn append(&mut self, transaction: &Transaction) -> io::Result<()> {
-        self.0.append(&transaction.encode()).map(|_| ())
+    /// Appends transactions with one write.
+    pub fn append(&mut self, transactions: &[Transaction]) -> io::Result<()> {
+        let encoded: Vec<_> = transactions.iter().map(Transaction::encode).collect();
+        self.0.append(&encoded).map(|_| ())
     }
 }
 
@@ -429,6 +435,8 @@ pub(crate) mod faults {
         Write(i32),
         /// Writing does not return until the fault is gone.
         HangWrite,
+        /// Writing takes so many bytes in a second.
+        SlowWrite(u32),
         HangRead,
         /// Reading behind the first block fails.
         Read(i32),
@@ -464,8 +472,13 @@ pub(crate) mod faults {
         }
     }
 
-    pub fn on_write(file: &File) -> io::Result<()> {
+    pub fn on_write(file: &File, bytes: usize) -> io::Result<()> {
         match wait_while(file, Fault::HangWrite) {
+            Some(Fault::SlowWrite(rate)) => {
+                let seconds = bytes as f64 / f64::from(rate);
+                std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+                Ok(())
+            }
             Some(Fault::Write(code)) => Err(io::Error::from_raw_os_error(code)),
             Some(Fault::Panic) => {
                 let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();

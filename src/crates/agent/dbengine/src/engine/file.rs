@@ -21,7 +21,7 @@ use crate::format::index::{IndexBuilder, IndexPage};
 use crate::format::journal_v2::{self as v2, Header, MetricEntry};
 use crate::format::{BLOCK_SIZE, Datafile, FileKind, TierDir};
 
-/// Where a page is. The files that are rotated away while someone holds this stay readable if they were open.
+/// Where a page is. The files that are rotated away while someone holds this stay readable.
 #[derive(Clone, Debug)]
 pub enum Place {
     Memory(PageData),
@@ -199,11 +199,13 @@ impl DataFile {
     }
 
     pub fn key(&self, uuid: Uuid, start: Seconds) -> Key {
-        Key::Page {
-            file: self.id,
-            uuid,
-            start,
-        }
+        self.key_maker()(uuid, start)
+    }
+
+    /// Makes the keys of pages without the file.
+    pub fn key_maker(&self) -> impl Fn(Uuid, Seconds) -> Key + use<> {
+        let file = self.id;
+        move |uuid, start| Key::Page { file, uuid, start }
     }
 
     pub fn is_retired(&self) -> bool {
@@ -472,6 +474,15 @@ impl DataFile {
             at += length;
         }
         Ok(())
+    }
+
+    /// Opens what is not open, so that a query which has found pages here can read them after rotation. What cannot be opened
+    /// is an error of that query.
+    pub fn keep_readable(&self) {
+        let _ = self.data();
+        if self.is_sealed() {
+            let _ = self.index_file();
+        }
     }
 
     fn index_file(&self) -> Result<Arc<IndexFile>, ReadError> {

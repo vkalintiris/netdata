@@ -172,6 +172,7 @@ pub fn open_tier(
         last_fileno,
         next_transaction: next_transaction_id,
         unsure: Vec::new(),
+        settling: None,
         _lock: lock,
     })
 }

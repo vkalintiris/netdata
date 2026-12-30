@@ -236,7 +236,7 @@ impl Cache {
         let before = shard.bytes;
         change(shard);
         let shards = self.shards.len() as u64;
-        let capacity = self.total_capacity() / shards;
+        let capacity = self.capacity() / shards;
         // one that would have left a cache of the largest size too says nothing
         let evicted = shard.shrink(capacity, self.max_growth.load(Relaxed) / shards);
         self.evicted.fetch_add(evicted, Relaxed);
@@ -254,7 +254,8 @@ impl Cache {
         });
     }
 
-    fn total_capacity(&self) -> u64 {
+    /// The size that it may have now.
+    pub fn capacity(&self) -> u64 {
         self.capacity.load(Relaxed) + self.growth.load(Relaxed)
     }
 
@@ -316,7 +317,7 @@ impl Cache {
 
     /// Sets the wanted size, and how far the cache may grow beyond it.
     pub fn set_capacity(&self, capacity: u64, max_growth: u64) {
-        let before = self.total_capacity();
+        let before = self.capacity();
         self.capacity.store(capacity, Relaxed);
         self.max_growth.store(max_growth, Relaxed);
         self.growth.fetch_min(max_growth, Relaxed);
@@ -331,7 +332,7 @@ impl Cache {
     /// Gives back a part of the growth.
     pub fn give_back(&self) {
         const LEAST: u64 = 1 << 20;
-        let before = self.total_capacity();
+        let before = self.capacity();
         let growth = self.growth.load(Relaxed);
         self.growth
             .store(growth.saturating_sub((growth / 16).max(LEAST)), Relaxed);
@@ -339,7 +340,7 @@ impl Cache {
     }
 
     fn shrink_from(&self, before: u64) {
-        if self.total_capacity() < before {
+        if self.capacity() < before {
             for shard in &self.shards {
                 self.change(&mut lock(shard), |_| {});
             }
@@ -353,7 +354,7 @@ impl Cache {
     pub fn statistics(&self) -> CacheStatistics {
         CacheStatistics {
             bytes: self.bytes(),
-            capacity: self.total_capacity(),
+            capacity: self.capacity(),
             entries: self.shards.iter().map(|s| lock(s).slots.len() as u64).sum(),
             hits: self.hits.load(Relaxed),
             misses: self.misses.load(Relaxed),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Threads that read ahead for queries, the most urgent first.
+//! Threads that work for others, the most urgent work first: they read ahead for queries, or compress what is written.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -56,22 +56,29 @@ struct Shared {
 pub struct Pool {
     shared: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    count: usize,
 }
 
 impl Pool {
-    pub fn new(threads: usize) -> io::Result<Self> {
+    /// `name` is that of the threads, before their number.
+    pub fn new(name: &str, threads: usize) -> io::Result<Self> {
         let pool = Self {
             shared: Arc::default(),
             threads: Mutex::default(),
+            count: threads.max(1),
         };
-        for i in 0..threads.max(1) {
+        for i in 0..pool.count {
             let shared = Arc::clone(&pool.shared);
             let thread = thread::Builder::new()
-                .name(format!("DBENGINE-R{i}"))
+                .name(format!("{name}{i}"))
                 .spawn(move || shared.run())?;
             lock(&pool.threads).push(thread);
         }
         Ok(pool)
+    }
+
+    pub fn threads(&self) -> usize {
+        self.count
     }
 
     pub fn submit(&self, priority: Priority, work: impl FnOnce() + Send + 'static) {
@@ -122,7 +129,7 @@ impl Shared {
             if let Some(job) = queue.jobs.pop() {
                 drop(queue);
                 if let Err(panic) = contain(job.work) {
-                    error!("DBENGINE: a query that read ahead panicked: {panic}");
+                    error!("DBENGINE: a job of the engine panicked: {panic}");
                 }
                 queue = lock(&self.queue);
             } else {
@@ -141,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_job_that_panics_ends_no_thread() {
-        let pool = Pool::new(1).unwrap();
+        let pool = Pool::new("TEST", 1).unwrap();
         pool.submit(Priority::Normal, || panic!("a job"));
         let (sender, receiver) = mpsc::channel();
         pool.submit(Priority::Normal, move || {

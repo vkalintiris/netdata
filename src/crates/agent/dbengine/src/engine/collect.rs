@@ -83,7 +83,6 @@ impl PageCollector {
     fn close(&self) {
         if self.is_first {
             TierState::close_page(&self.metric, &mut self.metric.state());
-            self.metric.tier.wait_for_room();
         }
     }
 
@@ -207,7 +206,6 @@ impl Collector for PageCollector {
         let mut writer = Writer {
             counter: &mut self.counter,
             update_every,
-            closed: false,
         };
         // the page takes the sample only if its slot is the next one, or near enough to fill what lies between
         let mut gaps = 0;
@@ -219,12 +217,13 @@ impl Collector for PageCollector {
                 || distance % update_every != 0
                 || (slots > 1 && slots >= room)
             {
-                writer.close(&self.metric, &mut state);
+                TierState::close_page(&self.metric, &mut state);
             } else {
                 gaps = slots - 1;
             }
         }
-        if state.live().is_none_or(|live| live.hot.is_none()) {
+        let starts_page = state.live().is_none_or(|live| live.hot.is_none());
+        if starts_page {
             let slots = slots_of_new_page(kind, tier.number, self.seed, time, self.update_every);
             let page = match *writer.counter {
                 Some(counter) if is_counter => Page::new_counter(kind, slots, counter),
@@ -253,10 +252,9 @@ impl Collector for PageCollector {
                 flags: sample.flags,
             },
         );
-        let closed = writer.closed;
         drop(state);
         self.last = time;
-        if closed {
+        if starts_page {
             self.metric.tier.wait_for_room();
         }
     }
@@ -296,7 +294,6 @@ impl Drop for PageCollector {
 struct Writer<'a> {
     counter: &'a mut Option<f64>,
     update_every: Seconds,
-    closed: bool,
 }
 
 /// The count of an ordinary page of a higher tier can be wrong when it is large. It is still the best that there is to make a
@@ -333,13 +330,8 @@ impl Writer<'_> {
             }
         }
         if full {
-            self.close(metric, state);
+            TierState::close_page(metric, state);
         }
-    }
-
-    fn close(&mut self, metric: &MetricRef, state: &mut State) {
-        TierState::close_page(metric, state);
-        self.closed = true;
     }
 }
 

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Closed pages on their way from the collectors to the writer of a tier.
 //!
-//! Collection never depends on the disk. When the writer gets on but is too slow, collectors wait for it, each time for
-//! [`MAX_WAIT`] at most. When it does not get on they do not wait. In both cases the oldest pages are dropped, and
-//! counted, once they take more memory than allowed. A write that failed is tried again while the pages fit.
+//! Collection never depends on the disk. What counts is the memory of all pages that are not on disk, collected or closed:
+//! closing a page does not change it, so it costs no samples and never waits, whatever number of metrics ends at once. Only
+//! a sample that starts a page takes more memory. While the writer gets on but is too slow, it waits, for [`MAX_WAIT`] at
+//! most; while the writer does not get on, it does not wait. In both cases the oldest pages are dropped, and counted, once
+//! there is too much. A write that failed is tried again while the pages fit.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use super::sync::{lock, wait, wait_for};
 use super::tier::TierState;
 use crate::page::Page;
 
-/// How long one call of a collector waits for the writer.
+/// How long a sample that starts a page waits for the writer.
 const MAX_WAIT: Duration = Duration::from_millis(100);
 /// The pages that wait for the disk may always take this much, however small the cache is: several extents of each tier.
 pub const LEAST_ROOM: u64 = 32 << 20;
@@ -41,10 +43,18 @@ pub struct Dirty {
     number: u64,
 }
 
+/// Pages that the writer has taken for one extent: the number of the first one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchId(u64);
+
 pub enum Work {
     /// Look at rotation, and at files that could not be indexed.
     Check(u64),
-    Pages(Vec<Dirty>),
+    /// The pages of an extent.
+    Pages(BatchId, Vec<Dirty>),
+    /// Nothing more for now: go on with the pages that were taken before.
+    Nothing,
+    End,
 }
 
 /// The pages of the disk's bad times stay in the queue.
@@ -72,10 +82,12 @@ pub struct Queue {
     pages: VecDeque<Dirty>,
     /// Pages that ever came in.
     closed: u64,
-    /// The first number and the count of the pages that the writer has taken.
-    in_flight: Option<(u64, usize)>,
+    /// What the writer has taken and not finished, with the count of the pages, oldest first.
+    in_flight: VecDeque<(BatchId, usize)>,
     /// Since when the writer is at its current operation.
     busy_since: Option<Instant>,
+    /// When the writer has last finished something, after the engine began to stop.
+    progress_at_stop: Option<Instant>,
     trouble: Option<Trouble>,
     /// Batches that could not be written.
     failures: u64,
@@ -87,6 +99,7 @@ pub struct Queue {
     checks_done: u64,
     /// Write everything and end.
     stop: bool,
+    /// Without success in between.
     attempts_at_stop: u32,
     /// The engine no longer waits for this writer.
     abandoned: bool,
@@ -119,7 +132,7 @@ impl Queue {
 
     #[cfg(test)]
     pub fn is_writing(&self) -> bool {
-        self.in_flight.is_some()
+        !self.in_flight.is_empty()
     }
 
     #[cfg(test)]
@@ -130,7 +143,24 @@ impl Queue {
     /// The number of the oldest page that is not written.
     pub fn oldest(&self) -> Option<u64> {
         let waiting = self.pages.front().map(|dirty| dirty.number);
-        self.in_flight.map(|(number, _)| number).or(waiting)
+        self.in_flight.front().map(|(batch, _)| batch.0).or(waiting)
+    }
+
+    /// Pages that are not written.
+    pub fn unwritten(&self) -> u64 {
+        let in_flight: usize = self.in_flight.iter().map(|(_, count)| count).sum();
+        (self.pages.len() + in_flight) as u64
+    }
+
+    fn finish(&mut self, batch: BatchId) {
+        self.in_flight.retain(|(other, _)| *other != batch);
+        self.got_on();
+    }
+
+    fn got_on(&mut self) {
+        let now = Instant::now();
+        self.busy_since = (!self.in_flight.is_empty()).then_some(now);
+        self.progress_at_stop = self.stop.then_some(now);
     }
 }
 
@@ -139,11 +169,36 @@ impl Shared {
         self.dirty_bytes.iter().map(|tier| tier.load(Relaxed)).sum()
     }
 
-    /// The memory for pages that wait for the disk: as much as the pages being collected or the page cache take.
-    fn room(&self) -> u64 {
-        let hot = self.hot_bytes.load(Relaxed);
+    /// The memory of all pages that are not on disk.
+    pub fn unsaved(&self) -> u64 {
+        self.hot_bytes.load(Relaxed) + self.dirty_total()
+    }
+
+    /// How much there may be of it before collection waits, and before pages are dropped: what the pages being collected
+    /// take, and as much again for those that wait for the disk, or as much as the page cache if that is more.
+    ///
+    /// When collection ends, `hot_bytes` falls, and the same pages wait for the disk. So the most that it was counts until
+    /// they are written.
+    pub fn limits(&self) -> (u64, u64) {
+        let collected = self
+            .hot_bytes
+            .load(Relaxed)
+            .max(self.hot_peak.load(Relaxed));
         let least = self.least_room.load(Relaxed);
-        hot.max(self.config.page_cache_bytes).max(least)
+        let room = collected.max(self.config.page_cache_bytes).max(least);
+        (collected + room, collected + room + room / 4)
+    }
+
+    /// Before pages stop being collected.
+    fn remember_peak(&self) {
+        let hot = self.hot_bytes.load(Relaxed);
+        self.hot_peak.fetch_max(hot, Relaxed);
+    }
+
+    /// After pages were written or dropped. The peak follows the memory down but is never below it, so this alone cannot
+    /// bring the memory over its limit.
+    fn lower_peak(&self) {
+        self.hot_peak.fetch_min(self.unsaved(), Relaxed);
     }
 }
 
@@ -161,14 +216,19 @@ impl TierState {
     pub fn close(metric: &MetricRef, state: &mut State, hot: Hot) {
         let tier = &metric.tier;
         let data = hot.data();
-        hot.charge.end(&tier.shared.hot_bytes);
         if data.page.is_empty() {
+            hot.charge.end(&tier.shared.hot_bytes);
             state.tidy();
             return;
         }
+        // the new charge first: the sum must not look smaller in between
+        tier.shared.remember_peak();
+        let charge = Charge::new(tier.dirty_bytes(), data.page.memory_len());
+        hot.charge.end(&tier.shared.hot_bytes);
         let mut queue = lock(&tier.queue);
         if queue.ended {
             drop(queue);
+            charge.end(tier.dirty_bytes());
             tier.count_lost(1, data.slots().into());
             state.tidy();
             return;
@@ -178,7 +238,7 @@ impl TierState {
         queue.pages.push_back(Dirty {
             metric: metric.clone(),
             page: Arc::clone(&data.page),
-            charge: Charge::new(tier.dirty_bytes(), data.page.memory_len()),
+            charge,
             number,
         });
         state.live_mut().closed.push(data);
@@ -190,9 +250,11 @@ impl TierState {
         }
     }
 
-    /// Makes collection wait a little for a writer that cannot keep up, and drops pages if that is not enough.
+    /// For a sample that has started a page: waits a little for a writer that cannot keep up, and drops pages if that is
+    /// not enough.
     pub fn wait_for_room(&self) {
-        if self.shared.dirty_total() <= self.shared.room() {
+        let is_too_much = || self.shared.unsaved() > self.shared.limits().0;
+        if !is_too_much() {
             return;
         }
         let end = Instant::now() + MAX_WAIT;
@@ -200,7 +262,7 @@ impl TierState {
         // with little in this queue, the pages in excess are those of another tier
         while queue.pages.len() >= self.shared.config.pages_per_extent
             && queue.state() == WriterState::Working
-            && self.shared.dirty_total() > self.shared.room()
+            && is_too_much()
         {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -208,21 +270,27 @@ impl TierState {
             }
             queue = wait_for(&self.written, queue, left);
         }
+        let mut dropped = false;
         while self.is_over_the_limit()
             && let Some(dirty) = queue.pages.pop_front()
         {
             drop(queue);
             self.lose(dirty);
+            dropped = true;
             queue = lock(&self.queue);
+        }
+        let state = queue.state();
+        drop(queue);
+        if dropped {
+            self.tell_drops(state);
         }
     }
 
     /// Only the tier with the most pages drops some: the others get on.
     fn is_over_the_limit(&self) -> bool {
-        let room = self.shared.room();
         let own = self.dirty_bytes().load(Relaxed);
         let tiers = &self.shared.dirty_bytes;
-        self.shared.dirty_total() > room + room / 4
+        self.shared.unsaved() > self.shared.limits().1
             && tiers.iter().all(|tier| tier.load(Relaxed) <= own)
     }
 
@@ -236,18 +304,30 @@ impl TierState {
         if let Some(data) = data {
             self.count_lost(1, data.slots().into());
         }
-        dirty.charge.end(self.dirty_bytes());
+        self.release([dirty]);
     }
 
     pub fn count_lost(&self, pages: u64, samples: u64) {
-        let total = self.counters.pages_lost.fetch_add(pages, Relaxed) + pages;
+        self.counters.pages_lost.fetch_add(pages, Relaxed);
         self.counters.samples_lost.fetch_add(samples, Relaxed);
-        if pages > 0 && self.logs.losses.ready() {
-            error!(
-                tier = self.number,
-                "DBENGINE: samples are lost because they cannot be stored: {total} pages so far"
-            );
+    }
+
+    /// While the engine lives. What its end costs is told once, by the engine.
+    fn tell_drops(&self, state: WriterState) {
+        if !self.logs.losses.ready() {
+            return;
         }
+        let why = match state {
+            WriterState::Working => "is too slow",
+            WriterState::Failing => "refuses to write",
+            WriterState::Stalled => "does not answer",
+            WriterState::Ended => return,
+        };
+        let total = self.counters.pages_lost.load(Relaxed);
+        error!(
+            tier = self.number,
+            "DBENGINE: the disk {why}, and too many samples wait for it: the oldest are dropped, {total} pages so far"
+        );
     }
 
     /// Waits until all pages that are closed now are written, and all checks that were asked for are made. While the disk
@@ -282,15 +362,20 @@ impl TierState {
         let mut queue = lock(&self.queue);
         queue.stop = true;
         queue.retry = true;
+        queue.progress_at_stop = Some(Instant::now());
         drop(queue);
         self.work.notify_all();
     }
 
-    /// Whether the writer has ended before `deadline`.
-    pub fn wait_for_end(&self, deadline: Option<Instant>) -> bool {
+    /// Whether the writer has ended before `deadline`, and without a pause of `patience`.
+    pub fn wait_for_end(&self, deadline: Option<Instant>, patience: Option<Duration>) -> bool {
         let mut queue = lock(&self.queue);
         while !queue.ended {
-            let Some(deadline) = deadline else {
+            let stalled = queue
+                .progress_at_stop
+                .zip(patience)
+                .map(|(at, for_)| at + for_);
+            let Some(deadline) = deadline.into_iter().chain(stalled).min() else {
                 queue = wait(&self.written, queue);
                 continue;
             };
@@ -309,14 +394,14 @@ impl TierState {
         let mut queue = lock(&self.queue);
         queue.abandoned = true;
         let pages = std::mem::take(&mut queue.pages);
-        let in_flight = queue.in_flight.map_or(0, |(_, count)| count);
+        let in_flight = queue.unwritten();
         drop(queue);
         let samples = pages.iter().map(|dirty| u64::from(dirty.page.used())).sum();
         self.count_lost(pages.len() as u64, samples);
-        for dirty in pages {
-            dirty.charge.end(self.dirty_bytes());
-        }
-        in_flight as u64
+        self.release(pages);
+        // the writer may wait for others, who may have ended
+        self.work.notify_all();
+        in_flight
     }
 
     /// No writer is left.
@@ -328,8 +413,9 @@ impl TierState {
 
 /// For the writer.
 impl TierState {
-    /// Waits for something to do. `None` when the writer has to end.
-    pub fn next_work(&self) -> Option<Work> {
+    /// What to do next, for a writer that has `building` extents in its hands and wants at most `ahead` of them. It waits
+    /// only when it has none.
+    pub fn next_work(&self, building: usize, ahead: usize) -> Work {
         let batch = self.shared.config.pages_per_extent;
         let mut queue = lock(&self.queue);
         loop {
@@ -337,7 +423,11 @@ impl TierState {
             // first, so that much work cannot put it off for ever
             if queue.checks_asked > queue.checks_done && !queue.stop {
                 queue.busy_since = Some(Instant::now());
-                return Some(Work::Check(queue.checks_asked));
+                return Work::Check(queue.checks_asked);
+            }
+            // one extent is enough to try a disk that has failed
+            if building >= ahead || (building > 0 && queue.trouble.is_some()) {
+                return Work::Nothing;
             }
             let retry_at = queue.trouble.as_ref().map(|trouble| trouble.retry_at);
             let now = Instant::now();
@@ -345,18 +435,22 @@ impl TierState {
             let partial = queue.stop || queue.flushing > 0 || retry_at.is_some();
             if may_try && (count >= batch || (partial && count > 0)) {
                 queue.retry = false;
-                queue.busy_since = Some(now);
+                queue.busy_since.get_or_insert(now);
                 let pages: Vec<_> = queue.pages.drain(..count.min(batch)).collect();
-                queue.in_flight = pages.first().map(|first| (first.number, pages.len()));
-                return Some(Work::Pages(pages));
+                let batch = BatchId(pages.first().map_or(0, |first| first.number));
+                queue.in_flight.push_back((batch, pages.len()));
+                return Work::Pages(batch, pages);
             }
-            if queue.stop && count == 0 {
+            if building > 0 {
+                return Work::Nothing;
+            }
+            if queue.stop && count == 0 && (queue.in_flight.is_empty() || queue.abandoned) {
                 // rotation also when the engine did not live long
                 if queue.checks_asked > queue.checks_done && !queue.abandoned {
                     queue.busy_since = Some(now);
-                    return Some(Work::Check(queue.checks_asked));
+                    return Work::Check(queue.checks_asked);
                 }
-                return None;
+                return Work::End;
             }
             queue = match retry_at.filter(|at| count > 0 && *at > now) {
                 Some(at) => wait_for(&self.work, queue, at - now),
@@ -369,6 +463,8 @@ impl TierState {
     pub fn progress(&self) {
         let mut queue = lock(&self.queue);
         if queue.busy_since.is_some() {
+            queue.got_on();
+            // also when it checks the files, and has no pages
             queue.busy_since = Some(Instant::now());
         }
     }
@@ -376,26 +472,39 @@ impl TierState {
     pub fn checked(&self, check: u64) {
         let mut queue = lock(&self.queue);
         queue.checks_done = check;
-        queue.busy_since = None;
+        queue.got_on();
         drop(queue);
         self.written.notify_all();
     }
 
     /// The memory of these pages is free, or belongs to others now.
-    pub fn release(&self, pages: Vec<Dirty>) {
+    pub fn release(&self, pages: impl IntoIterator<Item = Dirty>) {
         for dirty in pages {
             dirty.charge.end(self.dirty_bytes());
         }
+        self.shared.lower_peak();
     }
 
-    /// The writer is done with its batch.
-    pub fn batch_done(&self, written: bool) {
+    /// Nothing is left to do for these pages.
+    pub fn batch_done(&self, batch: BatchId) {
         let mut queue = lock(&self.queue);
-        queue.in_flight = None;
-        queue.busy_since = None;
-        let over = written.then(|| queue.trouble.take()).flatten();
+        queue.finish(batch);
+        let is_last = queue.in_flight.is_empty();
         drop(queue);
         self.written.notify_all();
+        if is_last {
+            // the writer may wait for it to end
+            self.work.notify_all();
+        }
+    }
+
+    /// Extents were written.
+    pub fn disk_works(&self) {
+        let mut queue = lock(&self.queue);
+        queue.got_on();
+        queue.attempts_at_stop = 0;
+        let over = queue.trouble.take();
+        drop(queue);
         if let Some(trouble) = over {
             info!(
                 tier = self.number,
@@ -405,8 +514,9 @@ impl TierState {
         }
     }
 
-    /// The disk refused these pages. They go back to the queue, unless the engine stops and cannot wait.
-    pub fn batch_refused(&self, pages: Vec<Dirty>, error: &std::io::Error) {
+    /// The disk refused these pages, which are all that the writer has. They go back to the queue, unless the engine stops
+    /// and cannot wait.
+    pub fn refused(&self, batches: Vec<(BatchId, Vec<Dirty>)>, error: &std::io::Error) {
         let now = Instant::now();
         let mut queue = lock(&self.queue);
         let (since, pause) = match &queue.trouble {
@@ -421,12 +531,13 @@ impl TierState {
             pause,
         });
         queue.failures += 1;
-        queue.in_flight = None;
-        queue.busy_since = None;
         queue.attempts_at_stop += u32::from(queue.stop);
         let mut lost = Vec::new();
-        for dirty in pages.into_iter().rev() {
-            queue.pages.push_front(dirty);
+        for (batch, pages) in batches.into_iter().rev() {
+            queue.finish(batch);
+            for dirty in pages.into_iter().rev() {
+                queue.pages.push_front(dirty);
+            }
         }
         if queue.abandoned || queue.attempts_at_stop >= ATTEMPTS_AT_STOP {
             lost.extend(std::mem::take(&mut queue.pages));
@@ -447,11 +558,11 @@ impl TierState {
         }
     }
 
-    /// These pages cannot be stored at all.
-    pub fn batch_lost(&self, pages: Vec<Dirty>) {
+    /// These pages of an extent cannot be stored at all.
+    pub fn lose_all(&self, batch: BatchId, pages: Vec<Dirty>) {
         for dirty in pages {
             self.lose(dirty);
         }
-        self.batch_done(false);
+        self.batch_done(batch);
     }
 }

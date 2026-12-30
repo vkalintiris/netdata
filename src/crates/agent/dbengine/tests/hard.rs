@@ -86,8 +86,13 @@ fn collection_queries_flushing_and_rotation_at_the_same_time() {
                     let after = (collected - back).max(start);
                     let count = check(tier, n, after, collected, "while collecting");
                     // a point that was collected is there, unless rotation took it
-                    let first = tier.retention(&id(n)).map_or(0, |r| r.first);
-                    let expected = collected - after.max(first) + 1;
+                    let Some(retention) = tier.retention(&id(n)) else {
+                        // of a thread that was done early, rotation can take everything
+                        let now = progress[thread as usize].load(Relaxed);
+                        assert!(collected < start || now == start + length - 1);
+                        continue;
+                    };
+                    let expected = collected - after.max(retention.first) + 1;
                     assert!(count as i64 >= expected, "{count} of {expected} points");
                     read.fetch_add(count as u64, Relaxed);
                     largest_cache.fetch_max(engine.statistics().cache.bytes, Relaxed);
