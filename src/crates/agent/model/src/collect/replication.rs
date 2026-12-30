@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::{Arc, atomic::Ordering};
 
-use nd_base::{Algorithm, Microseconds, Seconds, SnFlags};
+use nd_base::{Microseconds, Seconds, SnFlags};
 
 use super::{
     AfterUnlock, LATEST, MAX_UPDATE_EVERY, Now, Refused, UnknownDimension, is_valid_time,
@@ -102,8 +102,7 @@ impl Replication {
         } else {
             (f64::NAN, SnFlags::NONE)
         };
-        let is_counter = dimension.info().algorithm == Algorithm::Incremental;
-        state.store(&mut self.after.storing, is_counter, end, value, flags);
+        state.store(&mut self.after.storing, end, value, flags);
         state.last_collected_time = time;
         state.counter = state.counter.saturating_add(1);
         state.publish();

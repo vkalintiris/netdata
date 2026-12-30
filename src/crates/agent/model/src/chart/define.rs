@@ -491,6 +491,7 @@ impl Chart {
             .collect();
         let mut state = DimensionCollection {
             dimension: dimension.clone(),
+            is_counter: spec.algorithm == Algorithm::Incremental,
             lane: Lane::zero(spec.float),
             updated: false,
             previous_missing: false,
@@ -544,6 +545,7 @@ impl Chart {
         if info.algorithm != before.algorithm
             && let Some(state) = collection.dimension_mut(dimension)
         {
+            state.is_counter = info.algorithm == Algorithm::Incremental;
             // what it carries means something else now, so the next sample is a first one
             state.counter = 0;
             state.last_calculated = 0.0;

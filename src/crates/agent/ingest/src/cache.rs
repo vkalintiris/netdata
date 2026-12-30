@@ -22,7 +22,8 @@ pub(crate) struct DimState {
     /// Of `SET`; waits for the `END` of the chart, over `BEGIN` lines too, as in C.
     pub set: Option<Collected>,
     pub point: Option<Point>,
-    pub restore: Option<ReplicatedState>,
+    /// In a box because only replication has it, and every sample passes here.
+    pub restore: Option<Box<ReplicatedState>>,
     /// The end of what was stored before the first request of a replication. An answer can begin before it, because other dimensions of the
     /// chart lack more; and what is stored already would count twice in the higher tiers.
     pub stored_until: Seconds,

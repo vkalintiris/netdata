@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::Arc;
 
-use nd_base::{Algorithm, Seconds, SnFlags};
+use nd_base::{Seconds, SnFlags};
 
 use super::{AfterUnlock, Now, Refused, UnknownDimension, is_valid_time, microseconds};
 use crate::{
@@ -144,13 +144,16 @@ impl PointUpdate {
         if let Some(stream) = &mut after.stream {
             stream.stored(chart, state, microseconds(*end), value, flags);
         }
-        let is_counter = dimension.info().algorithm == Algorithm::Incremental;
-        state.store(&mut after.storing, is_counter, *end, value, flags);
+        state.store(&mut after.storing, *end, value, flags);
 
         state.last_collected_time = microseconds(*end);
         state.last_stored = value;
         // where raw samples go on from here: a value to interpolate from, but nothing of a counter is left to store
-        state.last_calculated = if is_gap || is_counter { 0.0 } else { value };
+        state.last_calculated = if is_gap || state.is_counter {
+            0.0
+        } else {
+            value
+        };
         state.previous_missing = is_gap;
         if !state.updated {
             state.counter = state.counter.saturating_add(1);

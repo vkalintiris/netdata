@@ -39,12 +39,11 @@ impl DimensionCollection {
     pub(super) fn store(
         &mut self,
         storing: &mut Storing,
-        is_counter: bool,
         end: Seconds,
         value: f64,
         flags: SnFlags,
     ) {
-        let flags = flags.with(if is_counter {
+        let flags = flags.with(if self.is_counter {
             SnFlags::COUNTER_SOURCE
         } else {
             SnFlags::ORDINARY_SOURCE
@@ -113,8 +112,7 @@ impl DimensionCollection {
                 storing.count(index);
             }
             if tier.next_end_time != 0 && tier.building.end_time != 0 {
-                tier.completed = tier.building;
-                tier.completed.end_time = tier.next_end_time;
+                tier.complete();
                 if tier.store_completed() {
                     storing.count(index);
                 }
@@ -139,6 +137,16 @@ impl DimensionCollection {
 }
 
 impl TierCollection {
+    /// The window of the point being built is over.
+    fn complete(&mut self) {
+        let built = std::mem::replace(&mut self.building, StoragePoint::UNSET);
+        match &mut self.completed {
+            Some(point) => **point = built,
+            None => self.completed = Some(Box::new(built)),
+        }
+        self.completed_until = self.next_end_time;
+    }
+
     fn add(&mut self, index: usize, storing: &mut Storing, mut point: StoragePoint) {
         let Some(every) = tier_update_every(storing.update_every, self.grouping) else {
             return;
@@ -149,24 +157,22 @@ impl TierCollection {
 
         // Some time after it was complete, at the turn of this chart. Slow collection can skip the exact second.
         let turn = Seconds::from(self.flush_modulo.max(1));
-        if self.completed.end_time != 0
-            && point.start_time - point.start_time.rem_euclid(turn) > self.completed.end_time
+        if self.completed_until != 0
+            && point.start_time - point.start_time.rem_euclid(turn) > self.completed_until
             && self.store_completed()
         {
             storing.count(index);
         }
 
-        let end_of_window = end_of_window(point.end_time, every);
         if self.next_end_time == 0 {
-            self.next_end_time = end_of_window;
+            self.next_end_time = end_of_window(point.end_time, every);
         }
         if point.start_time >= self.next_end_time {
             if self.store_completed() {
                 storing.count(index);
             }
-            self.completed = std::mem::replace(&mut self.building, StoragePoint::UNSET);
-            self.completed.end_time = self.next_end_time;
-            self.next_end_time = end_of_window;
+            self.complete();
+            self.next_end_time = end_of_window(point.end_time, every);
         }
         merge(&mut self.building, &point);
     }

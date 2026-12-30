@@ -236,12 +236,12 @@ impl<O: Outward> Session<O> {
             } else {
                 nd_plugin_proto::command::Collected::Int(value.as_i64())
             };
-            dim.restore = Some(ReplicatedState {
+            dim.restore = Some(Box::new(ReplicatedState {
                 last_collected_time: line.last_collected_ut,
                 last_collected: collected(last),
                 last_calculated: line.last_calculated_value,
                 last_stored: line.last_stored_value,
-            });
+            }));
         }
         Ok(())
     }
@@ -291,7 +291,7 @@ impl<O: Outward> Session<O> {
                     }
                     if let Some(from) = dim.restore.take() {
                         // counted by its value, if it had one
-                        let _ = replication.restore_dimension(&dim.dim, from);
+                        let _ = replication.restore_dimension(&dim.dim, *from);
                     }
                 }
                 if let Some((collected, updated)) = chart_state {

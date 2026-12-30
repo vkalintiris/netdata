@@ -34,19 +34,20 @@ impl TierCollection {
             grouping: tier.grouping,
             next_end_time: 0,
             building: StoragePoint::UNSET,
-            completed: StoragePoint::UNSET,
+            completed_until: 0,
+            completed: (tier.grouping > 1).then(|| Box::new(StoragePoint::UNSET)),
             flush_modulo: (modulo % every).saturating_add(1),
         }
     }
     /// The point that is complete but waits for its turn. True when there was one.
     pub(crate) fn store_completed(&mut self) -> bool {
-        let point = std::mem::replace(&mut self.completed, StoragePoint::UNSET);
-        if point.end_time == 0 {
+        let end = std::mem::take(&mut self.completed_until);
+        if end == 0 {
             return false;
         }
-        if let Some(collector) = &mut self.collector {
+        if let (Some(collector), Some(point)) = (&mut self.collector, &self.completed) {
             collector.store(Sample {
-                end_time: microseconds(point.end_time),
+                end_time: microseconds(end),
                 sum: point.sum,
                 min: point.min,
                 max: point.max,

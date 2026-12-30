@@ -417,7 +417,7 @@ fn store_due_points(
             if let Some(stream) = &mut after.stream {
                 stream.stored(chart, state, span.next_slot, value, flags);
             }
-            state.store(&mut after.storing, row.is_counter(), slot, value, flags);
+            state.store(&mut after.storing, slot, value, flags);
             if span.store {
                 state.last_stored = value;
             }

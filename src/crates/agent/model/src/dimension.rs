@@ -145,6 +145,8 @@ impl Lane {
 /// The collection state of one dimension. It lives in [`crate::ChartCollection`], under the lock of the chart.
 pub struct DimensionCollection {
     pub dimension: Arc<Dimension>,
+    /// By the algorithm in its description. A copy, because every sample asks.
+    pub(crate) is_counter: bool,
     pub lane: Lane,
     pub updated: bool,
     /// The last accepted update of the chart lacked this dimension.
@@ -185,8 +187,11 @@ pub struct TierCollection {
     pub next_end_time: Seconds,
     /// The point being built.
     pub building: StoragePoint,
-    /// Complete, and stored a little later so that charts do not all write at once.
-    pub completed: StoragePoint,
+    /// When the point in `completed` ends. Zero while none waits there.
+    pub completed_until: Seconds,
+    /// Complete, and stored a little later so that charts do not all write at once. In a box because every sample reads the
+    /// rest, and seldom this. The box stays, so that samples do not allocate; the lowest tier needs none.
+    pub completed: Option<Box<StoragePoint>>,
     pub flush_modulo: u16,
 }
 
