@@ -5,8 +5,8 @@
 //! trainings that follow each other read the same extents.
 //!
 //! A pass takes `train every`, however long the queue is. A dimension without a model does not wait for it: it is
-//! in a second line too, by the time at which it is looked at next. That line goes before the passes, and a pass
-//! takes no time for what is its work. C has only the passes.
+//! in a second line too, by the time at which it is looked at next. The line and the passes
+//! take turns, each at its own pace, and a pass takes no time for what is the line's work. C has only the passes.
 //!
 //! C: `ml/ml_queue.cc`.
 

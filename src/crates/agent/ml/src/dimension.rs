@@ -44,8 +44,8 @@ struct State {
     queued: bool,
     /// The line of dimensions without a model holds this one.
     awaiting: bool,
-    /// The line trained it: the next turn of the passes is taken.
-    line_trained: bool,
+    /// When the line trained it last, on the trainer's clock. 0 for never.
+    line_trained: u32,
     /// ml.db was asked for the models.
     asked: bool,
     /// ml.db could not be asked for the models.
@@ -312,19 +312,20 @@ impl MlDimension {
         claim.then_some(state.generation)
     }
 
-    /// The line has given it a model.
-    pub(crate) fn trained_from_line(&self) {
-        self.0.lock().line_trained = true;
+    /// The line has given it a model at `at`, on the trainer's clock.
+    pub(crate) fn trained_from_line(&self, at: u32) {
+        self.0.lock().line_trained = at;
     }
 
-    pub(crate) fn claim_for_training(&self) -> Claim {
+    /// What the line trained after `recent` is left out.
+    pub(crate) fn claim_for_training(&self, recent: u32) -> Claim {
         let mut state = self.0.lock();
         if state.downstream {
             state.queued = false;
             return Claim::Drop;
         }
         let of_line = state.awaiting && state.models.is_empty() && state.variable;
-        if std::mem::take(&mut state.line_trained) || of_line {
+        if state.line_trained > recent || of_line {
             return Claim::Skip;
         }
         if !state.variable || state.training {

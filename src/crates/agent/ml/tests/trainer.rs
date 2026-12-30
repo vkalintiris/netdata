@@ -518,9 +518,40 @@ fn a_pass_leaves_out_what_the_line_has_trained() {
     trainer.step_at(&mut worker, after(60)).unwrap();
     let stats = trainer.worker_stats()[0];
     assert_eq!((stats.ok, trainer.queue().size), (1, 1));
-    // the next pass trains it again
+    // a pass trains it again once half a `train every` has gone by
+    let half = u64::from(config(&[]).train_every) / 2;
     trainer.step_at(&mut worker, after(120)).unwrap();
+    assert_eq!(trainer.worker_stats()[0].ok, 1);
+    trainer.step_at(&mut worker, after(90 + half)).unwrap();
     assert_eq!(trainer.worker_stats()[0].ok, 2);
+}
+
+#[test]
+fn the_passes_keep_their_turns_while_the_line_has_work() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let chart = MlChart::default();
+    let add = |key| {
+        let handle = daemon.add(key, &host, wave(2000, 1));
+        feed(&trainer, &chart, &handle, &wave(20, 1));
+        trainer.enqueue(key, &handle.metric.state);
+        handle
+    };
+    let old = add(0);
+    let mut worker = Worker::new(0);
+    trainer.step_at(&mut worker, after(60)).unwrap();
+    assert_eq!(old.metric.state.models().len(), 1);
+    // more arrive than the line can be done with: the old one is trained again beside them
+    let new: Vec<_> = (1..50).map(add).collect();
+    let later = 90 + u64::from(config(&[]).train_every) / 2;
+    feed(&trainer, &chart, &old, &wave(20, 2));
+    for _ in 0..3 {
+        trainer.step_at(&mut worker, after(later)).unwrap();
+    }
+    assert_eq!(old.metric.state.models().len(), 2);
+    assert!(new.iter().any(|h| h.metric.state.models().is_empty()));
 }
 
 #[test]

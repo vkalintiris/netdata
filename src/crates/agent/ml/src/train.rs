@@ -190,6 +190,8 @@ pub struct WorkerStats {
 #[derive(Debug, Default)]
 pub struct Worker {
     pub(crate) index: usize,
+    /// The last training was of the line: the passes have the next.
+    took_first: bool,
     values: Vec<f64>,
     samples: Vec<Sample>,
 }
@@ -225,6 +227,8 @@ pub struct Trainer<R: Registry> {
     /// The second of the last log line about a model for another host.
     other_host_logged: AtomicU64,
     stats: Box<[Mutex<WorkerStats>]>,
+    /// The start of the clock of what the line trained.
+    started: Instant,
 }
 
 fn now() -> Seconds {
@@ -262,6 +266,7 @@ impl<R: Registry> Trainer<R> {
             received: AtomicU64::new(0),
             other_host_logged: AtomicU64::new(0),
             stats,
+            started: Instant::now(),
         }
     }
 
@@ -543,6 +548,12 @@ impl<R: Registry> Trainer<R> {
         Duration::from_micros(micros.min(1_000_000 * threads))
     }
 
+    /// Seconds from the start to `now`, plus one.
+    fn clock(&self, now: Instant) -> u32 {
+        let seconds = now.saturating_duration_since(self.started).as_secs();
+        u32::try_from(seconds).unwrap_or(u32::MAX - 1) + 1
+    }
+
     fn page_close_time(&self, key: &R::Key) -> Seconds {
         match self.registry.resolve(key) {
             Resolved::Found(target) => target
@@ -600,13 +611,15 @@ impl<R: Registry> Trainer<R> {
                 waiting.attempts += 1;
                 self.queue.push_first(waiting, now + wait);
             } else if result == TrainResult::Ok {
-                dimension.trained_from_line();
+                dimension.trained_from_line(self.clock(now));
             }
             let consumed = start.elapsed();
             let remaining = allotted.saturating_sub(consumed);
             let times = [allotted, consumed, remaining];
             self.account(worker.index, result, false, None, times);
-            return Some(remaining);
+            // Half of it: the passes have the other half, and keep their pace while the line has work.
+            worker.took_first = true;
+            return Some(remaining / 2);
         }
         Some(LOOKS_PAUSE)
     }
@@ -634,8 +647,11 @@ impl<R: Registry> Trainer<R> {
         if self.queue.stopped() {
             return None;
         }
-        // the line goes first: its training is the dimension's turn, which the passes then leave out
-        if let Some(sleep) = self.train_first(worker, now) {
+        // they take turns; a pass that has nothing to do gives its turn to the line
+        let after_line = std::mem::take(&mut worker.took_first);
+        if !(after_line && self.queue.len() > 0)
+            && let Some(sleep) = self.train_first(worker, now)
+        {
             return Some(self.after_training(sleep));
         }
         let idle = |due: Instant| due.saturating_duration_since(now).min(IDLE);
@@ -644,6 +660,8 @@ impl<R: Registry> Trainer<R> {
         {
             return Some(idle(due));
         }
+        // what the line trained less than half a `train every` ago
+        let recent = self.clock(now).saturating_sub(self.config.train_every / 2);
         let (key, pass, target) = loop {
             let key_of = |key: &R::Key| self.page_close_time(key);
             let (key, pass) = match self.queue.pop(now, LOOK_AGAIN, key_of) {
@@ -652,7 +670,12 @@ impl<R: Registry> Trainer<R> {
                     self.flush();
                     return Some(Duration::ZERO);
                 }
-                Popped::Idle => return Some(self.queue.first_due().map_or(IDLE, idle)),
+                Popped::Idle => {
+                    if after_line && let Some(sleep) = self.train_first(worker, now) {
+                        return Some(self.after_training(sleep));
+                    }
+                    return Some(self.queue.first_due().map_or(IDLE, idle));
+                }
                 Popped::Train(key, pass) => (key, pass),
             };
             let target = self.registry.resolve(&key);
@@ -661,7 +684,7 @@ impl<R: Registry> Trainer<R> {
                     if target.dimension().wants_load() {
                         self.load_models(target);
                     }
-                    Some(target.dimension().claim_for_training())
+                    Some(target.dimension().claim_for_training(recent))
                 }
                 Resolved::Gone | Resolved::Unavailable => None,
             };
@@ -700,7 +723,9 @@ impl<R: Registry> Trainer<R> {
             [allotted, consumed, remaining],
         );
 
-        Some(self.after_training(remaining))
+        // the other half is the line's
+        let sleep = if after_line { remaining / 2 } else { remaining };
+        Some(self.after_training(sleep))
     }
 
     /// A full batch of models is written at once, and then there is no sleep.
