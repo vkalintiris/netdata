@@ -41,6 +41,8 @@ pub struct Counters {
     /// Pages that could not be written anywhere, and their samples.
     pub pages_lost: AtomicU64,
     pub samples_lost: AtomicU64,
+    /// Samples that waited for the disk.
+    pub collection_waits: AtomicU64,
     /// Panics in the writer.
     pub writer_panics: AtomicU64,
     /// Collectors for a metric that had one.
@@ -54,6 +56,7 @@ pub struct Counters {
 pub struct Logs {
     pub writes: RateLimit,
     pub losses: RateLimit,
+    pub waits: RateLimit,
     pub duplicates: RateLimit,
     pub clock: RateLimit,
     pub counters: RateLimit,
@@ -66,6 +69,7 @@ impl Default for Logs {
         Self {
             writes: limit(),
             losses: limit(),
+            waits: limit(),
             duplicates: limit(),
             clock: limit(),
             counters: limit(),

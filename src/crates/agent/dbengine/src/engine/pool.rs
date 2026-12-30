@@ -6,13 +6,13 @@ use std::collections::BinaryHeap;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nd_storage::Priority;
 use tracing::error;
 
 use super::guard::contain;
-use super::sync::{join_until, lock, wait};
+use super::sync::{join_until, lock, wait, wait_for};
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -52,6 +52,13 @@ struct Shared {
     work: Condvar,
 }
 
+/// What a thread does once when it had no job for some time.
+#[derive(Clone, Copy)]
+pub struct Rest {
+    pub after: Duration,
+    pub work: fn(),
+}
+
 /// Nobody may depend on a job: those that did not start when the pool stops are dropped.
 pub struct Pool {
     shared: Arc<Shared>,
@@ -61,7 +68,7 @@ pub struct Pool {
 
 impl Pool {
     /// `name` is that of the threads, before their number.
-    pub fn new(name: &str, threads: usize) -> io::Result<Self> {
+    pub fn new(name: &str, threads: usize, rest: Option<Rest>) -> io::Result<Self> {
         let pool = Self {
             shared: Arc::default(),
             threads: Mutex::default(),
@@ -71,7 +78,7 @@ impl Pool {
             let shared = Arc::clone(&pool.shared);
             let thread = thread::Builder::new()
                 .name(format!("{name}{i}"))
-                .spawn(move || shared.run())?;
+                .spawn(move || shared.run(rest))?;
             lock(&pool.threads).push(thread);
         }
         Ok(pool)
@@ -120,7 +127,8 @@ impl Drop for Pool {
 }
 
 impl Shared {
-    fn run(&self) {
+    fn run(&self, rest: Option<Rest>) {
+        let mut rests_at = None;
         let mut queue = lock(&self.queue);
         loop {
             if queue.stop {
@@ -131,7 +139,18 @@ impl Shared {
                 if let Err(panic) = contain(job.work) {
                     error!("DBENGINE: a job of the engine panicked: {panic}");
                 }
+                rests_at = rest.map(|rest| (Instant::now() + rest.after, rest.work));
                 queue = lock(&self.queue);
+            } else if let Some((at, work)) = rests_at {
+                let left = at.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    drop(queue);
+                    work();
+                    rests_at = None;
+                    queue = lock(&self.queue);
+                } else {
+                    queue = wait_for(&self.work, queue, left);
+                }
             } else {
                 queue = wait(&self.work, queue);
             }
@@ -141,19 +160,43 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use super::*;
 
     #[test]
     fn a_job_that_panics_ends_no_thread() {
-        let pool = Pool::new("TEST", 1).unwrap();
+        let pool = Pool::new("TEST", 1, None).unwrap();
         pool.submit(Priority::Normal, || panic!("a job"));
         let (sender, receiver) = mpsc::channel();
         pool.submit(Priority::Normal, move || {
             let _ = sender.send(1);
         });
         assert_eq!(receiver.recv_timeout(Duration::from_secs(20)), Ok(1));
+    }
+
+    #[test]
+    fn a_thread_without_a_job_rests_once() {
+        static RESTS: AtomicU32 = AtomicU32::new(0);
+        let rest = Rest {
+            after: Duration::from_millis(20),
+            work: || {
+                RESTS.fetch_add(1, Relaxed);
+            },
+        };
+        let pool = Pool::new("TEST", 1, Some(rest)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(RESTS.load(Relaxed), 0);
+        for round in 1..3 {
+            pool.submit(Priority::Normal, || ());
+            let start = Instant::now();
+            while RESTS.load(Relaxed) < round {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(RESTS.load(Relaxed), round);
+        }
     }
 }

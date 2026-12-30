@@ -244,6 +244,62 @@ fn a_panic_in_the_writer_costs_one_extent() {
     assert_eq!(of_tier(&engine).writer, WriterState::Ended);
 }
 
+#[test]
+fn a_panic_after_the_write_leaves_nothing_to_wait_for() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, tier, dir) = open(temp.path());
+    let start = now_s() - 10_000;
+    faults::set(&dir, Some(Fault::PanicInPublish));
+    a_batch(&tier, start, 1.0);
+    let engine = in_time("flush", move || {
+        engine.flush();
+        engine
+    });
+    let statistics = of_tier(&engine);
+    assert_eq!(statistics.writer_panics, 1);
+    assert_eq!(u128::from(statistics.pages_lost), METRICS);
+    assert_eq!(statistics.dirty_bytes, 0);
+    a_batch(&tier, start + 10, 2.0);
+    let shutdown = move || {
+        engine.shutdown();
+        engine
+    };
+    let engine = in_time("shutdown", shutdown);
+    assert_eq!(u128::from(of_tier(&engine).pages_lost), METRICS);
+}
+
+#[test]
+fn a_panic_in_a_write_of_several_extents_costs_only_what_has_caused_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut engine, tier, dir) = open(temp.path());
+    // the pages of a round fit
+    engine.shared.least_room.store(queue::LEAST_ROOM, Relaxed);
+    let start = now_s() - 1_000_000;
+    let mut batches = 0;
+    // until the builders were fast enough for a write of several
+    while of_tier(&engine).writer_panics == 0 {
+        assert!(batches < 4000);
+        faults::set(&dir, Some(Fault::HangWrite));
+        for _ in 0..40 {
+            a_batch(&tier, start + batches * 10, 1.0);
+            batches += 1;
+        }
+        assert_eq!(of_tier(&engine).pages_lost, 0);
+        // one extent of this test fits
+        faults::set(&dir, Some(Fault::PanicAbove(16 << 10)));
+        engine = in_time("flush", move || {
+            engine.flush();
+            engine
+        });
+    }
+    faults::set(&dir, None);
+    let statistics = of_tier(&engine);
+    assert_eq!((statistics.pages_lost, statistics.dirty_bytes), (0, 0));
+    drop((engine, tier));
+    let (_engine, tier, _) = open(temp.path());
+    assert_eq!(values(&tier, 5).len(), batches as usize * 10);
+}
+
 fn panics_once() -> Option<u64> {
     static CALLED: AtomicBool = AtomicBool::new(false);
     assert!(CALLED.swap(true, Relaxed), "the first call fails");
@@ -483,6 +539,8 @@ fn the_memory_has_a_limit_after_many_metrics_ended() {
         let statistics = of_tier(&engine);
         if fault == Fault::HangWrite {
             assert!(statistics.pages_lost > 100, "{statistics:?}");
+        } else {
+            assert!(statistics.collection_waits > 0, "{statistics:?}");
         }
         let last = start + 29_999;
         assert_eq!(values(&tier, 7).last(), Some(&(last, noise(last, 7))));
@@ -508,6 +566,38 @@ fn a_disk_that_fails_for_a_short_time_loses_nothing() {
     drop((engine, tier));
     let (_engine, tier, _) = open(temp.path());
     assert_eq!(values(&tier, 108).len(), 10);
+}
+
+#[test]
+fn a_disk_that_failed_is_tried_again_for_the_next_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, tier, dir) = open(temp.path());
+    let start = now_s() - 10_000;
+    faults::set(&dir, Some(Fault::Write(libc::EIO)));
+    a_batch(&tier, start, 1.0);
+    engine.flush();
+    for metric in 0..METRICS {
+        tier.delete_retention(&id(metric));
+    }
+    wait_until("the deleted pages are gone", || {
+        let queue = lock(&engine.tiers[0].queue);
+        queue.unwritten() == 0
+    });
+    assert_eq!(of_tier(&engine).writer, WriterState::Failing);
+    faults::set(&dir, None);
+    // the writer has nothing to do now
+    thread::sleep(Duration::from_millis(100));
+    let began = Instant::now();
+    a_batch(&tier, start, 1.0);
+    wait_until("the disk works", || {
+        of_tier(&engine).writer == WriterState::Working
+    });
+    // not only at the next check of the files
+    assert!(began.elapsed() < Duration::from_secs(15), "{began:?}");
+    engine.flush();
+    assert_eq!(values(&tier, 5).len(), 10);
+    let statistics = of_tier(&engine);
+    assert_eq!((statistics.pages_lost, statistics.dirty_bytes), (0, 0));
 }
 
 #[test]
@@ -593,7 +683,12 @@ fn a_shutdown_with_a_limit_does_not_wait_for_a_disk_that_hangs() {
     let given_up = engine.shutdown_within(Duration::from_millis(200));
     assert!(began.elapsed() < Duration::from_secs(3), "{began:?}");
     assert_eq!(u128::from(given_up), 2 * METRICS + 1);
-    // the second one has nothing to do
+    // others hear the same, and none waits for what was given up
+    assert_eq!(engine.shutdown_within(Duration::ZERO), given_up);
+    let engine = in_time("a flush after the end", move || {
+        engine.flush();
+        engine
+    });
     drop(engine);
     // the writer that is left behind could still write
     let again = Engine::open(config(temp.path(), 1));
@@ -602,6 +697,34 @@ fn a_shutdown_with_a_limit_does_not_wait_for_a_disk_that_hangs() {
     wait_until("the lock is free", || {
         Engine::open(config(temp.path(), 1)).is_ok()
     });
+}
+
+#[test]
+fn a_second_shutdown_has_its_own_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, tier, dir) = open(temp.path());
+    let start = now_s() - 10_000;
+    let broken = Broken::new(&dir, Fault::HangWrite);
+    a_batch(&tier, start, 1.0);
+    a_batch(&tier, start + 10, 1.0);
+    let mut collector = collect(&tier, 500);
+    collector.store(sample(start, 1.0));
+    let pages = 2 * METRICS as u64 + 1;
+    let millis = Duration::from_millis;
+    thread::scope(|scope| {
+        let first = scope.spawn(|| engine.shutdown_within(Duration::from_secs(60)));
+        wait_until("the first one is at it", || lock(&engine.threads).is_none());
+        let began = Instant::now();
+        assert_eq!(engine.shutdown_within(millis(200)), pages);
+        let long = Duration::from_secs(60);
+        assert_eq!(engine.shutdown_while_writing(millis(200), long), pages);
+        assert!(began.elapsed() < Duration::from_secs(5), "{began:?}");
+        let third = scope.spawn(|| engine.shutdown_within(Duration::from_secs(60)));
+        drop(broken);
+        assert_eq!(first.join().unwrap(), 0);
+        assert_eq!(third.join().unwrap(), 0);
+    });
+    assert_eq!(engine.shutdown_within(Duration::ZERO), 0);
 }
 
 #[test]
@@ -651,6 +774,20 @@ fn a_shutdown_takes_its_time_while_the_disk_gets_on() {
     for metric in (1000..6000).step_by(97) {
         assert_eq!(values(&tier, metric).len(), 200, "metric {metric}");
     }
+}
+
+#[test]
+fn a_very_slow_disk_gets_on_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, tier, dir) = open(temp.path());
+    let _open = many_open_pages(&tier, 1500, now_s() - 100_000);
+    let _broken = Broken::new(&dir, Fault::SlowWrite(150 << 10));
+    let began = Instant::now();
+    let patience = Duration::from_millis(2500);
+    let lost = engine.shutdown_while_writing(patience, Duration::from_secs(60));
+    assert_eq!(lost, 0);
+    // the first write alone takes longer
+    assert!(began.elapsed() > patience, "{began:?}");
 }
 
 #[test]

@@ -152,32 +152,40 @@ impl Writer {
         if ready.is_empty() {
             return;
         }
-        match self.contained(|writer| writer.write(&mut ready)) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                // in order, so that the oldest are the first to be tried again
-                ready.extend(
-                    building
-                        .drain(..)
-                        .filter_map(|prepared| prepared.recv().ok()),
-                );
-                let refused = ready
-                    .into_iter()
-                    .map(|refused| (refused.batch, refused.dirty));
-                tier.refused(refused.collect(), &error);
-            }
-            // the panic is logged
-            Err(_) => {
-                for prepared in ready {
-                    tier.lose_all(prepared.batch, prepared.dirty);
+        let batches: Vec<_> = ready.iter().map(|prepared| prepared.batch).collect();
+        let mut most = ready.len();
+        while !ready.is_empty() {
+            match self.contained(|writer| writer.write(&mut ready, most)) {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => {
+                    // in order, so that the oldest are the first to be tried again
+                    ready.extend(
+                        building
+                            .drain(..)
+                            .filter_map(|prepared| prepared.recv().ok()),
+                    );
+                    let refused = ready
+                        .into_iter()
+                        .map(|refused| (refused.batch, refused.dirty));
+                    tier.refused(refused.collect(), &error);
+                    return;
+                }
+                // The panic is logged. One of them has caused it: the others can be stored one by one.
+                Err(_) if most > 1 => most = 1,
+                Err(_) => {
+                    let first = ready.remove(0);
+                    tier.lose_all(first.batch, first.dirty);
                 }
             }
+        }
+        // a panic must not leave one behind that a flush waits for
+        for batch in batches {
+            tier.batch_done(batch);
         }
     }
 
     /// Writes extents, and takes out those that are stored.
-    fn write(&mut self, ready: &mut Vec<Prepared>) -> io::Result<()> {
-        let mut most = ready.len();
+    fn write(&mut self, ready: &mut Vec<Prepared>, mut most: usize) -> io::Result<()> {
         while !ready.is_empty() {
             // what fails on the pair that is there can work on a new one
             let try_again = self.active.is_some();
@@ -229,20 +237,26 @@ impl Writer {
         let count = fitting(active).max(1).min(extents.len());
         let extents = &extents[..count];
         let first_transaction = self.next_transaction;
+        self.next_transaction += count as u64;
+        let tier = &self.tier;
+        let mut progress = || tier.progress();
         // the journal only after the extents that it names
-        let written = active.data.append(extents).and_then(|offsets| {
-            let transactions: Vec<_> = (first_transaction..)
-                .zip(extents.iter().zip(&offsets))
-                .map(|(id, (extent, &offset))| Transaction {
-                    id,
-                    extent_offset: offset,
-                    extent_size: extent.bytes().len() as u32,
-                    descriptors: extent.descriptors().to_vec(),
-                })
-                .collect();
-            active.journal.append(&transactions)?;
-            Ok(offsets)
-        });
+        let written = active
+            .data
+            .append(extents, &mut progress)
+            .and_then(|offsets| {
+                let transactions: Vec<_> = (first_transaction..)
+                    .zip(extents.iter().zip(&offsets))
+                    .map(|(id, (extent, &offset))| Transaction {
+                        id,
+                        extent_offset: offset,
+                        extent_size: extent.bytes().len() as u32,
+                        descriptors: extent.descriptors().to_vec(),
+                    })
+                    .collect();
+                active.journal.append(&transactions, &mut progress)?;
+                Ok(offsets)
+            });
         active
             .file
             .data_bytes
@@ -251,7 +265,6 @@ impl Writer {
             .file
             .journal_bytes
             .store(active.journal.position(), Relaxed);
-        self.next_transaction += count as u64;
         let file = Arc::clone(&active.file);
         match written {
             Ok(offsets) => Ok((file, offsets)),
@@ -270,43 +283,14 @@ impl Writer {
 
     /// The pages of these extents are on disk: readers find them there from now on. Another thread takes them out of memory.
     fn publish(&mut self, file: &DataFile, written: Vec<(Prepared, u64)>) {
-        let counters = &self.tier.counters;
         let mut stored = Vec::with_capacity(written.len());
         for (prepared, offset) in written {
-            let Ok(Some(extent)) = &prepared.extent else {
-                continue;
-            };
-            let size = extent.bytes().len() as u32;
-            let pages = &prepared.pages;
-            let index: Vec<_> = prepared
-                .dirty
-                .iter()
-                .zip(pages)
-                .map(|(dirty, page)| IndexPage {
-                    uuid: dirty.metric.entry.uuid,
-                    start_time_s: page.start,
-                    end_time_s: page.end,
-                    update_every_s: page.update_every,
-                    extent_offset: offset,
-                    extent_size: size,
-                })
-                .collect();
-            let samples = pages.iter().map(|page| u64::from(page.slots())).sum();
-            file.add(&index, samples);
-            let before: usize = pages.iter().map(|page| page.page.disk_len()).sum();
-            counters.extents_written.fetch_add(1, Relaxed);
-            counters
-                .bytes_written
-                .fetch_add(extent.padded_len(), Relaxed);
-            counters
-                .bytes_before_compression
-                .fetch_add(before as u64, Relaxed);
-            counters
-                .bytes_after_compression
-                .fetch_add(u64::from(size), Relaxed);
-            stored.push(prepared);
+            match self.contained(|writer| writer.add_to_file(file, &prepared, offset)) {
+                Ok(()) => stored.push(prepared),
+                // the panic is logged
+                Err(_) => self.tier.lose_all(prepared.batch, prepared.dirty),
+            }
         }
-
         // one after the other, so that the pages of a metric leave its memory in their order
         self.settle();
         // whoever waits for these pages finds the disk within its quota
@@ -328,6 +312,43 @@ impl Writer {
             .shared
             .builders
             .submit(Priority::Internal, release);
+    }
+
+    fn add_to_file(&self, file: &DataFile, prepared: &Prepared, offset: u64) {
+        let Ok(Some(extent)) = &prepared.extent else {
+            return;
+        };
+        #[cfg(all(test, target_os = "linux"))]
+        crate::format::files::faults::on_publish(self.tier.dir.path());
+        let size = extent.bytes().len() as u32;
+        let pages = &prepared.pages;
+        let index: Vec<_> = prepared
+            .dirty
+            .iter()
+            .zip(pages)
+            .map(|(dirty, page)| IndexPage {
+                uuid: dirty.metric.entry.uuid,
+                start_time_s: page.start,
+                end_time_s: page.end,
+                update_every_s: page.update_every,
+                extent_offset: offset,
+                extent_size: size,
+            })
+            .collect();
+        let samples = pages.iter().map(|page| u64::from(page.slots())).sum();
+        file.add(&index, samples);
+        let before: usize = pages.iter().map(|page| page.page.disk_len()).sum();
+        let counters = &self.tier.counters;
+        counters.extents_written.fetch_add(1, Relaxed);
+        counters
+            .bytes_written
+            .fetch_add(extent.padded_len(), Relaxed);
+        counters
+            .bytes_before_compression
+            .fetch_add(before as u64, Relaxed);
+        counters
+            .bytes_after_compression
+            .fetch_add(u64::from(size), Relaxed);
     }
 
     /// Waits until the metrics know what was written. Before that, rotation cannot tell them what is gone.
@@ -403,11 +424,11 @@ impl Writer {
             let written = fs::metadata(journal)
                 .and_then(|journal| index.encode(journal.len()).map_err(io::Error::other))
                 .and_then(|encoded| {
-                    write_journal_v2(&self.tier.dir, file.fileno, &encoded.bytes).inspect_err(
-                        |_| {
+                    let mut progress = || self.tier.progress();
+                    write_journal_v2(&self.tier.dir, file.fileno, &encoded.bytes, &mut progress)
+                        .inspect_err(|_| {
                             self.tier.counters.open_errors.fetch_add(1, Relaxed);
-                        },
-                    )?;
+                        })?;
                     Ok(encoded)
                 });
             self.tier.progress();

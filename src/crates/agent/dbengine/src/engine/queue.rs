@@ -242,8 +242,11 @@ impl TierState {
             number,
         });
         state.live_mut().closed.push(data);
-        let full = queue.pages.len() >= tier.shared.config.pages_per_extent;
-        let ready = full && queue.trouble.is_none() || queue.flushing > 0;
+        let ready = match queue.trouble {
+            None => queue.pages.len() >= tier.shared.config.pages_per_extent,
+            // the writer does not know when to try again while it has nothing to try with
+            Some(_) => queue.pages.len() == 1,
+        } || queue.flushing > 0;
         drop(queue);
         if ready {
             tier.work.notify_one();
@@ -259,6 +262,7 @@ impl TierState {
         }
         let end = Instant::now() + MAX_WAIT;
         let mut queue = lock(&self.queue);
+        let mut waited = false;
         // with little in this queue, the pages in excess are those of another tier
         while queue.pages.len() >= self.shared.config.pages_per_extent
             && queue.state() == WriterState::Working
@@ -268,6 +272,7 @@ impl TierState {
             if left.is_zero() {
                 break;
             }
+            waited = true;
             queue = wait_for(&self.written, queue, left);
         }
         let mut dropped = false;
@@ -281,6 +286,15 @@ impl TierState {
         }
         let state = queue.state();
         drop(queue);
+        if waited {
+            let waits = self.counters.collection_waits.fetch_add(1, Relaxed) + 1;
+            if self.logs.waits.ready() {
+                warn!(
+                    tier = self.number,
+                    "DBENGINE: the disk is slower than collection, which waits for it: {waits} times so far"
+                );
+            }
+        }
         if dropped {
             self.tell_drops(state);
         }
@@ -331,7 +345,8 @@ impl TierState {
     }
 
     /// Waits until all pages that are closed now are written, and all checks that were asked for are made. While the disk
-    /// refuses to write, it returns after another attempt; the pages then stay in memory.
+    /// refuses to write, it returns after another attempt; the pages then stay in memory. It also returns when the engine
+    /// does not wait for the writer any more.
     pub fn flush(&self) {
         let mut queue = lock(&self.queue);
         let (last, checks, failures) = (queue.closed, queue.checks_asked, queue.failures);
@@ -339,6 +354,7 @@ impl TierState {
         queue.retry |= queue.trouble.is_some();
         self.work.notify_one();
         while !queue.ended
+            && !queue.abandoned
             && queue.failures == failures
             && (queue.oldest().is_some_and(|oldest| oldest <= last) || queue.checks_done < checks)
         {
@@ -365,12 +381,15 @@ impl TierState {
         queue.progress_at_stop = Some(Instant::now());
         drop(queue);
         self.work.notify_all();
+        // for a second stop: from now on it can see progress
+        self.written.notify_all();
     }
 
-    /// Whether the writer has ended before `deadline`, and without a pause of `patience`.
+    /// Whether the writer has ended before `deadline`, and without a pause of `patience`. One that another stop has given up
+    /// is not waited for.
     pub fn wait_for_end(&self, deadline: Option<Instant>, patience: Option<Duration>) -> bool {
         let mut queue = lock(&self.queue);
-        while !queue.ended {
+        while !queue.ended && !queue.abandoned {
             let stalled = queue
                 .progress_at_stop
                 .zip(patience)
@@ -401,6 +420,7 @@ impl TierState {
         self.release(pages);
         // the writer may wait for others, who may have ended
         self.work.notify_all();
+        self.written.notify_all();
         in_flight
     }
 

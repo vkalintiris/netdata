@@ -56,14 +56,17 @@ fn write_and_recover() {
         {
             let uuid = (fileno * 10) as u8 + i as u8;
             let extent = Extent::build(&[stored(uuid, &pages[i])], compression).unwrap();
-            let offset = data.append(&[&extent]).unwrap()[0];
+            let offset = data.append(&[&extent], &mut || ()).unwrap()[0];
             journal
-                .append(&[Transaction {
-                    id,
-                    extent_offset: offset,
-                    extent_size: extent.bytes().len() as u32,
-                    descriptors: extent.descriptors().to_vec(),
-                }])
+                .append(
+                    &[Transaction {
+                        id,
+                        extent_offset: offset,
+                        extent_size: extent.bytes().len() as u32,
+                        descriptors: extent.descriptors().to_vec(),
+                    }],
+                    &mut || (),
+                )
                 .unwrap();
             id += 1;
 
@@ -171,7 +174,7 @@ fn a_journal_v2_with_many_pages() {
         encoded.bytes.len(),
         4096 + 20 * 16 + 4 + 50 * 36 + 4 + 1000 * 52 + 50 * 4 + 4 + 4
     );
-    write_journal_v2(&dir, 1, &encoded.bytes).unwrap();
+    write_journal_v2(&dir, 1, &encoded.bytes, &mut || ()).unwrap();
     let bytes = std::fs::read(dir.file(FileKind::JournalV2, 1)).unwrap();
     let journal = JournalV2::parse(bytes, 4096 * 21, true).unwrap();
     assert_eq!(journal.find_pages(&[49; 16], 1015, 1032).len(), 3);
@@ -388,7 +391,7 @@ fn failed_writes_leave_nothing() {
     }
     let unfinished = format!("{}.new", FileKind::JournalV2.file_name(1));
     std::os::unix::fs::symlink("/dev/full", dir.path().join(unfinished)).unwrap();
-    assert!(write_journal_v2(&dir, 1, &[0; 8192]).is_err());
+    assert!(write_journal_v2(&dir, 1, &[0; 8192], &mut || ()).is_err());
     assert!(names(&dir).is_empty());
 }
 

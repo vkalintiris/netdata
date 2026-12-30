@@ -4,7 +4,7 @@
 //! `u32 payload_length, u8 compression, u8 pages`, the page descriptors, the payload, `u32 crc` of all before it.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nd_base::Seconds;
 use zstd::bulk::Compressor;
@@ -22,18 +22,29 @@ pub(crate) const HEADER_BYTES: usize = 6;
 pub(crate) const TRAILER_BYTES: usize = 4;
 const ZSTD_LEVEL: i32 = 3;
 
-thread_local! {
-    /// To set up its tables costs more than to compress an extent of short pages.
-    static ZSTD: RefCell<Option<Compressor<'static>>> = const { RefCell::new(None) };
+/// To set up its tables costs more than to compress an extent of short pages, and they take more than a megabyte. So there
+/// are no more than were in use at the same time.
+static COMPRESSORS: Mutex<Vec<Compressor<'static>>> = Mutex::new(Vec::new());
+
+fn compressors() -> MutexGuard<'static, Vec<Compressor<'static>>> {
+    COMPRESSORS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn zstd_compress(input: &[u8]) -> Option<Vec<u8>> {
-    ZSTD.with_borrow_mut(|place| {
-        if place.is_none() {
-            *place = Compressor::new(ZSTD_LEVEL).ok();
-        }
-        place.as_mut()?.compress(input).ok()
-    })
+    let last = compressors().pop();
+    let mut compressor = match last {
+        Some(compressor) => compressor,
+        None => Compressor::new(ZSTD_LEVEL).ok()?,
+    };
+    let compressed = compressor.compress(input).ok();
+    compressors().push(compressor);
+    compressed
+}
+
+/// Frees what is kept to compress the next extent.
+pub(crate) fn free_compressors() {
+    let unused = std::mem::take(&mut *compressors());
+    drop(unused);
 }
 
 /// The smallest and largest extent sizes a journal may name.

@@ -215,11 +215,24 @@ pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Re
     Ok(done)
 }
 
+/// How much is written before progress is told: on a disk with 100 KB/s that is every 1.3 seconds.
+const STEP: usize = 128 << 10;
+
 /// Writes once. C tries for 2.4 seconds here; the writer of the engine keeps the pages in memory and tries again later.
-fn write_blocks(file: &File, offset: u64, bytes: &Aligned) -> io::Result<()> {
-    #[cfg(all(test, target_os = "linux"))]
-    faults::on_write(file, bytes.bytes().len())?;
-    file.write_all_at(bytes.bytes(), offset)
+fn write_blocks(
+    file: &File,
+    mut offset: u64,
+    bytes: &[u8],
+    progress: &mut dyn FnMut(),
+) -> io::Result<()> {
+    for step in bytes.chunks(STEP) {
+        #[cfg(all(test, target_os = "linux"))]
+        faults::on_write(file, step.len())?;
+        file.write_all_at(step, offset)?;
+        offset += step.len() as u64;
+        progress();
+    }
+    Ok(())
 }
 
 fn superblock(magic: &[u8], tier: Option<u8>) -> Aligned {
@@ -261,7 +274,7 @@ struct Appender {
 impl Appender {
     fn create(dir: &TierDir, path: &Path, superblock: &Aligned) -> io::Result<Self> {
         let file = dir.open(path, true)?;
-        if let Err(error) = write_blocks(&file, 0, superblock) {
+        if let Err(error) = write_blocks(&file, 0, superblock.bytes(), &mut || ()) {
             drop(file);
             let _ = fs::remove_file(path);
             return Err(error);
@@ -274,7 +287,11 @@ impl Appender {
 
     /// Writes all parts at once, each from the start of a block, and returns where they are. The space is taken even when
     /// the write fails.
-    fn append<T: AsRef<[u8]>>(&mut self, parts: &[T]) -> io::Result<Vec<u64>> {
+    fn append<T: AsRef<[u8]>>(
+        &mut self,
+        parts: &[T],
+        progress: &mut dyn FnMut(),
+    ) -> io::Result<Vec<u64>> {
         let padded = |part: &T| block_ceil(part.as_ref().len() as u64) as usize;
         let mut blocks = Aligned::zeroed(parts.iter().map(padded).sum());
         let mut offsets = Vec::with_capacity(parts.len());
@@ -286,7 +303,7 @@ impl Appender {
         }
         let start = self.position;
         self.position += at as u64;
-        write_blocks(&self.file, start, &blocks)?;
+        write_blocks(&self.file, start, blocks.bytes(), progress)?;
         Ok(offsets)
     }
 }
@@ -312,9 +329,13 @@ impl Datafile {
         self.0.position
     }
 
-    /// Appends extents with one write, and returns the offset of each.
-    pub fn append(&mut self, extents: &[&Extent]) -> io::Result<Vec<u64>> {
-        self.0.append(extents)
+    /// Appends extents together, and returns the offset of each. `progress` is called whenever the disk has taken a part.
+    pub fn append(
+        &mut self,
+        extents: &[&Extent],
+        progress: &mut dyn FnMut(),
+    ) -> io::Result<Vec<u64>> {
+        self.0.append(extents, progress)
     }
 
     /// The bytes of the extent of `size` bytes at `offset`, for [`super::extent::DecodedExtent::decode`].
@@ -355,10 +376,14 @@ impl Journal {
         self.0.position
     }
 
-    /// Appends transactions with one write.
-    pub fn append(&mut self, transactions: &[Transaction]) -> io::Result<()> {
+    /// Appends transactions together. `progress` is called whenever the disk has taken a part.
+    pub fn append(
+        &mut self,
+        transactions: &[Transaction],
+        progress: &mut dyn FnMut(),
+    ) -> io::Result<()> {
         let encoded: Vec<_> = transactions.iter().map(Transaction::encode).collect();
-        self.0.append(&encoded).map(|_| ())
+        self.0.append(&encoded, progress).map(|_| ())
     }
 }
 
@@ -378,19 +403,24 @@ pub fn create_pair(dir: &TierDir, fileno: u32) -> io::Result<(Datafile, Journal)
 const UNFINISHED: &str = ".new";
 
 /// Writes the journal v2 of datafile `fileno`, or leaves nothing. The file gets its name only when it is complete. A file
-/// that already has the name is set aside; when that is not possible nothing is written.
-pub fn write_journal_v2(dir: &TierDir, fileno: u32, bytes: &[u8]) -> io::Result<()> {
+/// that already has the name is set aside; when that is not possible nothing is written. `progress` is called whenever the disk has taken a part.
+pub fn write_journal_v2(
+    dir: &TierDir,
+    fileno: u32,
+    bytes: &[u8],
+    progress: &mut dyn FnMut(),
+) -> io::Result<()> {
     let path = dir.file(FileKind::JournalV2, fileno);
     let name = FileKind::JournalV2.file_name(fileno);
     let unfinished = dir.path().join(format!("{name}{UNFINISHED}"));
-    let write = || {
-        OpenOptions::new()
+    let mut write = || {
+        let file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o664)
-            .open(&unfinished)?
-            .write_all_at(bytes, 0)?;
+            .open(&unfinished)?;
+        write_blocks(&file, 0, bytes, progress)?;
         if fs::symlink_metadata(&path).is_ok() {
             dir.set_aside(FileKind::JournalV2, fileno)?;
         }
@@ -442,6 +472,10 @@ pub(crate) mod faults {
         Read(i32),
         /// The next write panics.
         Panic,
+        /// Writing more than this at once panics, but not that of a journal v2.
+        PanicAbove(usize),
+        /// The pages of the next extent that was written cannot be given to the readers.
+        PanicInPublish,
     }
 
     static FAULTS: Mutex<Option<HashMap<PathBuf, Fault>>> = Mutex::new(None);
@@ -479,6 +513,14 @@ pub(crate) mod faults {
                 std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
                 Ok(())
             }
+            Some(Fault::PanicAbove(most)) if bytes > most => {
+                let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+                assert!(
+                    path.to_string_lossy().ends_with(UNFINISHED),
+                    "a panic for the test"
+                );
+                Ok(())
+            }
             Some(Fault::Write(code)) => Err(io::Error::from_raw_os_error(code)),
             Some(Fault::Panic) => {
                 let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
@@ -486,6 +528,18 @@ pub(crate) mod faults {
                 panic!("a panic for the test");
             }
             _ => Ok(()),
+        }
+    }
+
+    pub fn on_publish(dir: &Path) {
+        let dir = fs::canonicalize(dir).unwrap();
+        let fault = {
+            let faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+            faults.as_ref().and_then(|map| map.get(&dir).copied())
+        };
+        if fault == Some(Fault::PanicInPublish) {
+            set(&dir, None);
+            panic!("a panic for the test");
         }
     }
 

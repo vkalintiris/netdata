@@ -53,6 +53,7 @@ pub use series::{
     Resolution, Series, SeriesReader, SeriesRequest, Slot, SlotError, SlotState, Span, Stretch,
 };
 
+use crate::format::extent::free_compressors;
 use crate::format::{Compression, MAX_PAGES_PER_EXTENT, TierDir};
 use cache::Cache;
 use guard::{RateLimit, contain};
@@ -60,7 +61,7 @@ use live::MetricRef;
 use maintenance::{Maintenance, cache_bytes};
 use notifier::Notifier;
 use open::{lock_tier, open_tier};
-use pool::Pool;
+use pool::{Pool, Rest};
 use sync::{join_until, lock};
 use tier::{DbTier, TierState};
 use writer::Writer;
@@ -203,6 +204,8 @@ pub struct IoStatistics {
     pub writer: WriterState,
     /// Memory of the pages that wait to be written.
     pub dirty_bytes: u64,
+    /// Samples that waited because the disk is slower than collection, each up to a tenth of a second.
+    pub collection_waits: u64,
     pub writer_panics: u64,
     /// Collectors that were started for a metric that had one.
     pub duplicate_collectors: u64,
@@ -226,6 +229,28 @@ struct Threads {
     maintenance: Option<JoinHandle<()>>,
 }
 
+/// How the first call that stops the engine gets on, for the others.
+#[derive(Default)]
+struct Ending {
+    /// Pages that were lost before.
+    lost_before: u64,
+    /// What the end has cost, once it is over.
+    lost: Option<u64>,
+}
+
+/// Tells the result also when the thread that stops the engine panics.
+struct Ended<'a> {
+    ending: &'a (Mutex<Ending>, Condvar),
+    lost: u64,
+}
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        lock(&self.ending.0).lost = Some(self.lost);
+        self.ending.1.notify_all();
+    }
+}
+
 /// The engine. Dropping it stores everything, as [`shutdown`](Self::shutdown) does, unless it was shut down before.
 pub struct Engine {
     shared: Arc<Shared>,
@@ -233,6 +258,7 @@ pub struct Engine {
     missing: Vec<MissingTier>,
     /// `None` after the shutdown.
     threads: Mutex<Option<Threads>>,
+    ending: (Mutex<Ending>, Condvar),
     /// The maintenance ends when it is true.
     stop: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -275,8 +301,10 @@ impl Engine {
         let on_rotation = config.on_rotation.take();
         let shared = Arc::new(Shared {
             cache: Cache::new(cache_bytes(&config, 0, 0, 0, None)),
-            pool: Pool::new("DBENGINE-R", config.reader_threads).map_err(OpenError::Thread)?,
-            builders: Pool::new("DBENGINE-C", builder_threads()).map_err(OpenError::Thread)?,
+            pool: Pool::new("DBENGINE-R", config.reader_threads, None)
+                .map_err(OpenError::Thread)?,
+            builders: Pool::new("DBENGINE-C", builder_threads(), Some(BUILDERS_REST))
+                .map_err(OpenError::Thread)?,
             hot_bytes: AtomicU64::new(0),
             hot_peak: AtomicU64::new(0),
             dirty_bytes: Default::default(),
@@ -316,6 +344,7 @@ impl Engine {
                 writers: Vec::with_capacity(count),
                 maintenance: None,
             })),
+            ending: Default::default(),
             stop: Arc::default(),
         };
         for ((tier, opened), path) in opened.into_iter().enumerate().zip(paths) {
@@ -434,6 +463,7 @@ impl Engine {
                         samples_lost: c.samples_lost.load(Relaxed),
                         writer: lock(&tier.queue).state(),
                         dirty_bytes: tier.dirty_bytes().load(Relaxed),
+                        collection_waits: c.collection_waits.load(Relaxed),
                         writer_panics: c.writer_panics.load(Relaxed),
                         duplicate_collectors: c.duplicate_collectors.load(Relaxed),
                         files_created: c.files_created.load(Relaxed),
@@ -455,6 +485,9 @@ impl Engine {
 
     /// As [`shutdown`](Self::shutdown), but it gives up after `limit`, and returns how many pages were not written. A thread
     /// that is stuck in the disk is left behind; it keeps the lock on the directory until it is free or the process ends.
+    ///
+    /// While another call stops the engine, or after it has, this one waits for its result, but not longer than `limit`. Then
+    /// it returns how many pages are not written yet.
     pub fn shutdown_within(&self, limit: Duration) -> u64 {
         self.stop(Some(Instant::now() + limit), None)
     }
@@ -466,16 +499,22 @@ impl Engine {
     }
 
     fn stop(&self, deadline: Option<Instant>, patience: Option<Duration>) -> u64 {
-        let mut threads = lock(&self.threads);
-        let Some(threads) = threads.take() else {
-            return 0;
+        let lost_before = self.pages_lost();
+        let threads = {
+            let mut threads = lock(&self.threads);
+            if threads.is_some() {
+                lock(&self.ending.0).lost_before = lost_before;
+            }
+            threads.take()
+        };
+        let Some(threads) = threads else {
+            return self.wait_for_other_stop(deadline, patience);
+        };
+        let mut ended = Ended {
+            ending: &self.ending,
+            lost: 0,
         };
         let began = Instant::now();
-        let lost = || -> u64 {
-            let lost = |tier: &Arc<TierState>| tier.counters.pages_lost.load(Relaxed);
-            self.tiers.iter().map(lost).sum()
-        };
-        let lost_before = lost();
         for tier in &self.tiers {
             tier.closing.store(true, Relaxed);
         }
@@ -513,7 +552,8 @@ impl Engine {
         }
         self.shared.builders.stop(deadline);
         self.shared.pool.stop(deadline);
-        let given_up = given_up + lost() - lost_before;
+        let given_up = given_up + self.pages_lost() - lost_before;
+        ended.lost = given_up;
         if given_up > 0 {
             let seconds = began.elapsed().as_secs();
             let why = match late.is_empty() {
@@ -526,6 +566,44 @@ impl Engine {
         }
         given_up
     }
+
+    fn pages_lost(&self) -> u64 {
+        let lost = |tier: &Arc<TierState>| tier.counters.pages_lost.load(Relaxed);
+        self.tiers.iter().map(lost).sum()
+    }
+
+    fn wait_for_other_stop(&self, deadline: Option<Instant>, patience: Option<Duration>) -> u64 {
+        let in_time = |tier: &Arc<TierState>| tier.wait_for_end(deadline, patience);
+        let is_ending = self.tiers.iter().all(in_time);
+        let mut ending = lock(&self.ending.0);
+        loop {
+            if let Some(lost) = ending.lost {
+                return lost;
+            }
+            let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            if !is_ending || left.is_some_and(|left| left.is_zero()) {
+                break;
+            }
+            ending = match left {
+                Some(left) => sync::wait_for(&self.ending.1, ending, left),
+                None => sync::wait(&self.ending.1, ending),
+            };
+        }
+        let lost_before = ending.lost_before;
+        drop(ending);
+        let unwritten: u64 = self.tiers.iter().map(unwritten).sum();
+        unwritten + self.pages_lost() - lost_before
+    }
+}
+
+/// The pages of a tier that are not on disk, closed or not.
+fn unwritten(tier: &Arc<TierState>) -> u64 {
+    let mut open = 0;
+    tier.registry.for_each(|entry| {
+        let state = entry.state();
+        open += u64::from(state.live().is_some_and(|live| live.hot.is_some()));
+    });
+    open + lock(&tier.queue).unwritten()
 }
 
 /// Closes the pages that a tier collects. Returns how many it has closed, and how many are left at the deadline.
@@ -553,6 +631,12 @@ impl Drop for Engine {
         self.shutdown();
     }
 }
+
+/// Between two extents of a small daemon it is not worth it.
+const BUILDERS_REST: Rest = Rest {
+    after: Duration::from_secs(10),
+    work: free_compressors,
+};
 
 /// Enough for any disk, together with what else the daemon does.
 fn builder_threads() -> usize {

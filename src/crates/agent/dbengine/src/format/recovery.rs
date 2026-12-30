@@ -662,7 +662,7 @@ impl<R: Registry> Recovery<'_, R> {
             .encode(datafile.journal_position)
             .map_err(io::Error::other)
             .and_then(|encoded| {
-                files::write_journal_v2(self.dir, fileno, &encoded.bytes)?;
+                files::write_journal_v2(self.dir, fileno, &encoded.bytes, &mut || ())?;
                 Ok(encoded)
             });
         match written {
