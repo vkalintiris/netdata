@@ -377,7 +377,7 @@ pub async fn run(ground: Ground) -> bool {
     steps.next("cloud configuration");
     let front = bound.front().clone();
     let opened = cloud::open(&settings, &hosts, &guid, &metadata, &front, started);
-    let (cloud, cloud_facts) = (opened.cloud.clone(), opened.facts.clone());
+    let cloud = opened.cloud.clone();
     let files = Files {
         settings: settings.clone(),
         cloud: cloud.line.clone(),
@@ -451,7 +451,7 @@ pub async fn run(ground: Ground) -> bool {
         &cloud.nodes,
     );
     let streaming = streaming::receive(&settings, sending, &hosts, &storage, ml.as_ref());
-    cloud_facts.connect(&streaming);
+    let unjoined = opened.connect(&streaming);
     let needs = model::Needs {
         hosts,
         settings: settings.clone(),
@@ -509,7 +509,7 @@ pub async fn run(ground: Ground) -> bool {
     let pulse = pulse::open(&settings, &model.hosts, front.counters());
 
     steps.next("claiming info");
-    let ready = cloud::join(opened, &contexts, &health, &commands).await;
+    let ready = cloud::join(cloud.clone(), unjoined, &contexts, &health, &commands).await;
 
     let dirs = &settings.directories;
     let exporting =

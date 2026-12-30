@@ -48,7 +48,7 @@
 //! when that is there, in most cases as a `Weak`, and before the first host unless this list says otherwise:
 //!
 //! - `World` of [`streaming`] gets the side that receives. The side that sends asks it, and is needed to make the other.
-//! - [`cloud::Facts`] get streaming, which asks for the claim.
+//! - `Facts` of [`cloud`] get streaming, which asks for the claim. [`cloud::join`] takes what only this gives.
 //! - The rotation of [`storage`] gets the contexts, which need the tiers. What was dropped before is no news: they have loaded
 //!   nothing yet.
 //! - The nodes of [`cloud`] get the connection, the contexts and health after the hosts were loaded, in [`cloud::join`]. What

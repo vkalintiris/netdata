@@ -28,7 +28,7 @@ use nd_stream_proto::handshake::HandshakeReason;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-pub use self::facts::Facts;
+use self::facts::Facts;
 use super::contexts::Contexts;
 use super::metadata::Metadata;
 use super::streaming::Streaming;
@@ -55,11 +55,26 @@ pub struct Cloud {
     pub line: nd_cloud::Cloud,
 }
 
-/// What is needed once.
+/// Cloud, which does not know streaming yet.
 pub struct Opened {
     pub cloud: Cloud,
-    pub facts: Arc<Facts>,
+    facts: Arc<Facts>,
     orders: Orders,
+}
+
+/// What [`join`] uses up. Only [`Opened::connect`] gives it, so nobody can forget streaming.
+pub struct Unjoined {
+    orders: Orders,
+}
+
+impl Opened {
+    /// Streaming is made later, as it asks for the claim. This comes before the first host.
+    pub fn connect(self, streaming: &Arc<Streaming>) -> Unjoined {
+        self.facts.connect(streaming);
+        Unjoined {
+            orders: self.orders,
+        }
+    }
 }
 
 fn configuration(settings: &Settings, guid: &Guid) -> nd_cloud::Config {
@@ -173,12 +188,12 @@ fn commands_of(cloud: &Cloud, commands: &Commands) {
 
 /// Gives the nodes what needs them itself, and loads the claim, so that the parts that start later know it.
 pub async fn join(
-    opened: Opened,
+    cloud: Cloud,
+    unjoined: Unjoined,
     contexts: &Contexts,
     health: &Arc<Health>,
     commands: &Commands,
 ) -> Ready {
-    let Opened { cloud, orders, .. } = opened;
     cloud.nodes.join(Joined {
         cloud: cloud.line.clone(),
         contexts: contexts.clone(),
@@ -197,7 +212,7 @@ pub async fn join(
     };
     Ready {
         cloud,
-        orders,
+        orders: unjoined.orders,
         claiming,
     }
 }
