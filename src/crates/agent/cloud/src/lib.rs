@@ -294,9 +294,11 @@ impl query::Replier for Shared {
     }
 
     fn publish_reply(&self, topic: &str, message: Vec<u8>) -> Result<(), SendError> {
-        if !lock(&self.state).online() {
+        let state = lock(&self.state);
+        if !state.online() {
             return Err(SendError::Offline);
         }
+        // still under the lock, as in `Cloud::send`
         self.client.publish(topic, message)?;
         Ok(())
     }
@@ -451,7 +453,8 @@ impl Cloud {
         lock(&self.0.conf).get(name).map(str::to_string)
     }
 
-    /// `netdatacli write-config`: in memory only, until the next claim or reload.
+    /// `netdatacli write-config`: in memory only, until the next claim or reload. The next attempt to
+    /// connect uses it; a session that is there stays.
     pub fn set_conf_value(&self, name: &str, value: &str) {
         lock(&self.0.conf).set(name, value);
     }
@@ -498,12 +501,21 @@ impl Cloud {
         let topic = self.topic(kind)?;
         self.0
             .log_message("OUTGOING", &topic, kind.name(), &payload);
+        // The session can have ended since. The lock stays until the message is queued, so that no goodbye and no
+        // hello comes in between. The client only queues, and knows nothing of this lock.
+        let state = lock(&self.0.state);
+        if !state.online() || state.session_id() != session_id {
+            return Err(SendError::Offline);
+        }
         self.0.client.publish(&topic, payload)?;
         Ok(())
     }
 
     fn topic(&self, kind: TxMessage) -> Result<String, SendError> {
         let state = lock(&self.0.state);
+        if !state.online() {
+            return Err(SendError::Offline);
+        }
         let topic = state.topic(kind.topic()).ok_or(SendError::NoTopic)?;
         Ok(topic.to_string())
     }

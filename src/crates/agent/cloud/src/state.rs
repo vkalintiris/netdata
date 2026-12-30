@@ -27,7 +27,7 @@
 //!
 //! What does not depend on the session: the claim, which others change at any time (the task sees it in
 //! [`Control`](crate::Control) and ends a session that was made for another one); and a ban, which Cloud says and a reload
-//! lifts. A banned agent still tries, and can be online.
+//! lifts. A banned agent still tries, and can be online. A delay that Cloud asks for is for one [`Target`].
 //!
 //! [`Cloud::send`]: crate::Cloud::send
 //! [`Cloud::has_topic`]: crate::Cloud::has_topic
@@ -111,8 +111,8 @@ pub(crate) struct State {
     /// Why there is no claim.
     pub claim_failure: Option<String>,
     pub banned: bool,
-    /// Cloud wants no attempt before.
-    pub blocked_until: Option<Instant>,
+    /// Cloud wants no attempt with this target before. Another claim or address does not wait for it.
+    blocked: Option<(Target, Instant)>,
     pub history: History,
     session: Option<Session>,
     /// Of this session, or the last one: an answer to a query that outlived its session still names one.
@@ -130,7 +130,7 @@ impl State {
             claim_id: None,
             claim_failure: None,
             banned: false,
-            blocked_until: None,
+            blocked: None,
             history: History::default(),
             session: None,
             session_id: 0,
@@ -165,12 +165,20 @@ impl State {
         self.session.as_ref().map(|session| session.stage)
     }
 
-    /// What Cloud dictated.
-    pub(crate) fn obey(&mut self, refusal: Refusal) {
-        self.banned |= refusal.ban;
+    /// What Cloud dictated to the one who came with `target`. The agent can have another claim by now, which is not banned.
+    pub(crate) fn obey(&mut self, target: &Target, refusal: Refusal) {
+        self.banned |= refusal.ban && self.claim_id == Some(target.claim_id);
         if let Some(seconds) = refusal.retry_delay_s {
-            self.blocked_until = Instant::now().checked_add(Duration::from_secs(seconds));
+            let until = Instant::now().checked_add(Duration::from_secs(seconds));
+            self.blocked = until.map(|until| (target.clone(), until));
         }
+    }
+
+    /// How long Cloud still wants no attempt with `target`.
+    pub(crate) fn blocked_for(&self, target: &Target) -> Option<Duration> {
+        let (of, until) = self.blocked.as_ref()?;
+        let left = until.saturating_duration_since(Instant::now());
+        (of == target && !left.is_zero()).then_some(left)
     }
 
     /// Cloud has a message. True when this is the one that makes the connection stable.
@@ -407,21 +415,37 @@ mod tests {
 
     #[test]
     fn a_ban_and_a_delay_outlive_the_session() {
-        let mut life = Life::new();
-        life.open(1);
-        life.online();
-        life.state.obey(Refusal {
+        let (ours, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (ours, other) = (Target::of(ours), Target::of(other));
+        let both = || Refusal {
             ban: true,
             retry_delay_s: Some(60),
-        });
+        };
+        let mut life = Life::new();
+        life.state.claim_id = Some(ours.claim_id);
+        life.open(1);
+        life.online();
+        life.state.obey(&ours, both());
         // a later word of Cloud without them takes neither back
-        life.state.obey(Refusal::default());
+        life.state.obey(&ours, Refusal::default());
         life.take(Step::Close(Some(AclkStatus::REMOTE_REQUEST)));
         life.take(Step::End(None));
-        assert!(life.state.banned && life.state.blocked_until.is_some());
+        assert!(life.state.banned);
+        // to look does not end it
+        for _ in 0..2 {
+            assert!(life.state.blocked_for(&ours) > Some(Duration::from_secs(50)));
+        }
+        assert_eq!(life.state.blocked_for(&other), None);
         life.open(2);
         life.online();
         assert!(life.state.banned && life.state.online());
+
+        // the ban of a claim that is gone does not hit the one that is there now
+        let mut life = Life::new();
+        life.state.claim_id = Some(other.claim_id);
+        life.state.obey(&ours, both());
+        assert!(!life.state.banned);
+        assert_eq!(life.state.blocked_for(&other), None);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! The task of the connection: wait for a claim, back off, connect, serve the session, and again (`aclk.c`). What it goes
 //! through is in `state.rs`, an attempt in `connect.rs`.
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -14,7 +15,6 @@ use nd_cloud_proto::{
 use nd_mqtt::url::Url;
 use nd_mqtt::{Backoff, Connection, Event};
 use tokio::sync::watch;
-use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::auth::{BackoffParams, Refusal};
@@ -126,7 +126,7 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
             continue;
         };
 
-        let (delay, told_by_cloud) = reconnect_delay(shared, &mut attempts);
+        let delay = reconnect_delay(shared, &target, &mut attempts);
         {
             let mut state = lock(&shared.state);
             state.history.next_attempt = epoch_seconds() + delay.as_secs() as i64;
@@ -136,10 +136,9 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
             "Wait before attempting to reconnect in {:.3} seconds",
             delay.as_secs_f64()
         );
-        // a new claim or URL does not wait for the old one's turn; nor does a reload, unless Cloud
-        // asked for the delay
-        let woken = control
-            .wait_for(|c| target.is_over(shared, c) || !told_by_cloud && c.reloads != reloads);
+        // a new claim or URL does not wait for the old one's turn; nor does a reload, but a delay that Cloud asked for is
+        // still there after it
+        let woken = control.wait_for(|c| target.is_over(shared, c) || c.reloads != reloads);
         if tokio::time::timeout(delay, woken).await.is_ok() {
             attempts.backoff.reset();
             reloads = control.borrow().reloads;
@@ -169,7 +168,7 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
                 reloads = control.borrow().reloads;
             }
             Err(failure) => {
-                lock(&shared.state).obey(failure.refusal);
+                lock(&shared.state).obey(&target, failure.refusal);
                 shared.advance(Step::End(Some(failure.reason)));
             }
         }
@@ -206,24 +205,19 @@ fn ready(
     }
 }
 
-/// The delay, and whether Cloud asked for it.
-fn reconnect_delay(shared: &Shared, attempts: &mut Attempts) -> (Duration, bool) {
-    let mut state = lock(&shared.state);
+fn reconnect_delay(shared: &Shared, target: &Target, attempts: &mut Attempts) -> Duration {
+    let state = lock(&shared.state);
     if state.banned {
         attempts.backoff.reset();
         // a reload lifts the ban, so it may end this wait
-        return (shared.config.timing.banned_retry, false);
+        return shared.config.timing.banned_retry;
     }
-    if let Some(until) = state.blocked_until.take() {
-        let left = until.saturating_duration_since(Instant::now());
-        if !left.is_zero() {
-            attempts.backoff.reset();
-            return (left, true);
-        }
+    if let Some(left) = state.blocked_for(target) {
+        attempts.backoff.reset();
+        return left;
     }
     let p = attempts.params.unwrap_or_default();
-    let delay = attempts.backoff.next_delay(p.base, p.min_s, p.max_s);
-    (delay, false)
+    attempts.backoff.next_delay(p.base, p.min_s, p.max_s)
 }
 
 async fn serve(
@@ -238,18 +232,20 @@ async fn serve(
         session_id: id,
         session,
     } = connected;
-    let claim_id = target.claim_id;
     session.subscribe(&shared.client);
     shared.advance(Step::Open { id, session });
-    send_connection_update(shared, claim_id, true);
+    send_connection_update(shared, target.claim_id, true);
     shared.advance(Step::Online {
         after_ping_timeout: std::mem::take(&mut attempts.after_ping_timeout),
     });
 
+    // one future for the whole session: it looks at the settings when a claim or a reload is through, and not at each
+    // event, which could find them half changed, or only written for later
+    let mut over = pin!(control.wait_for(|c| target.is_over(shared, c)));
     let goodbye = loop {
         let event = tokio::select! {
             event = connection.next_event() => event,
-            changed = control.wait_for(|c| target.is_over(shared, c)) => {
+            changed = &mut over => {
                 break match changed.map(|c| c.stop) {
                     Ok(false) => Goodbye::Reload,
                     _ => Goodbye::Stop,
@@ -258,7 +254,7 @@ async fn serve(
         };
         match event {
             Ok(Event::Message { topic, payload, .. }) => {
-                if let Some(goodbye) = on_message(shared, &topic, &payload) {
+                if let Some(goodbye) = on_message(shared, target, &topic, &payload) {
                     break goodbye;
                 }
             }
@@ -293,7 +289,7 @@ async fn serve(
         shared.queries.cancel_all();
     }
     shared.advance(Step::Close(goodbye.reason()));
-    say_goodbye(shared, connection, claim_id).await;
+    say_goodbye(shared, connection, target).await;
     shared.advance(Step::End(None));
 }
 
@@ -329,13 +325,19 @@ fn send_connection_update(shared: &Shared, claim_id: Uuid, reachable: bool) -> O
 }
 
 /// Tells Cloud we are going, under the claim of this session even after a reclaim; waits for it
-/// to acknowledge, and closes.
-async fn say_goodbye(shared: &Shared, mut connection: Connection, claim_id: Uuid) {
-    if let Some(id) = send_connection_update(shared, claim_id, false) {
+/// to acknowledge, and closes. Of what Cloud says meanwhile, only when to come back counts.
+async fn say_goodbye(shared: &Shared, mut connection: Connection, target: &Target) {
+    if let Some(id) = send_connection_update(shared, target.claim_id, false) {
         let acknowledged = async {
             loop {
                 match connection.next_event().await {
                     Ok(Event::PubAck { packet_id, .. }) if packet_id == id => break,
+                    Ok(Event::Message { topic, payload, .. })
+                        if RxMessage::from_name(message_name(&topic))
+                            == Some(RxMessage::DisconnectReq) =>
+                    {
+                        on_disconnect_request(shared, target, &payload);
+                    }
                     Ok(_) => {}
                     Err(_) => break,
                 }
@@ -351,9 +353,40 @@ async fn say_goodbye(shared: &Shared, mut connection: Connection, claim_id: Uuid
     connection.disconnect(GOODBYE_FLUSH).await;
 }
 
-fn on_message(shared: &Arc<Shared>, topic: &str, payload: &[u8]) -> Option<Goodbye> {
+fn message_name(topic: &str) -> &str {
+    topic.rsplit('/').next().unwrap_or_default()
+}
+
+/// False when it cannot be read.
+fn on_disconnect_request(shared: &Shared, target: &Target, payload: &[u8]) -> bool {
+    let Ok(request) = DisconnectReq::decode(payload) else {
+        return false;
+    };
+    if request.permaban {
+        tracing::error!("Cloud Banned This Agent!");
+    }
+    tracing::info!(
+        "Cloud requested disconnect (EC={}, \"{}\"), reconnect after {} seconds",
+        request.error_code,
+        request.error_description,
+        request.reconnect_after_seconds
+    );
+    let refusal = Refusal {
+        ban: request.permaban,
+        retry_delay_s: Some(request.reconnect_after_seconds).filter(|s| *s > 0),
+    };
+    lock(&shared.state).obey(target, refusal);
+    true
+}
+
+fn on_message(
+    shared: &Arc<Shared>,
+    target: &Target,
+    topic: &str,
+    payload: &[u8],
+) -> Option<Goodbye> {
     lock(&shared.state).history.received += 1;
-    let name = topic.rsplit('/').next().unwrap_or_default();
+    let name = message_name(topic);
     let Some(message) = RxMessage::from_name(name) else {
         tracing::error!("Do not know how to handle message of type '{name}'. Ignoring");
         return None;
@@ -388,20 +421,10 @@ fn on_message(shared: &Arc<Shared>, topic: &str, payload: &[u8]) -> Option<Goodb
             return None;
         }
         RxMessage::DisconnectReq => {
-            let request = decode!(DisconnectReq);
-            if request.permaban {
-                tracing::error!("Cloud Banned This Agent!");
+            if !on_disconnect_request(shared, target, payload) {
+                bad();
+                return None;
             }
-            tracing::info!(
-                "Cloud requested disconnect (EC={}, \"{}\"), reconnect after {} seconds",
-                request.error_code,
-                request.error_description,
-                request.reconnect_after_seconds
-            );
-            lock(&shared.state).obey(Refusal {
-                ban: request.permaban,
-                retry_delay_s: Some(request.reconnect_after_seconds).filter(|s| *s > 0),
-            });
             return Some(Goodbye::Requested);
         }
         RxMessage::CancelPendingRequest => {

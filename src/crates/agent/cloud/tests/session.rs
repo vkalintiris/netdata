@@ -1015,3 +1015,76 @@ async fn a_stop_or_a_claim_at_any_moment_leaves_nothing_behind() {
         round.await.unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delay_that_comes_during_the_goodbye_counts() {
+    let (mut fake, mut daemon, id) = connected().await;
+    // the second is read while the goodbye for the first is on its way
+    command(&fake, id, "DisconnectReq", vec![]);
+    command(&fake, id, "DisconnectReq", field_number(1, 3600));
+    fake.expect("the end", |s| matches!(s, Seen::Closed).then_some(()))
+        .await;
+    long_delay(&daemon).await;
+    daemon.stop().await;
+}
+
+/// The next attempt is about an hour away.
+async fn long_delay(daemon: &Daemon) {
+    let waits = async {
+        while daemon.json()["last-backoff-value"].as_f64() < Some(3000.0) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let waits = tokio::time::timeout(Duration::from_secs(5), waits).await;
+    assert!(waits.is_ok(), "{}", daemon.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_does_not_end_a_delay_that_cloud_asked_for() {
+    let (mut fake, mut daemon, id) = connected().await;
+    command(&fake, id, "DisconnectReq", field_number(1, 3600));
+    daemon.online(false).await;
+    long_delay(&daemon).await;
+    fake.drain();
+    for _ in 0..3 {
+        daemon.cloud.load_claiming_state().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // a delay of the usual kind would be the first, which is none
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    long_delay(&daemon).await;
+    let seen = fake.drain();
+    assert!(seen.is_empty(), "{seen:?}");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_claim_does_not_wait_for_the_delay_of_the_old_one() {
+    let (mut fake, mut daemon, id) = connected().await;
+    // the ban has a wait of its own, so the delay is still there when a reload lifts the ban
+    let ban = [field_number(1, 3600), field_number(2, 1)].concat();
+    command(&fake, id, "DisconnectReq", ban);
+    daemon.online(false).await;
+    let second = daemon.cloud.claim(&Daemon::request(&fake)).await.unwrap();
+    daemon.cloud.load_claiming_state().await;
+    fake.expect("hello of the new claim", |s| match s {
+        Seen::Publish { topic: t, .. } => (t == topic("agent-connection", second)).then_some(()),
+        _ => None,
+    })
+    .await;
+    daemon.stop().await;
+}
+
+/// `netdatacli write-config`, or the address that a parent tells.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_that_is_only_written_leaves_the_session_alone() {
+    let (mut fake, mut daemon, id) = connected().await;
+    daemon.cloud.set_conf_value("url", "https://localhost:1");
+    for msg_id in ["one", "two", "three"] {
+        query(&fake, id, msg_id, "/ok", 0);
+        assert_eq!(reply(&mut fake, msg_id).await.0["http-code"], 200);
+    }
+    assert!(daemon.cloud.online());
+    assert_eq!(daemon.json()["reconnect-count"], 0);
+    daemon.stop().await;
+}
