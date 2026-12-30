@@ -185,6 +185,8 @@ pub struct SelectedInstance<L: LiveChart> {
 
 pub struct SelectedMetric<L: LiveChart> {
     pub metric: Arc<Metric<L>>,
+    /// Where it was among all metrics of the instance. They are not searched again: a metric may be replaced any time.
+    pub position: usize,
     pub span: Span,
     pub role: Role,
 }
@@ -388,7 +390,7 @@ impl<L: LiveChart> Search<'_, '_, L> {
         // Asked once, and only when it matters.
         let mut is_silent = None;
         let mut metrics = Vec::new();
-        for metric in instance.metrics() {
+        for (position, metric) in instance.metrics().enumerate() {
             let Some(mut span) = metric.span() else {
                 continue;
             };
@@ -438,7 +440,12 @@ impl<L: LiveChart> Search<'_, '_, L> {
                     ..stored
                 };
             }
-            metrics.push(SelectedMetric { metric, span, role });
+            metrics.push(SelectedMetric {
+                metric,
+                position,
+                span,
+                role,
+            });
         }
         (!metrics.is_empty()).then_some(metrics)
     }

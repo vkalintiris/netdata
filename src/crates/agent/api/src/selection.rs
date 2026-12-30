@@ -327,13 +327,8 @@ impl QueryData {
             node: node.clone(),
             context: context.clone(),
         });
-        // the position of a dimension counts those that are not in the window too
-        let mut all = instance.metrics().enumerate();
         for chosen in &selected.metrics {
             let metric = &chosen.metric;
-            let Some((priority, _)) = all.find(|(_, m)| Arc::ptr_eq(m, metric)) else {
-                return;
-            };
             let role = match chosen.role {
                 Chosen::Selected if named => Role::Named,
                 Chosen::Selected => Role::Selected,
@@ -364,7 +359,8 @@ impl QueryData {
                 instance: shared.clone(),
                 id: id.clone(),
                 name: name.clone(),
-                priority: u32::try_from(priority).unwrap_or(u32::MAX),
+                // the position counts the dimensions that are not in the window too
+                priority: u32::try_from(chosen.position).unwrap_or(u32::MAX),
                 stored_as_rate: metric.algorithm == Algorithm::Incremental,
                 role,
                 tiers,

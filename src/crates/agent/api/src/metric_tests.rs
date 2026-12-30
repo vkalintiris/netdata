@@ -4,11 +4,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nd_base::Algorithm;
 use nd_http::{Auth, Response};
+use nd_model::{Chart, DimensionSpec};
 use serde_json::{Value, json};
 
-use crate::data::DataRequest;
+use crate::data::{AlertInfo, DataRequest};
 use crate::endpoints::{Badge, BadgeRequest, Data, MetricWeights, WeightsRequest, WeightsShape};
+use crate::selection::{AlertValue, Health};
 use crate::testing::{World, differences};
 use crate::{ApiError, Caller, Control, Operation, Params, Transactions};
 
@@ -342,6 +345,54 @@ fn a_data_query_tells_its_progress() {
     let told = world.data.transactions.get(request.transaction).unwrap();
     assert!(told.all > 1, "{}", told.all);
     assert_eq!(told.done, told.all);
+}
+
+/// Health that renames a dimension of the chart it is asked about: between the selection and the use of it, where a
+/// child that reconnects replaces a metric.
+struct Renaming(i64);
+
+impl Health for Renaming {
+    fn alerts(&self, chart: &Arc<Chart>) -> Vec<AlertInfo> {
+        let spec = DimensionSpec {
+            id: "b",
+            name: "renamed",
+            algorithm: Algorithm::Absolute,
+            ..DimensionSpec::default()
+        };
+        chart.define_dimension(&spec, self.0).unwrap();
+        Vec::new()
+    }
+    fn alert(&self, _: &Arc<Chart>, _: &str) -> Option<AlertValue> {
+        None
+    }
+    fn versions(&self) -> (u64, u64) {
+        (0, 0)
+    }
+}
+
+#[test]
+fn a_metric_that_is_replaced_during_a_query_is_not_missing_from_it() {
+    let now = 1_800_000_000_i64;
+    let dimensions: Vec<Value> = ["a", "b", "c"]
+        .iter()
+        .map(|d| json!({"id": d, "name": d}))
+        .collect();
+    let rows: Vec<Value> = (0..60).map(|_| json!([1, 2, 3])).collect();
+    let chart = json!({"id": "fx.a", "name": "fx.a", "context": "fx.a", "title": "t", "units": "u", "family": "f",
+        "update_every": 1, "first": now - 59, "dimensions": dimensions, "rows": rows});
+    let spec = json!({"now": now, "agent": {"guid": "00000000-0000-0000-0000-000000000001", "hostname": "h"},
+        "hosts": [{"local": true, "guid": "00000000-0000-0000-0000-000000000001", "hostname": "h", "charts": [chart]}]});
+    let mut world = World::new(&spec);
+    Arc::get_mut(&mut world.data).unwrap().health = Arc::new(Renaming(now));
+
+    let answer = ask(
+        &world,
+        "/api/v1/data?chart=fx.a&after=-30&points=1",
+        now + 1,
+        Control::default(),
+    );
+    let body: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(body["labels"], json!(["time", "a", "b", "c"]), "{body}");
 }
 
 /// Run with `--ignored --nocapture`: the time from the parameters to the bytes over 10,000 metrics, 600 samples each.
