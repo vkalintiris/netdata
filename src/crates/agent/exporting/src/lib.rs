@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exporting: metrics to other databases, pushed or scraped.
 //!
-//! - [`Config`] is built from the sections of `exporting.conf`.
+//! - [`Config`] is what [`Config::load`] reads of `exporting.conf`.
 //! - The data model is read through [`Source`], [`Host`], [`Chart`] and [`Dimension`]; [`ModelSource`] is the one over it.
 //! - [`run`] pushes to every configured instance until its future is dropped.
 //! - [`AllMetrics`] answers `/api/v1/allmetrics`.
@@ -32,7 +32,9 @@ pub(crate) use encode::format_batch;
 pub(crate) use value::Window;
 pub use value::queried;
 
-pub use config::{Config, Instance, PullConfig, Section};
+#[cfg(test)]
+pub(crate) use config::Section;
+pub use config::{Config, Instance, PullConfig};
 pub use cpu::CpuTime;
 pub use engine::{Environment, run};
 pub use model::{Alerts, ChartView, DimensionView, HostView, ModelSource};

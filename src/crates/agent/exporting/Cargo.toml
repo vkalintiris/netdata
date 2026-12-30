@@ -16,6 +16,7 @@ mongodb = ["dep:mongodb", "dep:serde_json"]
 base64 = { workspace = true }
 mongodb = { version = "3", optional = true }
 nd-base = { workspace = true }
+nd-config = { workspace = true }
 nd-model = { workspace = true }
 nd-storage = { workspace = true }
 nd-text = { workspace = true }
@@ -33,4 +34,5 @@ nd-memdb = { workspace = true }
 nd-system-info = { workspace = true }
 rcgen = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 uuid = { workspace = true }

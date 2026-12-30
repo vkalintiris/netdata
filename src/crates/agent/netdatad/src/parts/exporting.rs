@@ -7,14 +7,12 @@
 //! - Start: [`open`] before the web server, [`start`] after it. Stop: [`Step::ExportersHealthWeb`], by dropping the
 //!   future: what waits is lost, as in C.
 
-use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use nd_api::endpoints::HealthFacts;
 use nd_collect::HostSink;
-use nd_config::Config as File;
 use nd_exporting::{
-    Config, CpuTime, Environment, ModelSource, Report, Section, run, tls_without_verification,
+    Config, CpuTime, Environment, ModelSource, Report, run, tls_without_verification,
 };
 use nd_model::Host;
 use nd_pulse::ExportingCharts;
@@ -22,28 +20,6 @@ use nd_pulse::ExportingCharts;
 use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::shutdown::Step;
-
-/// exporting.conf, that of the user or else the stock one.
-fn configuration(user: &Path, stock: &Path, hostname: &str) -> Config {
-    let file = File::new();
-    if !file.load(&user.join("exporting.conf"), false) {
-        file.load(&stock.join("exporting.conf"), false);
-    }
-    let shared = ["exporting:global", "prometheus:exporter"].map(|name| Section {
-        name: name.to_owned(),
-        options: file.read_section(name),
-    });
-    // the file has them as `[connector:instance]`
-    let instances = file
-        .connector_instances()
-        .into_iter()
-        .map(|(connector, instance)| Section {
-            name: format!("{connector}:{instance}"),
-            options: file.read_section(&instance),
-        });
-    let sections: Vec<Section> = shared.into_iter().chain(instances).collect();
-    Config::from_sections(&sections, hostname)
-}
 
 /// What [`start`] sends, and the web server answers scrapers with.
 pub struct Ready {
@@ -67,7 +43,7 @@ pub fn open(agent: &Agent) -> Ready {
         hosts: agent.hosts.clone(),
     };
     Ready {
-        config: configuration(&dirs.config, &dirs.stock_config, hostname),
+        config: Config::load(&dirs.config, &dirs.stock_config, hostname),
         source: Arc::new(ModelSource::new(agent.hosts.clone(), alerts.exporting())),
     }
 }
@@ -135,32 +111,4 @@ pub fn start(parts: &mut Parts, agent: &Agent, ready: Ready) {
             let _ = charts.await;
         },
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_file_of_the_user_comes_before_the_stock_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let (user, stock) = (dir.path().join("user"), dir.path().join("stock"));
-        let write = |directory: &Path, name: &str| {
-            std::fs::create_dir(directory).unwrap();
-            let text = format!(
-                "[exporting:global]\nenabled = yes\n[json:http:{name}]\nenabled = yes\ndestination = localhost\n"
-            );
-            std::fs::write(directory.join("exporting.conf"), text).unwrap();
-        };
-        let names = || {
-            let read = configuration(&user, &stock, "box");
-            assert!(read.enabled);
-            let names = read.instances.into_iter().map(|instance| instance.name);
-            names.collect::<Vec<_>>()
-        };
-        write(&stock, "stock");
-        assert_eq!(names(), ["stock"]);
-        write(&user, "own");
-        assert_eq!(names(), ["own"]);
-    }
 }

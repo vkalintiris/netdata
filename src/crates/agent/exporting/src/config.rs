@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The typed form of `exporting.conf`.
+//! `exporting.conf`: reading the file, and its typed form.
 
+use std::path::Path;
 use std::time::Duration;
 
 use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
@@ -10,7 +11,7 @@ const PROMETHEUS: &str = "prometheus:exporter";
 
 /// One `[name]` section of the file, as written, with its options in order.
 #[derive(Clone, Debug, Default)]
-pub struct Section {
+pub(crate) struct Section {
     pub name: String,
     pub options: Vec<(String, String)>,
 }
@@ -315,9 +316,31 @@ fn merged(sections: &[Section]) -> Vec<Section> {
 }
 
 impl Config {
+    /// Reads exporting.conf, that of the user or else the stock one. `hostname` is the configured hostname of the daemon.
+    pub fn load(user_directory: &Path, stock_directory: &Path, hostname: &str) -> Self {
+        let file = nd_config::Config::new();
+        if !file.load(&user_directory.join("exporting.conf"), false) {
+            file.load(&stock_directory.join("exporting.conf"), false);
+        }
+        let shared = [GLOBAL, PROMETHEUS].map(|name| Section {
+            name: name.to_owned(),
+            options: file.read_section(name),
+        });
+        // the file has them as `[connector:instance]`
+        let instances = file
+            .connector_instances()
+            .into_iter()
+            .map(|(connector, instance)| Section {
+                name: format!("{connector}:{instance}"),
+                options: file.read_section(&instance),
+            });
+        let sections: Vec<Section> = shared.into_iter().chain(instances).collect();
+        Self::from_sections(&sections, hostname)
+    }
+
     /// `sections` are those of `exporting.conf` in the order of the file, with the names as written
     /// (`graphite:http:name`). `hostname` is the configured hostname of the daemon.
-    pub fn from_sections(sections: &[Section], hostname: &str) -> Self {
+    pub(crate) fn from_sections(sections: &[Section], hostname: &str) -> Self {
         let sections = merged(sections);
         let options_of = |name: &str| {
             sections
@@ -457,6 +480,29 @@ mod tests {
                 .map(|(n, v)| (n.to_string(), v.to_string()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn the_file_of_the_user_comes_before_the_stock_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (user, stock) = (dir.path().join("user"), dir.path().join("stock"));
+        let write = |directory: &Path, name: &str| {
+            std::fs::create_dir(directory).unwrap();
+            let text = format!(
+                "[exporting:global]\nenabled = yes\n[json:http:{name}]\nenabled = yes\ndestination = localhost\n"
+            );
+            std::fs::write(directory.join("exporting.conf"), text).unwrap();
+        };
+        let names = || {
+            let read = Config::load(&user, &stock, "box");
+            assert!(read.enabled);
+            let names = read.instances.into_iter().map(|instance| instance.name);
+            names.collect::<Vec<_>>()
+        };
+        write(&stock, "stock");
+        assert_eq!(names(), ["stock"]);
+        write(&user, "own");
+        assert_eq!(names(), ["own"]);
     }
 
     #[test]
