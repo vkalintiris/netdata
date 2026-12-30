@@ -174,6 +174,14 @@ impl Claimer {
             let certificates =
                 reqwest::Certificate::from_pem_bundle(pem).map_err(|e| configure(&e))?;
             client = client.tls_certs_only(certificates);
+        } else {
+            let certificates = tokio::task::spawn_blocking(system_certificates)
+                .await
+                .map_err(|e| configure(&e))?;
+            // without any, the client is left to say so, and a claim over http still goes
+            if !certificates.is_empty() {
+                client = client.tls_certs_only(certificates);
+            }
         }
         if request.insecure {
             client = client.tls_danger_accept_invalid_certs(true);
@@ -330,6 +338,16 @@ impl Claimer {
         };
         (!request.url.is_empty() && !request.token.is_empty()).then_some(request)
     }
+}
+
+/// The roots of every other TLS client of the daemon, without those that would make the whole client fail.
+fn system_certificates() -> Vec<reqwest::Certificate> {
+    let mut usable = rustls::RootCertStore::empty();
+    nd_mqtt::tls::system_roots()
+        .into_iter()
+        .filter(|der| usable.add(der.clone()).is_ok())
+        .filter_map(|der| reqwest::Certificate::from_der(&der).ok())
+        .collect()
 }
 
 /// The proxy the environment names for `url` as libcurl picks it (`HTTP_PROXY` is also taken), and

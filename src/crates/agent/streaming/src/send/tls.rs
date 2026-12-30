@@ -64,11 +64,7 @@ pub(crate) fn load(trust: &Trust) -> Result<Arc<ClientConfig>, rustls::Error> {
 }
 
 fn trusted(trust: &Trust) -> Vec<CertificateDer<'static>> {
-    let system = rustls_native_certs::load_native_certs();
-    for error in &system.errors {
-        tracing::warn!("cannot load a certificate of the system: {error}");
-    }
-    let mut all = system.certs;
+    let mut all = nd_mqtt::tls::system_roots();
     if let Some(file) = &trust.ca_file {
         add_file(&mut all, Path::new(file));
     }

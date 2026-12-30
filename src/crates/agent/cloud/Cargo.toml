@@ -20,6 +20,8 @@ aws-lc-rs = "1"
 base64 = { workspace = true }
 # The claim request needs what libcurl gives C: proxies from the environment, a custom CA file.
 reqwest = { workspace = true, features = ["rustls", "socks"] }
+# The store that tells which certificates of the system a client can use.
+rustls = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
