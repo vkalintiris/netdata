@@ -165,7 +165,7 @@ pub(crate) fn apply(table: &mut Table, limit: usize, control: &Control) -> Resul
         rest.flags |= DimFlags::NONZERO;
     }
     if table.group_by.is_some() {
-        view.anomaly_count = (rates * 1000.0 / 100.0) as u64;
+        view.anomaly_count = Stats::count_of_rates(rates);
         rest.view = view;
     }
 

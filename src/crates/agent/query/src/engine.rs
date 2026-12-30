@@ -8,17 +8,20 @@ use std::{
 };
 
 use nd_base::{STORAGE_TIERS, Seconds};
+use nd_storage::Retention;
 use nd_timegroup::{Aggregator, TimeGrouping, Window as GroupWindow};
 
-use crate::execute::{Buffers, Column as Samples, Prepared, Settings, prepare, run};
-use crate::flags::{DimFlags, Options};
+use crate::execute::{Buffers, Prepared, Samples, Settings, prepare, run};
+use crate::flags::{DimFlags, Options, ValueFlags};
 use crate::group::{self, Grouping, Member, Source, Units};
 use crate::limit;
-use crate::plan::{TierData, Tiers};
-use crate::request::{Control, MetricInput, Pass, QueryError, Request, Role, percentage_of_group};
+use crate::plan::{self, TierData, Tiers};
+use crate::request::{
+    Control, MetricInput, Pass, QueryError, Request, Role, Tier, percentage_of_group,
+};
 use crate::stats::Stats;
 use crate::summary;
-use crate::table::{Column, DbStats, MetricReport, Table, Trimming};
+use crate::table::{Column, DbStats, MetricReport, Table, Trimming, shorter};
 use crate::threads;
 use crate::window::{self, Database, Timeframe, WindowRequest};
 
@@ -76,7 +79,7 @@ impl DbStats {
         for (stats, tier) in self.tiers.iter_mut().zip(&input.tiers) {
             if let Some(tier) = tier {
                 let data = TierData::new(&*tier.metric, tier.update_every);
-                stats.cover(data.first, data.last, data.update_every);
+                stats.cover(&data);
             }
         }
     }
@@ -138,7 +141,7 @@ impl Worker<'_, '_> {
     ) -> Result<(), QueryError> {
         let mut buffers = Buffers::default();
         let mut samples = Samples::default();
-        let mut ready: VecDeque<(&Candidate, Prepared)> = VecDeque::with_capacity(LOOKAHEAD);
+        let mut ready: VecDeque<Prepared> = VecDeque::with_capacity(LOOKAHEAD);
         let mut upcoming = self
             .candidates
             .chunks(self.chunk)
@@ -154,12 +157,13 @@ impl Worker<'_, '_> {
                 let prepared = prepare(
                     &self.settings,
                     &candidate.tiers,
+                    candidate.input.stored_as_rate,
                     candidate.input.last_value,
                     &mut buffers,
                 );
-                ready.push_back((candidate, prepared));
+                ready.push_back(prepared);
             }
-            let Some((candidate, prepared)) = ready.pop_front() else {
+            let Some(prepared) = ready.pop_front() else {
                 return Ok(());
             };
             stopped(self.control)?;
@@ -168,8 +172,6 @@ impl Worker<'_, '_> {
             run(
                 &self.settings,
                 prepared,
-                &candidate.tiers,
-                candidate.input.stored_as_rate,
                 &mut self.aggregator,
                 &mut samples,
                 &mut buffers,
@@ -299,29 +301,27 @@ pub fn execute(
     execute_observed(request, metrics, control, |_, _| {})
 }
 
-/// [`execute`], which tells `progress` how many of the metrics it has to query are done: once with 0, then after each.
-/// The calls come on the calling thread, however many threads query.
-pub fn execute_observed(
-    request: &Request,
-    metrics: &[MetricInput],
-    control: &Control,
-    mut progress: impl FnMut(usize, usize),
-) -> Result<Table, QueryError> {
-    request.check().map_err(|_| QueryError::InvalidCondition)?;
-    stopped(control)?;
+/// The metrics that have something in the window, and what the tiers keep.
+struct Survey<'a> {
+    /// In the order of the input. Excluded dimensions are here too: the answer lists them.
+    candidates: Vec<Candidate<'a>>,
+    db: DbStats,
+    /// What the candidates keep that are queried.
+    kept: Option<Retention>,
+}
 
+fn survey<'a>(
+    request: &Request,
+    metrics: &'a [MetricInput],
+    control: &Control,
+) -> Result<Survey<'a>, QueryError> {
     let timeframe = Timeframe::new(request.after, request.before, request.now);
-    let tier_count = metrics
-        .iter()
-        .map(|m| m.tiers.len())
-        .max()
-        .unwrap_or(0)
-        .min(STORAGE_TIERS);
+    let tier_count = metrics.iter().map(|m| m.tiers.len()).max().unwrap_or(0);
     let mut db = DbStats {
-        tier_count,
+        tier_count: tier_count.min(STORAGE_TIERS),
         ..DbStats::default()
     };
-
+    let mut kept = None;
     let mut candidates = Vec::with_capacity(metrics.len());
     for (index, input) in metrics.iter().enumerate() {
         if index % 64 == 63 {
@@ -329,32 +329,8 @@ pub fn execute_observed(
         }
         let mut tiers: Tiers = [None; STORAGE_TIERS];
         for (slot, tier) in tiers.iter_mut().zip(&input.tiers) {
-            *slot = tier
-                .as_ref()
-                .map(|t| TierData::new(&*t.metric, t.update_every));
-        }
-        let (mut first, mut last, mut update_every) = (0, 0, 0);
-        for data in tiers.iter().flatten() {
-            if first == 0 || (data.first != 0 && data.first < first) {
-                first = data.first;
-            }
-            last = last.max(data.last);
-            if update_every == 0 || (data.update_every != 0 && data.update_every < update_every) {
-                update_every = data.update_every;
-            }
-        }
-        let present = tiers.iter().any(Option::is_some);
-        let matches = present && timeframe.matches(first, last, update_every);
-        let queried = input.role != Role::Excluded;
-        if queried {
-            for (stats, data) in db.tiers.iter_mut().zip(&tiers) {
-                let Some(data) = data else { continue };
-                stats.cover(data.first, data.last, data.update_every);
-            }
-        }
-        // an excluded dimension is taken on the selection's word: it may be collected without stored data
-        if !matches && queried {
-            continue;
+            let data = |tier: &'a Tier| TierData::new(&*tier.metric, tier.update_every);
+            *slot = tier.as_ref().map(data);
         }
         let mut flags = match input.role {
             Role::Selected => DimFlags::SELECTED,
@@ -362,16 +338,21 @@ pub fn execute_observed(
             Role::Hidden => DimFlags::HIDDEN,
             Role::Excluded => DimFlags::empty(),
         };
-        if queried {
-            if !input.stored_as_rate {
-                flags |= DimFlags::NOT_RATE;
+        // an excluded dimension is taken on the selection's word: it may be collected without stored data
+        if input.role != Role::Excluded {
+            for (stats, data) in db.tiers.iter_mut().zip(&tiers) {
+                if let Some(data) = data {
+                    stats.cover(data);
+                }
             }
-            if db.first == 0 || first < db.first {
-                db.first = first;
+            let data = || tiers.iter().flatten();
+            let of_metric = data().fold(None, |all, data| plan::join(all, data.kept));
+            let interval = data().fold(0, |all, data| shorter(all, data.update_every));
+            if !timeframe.matches_kept(of_metric, interval) {
+                continue;
             }
-            if db.last == 0 || last > db.last {
-                db.last = last;
-            }
+            kept = plan::join(kept, of_metric);
+            flags.set(DimFlags::NOT_RATE, !input.stored_as_rate);
             let interval = Seconds::from(input.instance.update_every);
             if db.update_every == 0 || interval < db.update_every {
                 db.update_every = interval;
@@ -384,38 +365,227 @@ pub fn execute_observed(
             flags,
         });
     }
-
+    if let Some(kept) = kept {
+        (db.first, db.last) = (kept.first, kept.last);
+    }
     if let Some(whole) = request.shortest_update_every.filter(|&u| u > 0)
         && (db.update_every == 0 || whole < db.update_every)
     {
         db.update_every = whole;
     }
+    Ok(Survey {
+        candidates,
+        db,
+        kept,
+    })
+}
 
-    let has_percentage = request.group_by.as_ref().is_some_and(percentage_of_group);
+/// The passes as they run, and the options in effect, which some groupings change.
+fn passes_and_options(request: &Request) -> (Option<[Pass; 2]>, Options) {
     let mut options = request.options;
-    let passes: Option<[Pass; 2]> = request.group_by.as_ref().map(|passes| {
+    let passes = request.group_by.as_ref().map(|passes| {
         if group::forces_absolute(passes, request.options) {
             options |= Options::ABSOLUTE;
         }
+        if percentage_of_group(passes) {
+            options.remove(Options::PERCENTAGE);
+        }
         group::normalize(passes)
     });
-    if has_percentage {
-        options.remove(Options::PERCENTAGE);
+    (passes, options)
+}
+
+/// The cells of an answer with a column for each metric.
+struct Cells {
+    width: usize,
+    values: Vec<f64>,
+    anomaly: Vec<f64>,
+    flags: Vec<ValueFlags>,
+}
+
+impl Cells {
+    fn new(rows: usize, width: usize) -> Self {
+        let cells = rows * width;
+        Self {
+            width,
+            values: vec![0.0; cells],
+            anomaly: vec![0.0; cells],
+            flags: vec![ValueFlags::default(); cells],
+        }
     }
 
-    let queried: Vec<&Candidate> = candidates
+    fn set(&mut self, column: usize, samples: &Samples) {
+        fn copy<T: Copy>(from: &[T], to: &mut [T], column: usize, width: usize) {
+            let cells = to.iter_mut().skip(column).step_by(width.max(1));
+            for (cell, &value) in cells.zip(from) {
+                *cell = value;
+            }
+        }
+        copy(&samples.values, &mut self.values, column, self.width);
+        copy(&samples.anomaly, &mut self.anomaly, column, self.width);
+        copy(&samples.flags, &mut self.flags, column, self.width);
+    }
+}
+
+/// Where the rows of each metric go.
+// there is one for each query
+#[allow(clippy::large_enum_variant)]
+enum Sink {
+    /// v1: a column for each.
+    PerMetric(Cells),
+    /// v2 and v3: to the groups of the first pass.
+    Grouped(Grouping),
+}
+
+impl Sink {
+    /// Takes the rows of queried metric `i`, whose totals are `stats` and get positive in a group. Returns its column.
+    fn take(
+        &mut self,
+        table: &mut Table,
+        i: usize,
+        samples: &Samples,
+        flags: DimFlags,
+        stats: &mut Stats,
+    ) -> Option<usize> {
+        match self {
+            Self::PerMetric(cells) => {
+                if let Some(column) = table.columns.get_mut(i) {
+                    column.flags = flags;
+                    column.stored = *stats;
+                }
+                cells.set(i, samples);
+                table.min = table.min.min(samples.min);
+                table.max = table.max.max(samples.max);
+                Some(i)
+            }
+            Self::Grouped(grouping) => {
+                if !samples.status.contains(DimFlags::FAILED) {
+                    grouping.add(
+                        i,
+                        &Source {
+                            values: &samples.values,
+                            anomaly: &samples.anomaly,
+                            flags: &samples.flags,
+                            offset: 0,
+                            stride: 1,
+                            counts: &[],
+                            anomaly_counts: &[],
+                            status: flags,
+                            stats: *stats,
+                        },
+                    );
+                    // totals over different dimensions are of magnitudes
+                    stats.make_positive();
+                    table.totals.merge(stats);
+                }
+                grouping.slot(i)
+            }
+        }
+    }
+
+    /// Whether the option `nonzero` leaves something of this metric.
+    /// As C: a v1 answer does not learn what the query found to be nonzero, only what naming a dimension preset, so
+    /// `nonzero` is dropped there unless dimensions were named.
+    fn is_nonzero(&self, report: &MetricReport) -> bool {
+        match self {
+            Self::PerMetric(_) => report.role == Role::Named,
+            Self::Grouped(_) => report.flags.contains(DimFlags::NONZERO),
+        }
+    }
+
+    /// Moves the cells into the table.
+    fn finish(self, table: &mut Table, members: &[Member], units: Units) -> Result<(), QueryError> {
+        match self {
+            Self::PerMetric(cells) => {
+                (table.values, table.anomaly, table.flags) =
+                    (cells.values, cells.anomaly, cells.flags);
+                Ok(())
+            }
+            Self::Grouped(grouping) => finish_groups(table, grouping, members, units),
+        }
+    }
+}
+
+/// Runs the passes after the first one, and cuts off the newest rows if they are not complete.
+fn finish_groups(
+    table: &mut Table,
+    mut grouping: Grouping,
+    members: &[Member],
+    units: Units,
+) -> Result<(), QueryError> {
+    let raw = table.options.contains(Options::RAW);
+    let mut grid = grouping.finish_passes(members, raw);
+    let passes = table.group_by.clone().ok_or(QueryError::Internal)?;
+    let finish = group::Finish {
+        passes: &passes,
+        raw,
+    };
+    (table.min, table.max) = group::finish(&mut grid, &finish, units);
+    table.label_keys = std::mem::take(&mut grouping.label_keys);
+    table.columns = grid.columns;
+    table.values = grid.values;
+    table.anomaly = grid.anomaly;
+    table.flags = grid.flags;
+    table.counts = grid.counts;
+    table.hidden = grid.hidden;
+
+    // the newest rows may still be missing the slowest collectors
+    let window = table.window;
+    let intervals = members.iter().map(|m| m.input.instance.update_every);
+    let newest = Seconds::from(intervals.max().unwrap_or(0)) * 2;
+    let expected_after = if !raw && window.before >= window.now - newest {
+        window.before - newest
+    } else {
+        window.before
+    };
+    table.trimming = Trimming {
+        max_update_every: newest,
+        expected_after,
+        trimmed_after: window.before,
+    };
+    if expected_after < window.before
+        && let Some((rows, after)) = group::trim(table, expected_after)
+    {
+        table.rows = rows;
+        table.trimming.trimmed_after = after;
+    }
+    let values_nonzero = table.columns.iter().any(|c| {
+        c.flags.contains(DimFlags::QUERIED)
+            && c.view.count > 0
+            && (c.view.min != 0.0 || c.view.max != 0.0)
+    });
+    if !values_nonzero {
+        table.options.remove(Options::NONZERO);
+    }
+    Ok(())
+}
+
+/// [`execute`], which tells `progress` how many of the metrics it has to query are done: once with 0, then after each.
+/// The calls come on the calling thread, however many threads query.
+pub fn execute_observed(
+    request: &Request,
+    metrics: &[MetricInput],
+    control: &Control,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Table, QueryError> {
+    request.check().map_err(|_| QueryError::InvalidCondition)?;
+    stopped(control)?;
+
+    let Survey {
+        candidates,
+        db,
+        kept,
+    } = survey(request, metrics, control)?;
+    let (excluded, queried): (Vec<&Candidate>, Vec<&Candidate>) = candidates
         .iter()
-        .filter(|c| c.input.role != Role::Excluded)
-        .collect();
-    let forced_tier = request.tier.filter(|&t| t < tier_count);
+        .partition(|c| c.input.role == Role::Excluded);
+    let (passes, options) = passes_and_options(request);
+
+    let forced_tier = request.tier.filter(|&t| t < db.tier_count);
     let tier_update_every = forced_tier.filter(|&t| t > 0).map(|t| {
-        queried
-            .iter()
-            .filter_map(|c| c.tiers.get(t).copied().flatten())
-            .map(|d| d.update_every)
-            .filter(|&u| u > 0)
-            .min()
-            .unwrap_or(db.update_every)
+        let tiers = queried.iter().filter_map(|c| c.tiers.get(t)?.as_ref());
+        let intervals = tiers.map(|tier| tier.update_every).filter(|&u| u > 0);
+        intervals.min().unwrap_or(db.update_every)
     });
     let window = window::calculate(
         &WindowRequest {
@@ -428,24 +598,12 @@ pub fn execute_observed(
             latest: request.grouping == TimeGrouping::Latest,
         },
         &Database {
-            first: db.first,
-            last: db.last,
+            kept,
             update_every: db.update_every,
             tier_update_every,
         },
     )
     .ok_or(QueryError::InvalidWindow)?;
-
-    let units = Units {
-        replaced: replaced_units(
-            request,
-            options,
-            passes
-                .as_ref()
-                .is_some_and(group::calculates_percentage_of_group),
-        ),
-        volume: request.grouping == TimeGrouping::Sum,
-    };
     let settings = Settings::new(
         window,
         request.grouping,
@@ -460,13 +618,12 @@ pub fn execute_observed(
         &request.smoothing,
         &window,
     );
-
-    // the memory of the answer is bounded before any of it is taken
-    let fits = |columns: usize| {
-        window
-            .points
-            .checked_mul(columns.max(1))
-            .is_some_and(|cells| cells <= control.max_cells)
+    let of_group = passes
+        .as_ref()
+        .is_some_and(group::calculates_percentage_of_group);
+    let units = Units {
+        replaced: replaced_units(request, options, of_group),
+        volume: request.grouping == TimeGrouping::Sum,
     };
 
     let members: Vec<Member> = queried
@@ -476,9 +633,14 @@ pub fn execute_observed(
             flags: c.flags,
         })
         .collect();
-    let mut grouping = match &passes {
-        Some(_) if !fits(1) => return Err(QueryError::TooLarge),
-        Some(passes) => Some(Grouping::new(
+    // the memory of the answer is bounded before any of it is taken; the groups are not known yet
+    let width = if passes.is_some() { 1 } else { members.len() };
+    let cells = window.points.checked_mul(width.max(1));
+    if cells.is_none_or(|cells| cells > control.max_cells) {
+        return Err(QueryError::TooLarge);
+    }
+    let mut sink = match &passes {
+        Some(passes) => Sink::Grouped(Grouping::new(
             passes.clone(),
             &group::Setup {
                 members: &members,
@@ -489,16 +651,19 @@ pub fn execute_observed(
                 control,
             },
         )?),
-        None => None,
+        None => Sink::PerMetric(Cells::new(window.points, width)),
     };
-
+    let columns = match &sink {
+        Sink::PerMetric(_) => queried.iter().map(|c| column_of(c, units)).collect(),
+        Sink::Grouped(_) => Vec::new(),
+    };
     let mut table = Table {
         window,
         options,
         replaced_units: units.replaced,
         group_by: passes.map(Arc::new),
         rows: window.points,
-        columns: Vec::new(),
+        columns,
         values: Vec::new(),
         anomaly: Vec::new(),
         flags: Vec::new(),
@@ -517,35 +682,7 @@ pub fn execute_observed(
         points_generated: 0,
     };
 
-    // v1: a column per metric
-    if grouping.is_none() {
-        let width = members.len();
-        if !fits(width) {
-            return Err(QueryError::TooLarge);
-        }
-        table.columns = queried
-            .iter()
-            .map(|c| Column {
-                id: c.input.id.to_string(),
-                name: c.input.name.to_string(),
-                units: units
-                    .of(c.input.stored_as_rate, &c.input.instance.units)
-                    .to_string(),
-                source_units: c.input.instance.units.clone(),
-                priority: c.input.priority,
-                flags: c.flags,
-                source: Some(c.index),
-                ..Column::default()
-            })
-            .collect();
-        let cells = window.points * width;
-        table.values = vec![0.0; cells];
-        table.anomaly = vec![0.0; cells];
-        table.flags = vec![Default::default(); cells];
-    }
-
-    let mut reports: Vec<MetricReport> = Vec::with_capacity(queried.len());
-    let width = members.len();
+    let mut reports: Vec<MetricReport> = Vec::with_capacity(candidates.len());
     progress(0, queried.len());
     run_all(
         settings,
@@ -557,64 +694,16 @@ pub fn execute_observed(
             let Some(candidate) = queried.get(i) else {
                 return;
             };
+            let counts = samples.queries.iter().zip(&samples.points_read);
+            for (tier, (queries, points)) in table.db.tiers.iter_mut().zip(counts) {
+                tier.queries += queries;
+                tier.points += points;
+                table.points_read += points;
+            }
+            table.points_generated += samples.values.len() as u64;
             let flags = candidate.flags | samples.status;
             let mut stats = samples.stats;
-            for (tier, stats) in table.db.tiers.iter_mut().enumerate() {
-                stats.queries += samples.queries.get(tier).copied().unwrap_or(0);
-                stats.points += samples.points_read.get(tier).copied().unwrap_or(0);
-            }
-            table.points_read += samples.points_read.iter().sum::<u64>();
-            table.points_generated += samples.values.len() as u64;
-            let failed = samples.status.contains(DimFlags::FAILED);
-            let column = match &mut grouping {
-                Some(grouping) => {
-                    if !failed {
-                        grouping.add(
-                            i,
-                            &Source {
-                                values: &samples.values,
-                                anomaly: &samples.anomaly,
-                                flags: &samples.flags,
-                                offset: 0,
-                                stride: 1,
-                                counts: &[],
-                                anomaly_counts: &[],
-                                status: flags,
-                                stats,
-                            },
-                        );
-                        // totals over different dimensions are of magnitudes
-                        stats.make_positive();
-                        table.totals.merge(&stats);
-                    }
-                    grouping.slot(i)
-                }
-                None => {
-                    if let Some(column) = table.columns.get_mut(i) {
-                        column.flags = flags;
-                        column.stored = stats;
-                    }
-                    for (row, ((&value, &anomaly), &marks)) in samples
-                        .values
-                        .iter()
-                        .zip(&samples.anomaly)
-                        .zip(&samples.flags)
-                        .enumerate()
-                    {
-                        let cell = row * width + i;
-                        if let (Some(v), Some(a), Some(f)) = (
-                            table.values.get_mut(cell),
-                            table.anomaly.get_mut(cell),
-                            table.flags.get_mut(cell),
-                        ) {
-                            (*v, *a, *f) = (value, anomaly, marks);
-                        }
-                    }
-                    table.min = table.min.min(samples.min);
-                    table.max = table.max.max(samples.max);
-                    Some(i)
-                }
-            };
+            let column = sink.take(&mut table, i, samples, flags, &mut stats);
             reports.push(MetricReport {
                 input: candidate.index,
                 role: candidate.input.role,
@@ -627,98 +716,49 @@ pub fn execute_observed(
         },
     )?;
 
-    let any_queried = reports.iter().any(|r| r.flags.contains(DimFlags::QUERIED));
-    // As C: a v1 answer does not learn what the query found to be nonzero, only what naming a dimension preset,
-    // so `nonzero` is dropped there unless dimensions were named.
-    let any_nonzero = reports.iter().any(|r| {
-        r.flags.contains(DimFlags::QUERIED)
-            && match grouping {
-                Some(_) => r.flags.contains(DimFlags::NONZERO),
-                None => r.role == Role::Named,
-            }
-    });
-    if any_queried && !any_nonzero {
+    let mut answered = reports
+        .iter()
+        .filter(|r| r.flags.contains(DimFlags::QUERIED))
+        .peekable();
+    if answered.peek().is_some() && !answered.any(|report| sink.is_nonzero(report)) {
         table.options.remove(Options::NONZERO);
     }
-
-    if let Some(mut grouping) = grouping {
-        let raw = table.options.contains(Options::RAW);
-        let mut grid = grouping.finish_passes(&members, raw);
-        let passes = table.group_by.clone().ok_or(QueryError::Internal)?;
-        let (min, max) = group::finish(
-            &mut grid,
-            &group::Finish {
-                passes: &passes,
-                raw,
-            },
-            units,
-        );
-        (table.min, table.max) = (min, max);
-        table.label_keys = std::mem::take(&mut grouping.label_keys);
-        table.columns = grid.columns;
-        table.values = grid.values;
-        table.anomaly = grid.anomaly;
-        table.flags = grid.flags;
-        table.counts = grid.counts;
-        table.hidden = grid.hidden;
-
-        // the newest rows may still be missing the slowest collectors
-        let newest = members
-            .iter()
-            .map(|m| Seconds::from(m.input.instance.update_every))
-            .max()
-            .unwrap_or(0)
-            * 2;
-        let expected_after = if !raw && window.before >= window.now - newest {
-            window.before - newest
-        } else {
-            window.before
-        };
-        table.trimming = Trimming {
-            max_update_every: newest,
-            expected_after,
-            trimmed_after: window.before,
-        };
-        if expected_after < window.before
-            && let Some((rows, after)) = group::trim(&table, expected_after)
-        {
-            table.rows = rows;
-            table.trimming.trimmed_after = after;
-        }
-        let values_nonzero = table.columns.iter().any(|c| {
-            c.flags.contains(DimFlags::QUERIED)
-                && c.view.count > 0
-                && (c.view.min != 0.0 || c.view.max != 0.0)
-        });
-        if !values_nonzero {
-            table.options.remove(Options::NONZERO);
-        }
-    }
-
+    sink.finish(&mut table, &members, units)?;
     if table.options.contains(Options::PERCENTAGE) && !table.options.contains(Options::RAW) {
         group::percentage_of_total(&mut table);
     }
 
-    // the report of the excluded ones, in the order of the input
-    let excluded = candidates
-        .iter()
-        .filter(|c| c.input.role == Role::Excluded)
-        .map(|c| MetricReport {
-            input: c.index,
-            role: Role::Excluded,
-            flags: DimFlags::empty(),
-            stats: Stats::default(),
-            column: None,
-            plan: Default::default(),
-            duration: Duration::ZERO,
-        });
-    reports.extend(excluded);
+    reports.extend(excluded.iter().map(|c| MetricReport {
+        input: c.index,
+        role: Role::Excluded,
+        flags: DimFlags::empty(),
+        stats: Stats::default(),
+        column: None,
+        plan: Default::default(),
+        duration: Duration::ZERO,
+    }));
     reports.sort_by_key(|r| r.input);
     table.summary = summary::build(metrics, &reports);
     table.metrics = reports;
     limit::apply(&mut table, request.cardinality_limit, control)?;
     stopped(control)?;
     Ok(table)
+}
+
+/// The column of a metric in an answer that does not group.
+fn column_of(candidate: &Candidate, units: Units) -> Column {
+    let input = candidate.input;
+    let source_units = &input.instance.units;
+    Column {
+        id: input.id.to_string(),
+        name: input.name.to_string(),
+        units: units.of(input.stored_as_rate, source_units).to_string(),
+        source_units: source_units.clone(),
+        priority: input.priority,
+        flags: candidate.flags,
+        source: Some(candidate.index),
+        ..Column::default()
+    }
 }
 
 #[cfg(test)]
@@ -755,8 +795,10 @@ mod tests {
         let candidates: Vec<&Candidate> = candidates.iter().collect();
         let request = Request::new(START, START + seconds, 0, START + seconds + 100);
         let database = Database {
-            first: START + 1,
-            last: START + seconds,
+            kept: Some(Retention {
+                first: START + 1,
+                last: START + seconds,
+            }),
             update_every: 1,
             tier_update_every: None,
         };

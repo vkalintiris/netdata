@@ -13,33 +13,52 @@ const MIN_POINTS: usize = 10;
 #[derive(Clone, Copy)]
 pub(crate) struct TierData<'a> {
     pub metric: &'a dyn Metric,
-    pub first: Seconds,
-    pub last: Seconds,
+    pub kept: Option<Retention>,
     pub update_every: Seconds,
 }
 
 impl<'a> TierData<'a> {
     pub fn new(metric: &'a dyn Metric, update_every: u32) -> Self {
-        let Retention { first, last } = metric
-            .retention()
-            .unwrap_or(Retention { first: 0, last: 0 });
         Self {
             metric,
-            first,
-            last,
+            // 0 is a time that is not set
+            kept: metric
+                .retention()
+                .filter(|kept| kept.first != 0 && kept.last != 0),
             update_every: Seconds::from(update_every),
         }
     }
+}
 
-    fn usable(&self) -> bool {
-        self.first != 0 && self.last != 0 && self.update_every > 0
+/// The retention that covers both.
+pub(crate) fn join(a: Option<Retention>, b: Option<Retention>) -> Option<Retention> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Retention {
+            first: a.first.min(b.first),
+            last: a.last.max(b.last),
+        }),
+        (one, other) => one.or(other),
     }
 }
 
 pub(crate) type Tiers<'a> = [Option<TierData<'a>>; STORAGE_TIERS];
 
-fn usable<'a, 't>(tiers: &'t Tiers<'a>, tier: usize) -> Option<&'t TierData<'a>> {
-    tiers.get(tier)?.as_ref().filter(|data| data.usable())
+/// What a tier can answer with.
+struct Usable {
+    first: Seconds,
+    last: Seconds,
+    update_every: Seconds,
+}
+
+/// `None` for a tier without samples or without a known interval.
+fn usable(tiers: &Tiers, tier: usize) -> Option<Usable> {
+    let data = tiers.get(tier)?.as_ref()?;
+    let Retention { first, last } = data.kept?;
+    (data.update_every > 0).then_some(Usable {
+        first,
+        last,
+        update_every: data.update_every,
+    })
 }
 
 /// One part of the window, read from one tier.

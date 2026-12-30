@@ -9,9 +9,9 @@ use nd_storage::{Metric, Priority};
 use nd_timegroup::{Smoothing, TimeGrouping};
 
 use crate::engine::aggregator;
-use crate::execute::{Buffers, Column, Settings, prepare, run};
+use crate::execute::{Buffers, Samples, Settings, prepare, run};
 use crate::flags::{DimFlags, Options, ValueFlags};
-use crate::plan::{TierData, Tiers};
+use crate::plan::{self, TierData, Tiers};
 use crate::request::{QueryError, Role};
 use crate::table::{Reduced, exposed, reduce};
 use crate::window::{self, Database, Timeframe, WindowRequest};
@@ -58,7 +58,7 @@ pub struct Answer {
 pub struct Evaluator {
     smoothing: Smoothing,
     buffers: Buffers,
-    column: Column,
+    samples: Samples,
     cells: Vec<(f64, f64, ValueFlags, DimFlags)>,
 }
 
@@ -83,18 +83,15 @@ impl Evaluator {
             .map_err(|_| QueryError::InvalidCondition)?;
         let timeframe = Timeframe::new(lookup.after, lookup.before, lookup.now);
         let in_window = |tiers: &Tiers| {
-            tiers[0].is_some_and(|d| timeframe.matches(d.first, d.last, d.update_every))
+            tiers[0].is_some_and(|d| timeframe.matches_kept(d.kept, d.update_every))
         };
 
-        let (mut first, mut last, mut queried) = (0, 0, false);
+        let (mut kept, mut queried) = (None, false);
         for dimension in dimensions.iter().filter(|d| d.role != Role::Excluded) {
             let tiers = tier0(dimension, update_every);
             if let Some(data) = tiers[0].filter(|_| in_window(&tiers)) {
                 queried = true;
-                if first == 0 || data.first < first {
-                    first = data.first;
-                }
-                last = last.max(data.last);
+                kept = plan::join(kept, data.kept);
             }
         }
         let window = window::calculate(
@@ -108,8 +105,7 @@ impl Evaluator {
                 latest: lookup.grouping == TimeGrouping::Latest,
             },
             &Database {
-                first,
-                last,
+                kept,
                 update_every: if queried {
                     Seconds::from(update_every)
                 } else {
@@ -140,27 +136,31 @@ impl Evaluator {
             if !in_window(&tiers) {
                 continue;
             }
-            let prepared = prepare(&settings, &tiers, dimension.last_value, &mut self.buffers);
+            let prepared = prepare(
+                &settings,
+                &tiers,
+                dimension.stored_as_rate,
+                dimension.last_value,
+                &mut self.buffers,
+            );
             run(
                 &settings,
                 prepared,
-                &tiers,
-                dimension.stored_as_rate,
                 &mut aggregator,
-                &mut self.column,
+                &mut self.samples,
                 &mut self.buffers,
                 &|| Ok(()),
             )?;
-            let mut flags = self.column.status;
+            let mut flags = self.samples.status;
             flags |= match dimension.role {
                 Role::Hidden => DimFlags::HIDDEN,
                 Role::Named => DimFlags::SELECTED | DimFlags::NONZERO,
                 _ => DimFlags::SELECTED,
             };
             if let (Some(&value), Some(&anomaly), Some(&marks)) = (
-                self.column.values.last(),
-                self.column.anomaly.last(),
-                self.column.flags.last(),
+                self.samples.values.last(),
+                self.samples.anomaly.last(),
+                self.samples.flags.last(),
             ) {
                 self.cells.push((value, anomaly, marks, flags));
             }

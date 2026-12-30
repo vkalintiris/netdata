@@ -639,12 +639,12 @@ pub(crate) fn finish(grid: &mut Grid, finish: &Finish, units: Units) -> (f64, f6
         let mut stats = Stats::ZERO;
         let (mut rates_sum, mut nonzero) = (0.0, false);
         for i in (d..grid.values.len()).step_by(width.max(1)) {
-            let gbc = grid.counts.get(i).copied().unwrap_or(0);
-            if gbc == 0 {
+            let contributions = grid.counts.get(i).copied().unwrap_or(0);
+            if contributions == 0 {
                 continue;
             }
             // there is none when the counts above are already of the metrics
-            let contributors = grid.anomaly_counts.get(i).copied().unwrap_or(gbc);
+            let contributors = grid.anomaly_counts.get(i).copied().unwrap_or(contributions);
             let (Some(value), Some(anomaly), Some(flags)) = (
                 grid.values.get_mut(i),
                 grid.anomaly.get_mut(i),
@@ -660,7 +660,7 @@ pub(crate) fn finish(grid: &mut Grid, finish: &Finish, units: Units) -> (f64, f6
                 *anomaly
             };
             if aggregation == Aggregation::Average && !finish.raw {
-                *value /= f64::from(gbc);
+                *value /= f64::from(contributions);
             }
             if !finish.raw {
                 *anomaly /= f64::from(contributors);
@@ -685,12 +685,12 @@ pub(crate) fn finish(grid: &mut Grid, finish: &Finish, units: Units) -> (f64, f6
             if value > high {
                 high = value;
             }
-            stats.count += if by_rows { 1 } else { u64::from(gbc) };
+            stats.count += if by_rows { 1 } else { u64::from(contributions) };
         }
         if nonzero {
             column.flags |= DimFlags::NONZERO;
         }
-        stats.anomaly_count = (rates_sum * 1000.0 / 100.0) as u64;
+        stats.anomaly_count = Stats::count_of_rates(rates_sum);
         column.view = stats;
     }
     (low, high)
@@ -787,7 +787,7 @@ pub(crate) fn percentage_of_total(table: &mut Table) {
             }
             stats.count += 1;
         }
-        stats.anomaly_count = (rates * 1000.0 / 100.0) as u64;
+        stats.anomaly_count = Stats::count_of_rates(rates);
         if let Some(column) = table.columns.get_mut(d) {
             column.view = stats;
         }

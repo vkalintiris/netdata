@@ -60,6 +60,13 @@ impl Stats {
         }
     }
 
+    /// What `anomaly_count` is in the statistics of an answer: the sum of the anomaly rates of its rows, times 10.
+    /// [`Column::view_anomaly_rate`](crate::Column::view_anomaly_rate) is the way back.
+    pub(crate) fn count_of_rates(sum: f64) -> u64 {
+        // rounded as C does it
+        (sum * 1000.0 / 100.0) as u64
+    }
+
     pub(crate) fn make_positive(&mut self) {
         if self.count != 0 && self.sum.is_finite() {
             (self.sum, self.min, self.max) = (self.sum.abs(), self.min.abs(), self.max.abs());

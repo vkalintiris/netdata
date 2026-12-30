@@ -4,6 +4,7 @@
 //! `rrdr_relative_window_to_absolute_query()`).
 
 use nd_base::Seconds;
+use nd_storage::Retention;
 
 use crate::flags::Options;
 
@@ -66,6 +67,10 @@ impl Timeframe {
         }
     }
 
+    pub(crate) fn matches_kept(&self, kept: Option<Retention>, update_every: Seconds) -> bool {
+        kept.is_some_and(|kept| self.matches(kept.first, kept.last, update_every))
+    }
+
     /// Whether data kept from `first` to `last` at this interval belongs to the query.
     pub fn matches(&self, first: Seconds, last: Seconds, update_every: Seconds) -> bool {
         let slack = update_every.saturating_mul(2);
@@ -111,9 +116,7 @@ pub(crate) struct WindowRequest {
 
 /// What the selected metrics have.
 pub(crate) struct Database {
-    /// Zero when there is no data.
-    pub first: Seconds,
-    pub last: Seconds,
+    pub kept: Option<Retention>,
     /// The shortest collection interval, 1 if unknown.
     pub update_every: Seconds,
     /// That of the forced tier, when it is not tier 0.
@@ -134,7 +137,18 @@ pub(crate) fn calculate(request: &WindowRequest, db: &Database) -> Option<Window
 
     if after == 0 || before == 0 {
         relative = true;
-        if db.first == 0 || db.last == 0 {
+        if let Some(kept) = db.kept {
+            if after == 0 {
+                after = kept.first;
+            }
+            if before == 0 {
+                before = kept.last;
+                before_is_db_end = true;
+            }
+            if points == 0 {
+                points = usize::try_from((kept.last - kept.first) / update_every).ok()?;
+            }
+        } else {
             let asked = Timeframe::new(request.after, request.before, request.now);
             (after, before) = (asked.after, asked.before);
             if after == before {
@@ -142,17 +156,6 @@ pub(crate) fn calculate(request: &WindowRequest, db: &Database) -> Option<Window
             }
             if points == 0 {
                 points = usize::try_from((before - after) / update_every).ok()?;
-            }
-        } else {
-            if after == 0 {
-                after = db.first;
-            }
-            if before == 0 {
-                before = db.last;
-                before_is_db_end = true;
-            }
-            if points == 0 {
-                points = usize::try_from((db.last - db.first) / update_every).ok()?;
             }
         }
     }
@@ -232,12 +235,13 @@ pub(crate) fn calculate(request: &WindowRequest, db: &Database) -> Option<Window
         1.0
     };
 
-    let latest_db_end = request.latest && request.points == 1 && request.before == 0 && db.last > 0;
-    if latest_db_end {
-        before = db.last;
+    let to_db_end = request.latest && request.points == 1 && request.before == 0;
+    let db_end = db.kept.filter(|_| to_db_end).map(|kept| kept.last);
+    if let Some(end) = db_end {
+        before = end;
     }
 
-    if aligned && !latest_db_end && before % view != 0 {
+    if aligned && db_end.is_none() && before % view != 0 {
         let off = before % view;
         before = if before_is_db_end {
             before.checked_sub(off)?

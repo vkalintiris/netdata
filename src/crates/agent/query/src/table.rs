@@ -4,9 +4,10 @@
 use std::{sync::Arc, time::Duration};
 
 use nd_base::{STORAGE_TIERS, Seconds};
+use nd_storage::Retention;
 
 use crate::flags::{DimFlags, Options, ValueFlags};
-use crate::plan::Plan;
+use crate::plan::{self, Plan, TierData};
 use crate::request::{Pass, Role};
 use crate::stats::Stats;
 use crate::summary::Summary;
@@ -29,7 +30,7 @@ pub struct Column {
     pub labels: Vec<(String, Vec<String>)>,
     /// The stored points that were read for it (v2: `db.dimensions.sts`).
     pub stored: Stats,
-    /// Over its rows (v2: `view.dimensions.sts`). `anomaly_count` is the sum of anomaly rates times 10.
+    /// Over its rows (v2: `view.dimensions.sts`). Its `anomaly_count` is the sum of anomaly rates times 10.
     pub view: Stats,
     /// v1 only: the metric of the input list this column is; `None` for the fold of a cardinality limit.
     pub source: Option<usize>,
@@ -78,13 +79,22 @@ pub struct DbStats {
     pub tier_count: usize,
 }
 
+/// The shorter of two intervals, of which 0 is one that is not known.
+pub(crate) fn shorter(a: Seconds, b: Seconds) -> Seconds {
+    if a == 0 || (b != 0 && b < a) { b } else { a }
+}
+
 impl TierStats {
     /// Widens the retention by that of one metric.
-    pub(crate) fn cover(&mut self, first: Seconds, last: Seconds, update_every: Seconds) {
-        let lower = |a: Seconds, b: Seconds| if a == 0 || (b != 0 && b < a) { b } else { a };
-        self.update_every = lower(self.update_every, update_every);
-        self.first = lower(self.first, first);
-        self.last = self.last.max(last);
+    pub(crate) fn cover(&mut self, data: &TierData) {
+        self.update_every = shorter(self.update_every, data.update_every);
+        let known = (self.last != 0).then_some(Retention {
+            first: self.first,
+            last: self.last,
+        });
+        if let Some(Retention { first, last }) = plan::join(known, data.kept) {
+            (self.first, self.last) = (first, last);
+        }
     }
 }
 
