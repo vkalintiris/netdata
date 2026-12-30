@@ -61,6 +61,8 @@ pub enum BadgeValue {
         all_rates: bool,
         /// `None` when the data is too old, empty, or cannot be queried.
         value: Option<f64>,
+        /// The query ran, and its window does not move with the time.
+        fixed_window: bool,
     },
     Alarm {
         /// `None` when it has no value.
@@ -225,7 +227,9 @@ impl Operation for Badge {
                 update_every,
                 all_rates,
                 value,
+                fixed_window,
             } => {
+                cacheable = fixed_window;
                 let label = match req.dimensions.strip_prefix('|') {
                     Some(dimensions) => dimensions.to_string(),
                     None => name,

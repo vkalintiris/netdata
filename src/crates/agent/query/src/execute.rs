@@ -939,12 +939,15 @@ pub(crate) fn run(
             }
         } else if new.sp.end_time > next_row_start
             && new.value.is_finite()
-            && ((new.added
-                && (total_mode || (new.tier == 0 && new.sp.start_time < next_row_start)))
-                || (!new.added && total_mode && ahead.is_none()))
+            && if new.added {
+                total_mode || (new.tier == 0 && new.sp.start_time < next_row_start)
+            } else {
+                // No row has had it, as after a gap that no page stores: it is the next row's.
+                !total_mode || ahead.is_none()
+            }
         {
             let tier0_last = tiers[0].map_or(0, |d| d.last);
-            let settle = total_mode || new.sp.end_time >= tier0_last;
+            let settle = total_mode || !new.added || new.sp.end_time >= tier0_last;
             let mut carried = new.value;
             if total_mode && new.sp.end_time < now_end {
                 carried = if total_remaining.is_finite() {

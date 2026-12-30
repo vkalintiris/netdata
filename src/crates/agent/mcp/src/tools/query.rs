@@ -101,23 +101,28 @@ fn is_number(text: &str) -> bool {
 fn time_group(arguments: &Params) -> Result<(TimeGrouping, Aggregation), McpError> {
     let word = |name: &str| params::string(arguments, name).filter(|text| !text.contains('\0'));
     let name = word("time_group").unwrap_or_default();
-    let group =
-        TimeGrouping::from_name(name).ok_or_else(|| invalid_enum("time_group", TIME_GROUPS))?;
+    let group = word("time_group")
+        .and_then(TimeGrouping::from_name)
+        .ok_or_else(|| invalid_enum("time_group", TIME_GROUPS))?;
     let aggregation = word("aggregation")
         .filter(|a| *a == "avg" || AGGREGATIONS.contains(a))
         .map(Aggregation::parse)
         .ok_or_else(|| invalid_enum("aggregation", AGGREGATIONS))?;
 
     let numeric = matches!(name, "percentile" | "trimmed-mean" | "trimmed-median");
-    match params::given(arguments, "time_group_options") {
-        None if name == "percentile" => {
+    // a `null` counts as given here: C refuses it where it reads the options
+    match arguments.get("time_group_options") {
+        None | Some(Value::Null) if name == "percentile" => {
             return Err(McpError::bad_request(
                 "Missing required parameter 'time_group_options' when using time_group='percentile'. You must specify \
                  a percentage value between 0-100 (e.g., '95' for 95th percentile).",
             ));
         }
         Some(value) if numeric => {
-            if !value.as_str().is_some_and(is_number) {
+            if !value
+                .as_str()
+                .is_some_and(|text| !text.contains('\0') && is_number(text))
+            {
                 return Err(McpError::invalid_params(format!(
                     "Parameter 'time_group_options' must be a string containing a finite number when using \
                      time_group='{name}'."

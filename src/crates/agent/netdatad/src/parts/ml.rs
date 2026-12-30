@@ -372,15 +372,15 @@ impl Ml {
         let _ = chart.slots.with(SlotId::Ml, begin);
     }
 
-    /// The anomaly bit of a sample, or of a gap.
-    pub fn is_anomalous(&self, dimension: &Dimension, value: Option<f64>) -> bool {
+    /// The anomaly bit of a sample, or of a gap. `None` for a dimension without machine learning.
+    pub fn is_anomalous(&self, dimension: &Dimension, value: Option<f64>) -> Option<bool> {
         let judge = |of: &OfDimension| {
             let every = of.chart.update_every.load(Relaxed);
             let config = self.trainer.config();
             let points = &of.chart.points;
             points.is_anomalous(config, &of.host, &of.state, every, value)
         };
-        dimension.slots.with(SlotId::Ml, judge).unwrap_or(false)
+        dimension.slots.with(SlotId::Ml, judge)
     }
 
     /// The child has judged the sample.

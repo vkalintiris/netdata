@@ -355,13 +355,8 @@ impl Grouping {
         let used = if passes[1].by.is_empty() { 1 } else { 2 };
         let percentage_pass = passes.iter().take(used).position(Pass::is_percentage);
         let raw = setup.options.contains(Options::RAW);
-        let last = &passes[used - 1];
-        let needs_anomaly_counts = !raw
-            && used > 1
-            && (matches!(
-                last.aggregation,
-                Aggregation::Average | Aggregation::Percentage
-            ) || last.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE));
+        // then the second pass counts the groups of the first, so what the anomaly rates are of is counted aside
+        let needs_anomaly_counts = !raw && used > 1 && passes.iter().take(used).any(counts_groups);
 
         let mut levels = Vec::new();
         let mut label_keys: Distinct<&str> = Distinct::default();
@@ -543,13 +538,7 @@ impl Grouping {
             let mut into = next.grid;
             // a raw answer counts the groups below, a contract with Cloud; an average or a percentage counts
             // those too, the others count the metrics
-            let propagate = !raw
-                && self.passes.iter().take(2).all(|p| {
-                    !matches!(
-                        p.aggregation,
-                        Aggregation::Average | Aggregation::Percentage
-                    ) && !p.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE)
-                });
+            let propagate = !raw && !self.passes.iter().take(2).any(counts_groups);
             let mut expected = vec![0u32; into.columns.len()];
             let mut expected_hidden = vec![0u32; into.columns.len()];
             let width = grid.columns.len();
@@ -612,6 +601,14 @@ impl Grouping {
     }
 }
 
+/// An average or a percentage: what comes after it counts its groups, not the metrics in them.
+fn counts_groups(pass: &Pass) -> bool {
+    matches!(
+        pass.aggregation,
+        Aggregation::Average | Aggregation::Percentage
+    ) || pass.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE)
+}
+
 /// What the last pass needs to become the result.
 pub(crate) struct Finish<'a> {
     pub passes: &'a [Pass; 2],
@@ -623,10 +620,6 @@ pub(crate) fn finish(grid: &mut Grid, finish: &Finish, units: Units) -> (f64, f6
     let used = if finish.passes[1].by.is_empty() { 1 } else { 2 };
     let last = &finish.passes[used - 1];
     let aggregation = last.aggregation;
-    let percentage =
-        aggregation == Aggregation::Percentage || last.by.contains(GroupBy::PERCENTAGE_OF_INSTANCE);
-    let weighted =
-        (aggregation == Aggregation::Average || percentage) && !grid.anomaly_counts.is_empty();
     // only an average is a mean of the contributions; the others are final values, so their statistics are by rows
     let by_rows = aggregation != Aggregation::Average && !finish.raw;
 
@@ -650,11 +643,8 @@ pub(crate) fn finish(grid: &mut Grid, finish: &Finish, units: Units) -> (f64, f6
             if gbc == 0 {
                 continue;
             }
-            let contributors = if weighted {
-                grid.anomaly_counts.get(i).copied().unwrap_or(gbc)
-            } else {
-                gbc
-            };
+            // there is none when the counts above are already of the metrics
+            let contributors = grid.anomaly_counts.get(i).copied().unwrap_or(gbc);
             let (Some(value), Some(anomaly), Some(flags)) = (
                 grid.values.get_mut(i),
                 grid.anomaly.get_mut(i),

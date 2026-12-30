@@ -86,9 +86,15 @@ impl Hooks for Recorder {
     fn collect_point_begin(&self, chart: &Chart) {
         self.call("begin", chart);
     }
-    fn collect_is_anomalous(&self, dimension: &Dimension, _: Seconds, _: f64, _: bool) -> bool {
+    fn collect_is_anomalous(
+        &self,
+        dimension: &Dimension,
+        _: Seconds,
+        _: f64,
+        _: bool,
+    ) -> Option<bool> {
         self.call("predict", &dimension.chart.upgrade().unwrap());
-        true
+        Some(true)
     }
     fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
         self.call("received", &dimension.chart.upgrade().unwrap());
@@ -169,6 +175,30 @@ fn hooks_of_points_run_in_order_and_only_some_under_the_lock() {
     });
     // the child said that it is not anomalous, and our hook that it is
     assert_eq!(flags.collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+fn what_a_sender_judged_stays_when_nothing_judges_here() {
+    struct Unjudged;
+    impl Hooks for Unjudged {}
+    let mut world = World::new(Shape::default(), Arc::new(Unjudged));
+    let dimension = world.add(spec(Algorithm::Absolute));
+    // a sender without machine learning, or one whose values are anomalous
+    let sent = [SnFlags::NONE, SnFlags::NOT_ANOMALOUS];
+    for (second, flags) in (START..).zip(sent) {
+        let begin = world
+            .chart
+            .begin_points(at(second), 1, second, second, Anomalies::Here);
+        let mut points = begin.unwrap();
+        points.store(&dimension, 1.into(), 1.0, flags).unwrap();
+        points.finish();
+    }
+    let log = world.log.lock();
+    let flags = log.iter().map(|(_, _, event)| match event {
+        Event::Stored(sample) => sample.flags.contains(SnFlags::NOT_ANOMALOUS),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(flags.collect::<Vec<_>>(), [false, true]);
 }
 
 #[test]

@@ -259,6 +259,29 @@ const KINDS: [(&str, &str); 3] = [
     ("badge", "/host/child-a/api/v1/badge.svg?chart=fx.a"),
 ];
 
+// C: `buffer_cacheable()` for a chart badge that is asked over fixed times and refreshes
+#[test]
+fn a_badge_over_fixed_times_may_be_cached() {
+    let spec: Value = serde_json::from_str(include_str!("testdata/badges.json")).unwrap();
+    let world = World::new(&spec);
+    let now = spec["now"].as_i64().unwrap();
+    let cacheable = |window: &str| {
+        let auth = Auth::default();
+        let url = format!("/host/child-a/api/v1/badge.svg?chart=fx.a&{window}");
+        let (caller, rest) = world.caller(&url, now, &auth);
+        let query = rest.split_once('?').unwrap().1;
+        let request = BadgeRequest::parse(&Params::new(query));
+        let reply = Badge(world.data.clone()).run(&caller, &request.unwrap());
+        let mut response = Response::default();
+        reply.unwrap().write(&mut response);
+        response.cacheable
+    };
+    let fixed = format!("after={}&before={}", now - 120, now - 60);
+    assert!(cacheable(&format!("{fixed}&refresh=10")));
+    assert!(!cacheable(&fixed));
+    assert!(!cacheable("after=-60&refresh=10"));
+}
+
 #[test]
 fn a_time_limit_a_client_that_left_and_a_query_too_large_are_answers() {
     let spec: Value = serde_json::from_str(include_str!("testdata/badges.json")).unwrap();

@@ -478,3 +478,53 @@ fn a_percentage_of_an_instance_is_averaged_over_its_dimensions() {
     let part = check(&some, 2);
     assert!(part.min < 100.0 && part.max <= 100.0);
 }
+
+#[test]
+fn a_second_pass_gives_the_anomaly_rates_of_the_metrics_whatever_the_first_did() {
+    let of = |first: (GroupBy, Aggregation), second: Option<(GroupBy, Aggregation)>| {
+        let pass = |(by, aggregation)| Pass {
+            by,
+            aggregation,
+            ..Pass::default()
+        };
+        let mut request = grouped(first.0);
+        request.group_by = Some([pass(first), second.map(pass).unwrap_or_default()]);
+        execute(&request, &fixture(), &Control::default()).unwrap()
+    };
+    let by = GroupBy::DIMENSION;
+    let one = of((by, Aggregation::Average), None);
+    for aggregation in [Aggregation::Sum, Aggregation::Min, Aggregation::Max] {
+        let two = of(
+            (by | GroupBy::NODE, Aggregation::Average),
+            Some((by, aggregation)),
+        );
+        let mut anomalous = 0;
+        for row in 0..two.rows {
+            for column in 0..two.columns.len() {
+                let (two, one) = (two.anomaly_rate(row, column), one.anomaly_rate(row, column));
+                assert!((two - one).abs() < 1e-9, "{aggregation:?} {two} {one}");
+                anomalous += u32::from(two > 0.0);
+            }
+        }
+        assert!(anomalous > 0);
+    }
+}
+
+#[test]
+fn the_first_sample_after_a_gap_that_nothing_stores_is_in_its_row() {
+    let samples = (1..=300)
+        .map(|at| (at, 10.0))
+        .chain([(901, 100.0)])
+        .chain((902..=1200).map(|at| (at, 40.0)));
+    let points = samples
+        .map(|(at, value)| point(BASE + at - 1, BASE + at, Some(value), false, false))
+        .collect();
+    let mut metric = fixture().swap_remove(0);
+    metric.tiers = vec![Some(Tier {
+        metric: memory(1, points),
+        update_every: 1,
+    })];
+    let table = execute(&request(2), &[metric], &Control::default()).unwrap();
+    assert_eq!(table.value(0, 0), 10.0);
+    assert_eq!(table.value(1, 0), (100.0 + 299.0 * 40.0) / 300.0);
+}

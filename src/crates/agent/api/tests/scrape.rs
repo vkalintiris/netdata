@@ -509,6 +509,9 @@ impl RegistryFacts for Facts {
     fn anonymous_statistics(&self) -> bool {
         false
     }
+    fn registry_hostname(&self, host: &Host) -> String {
+        format!("registered {}", host.hostname)
+    }
 }
 
 #[test]
@@ -537,6 +540,11 @@ fn the_registry_knows_a_person_by_an_accepted_token() {
         assert_eq!(resp.code, 200, "{body}");
         body["status"].clone()
     };
+    let resp = send(&site, &request("/api/v1/registry?action=hello"));
+    let body: Value = serde_json::from_slice(&resp.body).unwrap();
+    let registered = |name: &Value| name.as_str().unwrap().starts_with("registered ");
+    assert!(registered(&body["hostname"]), "{body}");
+    assert!(registered(&body["nodes"][0]["hostname"]), "{body}");
     // a browser nothing is known about has to show first that it keeps a cookie
     assert_eq!(ask(None), "redirect");
     assert_eq!(ask(Some(Uuid::from_u128(7))), "ok");

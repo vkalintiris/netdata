@@ -87,22 +87,21 @@ impl Data {
     ) -> Result<(Picked, Table, Instant), ApiError> {
         let v1 = request.version == ApiVersion::V1;
         let control = caller.control.with_timeout_ms(request.timeout_ms);
-        let picked = self.0.select(
-            &Selector {
-                scope: &request.scope,
-                select: &request.select,
-                alerts: request.alerts.as_deref(),
-                label_key: request.chart_label_key.as_deref(),
-                window: Timeframe::new(engine.after, engine.before, engine.now),
-                match_ids: request.options.contains(Options::MATCH_IDS),
-                match_names: request.options.contains(Options::MATCH_NAMES),
-                all_dimensions: engine.needs_all_dimensions(),
-                host: v1.then_some(caller.host.machine_guid),
-                chart: chart.map(|c| (c.context.as_str(), c.id.as_str())),
-                covers: None,
-            },
-            &control,
-        )?;
+        let selector = |window| Selector {
+            scope: &request.scope,
+            select: &request.select,
+            alerts: request.alerts.as_deref(),
+            label_key: request.chart_label_key.as_deref(),
+            window,
+            match_ids: request.options.contains(Options::MATCH_IDS),
+            match_names: request.options.contains(Options::MATCH_NAMES),
+            all_dimensions: engine.needs_all_dimensions(),
+            host: v1.then_some(caller.host.machine_guid),
+            chart: chart.map(|c| (c.context.as_str(), c.id.as_str())),
+            covers: None,
+        };
+        let asked = Timeframe::new(engine.after, engine.before, engine.now);
+        let picked = self.0.select(&selector(asked), &control)?;
         let prepared = Instant::now();
         let failed = if v1 {
             "Cannot generate output with these parameters on this chart."
@@ -110,7 +109,7 @@ impl Data {
             "Failed to prepare the query."
         };
         let progress = &self.0.transactions;
-        let table = watched(&control, None, |cancelled| {
+        let mut table = watched(&control, None, |cancelled| {
             execute_observed(
                 engine,
                 &picked.metrics,
@@ -127,6 +126,24 @@ impl Data {
             )
         })
         .map_err(|error| query_error(error, failed))?;
+        // A window that misses all data still says what the database keeps. One that covers data which the contexts do not
+        // know yet says nothing: it must not look as if the data could be queried.
+        if !v1 && picked.metrics.is_empty() {
+            let ever = Timeframe {
+                after: 0,
+                before: Seconds::MAX,
+                ..asked
+            };
+            let mut kept = table.db.clone();
+            for metric in &self.0.select(&selector(ever), &control)?.metrics {
+                if metric.role != Role::Excluded {
+                    kept.cover(metric);
+                }
+            }
+            if kept.keeps_nothing_of(engine.after, engine.before) {
+                table.db = kept;
+            }
+        }
         caller.queried(
             QuerySource::Data,
             picked.queried(),

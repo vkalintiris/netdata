@@ -479,6 +479,8 @@ fn view(json: &mut JsonWriter, answer: &Answer<'_>) {
     }
     if columns(table).next().is_some() {
         units(json, columns(table).map(|c| c.units.as_str()));
+    } else if let Some(replaced) = table.replaced_units {
+        units(json, std::iter::once(replaced));
     } else {
         let contexts = table.summary.contexts.iter();
         units(json, contexts.map(|c| c.context.units.as_str()));

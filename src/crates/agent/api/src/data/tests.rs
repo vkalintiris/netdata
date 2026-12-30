@@ -253,3 +253,28 @@ fn alerts_are_counted_for_the_selected_instances_alone() {
     assert_eq!(counted("&dimensions=none"), [1, 1, 2, 2]);
     assert_eq!(counted("&instances=test.a&dimensions=none"), [1, 0, 1, 1]);
 }
+
+#[test]
+fn an_answer_without_data_has_the_units_asked_for_and_what_the_database_keeps() {
+    let world = world();
+    let answer = |query: &str| {
+        let url = format!("/api/v2/data?scope_contexts=test.ctx&points=4&{query}");
+        let mut response = nd_http::Response::default();
+        ask(&world, &url).write(&mut response);
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let none = answer("after=-4&dimensions=none&time_group=cv");
+    assert_eq!(none["view"]["units"], "%");
+    let before = DB_FIRST - 1000;
+    let past = answer(&format!("after={before}&before={}", before + 100));
+    let tier = &past["db"]["per_tier"][0];
+    assert_eq!(tier["first_entry"], DB_FIRST);
+    assert_eq!(tier["last_entry"], DB_LAST);
+    assert_eq!(tier["update_every"], 1);
+    let future = answer(&format!(
+        "after={}&before={}",
+        DB_LAST + 1000,
+        DB_LAST + 1100
+    ));
+    assert_eq!(future["db"]["per_tier"][0]["last_entry"], DB_LAST);
+}

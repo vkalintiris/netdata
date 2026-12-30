@@ -157,6 +157,15 @@ pub(super) fn conform(tool: &Value, arguments: &mut Params) -> Result<(), McpErr
         {
             *value = Value::String(n.to_string());
         }
+        // C takes these as one text only; their reader says what is wrong with a list
+        if value.is_array()
+            && matches!(
+                name.as_str(),
+                "time_group" | "aggregation" | "time_group_options"
+            )
+        {
+            continue;
+        }
         let sent = type_of(value);
         let Some(conforming) = converted(schema, kind, value.take()) else {
             let items = match schema["items"]["type"].as_str() {
@@ -189,7 +198,12 @@ pub(super) fn conform(tool: &Value, arguments: &mut Params) -> Result<(), McpErr
             name.as_str(),
             "points" | "conditions" | "columns" | "timeout"
         );
-        if (below || above) && !told {
+        // the weights tools move their limit into their own range
+        let clamped = name == "cardinality_limit"
+            && tool["name"]
+                .as_str()
+                .is_some_and(|tool| tool.starts_with("find_"));
+        if (below || above) && !told && !clamped {
             let limit = |key: &str| schema[key].as_i64();
             return Err(McpError::invalid_params(
                 match (limit("minimum"), limit("maximum")) {

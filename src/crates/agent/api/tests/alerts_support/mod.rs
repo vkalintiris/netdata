@@ -201,9 +201,15 @@ impl Hooks for Wiring {
     fn dimension_removed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>, _: bool) {
         nd_contexts::model::dimension_removed(chart, dimension);
     }
-    fn collect_is_anomalous(&self, dimension: &Dimension, _: Seconds, _: f64, _: bool) -> bool {
+    fn collect_is_anomalous(
+        &self,
+        dimension: &Dimension,
+        _: Seconds,
+        _: f64,
+        _: bool,
+    ) -> Option<bool> {
         nd_contexts::model::collect_sample(dimension);
-        false
+        Some(false)
     }
     fn collect_received_anomaly(&self, dimension: &Dimension, _: bool) {
         nd_contexts::model::collect_sample(dimension);

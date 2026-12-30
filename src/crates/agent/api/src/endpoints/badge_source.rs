@@ -44,10 +44,10 @@ impl BadgeSource for QueryData {
                 .iter()
                 .all(|d| d.info().algorithm == Algorithm::Incremental);
         let fresh = chart.last_updated() >= caller.now.saturating_sub(update_every * MISSED);
-        let value = if fresh {
+        let (value, fixed_window) = if fresh {
             self.newest(caller, request, (&info.context, &chart.id), update_every)?
         } else {
-            None
+            (None, false)
         };
         Ok(BadgeValue::Chart {
             name: info.name.to_string(),
@@ -55,20 +55,21 @@ impl BadgeSource for QueryData {
             update_every,
             all_rates,
             value,
+            fixed_window,
         })
     }
 }
 
 impl QueryData {
-    /// The value of the newest point of one chart, over its dimensions. None when there is nothing, or the chart cannot
-    /// be queried.
+    /// The value of the newest point of one chart, over its dimensions, and whether the window is one of fixed times.
+    /// None when there is nothing, or the chart cannot be queried.
     fn newest(
         &self,
         caller: &Caller<'_>,
         request: &BadgeRequest,
         chart: (&str, &str),
         update_every: Seconds,
-    ) -> Result<Option<f64>, ApiError> {
+    ) -> Result<(Option<f64>, bool), ApiError> {
         let after = request.after.unwrap_or(-update_every);
         let mut query = nd_query::Request::new(after, request.before, request.points, caller.now);
         query.grouping = request.grouping;
@@ -112,7 +113,7 @@ impl QueryData {
             Ok(table) => table,
             Err(nd_query::QueryError::Timeout) => return Err(ApiError::Timeout),
             Err(nd_query::QueryError::Cancelled) => return Err(ApiError::Cancelled),
-            Err(_) => return Ok(None),
+            Err(_) => return Ok((None, false)),
         };
         caller.queried(
             QuerySource::Badge,
@@ -126,9 +127,10 @@ impl QueryData {
         } else {
             table.rows.checked_sub(1)
         };
-        Ok(row.filter(|&row| row < table.rows).and_then(|row| {
+        let value = row.filter(|&row| row < table.rows).and_then(|row| {
             let reduced = table.reduce(row, table.options);
             (!reduced.empty).then_some(reduced.value)
-        }))
+        });
+        Ok((value, !table.window.relative))
     }
 }

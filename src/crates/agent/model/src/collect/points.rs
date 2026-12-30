@@ -123,10 +123,10 @@ impl PointUpdate {
             Anomalies::Here => {
                 let shown = if is_gap { 0.0 } else { value };
                 let anomalous = hooks.collect_is_anomalous(dimension, *end, shown, !is_gap);
-                if !is_gap && anomalous {
-                    flags = flags.without(SnFlags::NOT_ANOMALOUS);
-                } else if !is_gap {
-                    flags = flags.with(SnFlags::NOT_ANOMALOUS);
+                match anomalous {
+                    Some(true) if !is_gap => flags = flags.without(SnFlags::NOT_ANOMALOUS),
+                    Some(false) if !is_gap => flags = flags.with(SnFlags::NOT_ANOMALOUS),
+                    _ => {}
                 }
             }
         }

@@ -73,15 +73,16 @@ pub trait Hooks: Send + Sync {
 
     /// Before the values of one point in time are stored. An update after missed ones stores several points.
     fn collect_point_begin(&self, chart: &Chart) {}
-    /// For each value about to be stored in tier 0; the answer is its anomaly bit.
+    /// For each value about to be stored in tier 0, and each gap. Whether it is anomalous; `None` when nothing judges
+    /// the chart, so that what a sender said about the value stays.
     fn collect_is_anomalous(
         &self,
         dimension: &Dimension,
         time: Seconds,
         value: f64,
         exists: bool,
-    ) -> bool {
-        false
+    ) -> Option<bool> {
+        None
     }
     /// Instead of [`Self::collect_is_anomalous`], when the child already decided.
     fn collect_received_anomaly(&self, dimension: &Dimension, anomalous: bool) {}

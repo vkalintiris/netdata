@@ -162,11 +162,6 @@ fn a_value_that_cannot_be_read_is_named_with_its_type() {
             "cardinality_limit must be between 1 and 500",
         ),
         (
-            "find_anomalous_metrics",
-            json!({"cardinality_limit": 29}),
-            "cardinality_limit must be between 30 and 500",
-        ),
-        (
             "query_metrics",
             json!({"cardinality_limit": 1001}),
             "cardinality_limit must be between 1 and 1000",
@@ -389,4 +384,58 @@ fn the_examples_of_the_answers_are_accepted() {
     arguments["node"] = "agent".into();
     arguments["function"] = "fx-required".into();
     taken(&world, "execute_function", arguments);
+}
+
+#[test]
+fn what_c_does_not_take_is_refused_and_what_it_clamps_is_clamped() {
+    let world = World::new();
+    let query = |name: &str, value: Value| {
+        let mut arguments = json!({"metric": "disk.io", "dimensions": ["reads"],
+            "group_by": ["dimension"], "after": -600, "before": 0, "points": 1, "time_group": "average",
+            "aggregation": "sum", "cardinality_limit": 10});
+        arguments[name] = value;
+        arguments
+    };
+    for (name, value) in [
+        ("time_group", json!(["average"])),
+        ("aggregation", json!(["sum"])),
+    ] {
+        let answer = call(&world, "query_metrics", &query(name, value));
+        let refused = answer["error"].is_object() || answer["result"]["isError"] == true;
+        assert!(refused && answer.to_string().contains(name), "{answer}");
+    }
+    for (group, options) in [
+        ("countif", Value::Null),
+        ("countif", json!([">0"])),
+        ("countif", json!(">0\u{0}")),
+        ("percentile", Value::Null),
+        ("percentile", json!("95\u{0}")),
+        ("trimmed-mean", Value::Null),
+        ("trimmed-mean", json!(["5"])),
+    ] {
+        let mut arguments = query("time_group_options", options.clone());
+        arguments["time_group"] = group.into();
+        let answer = call(&world, "query_metrics", &arguments);
+        assert!(
+            answer.to_string().contains("time_group_options"),
+            "{group} {options}: {answer}"
+        );
+        assert!(
+            answer["error"].is_object() || answer["result"]["isError"] == true,
+            "{group} {options}: {answer}"
+        );
+    }
+    // options that the grouping does not read do not matter
+    taken(
+        &world,
+        "query_metrics",
+        query("time_group_options", Value::Null),
+    );
+    for limit in [1, 100_000] {
+        taken(
+            &world,
+            "find_unstable_metrics",
+            json!({"cardinality_limit": limit}),
+        );
+    }
 }

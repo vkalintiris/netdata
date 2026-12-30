@@ -78,6 +78,16 @@ pub struct DbStats {
     pub tier_count: usize,
 }
 
+impl TierStats {
+    /// Widens the retention by that of one metric.
+    pub(crate) fn cover(&mut self, first: Seconds, last: Seconds, update_every: Seconds) {
+        let lower = |a: Seconds, b: Seconds| if a == 0 || (b != 0 && b < a) { b } else { a };
+        self.update_every = lower(self.update_every, update_every);
+        self.first = lower(self.first, first);
+        self.last = self.last.max(last);
+    }
+}
+
 /// How the newest, still incomplete rows of a grouped answer were treated (`partial_data_trimming`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trimming {
@@ -102,6 +112,8 @@ pub struct Table {
     /// The options in effect: v2 forces `absolute` for some groupings. `nonzero` is dropped when it would hide
     /// everything, and in v1 unless dimensions were named.
     pub options: Options,
+    /// The units the request puts in place of those of the metrics, which an answer without columns still names.
+    pub replaced_units: Option<&'static str>,
     /// The passes as they ran, with the keys that later passes need added to earlier ones. `None` is v1.
     pub group_by: Option<Arc<[Pass; 2]>>,
     /// Rows to show. Less than `window.points` when the incomplete newest rows were cut off.

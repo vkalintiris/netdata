@@ -109,6 +109,7 @@ impl BadgeSource for Nothing {
                 update_every: 1,
                 all_rates: false,
                 value: value.replace('_', ".").parse().ok(),
+                fixed_window: false,
             },
             None => BadgeValue::ChartNotFound,
         })

@@ -421,9 +421,23 @@
       "minItems": 3,
       "maxItems": 3,
       "items": {
-       "oneOf": [
+       "anyOf": [
         {
          "type": "string"
+        },
+        {
+         "type": "string",
+         "enum": [
+          "==",
+          "!=",
+          "<>",
+          "<",
+          "<=",
+          ">",
+          ">=",
+          "match",
+          "not match"
+         ]
         },
         {
          "type": "number"

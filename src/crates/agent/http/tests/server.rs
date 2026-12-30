@@ -881,8 +881,11 @@ fn mcp_preview_key_in_the_query() {
     };
     assert_eq!(handshake("").1, 412);
     assert_eq!(handshake("?api_key=wrong").1, 412);
-    // C compares the first 36 characters, up to the next parameter
-    for query in [format!("?api_key={KEY}&x=1"), format!("?a&api_key={KEY}zz")] {
+    // C takes these two as well
+    for query in [format!("?api_key={KEY}zz"), format!("?xapi_key={KEY}")] {
+        assert_eq!(handshake(&query).1, 412, "{query}");
+    }
+    for query in [format!("?api_key={KEY}&x=1"), format!("?a&api_key={KEY}")] {
         let (mut stream, code) = handshake(&query);
         assert_eq!(code, 101, "{query}");
         let expected = "God Admin 0x7ff";

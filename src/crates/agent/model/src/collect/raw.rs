@@ -393,7 +393,7 @@ fn store_due_points(
                 value.is_some(),
             );
             if value.is_some() {
-                if !anomalous {
+                if anomalous != Some(true) {
                     flags = flags.with(SnFlags::NOT_ANOMALOUS);
                 }
                 if row.reset {

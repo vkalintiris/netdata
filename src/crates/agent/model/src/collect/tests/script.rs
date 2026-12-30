@@ -30,8 +30,14 @@ use crate::{
 
 struct Predictor;
 impl Hooks for Predictor {
-    fn collect_is_anomalous(&self, dimension: &Dimension, time: i64, _: f64, exists: bool) -> bool {
-        exists && (time + number::<i64>(&dimension.id)) % 7 == 0
+    fn collect_is_anomalous(
+        &self,
+        dimension: &Dimension,
+        time: i64,
+        _: f64,
+        exists: bool,
+    ) -> Option<bool> {
+        Some(exists && (time + number::<i64>(&dimension.id)) % 7 == 0)
     }
 }
 

@@ -15,13 +15,12 @@ use crate::{Client, Hooks, Server, rpc, wait};
 const NO_KEY: &str = "MCP API key is required when bearer token protection is enabled";
 const EMPTY: &str = "Empty request body";
 const SSE_HEADERS: &str = "Cache-Control: no-cache\r\nConnection: keep-alive\r\n";
-/// A key is this long; what a longer `api_key` has after it is not looked at.
-const KEY_LENGTH: usize = 36;
-
-/// The value of `name=` in a query, as C looks for it: anywhere in the text.
+/// The value of the parameter of a query that has exactly this name. C takes any text that ends in it.
 fn parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = query.split_once(name)?;
-    rest.split('&').next()
+    query
+        .split(['?', '&'])
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(given, value)| (given == name).then_some(value))
 }
 
 fn event(out: &mut String, name: &str, data: &str) {
@@ -58,10 +57,10 @@ impl Frame {
         if !self.events {
             match responses.text() {
                 Some(text) => send(resp, 200, ContentType::Json, text),
-                None => send(resp, 202, ContentType::Json, ""),
+                None => send(resp, 202, ContentType::TextPlain, ""),
             }
         } else if responses.list.is_empty() {
-            send(resp, 202, ContentType::Json, "");
+            send(resp, 202, ContentType::TextPlain, "");
         } else {
             let mut out = String::new();
             for response in &responses.list {
@@ -82,10 +81,7 @@ impl Server {
     fn has_key(&self, req: &Request) -> bool {
         req.mcp_preview_key
             || self.deps.preview_key.as_ref().is_some_and(|key| {
-                parameter(&req.query, "api_key=").is_some_and(|given| {
-                    let given = given.as_bytes();
-                    key.verify(&given[..given.len().min(KEY_LENGTH)])
-                })
+                parameter(&req.query, "api_key").is_some_and(|given| key.verify(given.as_bytes()))
             })
     }
 
@@ -151,7 +147,7 @@ impl Mcp for Server {
         let frame = Frame {
             events: sse
                 || req.accept_sse
-                || parameter(&req.query, "transport=")
+                || parameter(&req.query, "transport")
                     .is_some_and(|value| value.eq_ignore_ascii_case("sse")),
             session: (!sse).then(|| match req.mcp_session_id {
                 id if id.is_nil() => Uuid::new_v4(),
@@ -180,5 +176,18 @@ impl Mcp for Server {
             Some(responses) => frame.write(resp, responses),
             None => resp.code = 500,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parameter;
+
+    #[test]
+    fn a_parameter_is_found_by_its_whole_name_and_has_its_whole_value() {
+        assert_eq!(parameter("?api_key=k", "api_key"), Some("k"));
+        assert_eq!(parameter("?a=1&api_key=kjunk&b", "api_key"), Some("kjunk"));
+        assert_eq!(parameter("?xapi_key=k", "api_key"), None);
+        assert_eq!(parameter("?a=api_key=k", "api_key"), None);
     }
 }

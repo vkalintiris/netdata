@@ -205,13 +205,12 @@ const MAX_FRAME_PARAM: u64 = 20 * 1024 * 1024;
 
 /// The MCP preview key as old clients send it, in `?api_key=`.
 fn query_has_preview_key(query: &str, handler: &dyn Handler) -> bool {
-    /// C copies no more than the length of a key.
-    const KEY_LENGTH: usize = 36;
-    query.split_once("api_key=").is_some_and(|(_, value)| {
-        let key = value.split('&').next().unwrap_or_default().as_bytes();
-        let key = String::from_utf8_lossy(&key[..key.len().min(KEY_LENGTH)]);
-        !key.is_empty() && matches!(handler.bearer(&key), Bearer::McpPreviewKey)
-    })
+    query
+        .split(['?', '&'])
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(name, key)| {
+            name == "api_key" && matches!(handler.bearer(key), Bearer::McpPreviewKey)
+        })
 }
 
 /// `websocket_handle_handshake()`. On refusal `resp` holds the answer to send.

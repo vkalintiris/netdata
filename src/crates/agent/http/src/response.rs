@@ -310,7 +310,11 @@ pub(crate) fn encode(
 
     let mut body = std::mem::take(&mut resp.body);
     let plain = body.len();
-    if cloud && zipped && !body.is_empty() {
+    // nothing to compress: a client must not be told of a gzip stream that has no bytes
+    if body.is_empty() {
+        (zipped, chunked) = (false, false);
+    }
+    if cloud && zipped {
         let mut zipped = Vec::new();
         if !gzip.compress(&body, gone, |piece| zipped.extend_from_slice(piece)) {
             return None;
@@ -418,32 +422,27 @@ pub(crate) fn encode(
 
     let mut content = body.len();
     if chunked {
-        if body.is_empty() {
-            // C sends the header alone and closes
-            keep_alive = false;
-        } else {
-            let data = matches!(
-                req.method,
-                Method::Get | Method::Post | Method::Put | Method::Delete
-            );
-            let mut framed = Vec::new();
-            if data {
-                content = 0;
-                let complete = gzip.compress(&body, gone, |piece| {
-                    content += piece.len();
-                    push_chunks(&mut framed, piece);
-                });
-                if !complete {
-                    return None;
-                }
-            } else {
-                let open = gzip.compress_open(&body);
-                content = open.len();
-                push_chunks(&mut framed, &open);
+        let data = matches!(
+            req.method,
+            Method::Get | Method::Post | Method::Put | Method::Delete
+        );
+        let mut framed = Vec::new();
+        if data {
+            content = 0;
+            let complete = gzip.compress(&body, gone, |piece| {
+                content += piece.len();
+                push_chunks(&mut framed, piece);
+            });
+            if !complete {
+                return None;
             }
-            body = framed;
-            body.extend_from_slice(b"0\r\n\r\n");
+        } else {
+            let open = gzip.compress_open(&body);
+            content = open.len();
+            push_chunks(&mut framed, &open);
         }
+        body = framed;
+        body.extend_from_slice(b"0\r\n\r\n");
     }
 
     Some(Encoded {
@@ -459,6 +458,29 @@ pub(crate) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_without_a_body_promises_no_stream() {
+        let request = Request {
+            gzip: true,
+            ..Request::default()
+        };
+        for code in [200, 202, 204] {
+            let mut response = Response {
+                code,
+                ..Response::default()
+            };
+            let settings = HeaderSettings::default();
+            let encoded = encode(&request, &mut response, &settings, Gzip::default(), &|| {
+                false
+            });
+            let encoded = encoded.expect("nobody left");
+            let header = String::from_utf8(encoded.header).unwrap();
+            assert!(encoded.body.is_empty(), "{header}");
+            assert!(!header.contains("Content-Encoding"), "{header}");
+            assert!(!header.contains("Transfer-Encoding"), "{header}");
+        }
+    }
 
     #[test]
     fn compression_ends_with_the_client() {

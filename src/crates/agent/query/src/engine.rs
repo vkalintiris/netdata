@@ -69,6 +69,24 @@ pub(crate) fn aggregator(
     )
 }
 
+impl DbStats {
+    /// Adds what the tiers of a metric keep. Metrics that have nothing in the window of a query count for this too.
+    pub fn cover(&mut self, input: &MetricInput) {
+        for (stats, tier) in self.tiers.iter_mut().zip(&input.tiers) {
+            if let Some(tier) = tier {
+                let data = TierData::new(&*tier.metric, tier.update_every);
+                stats.cover(data.first, data.last, data.update_every);
+            }
+        }
+    }
+
+    /// No tier keeps data of the window.
+    pub fn keeps_nothing_of(&self, after: Seconds, before: Seconds) -> bool {
+        let mut tiers = self.tiers.iter().filter(|tier| tier.last != 0);
+        tiers.all(|tier| before < tier.first || after > tier.last)
+    }
+}
+
 /// The units the request replaces those of the metrics with. `options` are those in effect.
 fn replaced_units(
     request: &Request,
@@ -301,11 +319,7 @@ pub fn execute_observed(
         if queried {
             for (stats, data) in db.tiers.iter_mut().zip(&tiers) {
                 let Some(data) = data else { continue };
-                let lower =
-                    |a: Seconds, b: Seconds| if a == 0 || (b != 0 && b < a) { b } else { a };
-                stats.update_every = lower(stats.update_every, data.update_every);
-                stats.first = lower(stats.first, data.first);
-                stats.last = stats.last.max(data.last);
+                stats.cover(data.first, data.last, data.update_every);
             }
         }
         // an excluded dimension is taken on the selection's word: it may be collected without stored data
@@ -451,6 +465,7 @@ pub fn execute_observed(
     let mut table = Table {
         window,
         options,
+        replaced_units: units.replaced,
         group_by: passes.map(Arc::new),
         rows: window.points,
         columns: Vec::new(),

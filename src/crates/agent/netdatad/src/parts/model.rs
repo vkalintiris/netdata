@@ -277,12 +277,10 @@ impl Hooks for Engines {
         _: Seconds,
         value: f64,
         exists: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         nd_contexts::model::collect_sample(dimension);
         let value = exists.then_some(value);
-        self.ml
-            .as_ref()
-            .is_some_and(|ml| ml.is_anomalous(dimension, value))
+        self.ml.as_ref()?.is_anomalous(dimension, value)
     }
     fn collect_received_anomaly(&self, dimension: &Dimension, is_anomalous: bool) {
         nd_contexts::model::collect_sample(dimension);

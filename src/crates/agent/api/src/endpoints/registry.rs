@@ -22,6 +22,10 @@ pub trait RegistryFacts: Send + Sync + 'static {
     fn anonymous_statistics(&self) -> bool;
     /// Somebody opened the dashboard.
     fn count_dashboard_hit(&self) {}
+    /// What the registry calls a node; `[registry] registry hostname` renames the agent.
+    fn registry_hostname(&self, host: &Host) -> String {
+        host.hostname.clone()
+    }
 }
 
 pub struct RegistryEndpoint {
@@ -31,15 +35,15 @@ pub struct RegistryEndpoint {
     pub facts: Arc<dyn RegistryFacts>,
 }
 
-fn node(host: &Host) -> Node {
-    Node {
-        machine_guid: host.machine_guid.to_string(),
-        node_id: host.node_id.map(|id| *id.as_bytes()),
-        hostname: host.hostname.clone(),
-    }
-}
-
 impl RegistryEndpoint {
+    fn node(&self, host: &Host) -> Node {
+        Node {
+            machine_guid: host.machine_guid.to_string(),
+            node_id: host.node_id.map(|id| *id.as_bytes()),
+            hostname: self.facts.registry_hostname(host),
+        }
+    }
+
     fn hello(&self, host: &Host) -> Hello {
         let agent = self.hosts.localhost();
         Hello {
@@ -50,7 +54,7 @@ impl RegistryEndpoint {
             cloud_status: self.facts.cloud_status(),
             cloud_base_url: self.facts.cloud_url(),
             anonymous_statistics: self.facts.anonymous_statistics(),
-            nodes: self.hosts.all().iter().map(|h| node(h)).collect(),
+            nodes: self.hosts.all().iter().map(|h| self.node(h)).collect(),
         }
     }
 }
@@ -73,7 +77,7 @@ impl Handler for RegistryEndpoint {
         };
         let answer = self
             .registry
-            .handle(&request, &node(host), || self.hello(host));
+            .handle(&request, &self.node(host), || self.hello(host));
         if answer.dashboard_hit {
             self.facts.count_dashboard_hit();
         }

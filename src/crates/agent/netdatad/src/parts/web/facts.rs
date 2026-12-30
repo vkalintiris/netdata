@@ -10,6 +10,7 @@ use nd_api::{Host, Hosts};
 use nd_base::Seconds;
 use nd_functions::HostFunctions;
 use nd_model::Chart;
+use nd_streaming::receive::Daemon;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
@@ -149,6 +150,12 @@ impl RegistryFacts for Facts {
         self.hit(&self.hits.dashboard);
         self.telemetry
     }
+    fn registry_hostname(&self, host: &Host) -> String {
+        self.nodes.0.by_guid(&host.machine_guid).map_or_else(
+            || host.hostname.clone(),
+            |host| host.info().registry_hostname.to_string(),
+        )
+    }
 }
 
 impl AgentFacts for Facts {
@@ -171,8 +178,9 @@ impl AgentFacts for Facts {
 }
 
 impl DaemonFacts for Facts {
+    // C answers `info` with 503 until it has started, and children wait for the same
     fn ready(&self) -> bool {
-        true
+        Daemon::accepts_children(&*self.streaming)
     }
     fn release_channel(&self) -> &str {
         self.channel
