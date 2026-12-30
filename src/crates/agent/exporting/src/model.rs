@@ -511,12 +511,11 @@ mod tests {
         ));
 
         let chart = host.chart_by_id("test.gauge").unwrap();
-        chart.set_obsolete(T);
-        assert!(!pull(&hosts, no_alerts(), params).contains("test_gauges"));
-        assert!(chart.revive(T));
         chart.set_dimension_obsolete(&chart.dimension("d1").unwrap());
         let answer = pull(&hosts, no_alerts(), params);
         assert!(answer.contains("dimension=\"d.two\""));
         assert!(!answer.contains("dimension=\"dim one\""));
+        chart.set_obsolete(T);
+        assert!(!pull(&hosts, no_alerts(), params).contains("test_gauges"));
     }
 }

@@ -11,17 +11,12 @@ pub enum SlotId {
     Ml,
     StreamSender,
     StreamReceiver,
-    Replication,
     Health,
-    Exporting,
-    Metadata,
-    Cloud,
     Functions,
-    Plugins,
 }
 
 /// Slots of a host or a chart.
-pub const ALL_SLOTS: usize = SlotId::Plugins as usize + 1;
+pub const ALL_SLOTS: usize = SlotId::Functions as usize + 1;
 /// Slots of a dimension. There are millions of them, so they have no room for subsystems that do not use it.
 pub const DIMENSION_SLOTS: usize = SlotId::StreamSender as usize + 1;
 
@@ -120,13 +115,13 @@ mod tests {
                     let (slots, start) = (&slots, &start);
                     scope.spawn(move || {
                         start.wait();
-                        slots.get_or_init(SlotId::Cloud, || Arc::new(i))
+                        slots.get_or_init(SlotId::Functions, || Arc::new(i))
                     })
                 })
                 .collect();
             threads.into_iter().map(|t| t.join().unwrap()).collect()
         });
         assert!(made.iter().all(|one| Arc::ptr_eq(one, &made[0])));
-        assert_eq!(slots.with(SlotId::Cloud, |i: &i32| *i), Some(*made[0]));
+        assert_eq!(slots.with(SlotId::Functions, |i: &i32| *i), Some(*made[0]));
     }
 }

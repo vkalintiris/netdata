@@ -24,8 +24,8 @@ use rustc_hash::FxBuildHasher;
 use uuid::Uuid;
 
 use crate::{
-    Dimension, DimensionCollection, DimensionFlags, Host, Labels, Slots, Text, Variables,
-    flags::atomic_flags, points::Shared,
+    Dimension, DimensionCollection, Host, Labels, Slots, Text, Variables, flags::atomic_flags,
+    points::Shared,
 };
 
 bitflags::bitflags! {
@@ -185,12 +185,6 @@ impl Chart {
         self.dimensions.read().get(id).cloned()
     }
 
-    /// Obsolete dimensions are not found.
-    pub fn find_dimension(&self, id: &str) -> Option<Arc<Dimension>> {
-        self.dimension(id)
-            .filter(|found| !found.flags().contains(DimensionFlags::OBSOLETE))
-    }
-
     /// Not reentrant: hooks that run under this lock get what they need as arguments.
     pub fn lock_collection(&self) -> MutexGuard<'_, ChartCollection> {
         self.collection.lock()
@@ -228,9 +222,6 @@ impl Chart {
 impl ChartCollection {
     pub fn dimensions(&self) -> &[DimensionCollection] {
         &self.dimensions
-    }
-    pub fn dimensions_mut(&mut self) -> &mut [DimensionCollection] {
-        &mut self.dimensions
     }
     /// The state of a dimension of this chart; None when the dimension was removed.
     pub fn dimension_mut(&mut self, dimension: &Dimension) -> Option<&mut DimensionCollection> {

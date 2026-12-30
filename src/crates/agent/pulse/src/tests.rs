@@ -776,7 +776,7 @@ fn machine_learning_charts_of_a_host() {
     );
     let by_context = format!("anomaly_detection.context_anomaly_rate_on_{LOCAL}");
     let by_context = child.chart_by_id(&by_context).unwrap();
-    assert!(by_context.find_dimension("system.cpu").is_some());
+    assert!(by_context.dimension("system.cpu").is_some());
     assert!(local.charts().is_empty());
 
     // removed hosts are given up, the others stay

@@ -472,7 +472,7 @@ impl Stage {
         };
         let mut update = chart.begin_update(now).expect("a chart that is there");
         for (id, value) in values {
-            let dimension = chart.find_dimension(id).expect("a known dimension");
+            let dimension = chart.dimension(id).expect("a known dimension");
             update.set(&dimension, *value).expect("a known dimension");
         }
         update.finish(Timing::At(at));

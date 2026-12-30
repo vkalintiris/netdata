@@ -20,6 +20,9 @@ fn chart<'a>(type_id: &'a str, id: &'a str, name: &'a str) -> ChartSpec<'a> {
         ..ChartSpec::default()
     }
 }
+fn by_name(host: &Host, name: &str) -> Option<Arc<Chart>> {
+    host.charts.read().by_name.get(name).cloned()
+}
 fn dimension(id: &str) -> DimensionSpec<'_> {
     DimensionSpec {
         id,
@@ -94,7 +97,7 @@ fn names_are_those_of_c() {
     ] {
         let found = host.chart_by_id(id).unwrap();
         assert_eq!(&*found.info().name, name, "{id}");
-        assert!(Arc::ptr_eq(&host.chart_by_name(name).unwrap(), &found));
+        assert!(Arc::ptr_eq(&by_name(&host, name).unwrap(), &found));
     }
     assert_eq!(
         host.chart_by_id("t1.long2").unwrap().info().name.len(),
@@ -104,7 +107,7 @@ fn names_are_those_of_c() {
         .define_chart(&chart("t1", &"x".repeat(1300), ""), 1)
         .unwrap();
     assert_eq!((long.id.len(), long.info().name.len()), (1199, 1199));
-    assert!(host.chart_by_name("t1.keep").is_none());
+    assert!(by_name(&host, "t1.keep").is_none());
     assert_eq!(
         host.charts.read().by_id.len(),
         host.charts.read().by_name.len()
@@ -229,21 +232,25 @@ fn renames_keep_the_id() {
     let known = host.define_chart(&chart("chart", "ID", ""), 1).unwrap();
     assert_eq!(&*known.info().name, "chart.ID");
     known.set_flags(ChartFlags::EXPORTING_IGNORE);
-    assert!(known.set_name("CHARTNAME1"));
+    let renamed = |name| host.define_chart(&chart("chart", "ID", name), 1).unwrap();
+    assert!(Arc::ptr_eq(&renamed("CHARTNAME1"), &known));
     assert!(!known.flags().contains(ChartFlags::EXPORTING_IGNORE));
-    assert!(known.set_name("CHARTNAME2"));
-    assert!(!known.set_name("CHARTNAME2"));
+    renamed("CHARTNAME2");
     assert_eq!(
         (&*known.id, &*known.info().name),
         ("chart.ID", "chart.CHARTNAME2")
     );
-    assert!(host.chart_by_name("chart.CHARTNAME1").is_none());
+    assert!(by_name(&host, "chart.CHARTNAME1").is_none());
     assert!(host.find_chart("chart.CHARTNAME2", 5).is_some());
 
     let made = known.define_dimension(&dimension("DIM1"), 1).unwrap();
     assert_eq!(&*made.info().name, "DIM1");
     for name in ["DIM1NAME1", "DIM1NAME2"] {
-        assert!(known.change_dimension(&made, |info| info.name = name.into()));
+        let spec = DimensionSpec {
+            name,
+            ..dimension("DIM1")
+        };
+        known.define_dimension(&spec, 1).unwrap();
         assert_eq!((&*made.id, &*made.info().name), ("DIM1", name));
     }
 }
@@ -429,7 +436,7 @@ fn subsystems_hear_once_of_each_change() {
     assert_eq!(journal.take(), ["chart a.b", "dimension d"]);
     assert_eq!(known.version(), version + 2);
     assert!(host.find_chart("a.b", 7).is_none());
-    assert!(known.find_dimension("d").is_none());
+    assert!(made.flags().contains(DimensionFlags::OBSOLETE));
     host.define_chart(&chart("a", "b", ""), 8).unwrap();
     known.define_dimension(&dimension("d"), 8).unwrap();
     assert_eq!(journal.take(), ["chart a.b", "dimension d"]);
@@ -474,19 +481,18 @@ fn the_cleanup_waits_for_the_age() {
             .flags()
             .contains(HostFlags::PENDING_OBSOLETE_DIMENSIONS)
     );
-    assert!(!known.revive_dimension(&old, 1101));
     assert_eq!(live.position.load(std::sync::atomic::Ordering::Relaxed), 0);
 
     known.set_obsolete(1150);
     hosts.clean_up(1250);
     assert!(host.chart_by_id("a.b").is_some(), "it was accessed at 1150");
-    assert!(known.revive(1250));
+    host.define_chart(&chart("a", "b", ""), 1250).unwrap();
     hosts.clean_up(5000);
     assert!(host.chart_by_id("a.b").is_some(), "it is alive");
     known.set_obsolete(5000);
     assert_eq!(hosts.clean_up(5101).charts, 1);
-    assert!(host.charts().is_empty() && host.chart_by_name("a.b").is_none());
-    assert!(!known.revive(5101) && !collect(&known, 5101));
+    assert!(host.charts().is_empty() && by_name(&host, "a.b").is_none());
+    assert!(!collect(&known, 5101));
     assert_eq!(
         known.define_dimension(&dimension("x"), 1).err(),
         Some(DefineError::Removed)
@@ -502,17 +508,16 @@ fn reviving_waits_for_the_lock() {
     known.set_dimension_obsolete(&made);
     let locked = known.lock_collection_owned();
     std::thread::scope(|scope| {
-        let revive = scope.spawn(|| known.revive_dimension(&made, 2));
+        let revive = scope.spawn(|| known.define_dimension(&dimension("d"), 2));
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!revive.is_finished());
         drop(locked);
-        assert!(revive.join().unwrap());
+        assert!(revive.join().unwrap().is_ok());
     });
     assert!(!made.flags().contains(DimensionFlags::OBSOLETE));
 
     assert!(known.remove_dimension(&made));
     assert!(!known.remove_dimension(&made));
-    assert!(!known.revive_dimension(&made, 3));
     let again = known.define_dimension(&dimension("d"), 3).unwrap();
     assert!(!Arc::ptr_eq(&again, &made));
     assert!(collect(&known, 4));

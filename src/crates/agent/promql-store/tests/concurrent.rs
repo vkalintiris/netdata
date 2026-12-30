@@ -112,7 +112,9 @@ fn churn(mode: DbMode) {
                 let (comes, dimensions) = define(&host, &data, START);
                 feed(&comes, &dimensions, &data, 0..20, arrived);
                 daemon.tick(START);
-                kept.set_name(&format!("name{}", round % 3));
+                let mut renamed = chart("stays.one", "fix.stays", 5.0, POINTS);
+                renamed.name = format!("name{}", round % 3);
+                define(&host, &renamed, START);
                 if round % 2 == 0 {
                     comes.set_obsolete(START);
                 }

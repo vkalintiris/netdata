@@ -237,7 +237,7 @@ impl Run {
                 }
             }
             "end" => {
-                for state in chart.lock_collection().dimensions_mut() {
+                for state in &mut chart.lock_collection().dimensions {
                     state.finish_collectors(DbMode::DbEngine);
                 }
             }

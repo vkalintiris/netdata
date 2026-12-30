@@ -15,13 +15,6 @@ impl Variables {
         let (name, _) = nd_text::sanitize::variable_name(name);
         Text::new(&String::from_utf8_lossy(&name))
     }
-    /// Without a value yet: it reads as NaN.
-    pub fn declare(&self, name: &str) {
-        self.0
-            .write()
-            .entry(Self::fixed_name(name))
-            .or_insert(f64::NAN);
-    }
     /// True when the value changed, so parents must learn of it. NaN always counts as a change, as in C.
     pub fn set(&self, name: &str, value: f64) -> bool {
         let mut all = self.0.write();

@@ -152,7 +152,6 @@ struct AfterUnlock {
     storing: Storing,
     stream: Option<Box<dyn UpdateStream>>,
     told: Told,
-    collected: bool,
     /// An answer to a replication request ends with this.
     replicated: bool,
 }
@@ -168,7 +167,6 @@ impl AfterUnlock {
             storing: Storing::new(chart),
             stream: None,
             told: Told::default(),
-            collected: false,
             replicated: false,
         })
     }
@@ -184,9 +182,6 @@ impl Drop for AfterUnlock {
         }
         self.chart.shared.stored.add(&self.storing.stored);
         self.told.tell(&self.chart, &*self.chart.shared.hooks);
-        if self.collected {
-            self.chart.shared.hooks.chart_collected(&self.chart);
-        }
         if self.replicated {
             self.chart.shared.hooks.chart_replicated(&self.chart);
         }

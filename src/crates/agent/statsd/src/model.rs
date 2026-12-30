@@ -261,7 +261,7 @@ mod tests {
         statsd: Statsd,
         charts: HostCharts,
         host: Arc<Host>,
-        _hosts: Arc<Hosts>,
+        hosts: Arc<Hosts>,
     }
 
     impl Daemon {
@@ -275,7 +275,7 @@ mod tests {
                 statsd: Statsd::new(options, apps),
                 charts: HostCharts::new(host.clone()),
                 host,
-                _hosts: hosts,
+                hosts,
             }
         }
         /// The traffic of the second `T0 + at`, and its flush.
@@ -431,7 +431,8 @@ mod tests {
         assert_points(&d.points("statsd_a.gauge", "gauge", 6)[6..], &[8.0]);
 
         // a dimension that somebody else removed
-        assert!(again.remove_dimension(&again.dimension("gauge").unwrap()));
+        again.set_dimension_obsolete(&again.dimension("gauge").unwrap());
+        assert_eq!(d.hosts.clean_up(4_000_000_000).dimensions, 1);
         d.second(7, "a:9|g");
         assert_eq!(d.points("statsd_a.gauge", "gauge", 7).last(), Some(&9.0));
     }

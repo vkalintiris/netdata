@@ -146,15 +146,7 @@ fn one_child_at_a_time() {
     assert_eq!(local.pin().unwrap().attach(1), Err(HostError::Local));
     assert!(!pin.detach(id.wrapping_add(1), 1002), "another connection");
 
-    let work = pin.connection.acquire(id).unwrap();
-    std::thread::scope(|scope| {
-        let end = scope.spawn(|| pin.detach(id, 1002));
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(!end.is_finished());
-        assert_eq!(pin.attach(1002), Err(HostError::Busy));
-        drop(work);
-        assert!(end.join().unwrap());
-    });
+    assert!(pin.detach(id, 1002));
     assert!(!pin.is_online() && pin.last_disconnected() == 1002 && pin.last_connected() == 1001);
     assert!(pin.attach(1003).is_ok());
     assert_eq!(pin.last_disconnected(), 0);
@@ -586,11 +578,6 @@ fn within_seconds(test: impl FnOnce() + Send + 'static) {
         std::panic::resume_unwind(failure);
     }
 }
-fn wait_until(condition: impl Fn() -> bool) {
-    while !condition() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-}
 
 #[test]
 fn only_the_owner_describes_a_host() {
@@ -667,48 +654,6 @@ fn a_child_that_connects_brings_its_charts_back() {
     assert!(!is_obsolete(&kept));
     assert_eq!(hosts.clean_up(1121).charts, 1);
     assert!(pin.chart_by_id("a.other").is_none() && pin.chart_by_id("a.b").is_some());
-}
-
-#[test]
-fn nobody_waits_for_the_work_of_an_owner_that_goes() {
-    within_seconds(|| {
-        let (hosts, _, engine) = daemon(Arc::new(()));
-        let spec = host_spec(CHILD, "child", &[engine]);
-        let pin = hosts.define_host(&spec, 1000).unwrap();
-        let labels = Labels::default();
-        let define_node = |now| hosts.define_virtual_node(CHILD, "node", &labels, now);
-
-        let id = pin.attach(1000).unwrap();
-        let work = pin.connection.acquire(id).unwrap();
-        std::thread::scope(|scope| {
-            let end = scope.spawn(|| pin.detach(id, 1001));
-            wait_until(|| pin.connection.acquire(id).is_none());
-            // the work itself may do this
-            assert_eq!(hosts.define_host(&spec, 1).err(), Some(HostError::Busy));
-            assert_eq!(pin.attach(1), Err(HostError::Busy));
-            assert_eq!(define_node(1).err(), Some(HostError::Busy));
-            assert!(!pin.detach(id, 1), "another one ends it");
-            assert_eq!(hosts.remove_host(&pin), Err(HostError::Online));
-            drop(work);
-            assert!(end.join().unwrap());
-        });
-        assert_eq!((pin.last_disconnected(), pin.is_online()), (1001, false));
-
-        let node = define_node(1002).unwrap();
-        let id = node.connection.id();
-        let work = node.connection.acquire(id).unwrap();
-        std::thread::scope(|scope| {
-            let end = scope.spawn(|| node.release_virtual());
-            wait_until(|| node.connection.acquire(id).is_none());
-            assert_eq!(pin.claim_virtual(1), Err(HostError::Busy));
-            assert_eq!(hosts.define_host(&spec, 1).err(), Some(HostError::Local));
-            node.release_virtual();
-            drop(work);
-            end.join().unwrap();
-        });
-        assert!(!node.is_virtual() && !node.is_online());
-        assert!(pin.attach(1003).is_ok());
-    });
 }
 
 #[test]

@@ -80,7 +80,7 @@ impl Hooks for Subsystem {
             ..HostData::default()
         }
     }
-    fn chart_collected(&self, chart: &Arc<Chart>) {
+    fn chart_replicated(&self, chart: &Arc<Chart>) {
         // Told without the lock, so this would wait for ever.
         drop(chart.lock_collection());
     }
@@ -133,7 +133,6 @@ struct World {
 struct Child {
     host: Arc<Host>,
     id: u32,
-    name: String,
 }
 
 struct Random(u64);
@@ -233,20 +232,6 @@ impl World {
         thread: u64,
     ) {
         let now = self.now();
-        if let Some(child) = connection
-            && let Some(work) = child.host.connection.acquire(child.id)
-        {
-            // While the child has work the host is its own, whatever others try.
-            assert!(child.host.is_online() && !child.host.is_virtual());
-            assert_eq!(&*child.host.info().hostname, child.name);
-            if random.below(50) == 0 {
-                // The work may do what needs the host, also while another thread ends the connection.
-                let spec = host_spec(&child.host.machine_guid_text, "other", &self.engines);
-                assert!(self.hosts.define_host(&spec, now).is_err());
-                child.host.release_virtual();
-            }
-            drop(work);
-        }
         let guid = random.pick(&GUIDS);
         let host = self.hosts.by_guid(&machine_guid(guid).unwrap());
         match random.below(100) {
@@ -262,7 +247,7 @@ impl World {
                 {
                     self.attached.fetch_add(1, SeqCst);
                     let host = Arc::clone(&pin);
-                    *connection = Some(Child { host, id, name });
+                    *connection = Some(Child { host, id });
                 }
             }
             4..6 => {
@@ -318,13 +303,7 @@ impl World {
                     chart.set_dimension_obsolete(dimension);
                 }
             }
-            80..84 => {
-                if let (Some(chart), Some(dimension)) = (&kept.chart, &kept.dimension) {
-                    chart.revive(now);
-                    chart.revive_dimension(dimension, now);
-                }
-            }
-            84..92 => {
+            80..92 => {
                 self.hosts.clean_up(now);
             }
             92 => {
@@ -344,7 +323,6 @@ impl World {
             }
             95 => {
                 if let Some(chart) = &kept.chart {
-                    chart.set_name(random.pick(&["one", "free"]));
                     chart.change_labels(|labels| labels.set("a", "b", LabelSource::AUTO));
                 }
             }

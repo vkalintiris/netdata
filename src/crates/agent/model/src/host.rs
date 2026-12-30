@@ -149,10 +149,6 @@ impl Host {
     pub fn chart_by_id(&self, id: &str) -> Option<Arc<Chart>> {
         self.charts.read().by_id.get(id).cloned()
     }
-    /// By name only, obsolete charts included.
-    pub fn chart_by_name(&self, name: &str) -> Option<Arc<Chart>> {
-        self.charts.read().by_name.get(name).cloned()
-    }
     /// For viewers: by id, or else by name. Obsolete charts are not found, except while they replicate. It counts as an
     /// access, which keeps the cleanup away for a while.
     pub fn find_chart(&self, id_or_name: &str, now: Seconds) -> Option<Arc<Chart>> {

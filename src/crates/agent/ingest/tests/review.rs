@@ -38,7 +38,9 @@ fn what_was_removed_is_freed_and_can_come_back() {
     let gone = host.chart_by_id("t.gone").unwrap();
     let stays = host.chart_by_id("t.stays").unwrap();
     let (chart, dimension) = (Arc::downgrade(&gone), stays.dimension("a").unwrap());
-    stays.remove_dimension(&dimension);
+    stays.set_dimension_obsolete(&dimension);
+    // long after, the cleanup removes it
+    assert_eq!(daemon.hosts.clean_up(4_000_000_000).dimensions, 1);
     let dimension_gone = Arc::downgrade(&dimension);
     gone.remove();
     drop((gone, dimension));

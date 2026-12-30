@@ -152,7 +152,9 @@ fn a_dimension_that_is_gone_refuses() {
         feed(&mut session, DEFINE);
         feed(&mut session, "BEGIN t.c\nSET a = 1\nSET b = 1\n");
         let chart = daemon.localhost.chart_by_id("t.c").unwrap();
-        assert!(chart.remove_dimension(&chart.dimension("a").unwrap()));
+        chart.set_dimension_obsolete(&chart.dimension("a").unwrap());
+        // long after, the cleanup removes it
+        assert_eq!(daemon.hosts.clean_up(4_000_000_000).dimensions, 1);
         feed(&mut session, "END\n");
         assert_eq!(session.refused().dimension_gone, 1);
         assert_eq!(session.refused().total(), 1);

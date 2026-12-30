@@ -4,13 +4,11 @@
 //! [`Labels`] is a plain value: its owner copies the current set, changes the copy and swaps it in. Readers compare
 //! versions to see whether something changed.
 
-mod filter;
 mod pair;
 mod summary;
 #[cfg(test)]
 mod tests;
 
-pub use filter::LabelFilter;
 use nd_text::{pattern::PatternMatch, pattern::SimplePattern, sanitize};
 pub use summary::LabelSummary;
 
@@ -165,23 +163,6 @@ impl Labels {
     fn changed(&mut self, changed: bool) -> bool {
         self.version += u64::from(changed);
         changed
-    }
-
-    /// True when there was such a label. [`LabelSource::DONT_DELETE`] does not protect from this.
-    pub fn remove(&mut self, name: &str) -> bool {
-        let found = self.position(name).ok();
-        if let Some(at) = found {
-            self.entries.remove(at);
-            self.entries.shrink_to_fit();
-        }
-        self.changed(found.is_some())
-    }
-
-    /// Removes every label. True when there was one.
-    pub fn clear(&mut self) -> bool {
-        let had = !self.entries.is_empty();
-        self.entries = Vec::new();
-        self.changed(had)
     }
 
     /// Sets every label of `other` and keeps the rest. True when the set changed.

@@ -88,8 +88,6 @@ pub trait Hooks: Send + Sync {
     fn collect_received_anomaly(&self, dimension: &Dimension, anomalous: bool) {}
     fn collect_point_end(&self, chart: &Chart) {}
 
-    /// After the update, with the chart unlocked.
-    fn chart_collected(&self, chart: &Arc<Chart>) {}
     /// With the chart unlocked, when the retention of its metrics changed in a way that no other hook tells: an answer to
     /// a replication request may have added samples of the past, or the chart started again after a clock was set back.
     fn chart_replicated(&self, chart: &Arc<Chart>) {}

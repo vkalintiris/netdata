@@ -83,11 +83,11 @@ pub(crate) enum By {
 }
 
 impl HostPin {
-    /// A child begins to feed the host. The id is that of [`Host::connection`]: work for this child acquires the connection
-    /// with it, and [`Host::detach`] needs it. Only one child at a time, and never for a virtual node.
+    /// A child begins to feed the host. The id is that of [`Host::connection`], and [`Host::detach`] needs it.
+    /// Only one child at a time, and never for a virtual node.
     ///
     /// The charts of the host become obsolete, because the child may not have them any more: those that it defines come
-    /// back. It does not wait for work of the child before: then the host is busy.
+    /// back. While the child before detaches, the host is busy.
     pub fn attach(&self, now: Seconds) -> Result<u32, HostError> {
         let step = {
             let mut presence = self.presence.lock();
@@ -215,18 +215,16 @@ impl Host {
         self.update_flags(how | to_store, HostFlags::ORPHAN);
     }
 
-    /// The child of this connection is gone. Waits for the work that was started for it, so do not hold a
-    /// [`crate::ConnectionGuard`]. Until that is done the host is online, but busy for others. False when the connection was
-    /// over already.
+    /// The child of this connection is gone. While this runs the host is busy for others. False when the connection was over
+    /// already.
     pub fn detach(&self, connection: u32, now: Seconds) -> bool {
         let step = {
             let mut presence = self.presence.lock();
-            if self.is_localhost || self.is_virtual() || !self.connection.end(connection) {
+            if self.is_localhost || self.is_virtual() || !self.connection.deactivate(connection) {
                 return false;
             }
             Step::begin(self, &mut presence, |presence| &mut presence.changing)
         };
-        self.connection.wait_for_holders();
         for chart in self.charts() {
             chart.end_receiver_replication(ChartFlags::empty());
         }
@@ -237,18 +235,17 @@ impl Host {
     }
 
     /// The plugin does not collect the virtual node any more. The node stays as it is and is not cleaned up, because the
-    /// plugin may go on with [`HostPin::claim_virtual`] at any time. Waits like [`Self::detach`]. Nothing happens when the
-    /// host is not virtual, also while a plugin still claims it.
+    /// plugin may go on with [`HostPin::claim_virtual`] at any time. Nothing happens when the host is not virtual, also while a
+    /// plugin still claims it.
     pub fn release_virtual(&self) {
         let step = {
             let mut presence = self.presence.lock();
             if presence.changing || !self.is_virtual() {
                 return;
             }
-            self.connection.end(self.connection.id());
+            self.connection.deactivate(self.connection.id());
             Step::begin(self, &mut presence, |presence| &mut presence.changing)
         };
-        self.connection.wait_for_holders();
         let _presence = step.settle();
         self.clear_flags(HostFlags::VIRTUAL | HostFlags::COLLECTOR_ONLINE);
     }

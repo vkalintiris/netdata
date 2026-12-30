@@ -11,7 +11,8 @@ use crate::{Chart, ChartFlags, Host, Hosts};
 impl Chart {
     /// The seconds between points from now on. Nothing changes when they are not between 1 and 2^31 - 1, or the chart was
     /// removed.
-    pub fn set_update_every(&self, update_every: u32) {
+    #[cfg(test)]
+    pub(crate) fn set_update_every(&self, update_every: u32) {
         let mut collection = self.lock_collection();
         if self.flags().contains(ChartFlags::REMOVED) {
             return;

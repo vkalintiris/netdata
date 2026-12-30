@@ -107,7 +107,6 @@ impl Replication {
         state.last_collected_time = time;
         state.counter = state.counter.saturating_add(1);
         state.publish();
-        self.after.collected = true;
         Ok(())
     }
 

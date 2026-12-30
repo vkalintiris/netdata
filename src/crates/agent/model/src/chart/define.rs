@@ -359,23 +359,6 @@ impl Chart {
         true
     }
 
-    /// Changes the name of a chart, as internal collectors do. The type stays. False when the name did not change:
-    /// another chart has it, or the chart was removed.
-    pub fn set_name(self: &Arc<Self>, name: &str) -> bool {
-        let Some(host) = self.host.upgrade().filter(|_| !name.is_empty()) else {
-            return false;
-        };
-        {
-            let _collection = self.lock_collection();
-            if self.flags().contains(ChartFlags::REMOVED) || !host.rename_chart(self, name) {
-                return false;
-            }
-            self.described(&host, true);
-        }
-        host.hooks().chart_changed(self);
-        true
-    }
-
     /// Marks for the subsystems that look at the chart later. `reselect` when alerts may select it differently.
     pub(crate) fn described(&self, host: &Host, reselect: bool) {
         self.version.fetch_add(1, Ordering::Relaxed);
@@ -534,27 +517,6 @@ impl Chart {
         }
         host.set_flags(HostFlags::METADATA_UPDATE);
         dimension
-    }
-
-    /// Describes a dimension differently, whatever it is that collects it. False when it was removed.
-    pub fn change_dimension(
-        self: &Arc<Self>,
-        dimension: &Arc<Dimension>,
-        change: impl FnOnce(&mut DimensionInfo),
-    ) -> bool {
-        let Some(host) = self.host.upgrade() else {
-            return false;
-        };
-        let mut told = Told::default();
-        {
-            let mut collection = self.lock_collection();
-            if collection.dimension_mut(dimension).is_none() {
-                return false;
-            }
-            self.redescribe(&host, &mut collection, dimension, &mut told, change);
-        }
-        told.tell(self, host.hooks());
-        true
     }
 
     fn redescribe(

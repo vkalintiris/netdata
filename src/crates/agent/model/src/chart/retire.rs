@@ -275,27 +275,12 @@ impl Chart {
             ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS | also_clear,
         );
     }
-    /// False when it was removed: define it again.
-    pub fn revive(self: &Arc<Self>, now: Seconds) -> bool {
-        self.change_life(|chart, _, told| chart.make_active(now, told))
-    }
     pub fn set_dimension_obsolete(self: &Arc<Self>, dimension: &Arc<Dimension>) {
         self.change_life(|chart, collection, told| {
             if collection.dimension_mut(dimension).is_some() {
                 chart.make_dimension_obsolete(dimension, told);
             }
         });
-    }
-    /// False when it was removed: define it again.
-    pub fn revive_dimension(self: &Arc<Self>, dimension: &Arc<Dimension>, now: Seconds) -> bool {
-        let mut is_known = false;
-        self.change_life(|chart, collection, told| {
-            is_known = collection.dimension_mut(dimension).is_some();
-            if is_known {
-                chart.make_dimension_active(collection, dimension, now, told);
-            }
-        });
-        is_known
     }
 
     fn change_life(
@@ -328,7 +313,8 @@ impl Chart {
         })
     }
     /// At once, whatever its age. False when it was removed already.
-    pub fn remove_dimension(self: &Arc<Self>, dimension: &Arc<Dimension>) -> bool {
+    #[cfg(test)]
+    pub(crate) fn remove_dimension(self: &Arc<Self>, dimension: &Arc<Dimension>) -> bool {
         self.with_owners(|_, hooks| {
             let mut collection = self.lock_collection();
             let is_it = |state: &DimensionCollection| Arc::ptr_eq(&state.dimension, dimension);

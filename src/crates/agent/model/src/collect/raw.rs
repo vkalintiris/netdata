@@ -199,7 +199,6 @@ impl Update {
         ROWS.set(rows);
 
         self.pending.any = false;
-        after.collected = true;
         collection.tell_of_new_times(after);
         true
     }

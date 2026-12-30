@@ -32,9 +32,9 @@
 //!    Whoever gets the removal looks again whether the host can go. A host leaves the index before it is gone for good,
 //!    and only then another one can take its identity. It has the flag `REMOVED` before subsystems hear of it.
 //! 7. A host has one owner: this daemon, a child from [`HostPin::attach`] to [`Host::detach`], or a plugin from
-//!    [`HostPin::claim_virtual`] to [`Host::release_virtual`]. Only the owner describes the host. An owner is gone when all
-//!    its work is done, and nobody waits for that except the one who ends it: others get [`HostError::Busy`]. When a child
-//!    attaches, the charts of the one before are obsolete.
+//!    [`HostPin::claim_virtual`] to [`Host::release_virtual`]. Only the owner describes the host, and ends its ownership
+//!    when its work is done; while it ends, others get [`HostError::Busy`]. When a child attaches, the charts of the one
+//!    before are obsolete.
 //! 8. Subsystems are told of changes after the lock was given back, and of removals under it. See [`Hooks`] for what that
 //!    means to them.
 
@@ -75,8 +75,8 @@ pub use hosts::{
     AlreadyConnected, Backfill, CleanupReport, Counts, HostError, HostSpec, Hosts, Settings,
     TierLimits, TierReport, machine_guid,
 };
-pub use labels::{Label, LabelFilter, LabelSource, LabelSummary, Labels};
-pub use lifetime::{Connection, ConnectionGuard, HostPin, HostRemoval};
+pub use labels::{Label, LabelSource, LabelSummary, Labels};
+pub use lifetime::{Connection, HostPin, HostRemoval};
 pub use slots::{ALL_SLOTS, DIMENSION_SLOTS, SlotId, Slots};
 pub use text::Text;
 pub use variables::Variables;

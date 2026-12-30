@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Two gates of a host. [`Pins`] decide between those who bring it to life and those who remove it. [`Connection`] tells
-//! work that was started for one data collection from work for the next one.
+//! Two gates of a host. [`Pins`] decide between those who bring it to life and those who remove it. [`Connection`] gives each
+//! data collection an id, so that the end of one that is over already changes nothing.
 
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},
 };
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 
 use crate::{Host, HostInfo};
 
@@ -105,28 +105,23 @@ impl Drop for HostRemoval {
 struct ConnectionState {
     id: u32,
     active: bool,
-    holders: usize,
 }
 
 /// The data collection of a host: one for each time that a child, a virtual node or this daemon starts to feed it.
 #[derive(Debug, Default)]
 pub struct Connection {
     state: Mutex<ConnectionState>,
-    released: Condvar,
 }
-
-/// While it lives, [`Connection::deactivate`] waits.
-pub struct ConnectionGuard<'a>(&'a Connection);
 
 impl Connection {
     /// Changes with every activation and every deactivation.
     pub fn id(&self) -> u32 {
         self.state.lock().id
     }
-    /// The id of the new connection. None while one is active, or while holders of the last one are not done.
+    /// The id of the new connection. None while one is active.
     pub fn activate(&self) -> Option<u32> {
         let mut state = self.state.lock();
-        if state.active || state.holders > 0 {
+        if state.active {
             return None;
         }
         state.id = state.id.wrapping_add(1);
@@ -136,16 +131,8 @@ impl Connection {
     pub(crate) fn is_active(&self) -> bool {
         self.state.lock().active
     }
-    /// Refuses new holders and waits for those there are. False when the connection of `id` is over already.
+    /// False when the connection of `id` is over already.
     pub fn deactivate(&self, id: u32) -> bool {
-        let ended = self.end(id);
-        if ended {
-            self.wait_for_holders();
-        }
-        ended
-    }
-    /// The first half of [`Self::deactivate`], for callers with a lock.
-    pub(crate) fn end(&self, id: u32) -> bool {
         let mut state = self.state.lock();
         if !state.active || state.id != id {
             return false;
@@ -154,57 +141,20 @@ impl Connection {
         state.active = false;
         true
     }
-    /// Only after [`Self::end`], and without a lock that a holder may want.
-    pub(crate) fn wait_for_holders(&self) {
-        let mut state = self.state.lock();
-        self.released
-            .wait_while(&mut state, |state| state.holders > 0);
-    }
-    /// None when the connection of `id` is over. Do not call [`Self::deactivate`] while holding the guard.
-    pub fn acquire(&self, id: u32) -> Option<ConnectionGuard<'_>> {
-        let mut state = self.state.lock();
-        if !state.active || state.id != id {
-            return None;
-        }
-        state.holders += 1;
-        Some(ConnectionGuard(self))
-    }
-}
-
-impl Drop for ConnectionGuard<'_> {
-    fn drop(&mut self) {
-        let mut state = self.0.state.lock();
-        state.holders -= 1;
-        if state.holders == 0 {
-            self.0.released.notify_all();
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
-    fn a_connection_ends_when_its_holders_are_done() {
+    fn each_connection_has_an_id_of_its_own() {
         let connection = Connection::default();
-        assert!(connection.acquire(connection.id()).is_none());
         let id = connection.activate().unwrap();
         assert!(connection.activate().is_none());
         assert!(!connection.deactivate(id.wrapping_sub(1)));
-        let guard = connection.acquire(id).unwrap();
-        assert!(connection.acquire(id.wrapping_sub(1)).is_none());
-        std::thread::scope(|scope| {
-            let end = scope.spawn(|| connection.deactivate(id));
-            std::thread::sleep(Duration::from_millis(50));
-            assert!(!end.is_finished());
-            assert!(connection.acquire(id).is_none());
-            assert!(connection.activate().is_none(), "a holder is not done");
-            drop(guard);
-            assert!(end.join().unwrap());
-        });
+        assert!(connection.deactivate(id));
+        assert!(!connection.deactivate(id));
         assert!(connection.activate().is_some());
         assert_ne!(connection.id(), id);
     }

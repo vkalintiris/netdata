@@ -141,10 +141,7 @@ fn the_version_grows_only_with_visible_changes() {
     assert!(changes(&mut labels, |l| l.add("k2", "v2", CONFIG)));
     assert_eq!(labels.len(), 2);
 
-    assert!(!changes(&mut labels, |l| l.remove("k3")));
-    assert!(changes(&mut labels, |l| l.remove("k1")));
-    assert!(changes(&mut labels, Labels::clear));
-    assert!(!changes(&mut labels, Labels::clear));
+    let mut labels = Labels::default();
 
     // the marks of C do not come in
     labels.add("k", "v", LabelSource::from_bits_retain(2 | 3 << 30));
@@ -360,45 +357,6 @@ fn verdicts_are_those_of_c() {
             "{text:?}"
         );
     }
-}
-
-#[test]
-fn the_filter_of_queries() {
-    let matches = |list| LabelFilter::new(list).is_none_or(|f| f.matches(&sample()));
-    // as C
-    let same = [
-        ("tag1:value1", true),
-        ("tag1:value2|tag1:value1", true),
-        ("tag1:value1|k8s_ns:default", true),
-        ("tag1:value1,k8s_ns:other", false),
-        ("nokey:x", false),
-        ("key:a:b", true),
-        ("tag1", true),
-        ("tag1:value2|junk|k8s_ns:default", false),
-        ("tag1:value1|junk|k8s_ns:other", true),
-        ("tag2:x\\ y", true),
-        ("", true),
-        ("*", true),
-    ];
-    for (list, expected) in same {
-        assert_eq!(matches(list), expected, "{list:?}");
-    }
-    // C loses the `!` and the `*` of these words, and answers the opposite
-    let fixed = [
-        ("!tag1:value1", false),
-        ("tag1:val*", true),
-        ("tag1:*", true),
-        ("!tag1:value1|tag1:*", false),
-        ("!tag1:other|tag1:*", true),
-    ];
-    for (list, expected) in fixed {
-        assert_eq!(matches(list), expected, "{list:?}");
-    }
-    assert!(
-        !LabelFilter::new("tag1:value1")
-            .expect("a filter")
-            .matches(&Labels::default())
-    );
 }
 
 fn json(summary: &LabelSummary, limit: usize) -> String {

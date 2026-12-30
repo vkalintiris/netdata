@@ -280,7 +280,7 @@ mod tests {
 
     /// A sink whose clock is at the second that the test says.
     struct Fixture {
-        _hosts: Arc<Hosts>,
+        hosts: Arc<Hosts>,
         host: Arc<Host>,
         sink: HostSink,
         second: Arc<AtomicU64>,
@@ -298,7 +298,7 @@ mod tests {
             }
         });
         Fixture {
-            _hosts: hosts,
+            hosts,
             host,
             sink,
             second,
@@ -566,7 +566,9 @@ mod tests {
 
         // a dimension removed by others
         let model = f.chart("test.life");
-        assert!(model.remove_dimension(&model.dimension("a").unwrap()));
+        model.set_dimension_obsolete(&model.dimension("a").unwrap());
+        // long after, the cleanup removes it
+        assert_eq!(f.hosts.clean_up(4_000_000_000).dimensions, 1);
         f.at(7);
         assert_eq!(chart.update(&[Some(7), Some(7)]), Err(Gone));
 

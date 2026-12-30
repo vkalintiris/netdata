@@ -103,9 +103,6 @@ impl Hooks for Recorder {
     fn collect_point_end(&self, chart: &Chart) {
         self.call("end", chart);
     }
-    fn chart_collected(&self, chart: &Arc<Chart>) {
-        self.call("chart_collected", chart);
-    }
     fn chart_replicated(&self, chart: &Arc<Chart>) {
         self.call("chart_replicated", chart);
     }
@@ -141,7 +138,6 @@ fn hooks_of_samples_run_in_order_and_only_some_under_the_lock() {
             ("finish", false),
             ("chart_changed", false),
             ("dimension_changed", false),
-            ("chart_collected", false),
         ]
     );
     assert!(!world.chart.flags().contains(ChartFlags::OBSOLETE));
@@ -168,7 +164,6 @@ fn hooks_of_points_run_in_order_and_only_some_under_the_lock() {
                 ("collected", true),
                 ("end", true),
                 ("finish", false),
-                ("chart_collected", false),
             ]
         );
     }
@@ -222,10 +217,7 @@ fn replicated_points_do_not_go_to_a_parent() {
             .unwrap();
     }
     replication.finish_and_go_live(1, 1);
-    assert_eq!(
-        calls(&recorder),
-        [("chart_collected", false), ("chart_replicated", false)]
-    );
+    assert_eq!(calls(&recorder), [("chart_replicated", false)]);
     assert_eq!(world.stored(0, 0).len(), 5);
     assert!(world.chart.flags().contains(ChartFlags::OBSOLETE));
     assert_eq!(world.chart.last_arrival(), 99);
@@ -419,8 +411,8 @@ fn collectors_start_again_for_a_dimension_that_was_obsolete() {
     let (world, dimension) = world(Algorithm::Absolute);
     sample(&world.chart, &dimension, START, 1);
     sample(&world.chart, &dimension, START + 1, 1);
-    let had_retention = world.chart.lock_collection().dimensions_mut()[0]
-        .finish_collectors(nd_base::DbMode::DbEngine);
+    let had_retention =
+        world.chart.lock_collection().dimensions[0].finish_collectors(nd_base::DbMode::DbEngine);
     assert!(had_retention);
     dimension.set_flags(DimensionFlags::OBSOLETE);
     world.log.lock().clear();
@@ -550,23 +542,29 @@ fn nothing_from_a_child_makes_it_panic() {
 #[test]
 fn a_new_type_goes_on_from_the_same_value_and_a_new_algorithm_starts_again() {
     let (world, dimension) = world(Algorithm::Incremental);
-    let change = |change: &dyn Fn(&mut crate::DimensionInfo)| {
-        assert!(world.chart.change_dimension(&dimension, change));
+    let id = dimension.id.to_string();
+    let define = |algorithm, float| {
+        let again = DimensionSpec {
+            id: &id,
+            float,
+            ..spec(algorithm)
+        };
+        world.chart.define_dimension(&again, START).unwrap();
     };
     sample(&world.chart, &dimension, START, 1000);
     sample(&world.chart, &dimension, START + 1, 1010);
-    change(&|info| info.float = true);
+    define(Algorithm::Incremental, true);
     sample(&world.chart, &dimension, START + 2, 1012.5);
-    change(&|info| info.float = false);
+    define(Algorithm::Incremental, false);
     sample(&world.chart, &dimension, START + 3, 1020);
     assert_eq!(
         world.stored(0, 0),
         [(START + 1, 10.0), (START + 2, 2.5), (START + 3, 8.0)]
     );
-    change(&|info| info.algorithm = Algorithm::Absolute);
+    define(Algorithm::Absolute, false);
     sample(&world.chart, &dimension, START + 4, 7);
     sample(&world.chart, &dimension, START + 5, 7);
-    change(&|info| info.algorithm = Algorithm::Incremental);
+    define(Algorithm::Incremental, false);
     sample(&world.chart, &dimension, START + 6, 7000);
     sample(&world.chart, &dimension, START + 7, 7001);
     let stored = world.stored(0, 0);
