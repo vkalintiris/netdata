@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 libc = { workspace = true }
 nd-files = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
 nix = { workspace = true, features = ["dir", "fs", "poll", "process", "socket", "term", "uio", "user"] }
 tracing = { workspace = true }

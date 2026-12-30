@@ -15,6 +15,7 @@ libc = { workspace = true }
 nd-base = { workspace = true }
 nd-functions = { workspace = true }
 nd-model = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
 netipc = { workspace = true }
 nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal", "time", "user"] }

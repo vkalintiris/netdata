@@ -3081,6 +3081,7 @@ dependencies = [
  "nd-memdb",
  "nd-model",
  "nd-storage",
+ "nd-sys",
  "nd-system-info",
  "nd-text",
  "netipc",
@@ -3297,6 +3298,7 @@ version = "0.1.3"
 dependencies = [
  "libc",
  "nd-files",
+ "nd-sys",
  "nd-text",
  "nix",
  "serde_json",
@@ -3426,8 +3428,8 @@ dependencies = [
 name = "nd-process"
 version = "0.1.3"
 dependencies = [
- "libc",
  "nd-plugin-proto",
+ "nd-sys",
  "nix",
  "tempfile",
  "tokio",
@@ -3620,6 +3622,14 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "nd-sys"
+version = "0.1.3"
+dependencies = [
+ "libc",
+ "nix",
 ]
 
 [[package]]

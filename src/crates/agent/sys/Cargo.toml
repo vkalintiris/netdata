@@ -1,0 +1,14 @@
+[package]
+name = "nd-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The system calls that have no safe wrapper to use, each behind a small function"
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+nix = { workspace = true, features = ["fs"] }

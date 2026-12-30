@@ -1,28 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The operating system calls of the logs, and the only `unsafe` of the crate.
+//! The operating system calls of the logs.
 
 use std::io::{self, IoSlice};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+pub(crate) use nd_sys::{at_exit, exit_now};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::socket::{ControlMessage, MsgFlags, send, sendmsg};
-
-/// Ends the process at once: no exit handlers, which could wait for what a dying process holds.
-pub(crate) fn exit_now(code: i32) -> ! {
-    // SAFETY: _exit() has no preconditions, it does not return and touches no memory of the process.
-    unsafe { libc::_exit(code) }
-}
-
-/// Has `handler` called when the process ends by `exit()` or by the return of `main()`. `false` when it will not be.
-pub(crate) fn at_exit(handler: extern "C" fn()) -> bool {
-    // SAFETY: a function of this program stays valid until the end, and `extern "C"` lets no panic out of it.
-    unsafe { libc::atexit(handler) == 0 }
-}
 
 pub(crate) fn thread_id() -> u64 {
     nix::unistd::gettid().as_raw().unsigned_abs().into()
@@ -55,9 +44,7 @@ pub(crate) fn let_go_of_stderr() {
 
 /// A copy above the numbers that callers and scripts use for files of their own.
 fn copy_out_of_the_way(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    let copy = fcntl(fd, FcntlArg::F_DUPFD_CLOEXEC(64))?;
-    // SAFETY: fcntl() has just made this descriptor, nothing else owns it
-    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+    nd_sys::duplicate_above(fd, 64)
 }
 
 pub(crate) fn redirect_stderr(to: BorrowedFd<'_>) -> io::Result<()> {
