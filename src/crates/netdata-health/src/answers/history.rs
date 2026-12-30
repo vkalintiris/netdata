@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the versions 2 and 3 of the API say of the past: the changes of the statuses, and the rules as they were.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use netdata_database::health::{Event, Rule, history};
 use netdata_database::{Failure, meta};
@@ -61,7 +61,9 @@ pub(crate) fn history<'a>(
     if let (Some(Which::Of { after, .. }), Some(cursor)) = (&mut which, &cursor) {
         *after = cursor.after;
     }
-    let mut history = History::new(filters, script, recipient, anchor, cursor, most);
+    let history = RefCell::new(History::new(
+        filters, script, recipient, anchor, cursor, most,
+    ));
     // without a node there is none, and the time asked for can be long
     let is_empty = |which: &Which| matches!(which, Which::Of { nodes, .. } if nodes.is_empty());
     if let Some(which) = which.as_ref().filter(|which| !is_empty(which)) {
@@ -81,9 +83,10 @@ pub(crate) fn history<'a>(
         };
         let context = contexts.iter().find_map(Pattern::only_name);
         let name = alerts.only_name();
-        every_transition(which, name, context, &is_over, |transition| {
+        let is_shown = |id: u64, uuid| history.borrow().has_place_for(id, uuid);
+        every_transition(which, name, context, &is_over, is_shown, |transition| {
             if is_wanted(transition) {
-                history.add(transition);
+                history.borrow_mut().add(transition);
             }
         });
         if !has_ended.get()
@@ -91,7 +94,7 @@ pub(crate) fn history<'a>(
         {
             others.transitions(which, &goes_on, &mut |transition| {
                 if is_wanted(&transition) {
-                    history.add(&transition);
+                    history.borrow_mut().add(&transition);
                 }
             });
         }
@@ -99,6 +102,7 @@ pub(crate) fn history<'a>(
             return false;
         }
     }
+    let mut history = history.into_inner();
     let definitions = if form.has_definitions {
         definitions(&history.definitions())
     } else {
@@ -112,18 +116,31 @@ pub(crate) fn history<'a>(
     true
 }
 
+/// Those that `is_shown` does not want have only what is counted.
 fn every_transition(
     which: &Which,
     name: Option<&[u8]>,
     context: Option<&[u8]>,
     is_over: &dyn Fn() -> bool,
+    is_shown: impl Fn(u64, [u8; 16]) -> bool,
     mut visit: impl FnMut(&Transition<'_>),
 ) {
     let (mut nodes, mut transitions) = (0, 0);
-    let visit = |event: &Event<'_>| match (event.node.known(), event.transition.known()) {
-        (None, _) => nodes += 1,
-        (_, None) => transitions += 1,
-        (Some(node), Some(uuid)) => visit(&transition_of(event, node, uuid)),
+    let visit = |found: &history::Found<'_, '_>| {
+        let (transition, global) = found.place();
+        let is_shown = transition
+            .known()
+            .is_some_and(|uuid| is_shown(global as u64, uuid));
+        let event = if is_shown {
+            found.whole()
+        } else {
+            found.counted()
+        };
+        match (event.node.known(), transition.known()) {
+            (None, _) => nodes += 1,
+            (_, None) => transitions += 1,
+            (Some(node), Some(uuid)) => visit(&transition_of(&event, node, uuid)),
+        }
     };
     // as in C, also for a time that is far away
     let global = |seconds: &i64| seconds.wrapping_mul(1_000_000);

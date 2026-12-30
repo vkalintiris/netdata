@@ -161,14 +161,40 @@ impl<'a> Event<'a> {
             value: real(25),
             old_value: real(26),
             last_repeat_s: number(27),
-            transition: id(28),
-            global: number(29),
+            transition: Self::transition(row),
+            global: Self::global(row),
             summary: text(30),
             source: text(31),
             class: text(32),
             component: text(33),
             kind: text(34),
         }
+    }
+
+    fn read_counted(row: &'a Row<'_>) -> Self {
+        let text = |column| loose::text_of_c(row, column);
+        Self {
+            node: Id::read(row, 0),
+            name: text(3),
+            chart_name: text(5),
+            context: text(6),
+            recipient: text(8),
+            status: loose::integer(row, 22),
+            transition: Self::transition(row),
+            global: Self::global(row),
+            class: text(32),
+            component: text(33),
+            kind: text(34),
+            ..Self::default()
+        }
+    }
+
+    fn transition(row: &Row<'_>) -> Id {
+        Id::read(row, 28)
+    }
+
+    fn global(row: &Row<'_>) -> i64 {
+        loose::integer(row, 29)
     }
 }
 

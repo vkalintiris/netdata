@@ -31,6 +31,25 @@ pub struct Whose {
     pub context: Vec<u8>,
 }
 
+/// An event, before its columns are read. That takes longer than to find it, and most of a long history are only counted.
+pub struct Found<'a, 'r>(&'a Row<'r>);
+
+impl<'a> Found<'a, '_> {
+    /// Its [`Event::transition`] and [`Event::global`].
+    pub fn place(&self) -> (Id, i64) {
+        (Event::transition(self.0), Event::global(self.0))
+    }
+
+    pub fn whole(&self) -> Event<'a> {
+        Event::read(self.0)
+    }
+
+    /// Only what a user can filter by, and its ids. The rest is as if there were none.
+    pub fn counted(&self) -> Event<'a> {
+        Event::read_counted(self.0)
+    }
+}
+
 macro_rules! events {
     ($condition:literal) => {
         concat!(
@@ -51,10 +70,10 @@ impl Meta {
         &self,
         which: Which<'_>,
         is_over: &dyn Fn() -> bool,
-        mut visit: impl FnMut(&Event<'_>),
+        mut visit: impl FnMut(&Found<'_, '_>),
     ) -> Result<(), Failure> {
         let visit = |row: &Row<'_>| {
-            visit(&Event::read(row));
+            visit(&Found(row));
             true
         };
         self.read_until(is_over, |work| match which {

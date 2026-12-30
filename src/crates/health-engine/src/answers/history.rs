@@ -196,9 +196,13 @@ struct Page {
 }
 
 impl Page {
+    fn has_place_for(&self, order: Order) -> bool {
+        self.last.is_none_or(|last| order < last)
+    }
+
     fn add(&mut self, transition: &Transition<'_>) {
         let order = order(transition);
-        if self.last.is_some_and(|last| order >= last) {
+        if !self.has_place_for(order) {
             return;
         }
         self.kept.push((order, transition.keep()));
@@ -280,6 +284,11 @@ impl<'a> History<'a> {
             matched: 0,
             before: 0,
         }
+    }
+
+    /// Whether the page can get this one. Of the others, [`add`](Self::add) needs only what the filters are about.
+    pub fn has_place_for(&self, id: u64, uuid: [u8; 16]) -> bool {
+        self.page.has_place_for((Reverse(id), uuid))
     }
 
     pub fn add(&mut self, transition: &Transition<'_>) {
@@ -599,7 +608,12 @@ mod tests {
             // those of `health.d`, then those of `alerts.d`
             let first = [(9, 1), (8, 5), (8, 3), (6, 3), (5, 1), (3, 1)];
             for (id, uuid) in first.into_iter().chain([(8, 4), (7, 1), (6, 1), (1, 1)]) {
+                let (has_place, kept) = (
+                    history.has_place_for(id, [uuid; 16]),
+                    history.page.kept.len(),
+                );
                 history.add(&numbered(id, uuid));
+                assert!(has_place || history.page.kept.len() == kept);
             }
             history
         };

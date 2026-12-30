@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
     copies::{Again, Description, EndOfCopy, Heir, NewEvent},
-    history::{Which, Whose},
+    history::{Found, Which, Whose},
     queues::{Due, Noted, Sent, Waiting},
     *,
 };
@@ -183,7 +183,8 @@ fn an_event_comes_back_as_it_was_stored() {
     });
     assert_eq!(read, Ok(()));
     let which = Which::One(&id(19));
-    test.meta.history(which, &|| false, &mut check).unwrap();
+    let mut read = |found: &Found<'_, '_>| check(&found.whole());
+    test.meta.history(which, &|| false, &mut read).unwrap();
     assert_eq!(count, 3);
 }
 
@@ -815,9 +816,26 @@ fn the_history_of_all_nodes() {
     let none = HashSet::new();
     let numbers = |which| {
         let mut numbers = Vec::new();
-        let read = test
-            .meta
-            .history(which, &|| false, |event| numbers.push(event.number));
+        let read = test.meta.history(which, &|| false, |found| {
+            let (whole, counted) = (found.whole(), found.counted());
+            assert_eq!(found.place(), (whole.transition, whole.global));
+            let expected = Event {
+                node: whole.node,
+                name: whole.name,
+                chart_name: whole.chart_name,
+                context: whole.context,
+                recipient: whole.recipient,
+                status: whole.status,
+                transition: whole.transition,
+                global: whole.global,
+                class: whole.class,
+                component: whole.component,
+                kind: whole.kind,
+                ..Event::default()
+            };
+            assert_eq!(counted, expected);
+            numbers.push(whole.number);
+        });
         assert_eq!(read, Ok(()));
         numbers
     };
