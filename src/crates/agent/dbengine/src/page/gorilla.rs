@@ -42,15 +42,12 @@ impl Buffer {
         true
     }
 
-    /// `bits` bits (1..=32) at `position`. The caller keeps `position + bits` within the data.
-    fn get(&self, position: u32, bits: u32) -> u32 {
+    /// At least 33 bits from `position` on; zeros after the end of the data.
+    #[inline]
+    fn window(&self, position: u32) -> u64 {
         let index = (position / 32) as usize;
-        let offset = position % 32;
-        let mut value = u64::from(self.data[index]) >> offset;
-        if offset + bits > 32 {
-            value |= u64::from(self.data[index + 1]) << (32 - offset);
-        }
-        (value & ((1u64 << bits) - 1)) as u32
+        let word = |index| self.data.get(index).copied().map_or(0, u64::from);
+        (word(index) | word(index + 1) << 32) >> (position % 32)
     }
 }
 
@@ -231,17 +228,25 @@ impl Reader {
         }
     }
 
-    fn bits(&mut self, buffer: &Buffer, bits: u32) -> Option<u32> {
-        if self.position > self.nbits || bits > self.nbits - self.position {
-            return None;
+    /// Goes over `count` values. Those of whole buffers are not decoded.
+    pub fn skip(&mut self, source: &Gorilla, mut count: u32) {
+        while let Some(buffer) = source.buffers.get(self.buffer)
+            && count >= buffer.entries.saturating_sub(self.index)
+            && self.buffer + 1 < source.buffers.len()
+        {
+            count -= buffer.entries.saturating_sub(self.index);
+            *self = Self::at(source, self.buffer + 1);
         }
-        let value = buffer.get(self.position, bits);
-        self.position += bits;
-        Some(value)
+        for _ in 0..count {
+            if self.read(source).is_none() {
+                break;
+            }
+        }
     }
 
     /// The next value of `source`, which must be the sequence this reader was made for. `None` at the end,
     /// or where the bits run out before the entries do.
+    #[inline]
     pub fn read(&mut self, source: &Gorilla) -> Option<u32> {
         while self.index >= self.entries {
             let buffer = &source.buffers[self.buffer];
@@ -257,25 +262,30 @@ impl Reader {
         }
 
         let buffer = &source.buffers[self.buffer];
-        if self.index == 0 {
-            let value = self.bits(buffer, 32)?;
-            self.index += 1;
-            self.previous = value;
-            return Some(value);
+        // what a value starts with, at most 7 bits: is it the same as the last one, has it as many zeros, how many
+        let start = buffer.window(self.position);
+        let (skip, bits) = if self.index == 0 {
+            (0, 32)
+        } else if start & 1 != 0 {
+            (1, 0)
+        } else if start & 2 != 0 {
+            (2, 32 - self.previous_lzc)
+        } else {
+            (7, 32 - (start >> 2 & 31) as u32)
+        };
+        let end = self.position + skip + bits;
+        if end > self.nbits {
+            return None;
         }
-
-        if self.bits(buffer, 1)? != 0 {
-            self.index += 1;
-            return Some(self.previous);
+        if bits != 0 {
+            let xor = buffer.window(self.position + skip) & ((1 << bits) - 1);
+            self.previous ^= xor as u32;
+            if self.index != 0 {
+                self.previous_lzc = 32 - bits;
+            }
         }
-        let mut lzc = self.previous_lzc;
-        if self.bits(buffer, 1)? == 0 {
-            lzc = self.bits(buffer, 5)?;
-        }
-        let value = self.previous ^ self.bits(buffer, 32 - lzc)?;
+        self.position = end;
         self.index += 1;
-        self.previous = value;
-        self.previous_lzc = lzc;
-        Some(value)
+        Some(self.previous)
     }
 }

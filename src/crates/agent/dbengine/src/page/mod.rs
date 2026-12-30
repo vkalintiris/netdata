@@ -3,6 +3,8 @@
 
 pub mod gorilla;
 
+use std::iter;
+
 use nd_base::{STORAGE_TIERS, Seconds, SnFlags, StorageNumber, StorageNumberTier1, StoragePoint};
 
 use crate::format::BLOCK_SIZE;
@@ -115,31 +117,40 @@ impl PageType {
     }
 
     fn number_point(self, number: StorageNumber) -> StoragePoint {
-        let mut flags = number.flags();
-        let mut value = number.unpack();
-        let mut anomalous = number.is_anomalous();
         if self.is_counter() {
-            flags = flags.with(SnFlags::COUNTER_SOURCE);
-            if number.is_counter_gap() {
-                flags = flags.with(SnFlags::HAS_GAP);
-                value = f64::NAN;
-                anomalous = false;
-            }
-            if number.is_negative() {
-                flags = flags.with(SnFlags::NEGATIVE_PRESENTATION);
-            }
+            counter_point(number)
         } else {
-            flags = flags.with(SnFlags::ORDINARY_SOURCE);
+            ordinary_point(number)
         }
-        StoragePoint {
-            min: value,
-            max: value,
-            sum: value,
-            count: 1,
-            anomaly_count: u32::from(anomalous),
-            flags,
-            ..StoragePoint::UNSET
-        }
+    }
+}
+
+#[inline]
+fn ordinary_point(number: StorageNumber) -> StoragePoint {
+    let flags = number.flags().with(SnFlags::ORDINARY_SOURCE);
+    one_sample(number.unpack(), number.is_anomalous(), flags)
+}
+
+fn counter_point(number: StorageNumber) -> StoragePoint {
+    let mut flags = number.flags().with(SnFlags::COUNTER_SOURCE);
+    if number.is_negative() {
+        flags = flags.with(SnFlags::NEGATIVE_PRESENTATION);
+    }
+    if number.is_counter_gap() {
+        return one_sample(f64::NAN, false, flags.with(SnFlags::HAS_GAP));
+    }
+    one_sample(number.unpack(), number.is_anomalous(), flags)
+}
+
+fn one_sample(value: f64, anomalous: bool, flags: SnFlags) -> StoragePoint {
+    StoragePoint {
+        min: value,
+        max: value,
+        sum: value,
+        count: 1,
+        anomaly_count: u32::from(anomalous),
+        flags,
+        ..StoragePoint::UNSET
     }
 }
 
@@ -154,6 +165,7 @@ fn tier1_bytes(sample: &Sample) -> [u8; 16] {
     raw
 }
 
+#[inline]
 fn tier1_point(raw: &[u8; 16]) -> StoragePoint {
     let float = |i: usize| f32::from_le_bytes(raw[i..i + 4].try_into().expect("4 bytes"));
     let short = |i: usize| u16::from_le_bytes(raw[i..i + 2].try_into().expect("2 bytes"));
@@ -479,6 +491,29 @@ impl Page {
     }
 }
 
+fn place(
+    points: impl Iterator<Item = StoragePoint>,
+    mut end: Seconds,
+    step: Seconds,
+    out: &mut [StoragePoint],
+) -> usize {
+    let mut count = 0;
+    for (place, point) in out.iter_mut().zip(points) {
+        *place = StoragePoint {
+            start_time: end - step,
+            end_time: end,
+            ..if point.count == 0 {
+                StoragePoint::GAP
+            } else {
+                point
+            }
+        };
+        end += step;
+        count += 1;
+    }
+    count
+}
+
 /// A read position in a page. It holds no reference, so a collected page can be appended to between reads.
 #[derive(Clone, Debug)]
 pub struct Cursor {
@@ -514,13 +549,14 @@ impl Cursor {
                 .counter_anchor()
                 .map(|anchor| (Seconds::from(update_every_s), Some(anchor))),
         };
-        // array pages of ordinary samples are the only ones that need nothing of what comes before
-        if cursor.reader.is_some() || cursor.counter.is_some() {
+        if cursor.counter.is_some() {
             while cursor.position < position.min(slots) {
                 if cursor.next(page).is_none() {
                     break;
                 }
             }
+        } else if let (Data::Gorilla(gorilla), Some(reader)) = (&page.data, &mut cursor.reader) {
+            reader.skip(gorilla, position.min(slots));
         }
         cursor.position = position;
         cursor
@@ -536,6 +572,40 @@ impl Cursor {
         self.counter
             .and_then(|(_, counter)| counter)
             .filter(|counter| counter.is_finite())
+    }
+
+    /// Writes the points of the next slots of `page` to the front of `out`, with their times: the first one ends at `end`,
+    /// each later one `step` seconds after the one before. A slot without samples is a gap. Returns how many there
+    /// were, fewer than asked for where [`next`](Self::next) has none.
+    pub(crate) fn read(
+        &mut self,
+        page: &Page,
+        end: Seconds,
+        step: Seconds,
+        out: &mut [StoragePoint],
+    ) -> usize {
+        // one loop for each frequent kind of page, so that the kind is not looked at for each sample
+        match (&page.data, &mut self.reader) {
+            (Data::Gorilla(gorilla), Some(reader)) if self.counter.is_none() => {
+                let left = self.slots.saturating_sub(self.position) as usize;
+                let numbers = iter::from_fn(|| reader.read(gorilla)).take(left);
+                let points = numbers.map(|number| ordinary_point(StorageNumber(number)));
+                let count = place(points, end, step, out);
+                self.position += count as u32;
+                count
+            }
+            (Data::Array(bytes), _) if page.kind == PageType::ArrayTier1 => {
+                let used = bytes
+                    .as_chunks()
+                    .0
+                    .get(self.position as usize..self.slots as usize);
+                let points = used.unwrap_or_default().iter().map(tier1_point);
+                let count = place(points, end, step, out);
+                self.position += count as u32;
+                count
+            }
+            _ => place(iter::from_fn(|| self.next(page)), end, step, out),
+        }
     }
 
     /// The point of the next slot of `page`, the page the cursor was made for. Its times are left zero: they

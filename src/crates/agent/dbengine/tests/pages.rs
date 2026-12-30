@@ -173,6 +173,17 @@ fn pages_survive_the_disk_form() {
             }
             assert!(live.next(&page).is_none());
         }
+        // from everywhere, also from the ends of the buffers of Gorilla
+        let mut all = Cursor::new(&loaded, 0, 1);
+        for start in 0..u32::from(n) {
+            let point = Cursor::new(&loaded, start, 1).next(&loaded).unwrap();
+            let expected = all.next(&loaded).unwrap();
+            assert_eq!(
+                point.sum.to_bits(),
+                expected.sum.to_bits(),
+                "{kind:?} {start}"
+            );
+        }
         assert!(Cursor::new(&page, u32::from(n), 1).next(&page).is_none());
     }
 }

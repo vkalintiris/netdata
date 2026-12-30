@@ -5,7 +5,7 @@ use nd_base::Seconds;
 use nd_timegroup::{Aggregator, Point as GroupPoint, PointMode};
 
 use super::Settings;
-use super::points::{Point, total_in};
+use super::points::{Point, Run, total_in};
 use super::rows::{Previous, Rows};
 
 pub(super) trait Give {
@@ -13,6 +13,12 @@ pub(super) trait Give {
     fn wants_gaps(&self) -> bool;
     /// The point ends inside the row, and is of no other.
     fn whole(&mut self, rows: &mut Rows, point: &Point);
+    /// The same for each point of a run.
+    fn run(&mut self, rows: &mut Rows, run: &Run) {
+        for stored in run.stored {
+            self.whole(rows, &run.point(stored));
+        }
+    }
     /// The point reaches the end of the row, and may have started before it.
     fn share(&mut self, rows: &mut Rows, point: &Point, previous: &Previous);
     /// The next point, this one, starts after the row.
@@ -73,6 +79,20 @@ impl Give for Values<'_> {
 
     fn whole(&mut self, rows: &mut Rows, point: &Point) {
         self.add(rows, point, point.value, true);
+    }
+
+    fn run(&mut self, rows: &mut Rows, run: &Run) {
+        let nonzero = &mut self.nonzero;
+        self.aggregator
+            .extend(run.stored.iter().filter_map(|stored| {
+                let value = run.value_of(stored);
+                if !value.is_finite() {
+                    return None;
+                }
+                *nonzero |= value != 0.0;
+                rows.count_whole(run, stored, value);
+                Some(value)
+            }));
     }
 
     fn share(&mut self, rows: &mut Rows, point: &Point, previous: &Previous) {

@@ -52,7 +52,9 @@
 //! # Who decides what
 //!
 //! - [`Plan`]: which tier answers which rows.
-//! - [`Points`]: which stored points a segment has, in which order, and what one is worth.
+//! - [`Points`]: which stored points a segment has, in which order, and what one is worth. Nearly all need no thought:
+//!   they lie in one row, one after another. These it gives as a [`Run`](points::Run), a piece of what the storage
+//!   returned, and the others as a [`Point`](points::Point), one at a time.
 //! - [`fill`]: which rows a point reaches, and whether they get it whole, a share or the rest.
 //! - [`Give`]: what that is, by [`Values`] or, where the time grouping asks a question about the data, by [`Conditions`].
 //! - [`Rows`]: what else a row says: nonzero, reset, anomaly rate.
@@ -199,7 +201,7 @@ pub(crate) fn prepare<'t, 'a>(
             .pop()
             .unwrap_or_else(|| Box::new([StoragePoint::UNSET; BATCH]));
         let cursor = tier.metric.query(after, before, settings.priority);
-        *slot = Some(Stream::new(cursor, buffer));
+        *slot = Some(Stream::new(cursor, buffer, settings.absolute));
     }
     Prepared::Read {
         plan,
@@ -290,9 +292,11 @@ struct Stop<'a> {
 }
 
 impl Stop<'_> {
-    fn step(&mut self) -> Result<(), QueryError> {
-        self.steps += 1;
-        if self.steps.is_multiple_of(4096) {
+    #[inline]
+    fn step(&mut self, steps: usize) -> Result<(), QueryError> {
+        self.steps += steps;
+        if self.steps >= 4096 {
+            self.steps = 0;
             (self.ask)()?;
         }
         Ok(())
@@ -419,7 +423,19 @@ fn fill(
         points.start_row(rows.end);
         // those that end inside the row belong to it alone
         let mut point = loop {
-            stop.step()?;
+            if let Some(run) = points.next_whole() {
+                stop.step(run.stored.len())?;
+                let (inside, last) = run.split_end(rows.end);
+                if let Some(end) = inside.end() {
+                    give.run(rows, &inside);
+                    previous = end;
+                }
+                match last {
+                    Some(last) => break run.point(last),
+                    None => continue,
+                }
+            }
+            stop.step(1)?;
             let mut point = points.next();
             if point.end() >= rows.end {
                 break point;
@@ -436,7 +452,7 @@ fn fill(
         };
         // the next one closes this row, and those after it that it reaches the end of
         while rows.end <= point.end() && !rows.are_done() {
-            stop.step()?;
+            stop.step(1)?;
             if point.start() < rows.end {
                 give.share(rows, &point, &previous);
                 point.given = true;

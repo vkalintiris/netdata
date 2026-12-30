@@ -336,28 +336,14 @@ impl QueryCursor {
         };
         // a page with one sample may not know its frequency
         let step = Seconds::from(data.update_every.max(1));
-        let mut count = 0;
-        for place in out {
-            let position = cursor.position();
-            let time = data.start + Seconds::from(position) * step;
-            if position >= data.slots() || time > self.end.min(*last) {
-                break;
-            }
-            let Some(point) = cursor.next(&data.page) else {
-                break;
-            };
-            *place = StoragePoint {
-                start_time: time - step,
-                end_time: time,
-                ..if point.count == 0 {
-                    StoragePoint::GAP
-                } else {
-                    point
-                }
-            };
-            count += 1;
-        }
-        count
+        let position = cursor.position();
+        let time = data.start + Seconds::from(position) * step;
+        let slots = data.slots().saturating_sub(position);
+        // those up to the end of what is served
+        let served = (self.end.min(*last) - time).div_euclid(step) + 1;
+        let count = usize::try_from(served.min(slots.into())).unwrap_or(0);
+        let count = count.min(out.len());
+        cursor.read(&data.page, time, step, &mut out[..count])
     }
 }
 

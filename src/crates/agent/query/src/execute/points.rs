@@ -7,6 +7,7 @@ use nd_storage::Cursor;
 use nd_timegroup::{PointMode, TierFetch};
 
 use super::Settings;
+use super::rows::Previous;
 use crate::plan::{PlanEntry, Tiers};
 
 pub(super) const BATCH: usize = 64;
@@ -21,17 +22,23 @@ pub(crate) struct Stream {
     points: Box<[StoragePoint; BATCH]>,
     len: usize,
     at: usize,
+    absolute: bool,
     /// How many points were taken.
     pub read: u64,
 }
 
 impl Stream {
-    pub(super) fn new(cursor: Box<dyn Cursor>, buffer: Box<[StoragePoint; BATCH]>) -> Self {
+    pub(super) fn new(
+        cursor: Box<dyn Cursor>,
+        buffer: Box<[StoragePoint; BATCH]>,
+        absolute: bool,
+    ) -> Self {
         Self {
             cursor,
             points: buffer,
             len: 0,
             at: 0,
+            absolute,
             read: 0,
         }
     }
@@ -40,18 +47,121 @@ impl Stream {
         self.points
     }
 
-    fn next(&mut self) -> Option<StoragePoint> {
+    /// The points that were read and not taken yet; none at the end.
+    #[inline]
+    fn waiting(&mut self) -> &[StoragePoint] {
         if self.at == self.len {
-            self.len = self.cursor.next_batch(&mut self.points[..]);
-            self.at = 0;
+            self.read_batch();
         }
-        if self.at >= self.len {
-            return None;
+        self.points.get(self.at..self.len).unwrap_or_default()
+    }
+
+    #[inline(never)]
+    fn read_batch(&mut self) {
+        self.len = self.cursor.next_batch(&mut self.points[..]).min(BATCH);
+        self.at = 0;
+        if self.absolute {
+            self.points
+                .iter_mut()
+                .take(self.len)
+                .for_each(make_positive);
         }
-        let point = self.points.get(self.at).copied();
-        self.at += 1;
-        self.read += 1;
-        point
+    }
+
+    fn next(&mut self) -> Option<StoragePoint> {
+        match self.waiting() {
+            [] => None,
+            _ => self.take(1).first().copied(),
+        }
+    }
+
+    /// Takes the first `count` of those that wait.
+    #[inline]
+    fn take(&mut self, count: usize) -> &[StoragePoint] {
+        let from = self.at;
+        self.at += count;
+        self.read += count as u64;
+        self.points.get(from..self.at).unwrap_or_default()
+    }
+}
+
+/// How the query makes a value of a stored point.
+#[derive(Clone, Copy)]
+pub(super) struct Worth {
+    anomaly_bit: bool,
+    fetch: TierFetch,
+    stored_as_rate: bool,
+}
+
+impl Worth {
+    /// NaN when there is nothing.
+    #[inline]
+    fn of(self, stored: &StoragePoint) -> f64 {
+        if stored.count == 0 || !stored.sum.is_finite() {
+            return f64::NAN;
+        }
+        let count = f64::from(stored.count);
+        if self.anomaly_bit {
+            return f64::from(stored.anomaly_count) * 100.0 / count;
+        }
+        match self.fetch {
+            // all samples of tier 0; a division would cost as much as all else here
+            TierFetch::Average if stored.count == 1 => stored.sum,
+            TierFetch::Average => stored.sum / count,
+            TierFetch::Min => stored.min,
+            TierFetch::Max => stored.max,
+            // the sum of rates over their time is a volume
+            TierFetch::Sum if self.stored_as_rate => {
+                stored.sum * ((stored.end_time - stored.start_time) as f64 / count)
+            }
+            TierFetch::Sum => stored.sum,
+        }
+    }
+}
+
+/// Points in sequence that belong to one row alone, as they are stored.
+#[derive(Clone, Copy)]
+pub(super) struct Run<'a> {
+    pub stored: &'a [StoragePoint],
+    pub tier: usize,
+    worth: Worth,
+}
+
+impl<'a> Run<'a> {
+    /// The points that end inside the row, and the one that ends with it, if it was reached.
+    #[inline]
+    pub fn split_end(self, row_end: Seconds) -> (Self, Option<&'a StoragePoint>) {
+        match self.stored.split_last() {
+            Some((last, stored)) if last.end_time == row_end => {
+                (Self { stored, ..self }, Some(last))
+            }
+            _ => (self, None),
+        }
+    }
+
+    #[inline]
+    pub fn value_of(&self, stored: &StoragePoint) -> f64 {
+        self.worth.of(stored)
+    }
+
+    /// Where the next line starts.
+    pub fn end(&self) -> Option<Previous> {
+        self.stored.last().map(|last| Previous {
+            end: last.end_time,
+            value: self.value_of(last),
+        })
+    }
+
+    #[inline]
+    pub fn point(&self, stored: &StoragePoint) -> Point {
+        Point {
+            stored: *stored,
+            value: self.value_of(stored),
+            cadence: stored.end_time - stored.start_time,
+            tier: self.tier,
+            missing: false,
+            given: false,
+        }
     }
 }
 
@@ -103,7 +213,7 @@ pub(super) fn total_in(stored: &StoragePoint, total: f64, from: Seconds, to: Sec
 /// The points of one segment: of one part, or of all parts if rows can join them.
 pub(super) struct Points<'s, 'a> {
     settings: &'s Settings,
-    stored_as_rate: bool,
+    worth: Worth,
     tiers: &'s Tiers<'a>,
     parts: &'s [PlanEntry],
     streams: &'s mut [Option<Stream>],
@@ -135,7 +245,11 @@ impl<'s, 'a> Points<'s, 'a> {
     ) -> Self {
         let mut points = Self {
             settings: source.settings,
-            stored_as_rate: source.stored_as_rate,
+            worth: Worth {
+                anomaly_bit: source.settings.anomaly_bit,
+                fetch: source.settings.fetch,
+                stored_as_rate: source.stored_as_rate,
+            },
             tiers: source.tiers,
             parts,
             streams,
@@ -163,6 +277,36 @@ impl<'s, 'a> Points<'s, 'a> {
     #[inline]
     pub fn start_row(&mut self, end: Seconds) {
         self.row_end = end;
+    }
+
+    /// The next points if they need no thought, as nearly all do: they start and end in the row, one after another. The
+    /// last one may end with the row. None when the next point is of another kind.
+    #[inline]
+    pub fn next_whole(&mut self) -> Option<Run<'_>> {
+        if self.ahead.is_some() {
+            return None;
+        }
+        let stream = self.streams.get_mut(self.part)?.as_mut()?;
+        let row_start = self.row_end - self.settings.window.update_every;
+        let last = self.row_end.min(self.part_ends - 1);
+        let mut end = self.end;
+        let whole = stream.waiting().iter().take_while(|point| {
+            let after = end.max(point.start_time);
+            end = point.end_time;
+            point.start_time >= row_start && end > after && end <= last
+        });
+        let count = whole.count();
+        let stored = stream.take(count);
+        let newest = stored.last()?;
+        self.ended = 0;
+        self.missing_from = None;
+        self.cadence = newest.end_time - newest.start_time;
+        self.end = newest.end_time;
+        Some(Run {
+            stored,
+            tier: self.tier,
+            worth: self.worth,
+        })
     }
 
     /// The next point; when there is none, the time without points up to the end of the row.
@@ -209,26 +353,6 @@ impl<'s, 'a> Points<'s, 'a> {
             tier: 0,
             missing: true,
             given: false,
-        }
-    }
-
-    fn value_of(&self, stored: &StoragePoint) -> f64 {
-        if stored.count == 0 || !stored.sum.is_finite() {
-            return f64::NAN;
-        }
-        let count = f64::from(stored.count);
-        if self.settings.anomaly_bit {
-            return f64::from(stored.anomaly_count) * 100.0 / count;
-        }
-        match self.settings.fetch {
-            TierFetch::Average => stored.sum / count,
-            TierFetch::Min => stored.min,
-            TierFetch::Max => stored.max,
-            // the sum of rates over their time is a volume
-            TierFetch::Sum if self.stored_as_rate => {
-                stored.sum * ((stored.end_time - stored.start_time) as f64 / count)
-            }
-            TierFetch::Sum => stored.sum,
         }
     }
 
@@ -317,8 +441,8 @@ impl<'s, 'a> Points<'s, 'a> {
         (stored.start_time, stored.end_time) =
             (stored.start_time.max(from), stored.end_time.min(to));
         if self.settings.mode == PointMode::Total {
-            point.value = if self.stored_as_rate {
-                self.value_of(stored)
+            point.value = if self.worth.stored_as_rate {
+                self.worth.of(stored)
             } else {
                 point.value * ((stored.end_time - stored.start_time) as f64 / whole as f64)
             };
@@ -329,15 +453,12 @@ impl<'s, 'a> Points<'s, 'a> {
     fn read(&mut self) -> Option<Point> {
         let tier = self.tier;
         let mut stored = self.streams.get_mut(self.part)?.as_mut()?.next()?;
-        if self.settings.absolute {
-            make_positive(&mut stored);
-        }
         if stored.start_time >= stored.end_time {
             stored.start_time = stored.end_time - self.interval(tier);
         }
         Some(Point {
             stored,
-            value: self.value_of(&stored),
+            value: self.worth.of(&stored),
             cadence: stored.end_time - stored.start_time,
             tier,
             missing: false,

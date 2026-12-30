@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rows of the answer, one after another, and what each says besides its value.
 
-use nd_base::{Seconds, SnFlags};
+use nd_base::{Seconds, SnFlags, StoragePoint};
 
 use super::Samples;
-use super::points::Point;
+use super::points::{Point, Run};
 use crate::flags::{DimFlags, ValueFlags};
 use crate::stats::Stats;
 use crate::window::Window;
@@ -75,6 +75,16 @@ impl<'a> Rows<'a> {
             self.done.stats.merge(&Stats::of(&point.stored));
         }
         self.add_evidence(point, last);
+    }
+
+    /// The row got the whole of a point that is of no other row, with this value.
+    #[inline]
+    pub fn count_whole(&mut self, run: &Run, stored: &StoragePoint, value: f64) {
+        self.note(&run.point(stored), value);
+        self.done.stats.merge(&Stats::of(stored));
+        self.reset |= stored.flags.contains(SnFlags::RESET);
+        self.samples += u64::from(stored.count);
+        self.anomalous += u64::from(stored.anomaly_count);
     }
 
     /// Keeps what the row got for the tests, which explain rows with it.

@@ -213,6 +213,21 @@ enum State {
 }
 
 impl State {
+    /// The method is chosen once for all values, not for each.
+    #[inline]
+    fn extend(&mut self, values: impl Iterator<Item = f64>) {
+        match self {
+            Self::Average { sum, count, .. } | Self::Sum { sum, count } => {
+                for value in values {
+                    *sum += value;
+                    *count += 1;
+                }
+            }
+            Self::Series { values: all, .. } => all.extend(values),
+            _ => values.for_each(|value| self.add(value)),
+        }
+    }
+
     fn add(&mut self, value: f64) {
         match self {
             Self::Average { sum, count, .. } | Self::Sum { sum, count } => {
@@ -590,6 +605,12 @@ impl Aggregator {
     #[inline]
     pub fn add(&mut self, value: f64) {
         self.state.add(value);
+    }
+
+    /// Adds collected values, one after another as [`add`](Self::add) does.
+    #[inline]
+    pub fn extend(&mut self, values: impl Iterator<Item = f64>) {
+        self.state.extend(values);
     }
 
     /// Adds a delivery with all that is known about it. Methods without a condition take the value and skip gaps.
