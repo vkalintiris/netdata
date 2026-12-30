@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 indexmap = { workspace = true }
 nd-base = { workspace = true }
+nd-files = { workspace = true }
 nd-http = { workspace = true }
 nd-model = { workspace = true }
 nd-text = { workspace = true }

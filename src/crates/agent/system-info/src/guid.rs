@@ -86,7 +86,7 @@ fn is_blacklisted(uuid: &Uuid) -> bool {
 }
 
 fn read_file(filename: &Path, user: Option<u32>) -> Result<MachineGuid, String> {
-    let mut file = nd_files::open_own_file(filename, user).map_err(|e| e.to_string())?;
+    let mut file = nd_files::open_identity(filename, user).map_err(|e| e.to_string())?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
 
     let mut text = [0; TEXT_LENGTH];
@@ -206,8 +206,16 @@ pub fn machine_guid(varlib_dir: &Path, fallback: Option<Uuid>, user: Option<u32>
 
     match read_file(&filename, user) {
         Ok(guid) => return guid,
-        Err(why) => tracing::error!(
+        Err(why) if filename.symlink_metadata().is_err() => tracing::error!(
             "MACHINE_GUID: failed to read GUID from file '{}': {why}",
+            filename.display()
+        ),
+        // a node that does not start would be worse than a new identity
+        Err(why) => tracing::error!(
+            priority = "critical",
+            "MACHINE_GUID: the file '{}' is there, but the GUID of this node cannot be read from it: {why}. The node goes \
+             on with the GUID of its status file, or with a new one: parents and Netdata Cloud then see a new node. \
+             Correct this file and start the daemon again to have the old identity.",
             filename.display()
         ),
     }

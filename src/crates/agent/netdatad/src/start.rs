@@ -146,7 +146,7 @@ pub fn main() -> ExitCode {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     if !cmdline::keeps_open_files(&arguments) {
-        sys::close_inherited_files();
+        sys::close_inherited_files(cmdline::open_configuration(arguments.clone()));
     }
     let variable = |name: &str| std::env::var(name).ok();
     let invocation = nd_log::invocation_id(
@@ -305,6 +305,15 @@ fn prepare(
     status.tell(|now| now.timezone.clone_from(&timezone.name));
     sys::tune_malloc(settings.malloc.arena_max, settings.malloc.trim_threshold);
 
+    // the last two have files that an earlier run as another user made
+    let others = [
+        settings.registry_dir(),
+        dirs.lib.join("config"),
+        dirs.lib.join("bearer_tokens"),
+    ];
+    // while whoever starts the daemon still sees how that ends
+    account.check_links(dirs, &run_dir, &others);
+
     let web = if settings.has_web_server() {
         steps.next("web server sockets");
         let bound = privileges::with_open_modes(|| {
@@ -347,12 +356,7 @@ fn prepare(
     account.become_it(&Owned {
         directories: dirs,
         run_dir: &run_dir,
-        // the last two have files that an earlier run as another user made
-        others: [
-            settings.registry_dir(),
-            dirs.lib.join("config"),
-            dirs.lib.join("bearer_tokens"),
-        ],
+        others: &others,
         pid_file: pid_file.as_ref(),
         logger: &logger,
     });

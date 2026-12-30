@@ -15,6 +15,8 @@ pub struct NetdataConf {
     /// The stock file, when `-c` was not given.
     fallback: Option<PathBuf>,
     primary_loaded: AtomicBool,
+    /// The primary file is a name of something that this process had open, as `/dev/stdin`: it means another file now.
+    once: bool,
 }
 
 /// What loading netdata.conf decides.
@@ -59,7 +61,7 @@ impl NetdataConf {
     fn read(config: &Config, facts: &Facts, file: Option<&Path>, overwrite: bool) -> (Self, bool) {
         let (primary, fallback, loaded, primary_loaded) = match file {
             Some(file) => {
-                let loaded = config.load(file, overwrite);
+                let loaded = config.load_named(file, overwrite);
                 if !loaded {
                     tracing::error!("CONFIG: cannot load config file '{}'.", file.display());
                 }
@@ -88,17 +90,23 @@ impl NetdataConf {
                 (primary, Some(stock), loaded, primary_loaded)
             }
         };
+        let once = file.is_some_and(|file| {
+            ["/dev", "/proc"]
+                .iter()
+                .any(|system| file.starts_with(system))
+        });
         let files = Self {
             primary,
             fallback,
             primary_loaded: AtomicBool::new(primary_loaded),
+            once,
         };
         (files, loaded)
     }
 
     /// Reads one section again from the files [`NetdataConf::load`] used.
     pub fn reload_section(&self, config: &Config, section: &str) -> bool {
-        if config.reload_section(&self.primary, section) {
+        if !self.once && config.reload_section(&self.primary, section) {
             self.primary_loaded.store(true, Ordering::Relaxed);
             return true;
         }

@@ -72,12 +72,23 @@ pub fn exit_now(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
 
-/// Closes what the parent of the daemon left open, above stderr.
-pub fn close_inherited_files() {
+/// Closes what the parent of the daemon left open, above stderr. `kept` stays open, but not for plugins.
+pub fn close_inherited_files(kept: Option<c_int>) {
     let first = libc::STDERR_FILENO as libc::c_uint + 1;
-    // SAFETY: called first in main(), when nothing in this process owns a descriptor above stderr.
-    let closed = unsafe { libc::syscall(libc::SYS_close_range, first, libc::c_uint::MAX, 0) };
-    if closed == 0 {
+    let kept = kept.and_then(|fd| libc::c_uint::try_from(fd).ok());
+    let close = |first: libc::c_uint, last: libc::c_uint| {
+        // SAFETY: called first in main(), when nothing in this process owns a descriptor above stderr.
+        first > last || unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) } == 0
+    };
+    let closed = match kept.filter(|fd| *fd >= first) {
+        Some(fd) => {
+            // SAFETY: it changes a flag; a number that is not open gives EBADF.
+            unsafe { libc::fcntl(fd as c_int, libc::F_SETFD, libc::FD_CLOEXEC) };
+            close(first, fd - 1) && close(fd.saturating_add(1), libc::c_uint::MAX)
+        }
+        None => close(first, libc::c_uint::MAX),
+    };
+    if closed {
         return;
     }
     // before Linux 5.9
@@ -85,7 +96,7 @@ pub fn close_inherited_files() {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|fd| *fd > libc::STDERR_FILENO)
+        .filter(|fd| *fd > libc::STDERR_FILENO && kept != libc::c_uint::try_from(*fd).ok())
         .collect();
     for fd in open {
         // SAFETY: as above; the descriptor of the listing itself is closed already, which gives EBADF.

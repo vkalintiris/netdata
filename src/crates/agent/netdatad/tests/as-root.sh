@@ -68,7 +68,15 @@ is_up() { [ -S "$T/run/netdata.pipe" ]; }
 wait_up() { for _ in $(seq 300); do is_up && return; sleep 0.1; done; echo "        it does not start"; cat "$T/err"; return 1; }
 start() { daemon > "$T/out" 2> "$T/err" & PID=$!; wait_up; }
 stop() { kill -TERM "$PID"; wait "$PID"; rm -f "$T/run/netdata.pipe"; }
+gone() { [ ! -d "/proc/$PID" ]; }
 run() { start && stop; }
+# a start that ends by itself, since root would use a link of others: NAME LINK
+refuses() {
+  daemon > "$T/out" 2> "$T/err" & PID=$!
+  if soon gone; then wait "$PID"; check "$1: the start ends" is $? 1; else check "$1: the start ends" false; stop; fi
+  # stderr goes to the log of the collectors
+  check "$1: it says which link and what to do" grep -qs "'$2'.*chown -h root" "$T"/log/{daemon,collector}.log
+}
 uid() { awk '/^Uid:/ {print $2, $3, $4}' "/proc/$PID/status"; }
 
 echo "== new directories, and a second start"
@@ -124,7 +132,6 @@ for round in first second; do
   check "it logs" grep -q "started on pid $PID" "$T/log/daemon.log"
   check "owner of the pid file" is "$(owner "$T/run/netdata.pid")" netdata:netdata
   kill -TERM "$PID"
-  gone() { [ ! -d "/proc/$PID" ]; }
   check "it ends" soon gone
   check "the pid file is removed" test ! -e "$T/run/netdata.pid"
 done
@@ -238,19 +245,33 @@ check "the file is as before" untouched file
 check "the directory is as before" is "$(owner "$T/root")" root:root
 
 echo "== a run as root"
-used; sed -i 's/run as user = netdata/run as user = root/' "$T/etc/netdata.conf"
-victim log; ln -s "$T/root/log" "$T/log/daemon.log"; chown -h netdata: "$T/log/daemon.log"
-# the second start finds a directory that is root's already
+as_root() { sed -i 's/run as user = netdata/run as user = root/' "$T/etc/netdata.conf"; }
+used; as_root
+# the second start finds directories that are root's already
 for round in first second; do
   check "$round start" start
   check "it is root" is "$(uid)" "0 0 0"
-  # where stderr goes, which has the lines of the log that is refused
-  : > "$T/log/collector.log"; kill -HUP "$PID"
-  check "$round: the logs are opened again" soon reopened "$T/log/collector.log"
   stop
-  check "$round: the log behind the link is as before" untouched log
 done
 check "owner of lib" is "$(owner "$T/lib")" root:root
+
+echo "== a run as root with links that others made"
+for link in log/daemon.log cache/netdata-meta.db cache/context-meta.db cache/dbengine-tier1 lib/registry cache/dbengine/deep/link; do
+  used; as_root; victim data; mkdir -p "$T/cache/dbengine/deep"; ln -s "$T/root/data" "$T/$link"; chown -hR netdata: "$T/cache" "$T/$link"
+  refuses "$link" "$T/$link"
+  check "$link: what it leads to is as before" untouched data
+  check "$link: it stays netdata's" is "$(owner "$T/$link")" netdata:netdata
+done
+used; as_root; mkdir "$T/disk"; ln -s "$T/disk" "$T/cache/dbengine-tier1"; chown -h netdata: "$T/cache/dbengine-tier1"
+refuses "a wanted link" "$T/cache/dbengine-tier1"
+chown -h root: "$T/cache/dbengine-tier1"
+check "a wanted link that was given to root" run
+check "it is used" test -n "$(ls "$T/disk")"
+used; as_root; ln -s /dev/stdout "$T/log/health.log"; ln -s /dev/null "$T/log/access.log"; chown -h netdata: "$T"/log/*
+check "names of the standard streams are no such links" run
+for n in $(seq 30); do ln -s nothing "$T/cache/link$n"; done; chown -h netdata: "$T"/cache/link*
+refuses "many links" "$T/cache/link[0-9]*"
+check "many links: not all are named" grep -qs "and 10 more" "$T/log/daemon.log"
 
 echo "== configuration that is no file of a sane size"
 used; mkdir "$T/lib/cloud.d"; mkfifo "$T/lib/cloud.d/cloud.conf" "$T/etc/stream.conf" "$T/etc/.environment" "$T/etc/.install-type"
@@ -283,7 +304,7 @@ for user in netdata root; do
   mkdir "$T/root"; ln -s "$T/root" "$T/lib/registry"; chown -h netdata: "$T/lib/registry"
   # as a run as root leaves it
   chown root: "$T/lib"
-  check "start as $user" run
+  if [ $user = root ]; then refuses "start as $user" "$T/lib/registry"; else check "start as $user" run; fi
   check "a link of netdata in a directory of root is not used" is "$(ls "$T/root" | wc -l)" 0
   check "the directory is as before" is "$(owner "$T/root")" root:root
 done
@@ -292,6 +313,24 @@ mkdir -p "$T/root" "$T/lib/registry"; echo $ID > "$T/root/id"
 ln -s "$T/root/id" "$T/lib/registry/netdata.public.unique.id"
 check start run
 check "a link of root is read" grep -rqs $ID "$T"/lib/status-netdata.json
+
+# as Kubernetes mounts a config map or a secret
+used; mkdir -p "$T/lib/registry/..2026"; echo $ID > "$T/lib/registry/..2026/netdata.public.unique.id"
+ln -s ..2026 "$T/lib/registry/..data"; ln -s ..data/netdata.public.unique.id "$T/lib/registry/netdata.public.unique.id"
+chmod 777 "$T/lib/registry"
+check "the GUID of a config map: start" run
+check "the GUID of a config map is read" grep -rqs $ID "$T"/lib/status-netdata.json
+check "and stays" is "$(cat "$T/lib/registry/netdata.public.unique.id") $(stat -c %F "$T/lib/registry/netdata.public.unique.id")" "$ID symbolic link"
+used; mkdir "$T/root"; echo $ID > "$T/root/netdata.public.unique.id"; ln -s "$T/root" "$T/lib/registry"
+check "a registry that the administrator linked: start" run
+check "its GUID is read" grep -rqs $ID "$T"/lib/status-netdata.json
+check "it is as before" is "$(owner "$T/root") $(owner "$T/root/netdata.public.unique.id")" "root:root root:root"
+used; mkdir "$T/lib/registry"; echo short > "$T/lib/registry/netdata.public.unique.id"; chown -R netdata: "$T/lib"
+check "a damaged GUID: start" run
+check "a damaged GUID: it is told" grep -q "level=critical.*the GUID of this node cannot be read" "$T/log/daemon.log" "$T/err"
+used
+check "no GUID: start" run
+check "no GUID: nothing critical" is "$(cat "$T/log/daemon.log" "$T/err" | grep -c "level=critical.*GUID")" 0
 
 echo "== status files in /tmp"
 used; check start run
@@ -318,19 +357,21 @@ stays_root() {
   check "$1: owner of the log" is "$(owner "$T/log/daemon.log")" root:root
 }
 for right in setuid setgid; do
-  used; victim log; ln -s "$T/log/kept" "$T/log/health.log"; touch "$T/log/kept"; chown -h netdata: "$T/log"/*
+  used
   # with the group that the service of systemd has
   WITH="setpriv --regid 201 --keep-groups --bounding-set=-$right"
   [ $right = setuid ] || WITH="setpriv --bounding-set=-$right"
   stays_root "without $right" netdata
-  check "without $right: a link of netdata is not followed" is "$(owner "$T/log/kept") $(wc -c < "$T/log/kept")" "root:root 0"
+  used; victim data; ln -s "$T/root/data" "$T/cache/netdata-meta.db"; chown -h netdata: "$T/cache"/*
+  refuses "without $right" "$T/cache/netdata-meta.db"
+  check "without $right: what the link leads to is as before" untouched data
 done
 WITH=
 used; sed -i 's/run as user = netdata/run as user = nobody-here/' "$T/etc/netdata.conf"
 stays_root "no such user" nobody-here
 used; mv /etc/passwd /etc/passwd.kept; ln -s passwd /etc/passwd
 (sleep 2; mv -T /etc/passwd.kept /etc/passwd) & 
-check "a look-up that fails for a moment" start
+check "a user that is unknown for a moment" start
 check "it is netdata" is "$(uid)" "201 201 201"
 stop
 
@@ -348,6 +389,44 @@ for what in compact analyze meta-recover alert-cleanup; do
   check "$what: it works" is $? 0
   check "$what: all belongs to netdata" is "$(find "$T/cache" ! -user netdata | wc -l)" 0
 done
+
+used; run
+sqlite=$(timeout 60 setpriv --bounding-set=-setuid /netdata -c "$T/etc/netdata.conf" -W sqlite-compact 2>&1); code=$?
+check "without the user: it ends" is $code 1
+check "without the user: it names the way out" grep -q -- "-u root" <<< "$sqlite"
+timeout 60 setpriv --bounding-set=-setuid /netdata -c "$T/etc/netdata.conf" -u root -W sqlite-compact > "$T/out" 2>&1
+check "as root when that is asked for" is $? 0
+mkdir "$T/root"; mv "$T/cache/netdata-meta.db" "$T/root/kept.db"; ln -s "$T/root/kept.db" "$T/cache/netdata-meta.db"; chown -h netdata: "$T/cache/netdata-meta.db"
+timeout 60 /netdata -c "$T/etc/netdata.conf" -u root -W sqlite-compact > "$T/out" 2>&1
+check "as root with a link of netdata: it ends" is $? 1
+check "it names the link" grep -q "'$T/cache/netdata-meta.db'.*chown -h root" "$T/out"
+
+echo "== the configuration in a pipe"
+used
+for how in substitution stdin; do
+  if [ $how = stdin ]; then
+    { cat "$T/etc/netdata.conf"; } | { NETDATA_RUN_DIR=$T/run DISABLE_TELEMETRY=1 exec /netdata -D -c /dev/stdin -P "$T/run/netdata.pid"; } > "$T/out" 2> "$T/err" &
+  else
+    ( NETDATA_RUN_DIR=$T/run DISABLE_TELEMETRY=1 exec /netdata -D -c <(cat "$T/etc/netdata.conf") -P "$T/run/netdata.pid" ) > "$T/out" 2> "$T/err" &
+  fi
+  check "$how: start" wait_up
+  PID=$(cat "$T/run/netdata.pid")
+  check "$how: its settings are used" test -S "$T/web.sock"
+  kill -TERM "$PID"; wait; rm -f "$T/run/netdata.pipe" "$T/web.sock"
+done
+
+echo "== the statsd socket"
+is_open() { [ "$(stat -c '%a %U' "$1" 2>&1)" = "666 netdata" ]; }
+used; sed -i "/^\[statsd\]/,\$ s|enabled = no|enabled = yes\n bind to = unix:$T/run/statsd.sock|" "$T/etc/netdata.conf"
+for round in first second; do
+  check "$round start" start
+  check "$round: all may write" soon is_open "$T/run/statsd.sock"
+  stop
+done
+victim data; rm -f "$T/run/statsd.sock"; cp "$T/root/data" "$T/run/statsd.sock"; chown netdata: "$T/run/statsd.sock"
+check "a file in its place: start" start
+check "a file in its place is not removed" is "$(cat "$T/run/statsd.sock")" "do not touch"
+stop
 
 echo "== a web socket in a directory of netdata"
 socket() { used; mkdir "$T/dir" "$T/root"; sed -i "s|bind to = .*|bind to = unix:$T/dir/sub/web|" "$T/etc/netdata.conf"; }

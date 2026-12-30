@@ -3481,6 +3481,7 @@ version = "0.1.3"
 dependencies = [
  "indexmap",
  "nd-base",
+ "nd-files",
  "nd-http",
  "nd-memdb",
  "nd-model",

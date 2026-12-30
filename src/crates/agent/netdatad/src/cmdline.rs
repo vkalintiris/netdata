@@ -2,6 +2,7 @@
 //! The options of the command line, taken one after the other as C's `getopt()` loop does: `-c` loads the file at once,
 //! and the options after it change what it said.
 
+use std::ffi::c_int;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -58,11 +59,36 @@ impl CommandLine {
     }
 }
 
+/// The options that have a value.
+const WITH_VALUE: [char; 8] = ['c', 'P', 'i', 'p', 's', 't', 'u', 'W'];
+
 /// Whether `-W keepopenfds` is there. It is asked before the parse: the files are closed first of all, so that none
 /// that the daemon opened goes with them.
 pub fn keeps_open_files(arguments: &[String]) -> bool {
     arguments.iter().any(|a| a == "-Wkeepopenfds")
         || arguments.windows(2).any(|w| w == ["-W", "keepopenfds"])
+}
+
+/// The open file that `-c` names, as `-c <(...)` does in a shell. It must stay open until the parse reads it.
+pub fn open_configuration(arguments: Vec<String>) -> Option<c_int> {
+    let mut words = Words {
+        words: arguments.into_iter(),
+        letters: String::new(),
+    };
+    let mut found = None;
+    while let Some(letter) = words.letter() {
+        if !WITH_VALUE.contains(&letter) {
+            continue;
+        }
+        let value = words.value()?;
+        if letter == 'c' {
+            let name = value
+                .strip_prefix("/dev/fd/")
+                .or_else(|| value.strip_prefix("/proc/self/fd/"));
+            found = name.and_then(|number| number.parse().ok());
+        }
+    }
+    found
 }
 
 fn usage(problem: &str) -> Outcome {
@@ -130,7 +156,7 @@ pub fn parse(arguments: Vec<String>) -> Outcome {
                 println!("netdata {}", built::VERSION);
                 return Outcome::Exit(0);
             }
-            'c' | 'P' | 'i' | 'p' | 's' | 't' | 'u' | 'W' => {
+            _ if WITH_VALUE.contains(&letter) => {
                 let Some(value) = words.value() else {
                     return usage(&format!("The option -{letter} needs an argument"));
                 };
@@ -257,4 +283,24 @@ fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandL
         _ => return Err(usage(&format!("Unknown -W parameter '{name}'"))),
     };
     Err(Outcome::Exit(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_configuration_that_a_shell_opened_is_found() {
+        for (arguments, expected) in [
+            (vec!["-D", "-c", "/dev/fd/63"], Some(63)),
+            (vec!["-Dc/proc/self/fd/9", "-P", "x"], Some(9)),
+            (vec!["-P", "-c", "/dev/fd/63"], None),
+            (vec!["-c", "/etc/netdata.conf"], None),
+            (vec!["-c"], None),
+        ] {
+            let arguments: Vec<String> = arguments.into_iter().map(str::to_owned).collect();
+            let shown = format!("{arguments:?}");
+            assert_eq!(open_configuration(arguments), expected, "{shown}");
+        }
+    }
 }

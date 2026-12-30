@@ -198,8 +198,11 @@ fn end_deleted_alerts(databases: &nd_sqlite::Config) -> Result<(), String> {
 pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
     let (config, facts, startup) = line.loaded();
     // the daemon must be able to use what is made here, and root is not to follow what is in a directory of its user
-    privileges::work_as(&global::run_as_user(&config, &facts));
     let cache = startup.directories.cache;
+    if let Err(e) = privileges::work_as(&global::run_as_user(&config, &facts), &cache) {
+        tracing::error!("{e}");
+        return 1;
+    }
     let result = nd_sqlite::init_library()
         .map_err(|e| e.to_string())
         .and_then(|()| {

@@ -4,6 +4,7 @@
 use std::{
     io,
     net::{SocketAddr, ToSocketAddrs},
+    path::Path,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -74,19 +75,13 @@ fn open_inet(address: SocketAddr, udp: bool, backlog: i32) -> io::Result<Listene
 }
 
 fn open_unix(path: &str, backlog: i32) -> io::Result<Listener> {
-    use std::os::unix::fs::PermissionsExt;
-
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
     socket.set_nonblocking(true)?;
-    // a socket file left behind by a previous run
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        tracing::error!("STATSD: cannot remove '{path}': {e}");
-    }
-    socket.bind(&SockAddr::unix(path)?)?;
-    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666)) {
-        tracing::error!("STATSD: cannot chmod '{path}': {e}");
+    // the daemon is who it runs as already
+    let place = nd_files::make_place_for_socket(Path::new(path), None)?;
+    socket.bind(&SockAddr::unix(place.path())?)?;
+    if let Err(e) = place.open_to_all() {
+        tracing::error!("STATSD: cannot let all users write to '{path}': {e}");
     }
     socket.listen(backlog)?;
     Ok(Listener::Unix(socket.into()))

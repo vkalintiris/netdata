@@ -3,11 +3,15 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use super::{Config, Inner};
 
 /// A generated netdata.conf has less than a thousandth of it.
 const LARGEST_FILE: u64 = 64 * 1024 * 1024;
+
+/// How long the writer of a pipe may be silent.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 const EXPORTING_GLOBAL: [&str; 2] = ["exporting:global", "prometheus:exporter"];
 
@@ -121,17 +125,39 @@ impl Config {
     /// Adds the contents of `file`. A later line wins over an earlier one, unless the daemon already read the option
     /// and `overwrite_used` is false. Returns false when the file cannot be read.
     pub fn load(&self, file: &Path, overwrite_used: bool) -> bool {
-        self.load_file(file, overwrite_used, None)
+        self.add(
+            file,
+            nd_files::read(file, LARGEST_FILE),
+            overwrite_used,
+            None,
+        )
+    }
+
+    /// [`Config::load`] for the file that the command line names, which may also be a pipe.
+    pub fn load_named(&self, file: &Path, overwrite_used: bool) -> bool {
+        let read = nd_files::read_named(file, LARGEST_FILE, PATIENCE);
+        self.add(file, read, overwrite_used, None)
     }
 
     /// Reads one section again, forgetting its old options first, so that the ones removed from the file do not
     /// survive.
     pub fn reload_section(&self, file: &Path, section: &str) -> bool {
-        self.load_file(file, true, Some(section))
+        self.add(
+            file,
+            nd_files::read(file, LARGEST_FILE),
+            true,
+            Some(section),
+        )
     }
 
-    fn load_file(&self, file: &Path, overwrite_used: bool, only_section: Option<&str>) -> bool {
-        let data = match nd_files::read(file, LARGEST_FILE) {
+    fn add(
+        &self,
+        file: &Path,
+        read: io::Result<Vec<u8>>,
+        overwrite_used: bool,
+        only_section: Option<&str>,
+    ) -> bool {
+        let data = match read {
             Ok(data) => data,
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {

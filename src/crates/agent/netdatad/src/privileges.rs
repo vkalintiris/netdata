@@ -2,8 +2,9 @@
 //! From the process that somebody started to the daemon: background, pid file, limits, scheduling, user.
 
 use std::ffi::CString;
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,10 +16,8 @@ use nd_log::{Logger, fatal};
 use nix::errno::Errno;
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::stat::{Mode, umask};
-use nix::unistd::{
-    ForkResult, Gid, ResGid, ResUid, Uid, User, getgrouplist, getgroups, getresgid, getresuid,
-    setgroups, setresgid, setresuid, setsid,
-};
+use nix::sys::wait::{WaitStatus, waitpid};
+use nix::unistd::{ForkResult, Uid, User, getgrouplist, setgroups, setresgid, setresuid, setsid};
 
 use crate::sys;
 
@@ -314,7 +313,7 @@ pub struct Owned<'a> {
     pub directories: &'a Directories,
     pub run_dir: &'a Path,
     /// Those that are there.
-    pub others: [PathBuf; 3],
+    pub others: &'a [PathBuf],
     pub pid_file: Option<&'a File>,
     pub logger: &'a Logger,
 }
@@ -340,99 +339,126 @@ impl Owned<'_> {
     }
 }
 
-/// Finds a user. A directory service can fail for a moment, above all while the machine starts.
+/// Finds a user. While the machine starts, a directory service can fail for a moment, or say that there is no such user.
+/// Only root waits for it: nobody else can become another user.
 fn look_up(name: &str) -> Result<User, String> {
     let start = Instant::now();
+    let patience = if Uid::effective().is_root() {
+        LOOKUP_PATIENCE
+    } else {
+        Duration::ZERO
+    };
     loop {
-        match User::from_name(name) {
+        let problem = match User::from_name(name) {
             Ok(Some(user)) => return Ok(user),
             // some systems say it with an error
-            Ok(None) | Err(Errno::ENOENT | Errno::ESRCH) => {
-                return Err("there is no such user".to_owned());
-            }
-            Err(e) if start.elapsed() >= LOOKUP_PATIENCE => {
-                return Err(format!("the look-up of the user failed: {e}"));
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) | Err(Errno::ENOENT | Errno::ESRCH) => "there is no such user".to_owned(),
+            Err(e) => format!("the look-up of the user failed: {e}"),
+        };
+        if start.elapsed() >= patience {
+            return Err(problem);
         }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-/// The users and groups that this process has.
-struct Credentials {
-    groups: Vec<Gid>,
-    gids: ResGid,
-    uids: ResUid,
-}
-
-impl Credentials {
-    fn now() -> nix::Result<Self> {
-        Ok(Self {
-            groups: getgroups()?,
-            gids: getresgid()?,
-            uids: getresuid()?,
-        })
-    }
-
-    /// Takes these back, as a process that is root or may be again.
-    fn restore(&self) {
-        let ResUid {
-            real,
-            effective,
-            saved,
-        } = self.uids;
-        let gids = &self.gids;
-        let restored = setresuid(real, effective, saved)
-            .and_then(|()| setresgid(gids.real, gids.effective, gids.saved))
-            // a process that could not change its groups cannot set them again, and has them still
-            .and_then(|()| match getgroups()? == self.groups {
-                true => Ok(()),
-                false => setgroups(&self.groups),
-            });
-        if let Err(e) = restored {
-            fatal!("Cannot take back the user and the groups of the process: {e}");
-        }
-    }
-}
-
-/// Takes the user, its group and its other groups, or changes nothing. `saved` is the user that the process can go back
-/// to.
-fn switch_to(user: &User, saved: Uid) -> Result<(), String> {
+/// Takes the user, its group and its other groups. The user comes last: root that fails is root still.
+fn switch_to(user: &User) -> Result<(), String> {
     let name = CString::new(user.name.as_str()).map_err(|e| e.to_string())?;
-    let before = Credentials::now().map_err(|e| e.to_string())?;
-    let is_root = Uid::effective().is_root();
-    let switched = getgrouplist(&name, user.gid)
-        .and_then(|groups| setgroups(&groups))
-        .or_else(|e| {
-            if is_root && !user.uid.is_root() {
-                return Err(format!("cannot set its groups: {e}"));
-            }
-            // only root may have other groups, and root needs none
-            if is_root {
-                tracing::error!("Cannot set the groups of the user '{}': {e}", user.name);
-            }
-            Ok(())
-        })
-        .and_then(|()| {
-            setresgid(user.gid, user.gid, user.gid)
-                .map_err(|e| format!("cannot switch to its group (gid: {}): {e}", user.gid))
-        })
-        .and_then(|()| {
-            setresuid(user.uid, user.uid, saved)
-                .map_err(|e| format!("cannot switch to it (uid: {}): {e}", user.uid))
-        });
-    if switched.is_err() {
-        before.restore();
+    if let Err(e) = getgrouplist(&name, user.gid).and_then(|groups| setgroups(&groups))
+        // only root may have other groups, and root needs none
+        && Uid::effective().is_root()
+    {
+        if !user.uid.is_root() {
+            return Err(format!("cannot set its groups: {e}"));
+        }
+        tracing::error!("Cannot set the groups of the user '{}': {e}", user.name);
     }
-    switched
+    setresgid(user.gid, user.gid, user.gid)
+        .map_err(|e| format!("cannot switch to its group (gid: {}): {e}", user.gid))?;
+    setresuid(user.uid, user.uid, user.uid)
+        .map_err(|e| format!("cannot switch to it (uid: {}): {e}", user.uid))
 }
 
-/// Whether root can become a user: it does, and goes back.
+/// Whether root can become a user: a child process does it, and says why not.
 fn try_switch(user: &User) -> Result<(), String> {
-    let before = Credentials::now().map_err(|e| e.to_string())?;
-    switch_to(user, Uid::from_raw(0))?;
-    before.restore();
-    Ok(())
+    // without an answer the real switch tells
+    let unknown = |e: &dyn Display| {
+        tracing::error!("Cannot try to become the user '{}': {e}", user.name);
+    };
+    let (mut answer, mut to_parent) = match io::pipe() {
+        Ok(pipe) => pipe,
+        Err(e) => {
+            unknown(&e);
+            return Ok(());
+        }
+    };
+    let child = match sys::fork() {
+        Some(Ok(ForkResult::Child)) => {
+            let tried = switch_to(user);
+            if let Err(why) = &tried {
+                // the exit code says it too
+                let _ = to_parent.write_all(why.as_bytes());
+            }
+            sys::exit_now(i32::from(tried.is_err()));
+        }
+        Some(Ok(ForkResult::Parent { child })) => child,
+        Some(Err(e)) => {
+            unknown(&e);
+            return Ok(());
+        }
+        None => {
+            unknown(&"threads run already");
+            return Ok(());
+        }
+    };
+    drop(to_parent);
+    let mut why = String::new();
+    // what is missing of the reason is no reason to go on
+    let _ = answer.read_to_string(&mut why);
+    loop {
+        match waitpid(child, None) {
+            Ok(WaitStatus::Exited(_, 0)) => return Ok(()),
+            Err(Errno::EINTR) => {}
+            Ok(_) if !why.is_empty() => return Err(why),
+            Ok(status) => return Err(format!("the process that tried it ended: {status:?}")),
+            Err(e) => {
+                unknown(&e);
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Root is not to use what others linked in its directories: says which links these are, and what to do.
+fn check_links<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Result<(), String> {
+    let (first, all) = nd_files::links_of_others(dirs);
+    if first.is_empty() {
+        return Ok(());
+    }
+    let mut names: Vec<String> = first.iter().map(|l| format!("'{}'", l.display())).collect();
+    if all > first.len() {
+        names.push(format!("and {} more", all - first.len()));
+    }
+    Err(format!(
+        "This runs as root, and root does not use links that others own in its directories: {}. Remove each link, or \
+         run 'chown -h root LINK' for one that you want.",
+        names.join(", ")
+    ))
+}
+
+fn check_dirs(directories: &Directories, run_dir: &Path, others: &[PathBuf]) {
+    let own = [
+        run_dir,
+        &directories.cache,
+        &directories.lib,
+        &directories.log,
+        &directories.cloud,
+    ];
+    let others = others.iter().map(PathBuf::as_path);
+    if let Err(e) = check_links(own.into_iter().chain(others)) {
+        fatal!("{e}");
+    }
 }
 
 /// Who the daemon runs as. Root knows it before it opens the first file, since it decides which links lead somewhere.
@@ -466,6 +492,13 @@ impl Account {
         self.user.as_ref().ok().map(|user| user.uid.as_raw())
     }
 
+    /// Ends the start of a daemon that will be root and has links of others in its directories.
+    pub fn check_links(&self, directories: &Directories, run_dir: &Path, others: &[PathBuf]) {
+        if Uid::effective().is_root() && self.uid().is_none_or(|uid| uid == 0) {
+            check_dirs(directories, run_dir, others);
+        }
+    }
+
     /// Becomes the user with all its groups, or stays root with those of root, as with `run as user = root`: a container
     /// may have no right to change the user.
     pub fn become_it(self, owned: &Owned<'_>) {
@@ -481,7 +514,7 @@ impl Account {
                 uid: user.uid.as_raw(),
                 gid: user.gid.as_raw(),
             });
-            switch_to(&user, user.uid)
+            switch_to(&user)
         });
         match switched {
             Ok(()) => tracing::info!("Successfully switched to user '{name}'."),
@@ -493,10 +526,11 @@ impl Account {
                      the daemon to change its user."
                 );
                 // systemd starts it with the group of the user
-                if let Err(e) = look_up("root").and_then(|root| switch_to(&root, root.uid)) {
+                if let Err(e) = look_up("root").and_then(|root| switch_to(&root)) {
                     tracing::error!("Cannot take the groups of root: {e}");
                 }
                 owned.logger.will_run_as(0);
+                check_dirs(owned.directories, owned.run_dir, owned.others);
                 owned.give_to(Owner { uid: 0, gid: 0 });
             }
             Err(e) => tracing::error!(
@@ -506,18 +540,22 @@ impl Account {
     }
 }
 
-/// Becomes the user of the daemon for the maintenance of its files, if this is root. When that is not possible it goes
-/// on as root, as the daemon does.
-pub fn work_as(name: &str) {
+/// Becomes the user of the daemon for the maintenance of its files in `dir`, if this is root.
+pub fn work_as(name: &str, dir: &Path) -> Result<(), String> {
     if !Uid::effective().is_root() {
-        return;
+        return Ok(());
     }
-    if let Err(e) = look_up(name).and_then(|user| switch_to(&user, user.uid)) {
-        tracing::error!(
-            priority = "critical",
-            "This runs as root, since it cannot become the user '{name}': {e}."
-        );
+    look_up(name)
+        .and_then(|user| switch_to(&user))
+        .map_err(|e| {
+            format!(
+                "Cannot become the user '{name}': {e}. To do this as root, put '-u root' before '-W'."
+            )
+        })?;
+    if Uid::effective().is_root() {
+        check_links([dir])?;
     }
+    Ok(())
 }
 
 /// The home directory of the user the daemon runs as.

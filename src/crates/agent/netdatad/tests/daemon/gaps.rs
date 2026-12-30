@@ -263,8 +263,12 @@ fn alerts_of_charts_that_are_gone_are_cleaned_up() {
         [],
     )
     .unwrap();
-    let status = agent
-        .daemon()
+    let mut cleanup = agent.daemon();
+    // where the user of the daemon is missing, it ran as root
+    if nix::unistd::geteuid().is_root() {
+        cleanup.args(["-u", "root"]);
+    }
+    let status = cleanup
         .args(["-W", "sqlite-alert-cleanup"])
         .status()
         .unwrap();

@@ -10,18 +10,20 @@
 //! `user` is always who the daemon will run as. For a process that is not root the system itself keeps these rules, and
 //! the paths are opened as they are.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _};
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
-use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _, fchown};
+use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _, fchown};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use nix::NixPath;
 use nix::dir::{Dir, Type};
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, readlinkat};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::stat::{FileStat, Mode, fstat, fstatat, stat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchownat, geteuid, unlinkat};
 
@@ -117,6 +119,8 @@ enum LastLink {
     Follow,
     /// It is one of others unless it belongs to root: the directory can have been the user's before it was root's.
     JudgeByOwner,
+    /// As before, and every link on the way that root made is one of root, in whatever directory it is.
+    RootMade,
 }
 
 enum Found {
@@ -153,8 +157,13 @@ impl Hands {
     /// Whether root made a link, which has one name only. A member of the group can replace it by a link of their own,
     /// which is told by its owner, or by another link that root made in a directory that the member can write.
     fn made(self, link: &FileStat) -> bool {
-        self.root_alone || self.of_root && link.st_uid == 0 && link.st_nlink == 1
+        self.root_alone || self.of_root && is_of_root(link)
     }
+}
+
+/// Whether a link belongs to root and has one name only: others can move such a link, but not make one.
+fn is_of_root(link: &FileStat) -> bool {
+    link.st_uid == 0 && link.st_nlink == 1
 }
 
 /// The parts of a path in the order they are walked.
@@ -189,6 +198,8 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
     let (mut linked, mut links) = (false, 0);
     // once a link of others was followed, nothing after it is for root alone
     let mut others = false;
+    // nor after a link in a directory that others can write, also when it is trusted
+    let mut links_for_root = true;
     let mut astray = false;
     let mut last_is_of_others = false;
     loop {
@@ -200,7 +211,7 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
                 path: shown.join(&name),
                 name,
                 stat,
-                root_alone: hands.root_alone && !others,
+                root_alone: hands.root_alone && links_for_root && !others,
                 linked,
                 astray: astray || last_is_of_others,
             }))
@@ -222,13 +233,16 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
                 return Err(Errno::ELOOP.into());
             }
             let target = PathBuf::from(readlinkat(&found, "")?);
-            let mut of_others = others || !hands.made(&stat);
+            links_for_root &= hands.root_alone;
+            let trusted = last_link == LastLink::RootMade && is_of_root(&stat);
+            let mut of_others = others || !(trusted || hands.made(&stat));
             if last {
                 if let Some(known) = known(&target) {
                     return Ok(Found::Known(known));
                 }
                 linked = true;
-                if last_link == LastLink::JudgeByOwner && stat.st_uid != 0 {
+                let judged = matches!(last_link, LastLink::JudgeByOwner | LastLink::RootMade);
+                if judged && stat.st_uid != 0 {
                     of_others = true;
                 }
                 last_is_of_others |= of_others;
@@ -435,8 +449,13 @@ pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
     let (file, _) = open_to_read(path)?;
     let mut data = Vec::new();
     file.take(most.saturating_add(1)).read_to_end(&mut data)?;
+    check_size(&data, most)?;
+    Ok(data)
+}
+
+fn check_size(data: &[u8], most: u64) -> io::Result<()> {
     if u64::try_from(data.len()).is_ok_and(|length| length <= most) {
-        return Ok(data);
+        return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::FileTooLarge,
@@ -449,19 +468,67 @@ pub fn read_text(path: &Path, most: u64) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&read(path, most)?).into_owned())
 }
 
-/// Opens a regular file of the daemon to read it.
-pub fn open_own_file(path: &Path, user: Option<u32>) -> io::Result<File> {
+/// [`read`] for the file that the administrator names on the command line, which may also be a pipe, as `<(...)` and
+/// `/dev/stdin` are. A pipe that stays silent for `patience` is an error.
+pub fn read_named(path: &Path, most: u64, patience: Duration) -> io::Result<Vec<u8>> {
+    if !is(&stat(path)?, libc::S_IFIFO) {
+        return read(path, most);
+    }
+    // without waiting for somebody who writes
+    let mut pipe = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if !is(&fstat(&pipe)?, libc::S_IFIFO) {
+        return Err(refused("it changes while it is opened".to_owned()));
+    }
+    let timeout = PollTimeout::try_from(patience).unwrap_or(PollTimeout::MAX);
+    let mut data = Vec::new();
+    let mut part = [0; 4096];
+    loop {
+        match poll(&mut [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)], timeout) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "nobody writes to this pipe",
+                ));
+            }
+            Ok(_) => {}
+            Err(Errno::EINTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+        let length = match pipe.read(&mut part) {
+            Ok(0) => return Ok(data),
+            Ok(length) => length,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        data.extend_from_slice(part.get(..length).unwrap_or_default());
+        check_size(&data, most)?;
+    }
+}
+
+/// Opens the file with the identity of the node to read it. A wrong refusal would make another node of it, so a link of
+/// root counts wherever it is: a directory that Kubernetes mounts from a secret has such links, and all may write there.
+pub fn open_identity(path: &Path, user: Option<u32>) -> io::Result<File> {
     if geteuid().is_root() {
-        return open_own_file_as_root(path, user.filter(|uid| *uid != 0));
+        return open_identity_as_root(path, user.filter(|uid| *uid != 0));
     }
     let (file, stat) = open_to_read(path)?;
     check_regular(&stat)?;
     Ok(file)
 }
 
-fn open_own_file_as_root(path: &Path, user: Option<u32>) -> io::Result<File> {
+fn open_identity_as_root(path: &Path, user: Option<u32>) -> io::Result<File> {
     persist(path, || {
-        let Found::Entry(entry) = find(path, user, LastLink::JudgeByOwner)? else {
+        let Found::Entry(entry) = find(path, user, LastLink::RootMade)? else {
             return Err(refused("it is a link to a device".to_owned()));
         };
         if entry.stat.is_none() {
@@ -516,6 +583,16 @@ impl SocketPlace {
     /// To be used while this lives.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Lets every user connect to the socket that was made here, whatever the umask is.
+    pub fn open_to_all(&self) -> io::Result<()> {
+        let (socket, stat) = look(AT_FDCWD, self.path.as_path())?;
+        if !is(&stat, libc::S_IFSOCK) || stat.st_uid != geteuid().as_raw() {
+            return Err(refused("the new socket was replaced".to_owned()));
+        }
+        let opened = format!("/proc/self/fd/{}", socket.as_raw_fd());
+        std::fs::set_permissions(opened, std::fs::Permissions::from_mode(0o666))
     }
 }
 
@@ -635,7 +712,7 @@ struct Giving {
 }
 
 /// Gives a directory of the daemon to its user, with the files in it. The directory may be a link, usually to another
-/// disk. Links in it are given, not followed. An entry whose owner is right already costs one call. Returns what is wrong.
+/// disk. Links in it are not followed, and given to any user but root. An entry whose owner is right already costs one call. Returns what is wrong.
 pub fn give_dir(dir: &Path, owner: Owner, recursive: bool) -> Vec<String> {
     let mut giving = Giving {
         owner,
@@ -723,6 +800,10 @@ impl Giving {
             if !wanted || (self.owner.has(&stat) && !is(&stat, libc::S_IFDIR)) {
                 return Ok(());
             }
+            // root would trust it from then on
+            if self.owner.uid == 0 && is(&stat, libc::S_IFLNK) {
+                return Ok(());
+            }
             if !is(&stat, libc::S_IFDIR) {
                 return self.other(dir, name);
             }
@@ -743,6 +824,75 @@ impl Giving {
             AtFlags::AT_EMPTY_PATH,
         )?;
         Ok(())
+    }
+}
+
+/// The links in directories of the daemon that root did not make, down to the last level: root is not to use what is
+/// there. Names of the standard streams are no such links. Where a link of root leads to a directory, that one is searched too.
+#[derive(Default)]
+struct Strangers {
+    first: Vec<PathBuf>,
+    all: usize,
+    /// Device and inode.
+    seen: HashSet<(u64, u64)>,
+}
+
+/// The first links in these directories that do not belong to root, and how many there are.
+pub fn links_of_others<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> (Vec<PathBuf>, usize) {
+    let mut found = Strangers::default();
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    for path in dirs {
+        if let Ok(dir) = nix::fcntl::open(path, flags, Mode::empty()) {
+            found.search(dir, path, 0);
+        }
+    }
+    (found.first, found.all)
+}
+
+impl Strangers {
+    /// What cannot be read or is gone has nothing that the daemon could use.
+    fn search(&mut self, dir: OwnedFd, path: &Path, level: usize) {
+        let is_new = fstat(&dir).is_ok_and(|stat| self.seen.insert((stat.st_dev, stat.st_ino)));
+        if !is_new || level > MOST_LEVELS {
+            return;
+        }
+        let Ok(Ok(mut entries)) = dir.try_clone().map(Dir::from_fd) else {
+            return;
+        };
+        for entry in entries.iter().flatten() {
+            let name = entry.file_name();
+            let is_file = entry
+                .file_type()
+                .is_some_and(|kind| !matches!(kind, Type::Directory | Type::Symlink));
+            if is_file || name == c"." || name == c".." {
+                continue;
+            }
+            let Ok((link, stat)) = look(&dir, name) else {
+                continue;
+            };
+            let is_link = is(&stat, libc::S_IFLNK);
+            if is_link && stat.st_uid != 0 {
+                // the images for containers have such logs
+                if readlinkat(&link, "").is_ok_and(|to| known(Path::new(&to)).is_some()) {
+                    continue;
+                }
+                self.all += 1;
+                if self.first.len() < MOST_PROBLEMS {
+                    self.first.push(within(path, name));
+                }
+                continue;
+            }
+            if !is_link && !is(&stat, libc::S_IFDIR) {
+                continue;
+            }
+            let mut flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+            if !is_link {
+                flags |= OFlag::O_NOFOLLOW;
+            }
+            if let Ok(inner) = openat(&dir, name, flags, Mode::empty()) {
+                self.search(inner, &within(path, name), level + 1);
+            }
+        }
     }
 }
 
@@ -1064,7 +1214,7 @@ mod tests {
         place.link("dir/file", "link");
         place.link("dir", "to-dir");
         nix::unistd::mkfifo(&place.at("fifo"), Mode::S_IRWXU).unwrap();
-        let file = |name: &str, user: Owner| open_own_file_as_root(&place.at(name), Some(user.uid));
+        let file = |name: &str, user: Owner| open_identity_as_root(&place.at(name), Some(user.uid));
         let dir = |name: &str, user: Owner| open_own_dir_as_root(&place.at(name), Some(user.uid));
         for name in ["dir/file", "link", "to-dir/file"] {
             file(name, place.user).unwrap();
@@ -1080,6 +1230,70 @@ mod tests {
             file("none", place.user).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn a_pipe_with_configuration_is_read_to_its_end() {
+        let patience = Duration::from_millis(200);
+        let (from, mut to) = io::pipe().unwrap();
+        let path = PathBuf::from(format!("/proc/self/fd/{}", from.as_raw_fd()));
+        let writer = std::thread::spawn(move || {
+            for _ in 0..2 {
+                to.write_all(&[b'x'; 5000]).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        assert_eq!(read_named(&path, 10_000, patience).unwrap().len(), 10_000);
+        writer.join().unwrap();
+        assert!(read(&path, 10_000).is_err());
+
+        let (from, mut to) = io::pipe().unwrap();
+        let path = PathBuf::from(format!("/proc/self/fd/{}", from.as_raw_fd()));
+        let failed = |most| read_named(&path, most, patience).unwrap_err().kind();
+        assert_eq!(failed(5), io::ErrorKind::TimedOut);
+        to.write_all(b"123456").unwrap();
+        assert_eq!(failed(5), io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn a_trusted_link_where_a_group_can_write_is_not_for_root_alone() {
+        let place = tempfile::tempdir_in("/srv").ok();
+        let Some(place) = place.filter(|dir| is_for_root_alone(&dir.path().join("file"))) else {
+            eprintln!("SKIPPED: /srv is not for a root alone that this process is");
+            return;
+        };
+        let at = |name: &str| place.path().join(name);
+        fs::create_dir(at("shared")).unwrap();
+        fs::set_permissions(at("shared"), fs::Permissions::from_mode(0o775)).unwrap();
+        symlink(place.path(), at("own")).unwrap();
+        symlink(place.path(), at("shared/link")).unwrap();
+        assert!(is_for_root_alone(&at("own/file")));
+        assert!(!is_for_root_alone(&at("shared/link/file")));
+    }
+
+    #[test]
+    fn links_of_others_are_found_at_every_level() {
+        let Some(place) = Place::new() else { return };
+        place.dir("dir");
+        place.file("dir/file", "");
+        place.link("missing", "dir/link");
+        place.link("dir", "to-dir");
+        place.link("/dev/stdout", "dir/log");
+        let dirs = [place.at("dir"), place.at(""), place.at("none")];
+        let (links, all) = links_of_others(dirs.iter().map(PathBuf::as_path));
+        assert_eq!(links, [place.at("dir/link"), place.at("to-dir")]);
+        assert_eq!(all, 2);
+    }
+
+    #[test]
+    fn a_new_socket_can_be_opened_to_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = make_place_for_socket(&dir.path().join("sock"), None).unwrap();
+        assert!(place.open_to_all().is_err());
+        let _socket = UnixListener::bind(place.path()).unwrap();
+        fs::set_permissions(place.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        place.open_to_all().unwrap();
+        assert_eq!(place.path().metadata().unwrap().mode() & 0o777, 0o666);
     }
 
     #[test]
