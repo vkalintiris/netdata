@@ -32,7 +32,6 @@ uuid = { workspace = true, features = ["v4"] }
 zeroize = "1"
 
 [dev-dependencies]
-aws-lc-rs = "1"
 rcgen = { workspace = true }
 rustls = { workspace = true, features = ["std", "tls12"] }
 sha1 = "0.10"

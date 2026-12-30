@@ -4,11 +4,6 @@
 use crate::exit::ExitReason;
 use crate::status::{DaemonStatus, DiskSpace, Memory, Status};
 
-/// The message id of the startup log entry.
-pub const STARTUP_MESSAGE_ID: [u8; 16] = [
-    0x1e, 0x60, 0x61, 0xa9, 0xfb, 0xd4, 0x45, 0x01, 0xb3, 0xcc, 0xc3, 0x68, 0x11, 0x9f, 0x2b, 0x69,
-];
-
 /// A syslog priority.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Priority {
@@ -25,11 +20,11 @@ pub enum Priority {
 pub struct Exit {
     /// A short name, `exit_cause` in the report.
     pub cause: &'static str,
-    pub message: &'static str,
+    pub(crate) message: &'static str,
     pub log_priority: Priority,
-    pub report_priority: Priority,
+    pub(crate) report_priority: Priority,
     /// Reported also when only crashes are reported.
-    pub crash: bool,
+    pub(crate) crash: bool,
 }
 
 /// The priority of the local log entry and of the report.

@@ -26,8 +26,8 @@ impl SnFlags {
     pub const HAS_GAP: Self = Self(1 << 1);
     pub const COUNT_UNKNOWN: Self = Self(1 << 2);
     pub const ANOMALY_COUNT_UNKNOWN: Self = Self(1 << 3);
-    pub const GAP_UNKNOWN: Self = Self(1 << 4);
-    pub const RESET_UNKNOWN: Self = Self(1 << 5);
+    pub(crate) const GAP_UNKNOWN: Self = Self(1 << 4);
+    pub(crate) const RESET_UNKNOWN: Self = Self(1 << 5);
     /// `StoragePoint::counter` is set.
     pub const COUNTER_VALUE_VALID: Self = Self(1 << 6);
     /// The counter cannot be followed over this point.
@@ -184,9 +184,6 @@ impl StorageNumber {
     pub const fn exists(self) -> bool {
         self.0 != Self::EMPTY.0
     }
-    pub const fn is_reset(self) -> bool {
-        self.0 & SnFlags::RESET.0 != 0
-    }
     pub const fn is_anomalous(self) -> bool {
         self.exists() && self.0 & SnFlags::NOT_ANOMALOUS.0 == 0
     }
@@ -227,11 +224,11 @@ impl std::fmt::Debug for StorageNumber {
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(C)]
 pub struct StorageNumberTier1 {
-    pub sum: f32,
-    pub min: f32,
-    pub max: f32,
-    pub count: u16,
-    pub anomaly_count: u16,
+    pub(crate) sum: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) count: u16,
+    pub(crate) anomaly_count: u16,
 }
 
 const _: () = assert!(size_of::<StorageNumberTier1>() == 16);

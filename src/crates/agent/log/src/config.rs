@@ -39,7 +39,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `stderr_is_journal` is [`crate::stderr_is_journal`] of `JOURNAL_STREAM`; `level` is `NETDATA_LOG_LEVEL`.
+    /// `stderr_is_journal` says that stderr is the stream that `JOURNAL_STREAM` names; `level` is `NETDATA_LOG_LEVEL`.
     pub fn defaults(log_dir: &str, stderr_is_journal: bool, level: Option<&str>) -> Self {
         let output = |file: &str| {
             if stderr_is_journal {
@@ -93,21 +93,21 @@ impl Output {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourceConfig {
-    pub output: Output,
-    pub format: Format,
-    pub level: Priority,
-    pub flood: Option<FloodLimit>,
+    pub(crate) output: Output,
+    pub(crate) format: Format,
+    pub(crate) level: Priority,
+    pub(crate) flood: Option<FloodLimit>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Config {
     sources: [SourceConfig; 5],
-    pub facility: Facility,
-    pub flood: FloodLimit,
-    pub host_prefix: String,
-    pub journal_socket: Option<PathBuf>,
-    pub syslog_socket: PathBuf,
-    pub redirect_stderr: bool,
+    pub(crate) facility: Facility,
+    pub(crate) flood: FloodLimit,
+    pub(crate) host_prefix: String,
+    pub(crate) journal_socket: Option<PathBuf>,
+    pub(crate) syslog_socket: PathBuf,
+    pub(crate) redirect_stderr: bool,
 }
 
 impl Config {

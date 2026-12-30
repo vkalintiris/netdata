@@ -35,8 +35,8 @@ const TABLE_INSTRUCTIONS: &str = include_str!("table.txt");
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Answer {
     /// The pieces of the content.
-    pub texts: Vec<String>,
-    pub next_cursor: Option<String>,
+    pub(crate) texts: Vec<String>,
+    pub(crate) next_cursor: Option<String>,
 }
 
 impl Answer {

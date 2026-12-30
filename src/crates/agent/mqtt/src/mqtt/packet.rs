@@ -73,12 +73,12 @@ fn fixed_header(kind: u8, remaining: usize) -> Result<Vec<u8>, EncodeError> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Connect<'a> {
-    pub client_id: &'a str,
-    pub username: Option<&'a str>,
-    pub password: Option<&'a str>,
+    pub(crate) client_id: &'a str,
+    pub(crate) username: Option<&'a str>,
+    pub(crate) password: Option<&'a str>,
     /// Topic and payload, published by the server with QoS 2 and no retain.
-    pub will: Option<(&'a str, &'a [u8])>,
-    pub keepalive: u16,
+    pub(crate) will: Option<(&'a str, &'a [u8])>,
+    pub(crate) keepalive: u16,
 }
 
 pub(crate) fn connect(params: &Connect<'_>) -> Result<Vec<u8>, EncodeError> {
@@ -168,12 +168,12 @@ pub(crate) enum Incoming {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Publish {
     /// `None` when the topic name is empty.
-    pub topic: Option<String>,
-    pub qos: u8,
+    pub(crate) topic: Option<String>,
+    pub(crate) qos: u8,
     /// Zero with QoS 0.
-    pub packet_id: u16,
-    pub alias: Option<u16>,
-    pub payload: Bytes,
+    pub(crate) packet_id: u16,
+    pub(crate) alias: Option<u16>,
+    pub(crate) payload: Bytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

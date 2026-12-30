@@ -4,7 +4,7 @@
 //! C: `ml_features_preprocess()` and `ml_features_preprocess_predict()` in `ml/ml_features.cc`.
 
 /// The number of values in a feature vector.
-pub const DIMS: usize = 6;
+pub(crate) const DIMS: usize = 6;
 
 /// One feature vector: a value and up to 5 lagged values. Entries past the lag are zero.
 pub type Sample = [f64; DIMS];

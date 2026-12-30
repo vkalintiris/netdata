@@ -34,8 +34,8 @@ const GOODBYE_FLUSH: Duration = Duration::from_secs(4);
 pub(crate) struct Attempts {
     backoff: Backoff,
     /// From the last `/env` reply.
-    pub params: Option<BackoffParams>,
-    pub ipv4_only: bool,
+    pub(crate) params: Option<BackoffParams>,
+    pub(crate) ipv4_only: bool,
     /// The last session ended with one.
     after_ping_timeout: bool,
 }
@@ -44,10 +44,10 @@ pub(crate) struct Attempts {
 // no `Debug`: the proxy has a password
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Target {
-    pub claim_id: Uuid,
-    pub url: String,
+    pub(crate) claim_id: Uuid,
+    pub(crate) url: String,
     proxy: String,
-    pub insecure: bool,
+    pub(crate) insecure: bool,
 }
 
 impl Target {

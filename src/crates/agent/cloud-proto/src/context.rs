@@ -51,10 +51,6 @@ impl ContextsSnapshot {
         })
     }
 
-    pub fn set_version(&mut self, version: u64) {
-        self.0.version = version;
-    }
-
     /// `contexts_snapshot_add_ctx_update`.
     pub fn add(&mut self, context: &ContextUpdated) {
         self.0.contexts.push(context.message());
@@ -80,11 +76,6 @@ impl ContextsUpdated {
             created_at,
             ..Default::default()
         })
-    }
-
-    /// `contexts_updated_update_version_hash`.
-    pub fn set_version_hash(&mut self, version_hash: u64) {
-        self.0.version_hash = version_hash;
     }
 
     /// `contexts_updated_add_ctx_update`.

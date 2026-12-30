@@ -12,10 +12,10 @@ use crate::{Counters, MlConfig, MlDimension, MlHost};
 /// How many dimensions are in each state. A constant dimension counts as trained and normal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    pub enabled: u32,
+    pub(crate) enabled: u32,
     /// Excluded by `charts to skip from training`.
-    pub disabled: u32,
-    pub constant: u32,
+    pub(crate) disabled: u32,
+    pub(crate) constant: u32,
     pub variable: u32,
     pub untrained: u32,
     pub trained: u32,
@@ -24,7 +24,7 @@ pub struct Counts {
     pub anomalous: u32,
     pub normal: u32,
     /// Models asked for the judged samples.
-    pub consulted: u64,
+    pub(crate) consulted: u64,
     /// Bytes of ML state.
     pub bytes: u64,
 }

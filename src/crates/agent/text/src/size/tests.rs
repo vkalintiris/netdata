@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Expected values were produced by `size_parse()`, `entries_parse()` and their printers in the C build.
+//! Expected values were produced by `size_parse()` and its printer in the C build.
 
 use super::*;
 
@@ -21,8 +21,6 @@ fn parsing() {
     assert_eq!(value("512B", "KiB"), Some(1));
     assert_eq!(value("2.5M", "B"), Some(2_500_000));
     assert_eq!(value("1", "kb"), None);
-    assert_eq!(parse_entries("2.5M", "K"), Some(2500));
-    assert_eq!(parse_entries("50GiBs", ""), None);
 }
 
 #[test]
@@ -41,9 +39,4 @@ fn printing() {
         assert_eq!(format(value, unit, accurate).as_deref(), Some(expected));
     }
     assert_eq!(format(1, "x", true), None);
-    assert_eq!(
-        format_entries(1_000_000, "", true).as_deref(),
-        Some("1000K")
-    );
-    assert_eq!(format_entries(1537, "", false).as_deref(), Some("1.54K"));
 }

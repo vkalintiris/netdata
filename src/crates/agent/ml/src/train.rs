@@ -123,20 +123,20 @@ pub enum Lookup<T> {
 /// Totals since the start, for self-monitoring.
 #[derive(Debug, Default)]
 pub struct Counters {
-    pub models_consulted: AtomicU64,
-    pub received: AtomicU64,
-    pub sent: AtomicU64,
-    pub ignored: AtomicU64,
-    pub failures: AtomicU64,
+    pub(crate) models_consulted: AtomicU64,
+    pub(crate) received: AtomicU64,
+    pub(crate) sent: AtomicU64,
+    pub(crate) ignored: AtomicU64,
+    pub(crate) failures: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct CountersSnapshot {
-    pub models_consulted: u64,
-    pub received: u64,
-    pub sent: u64,
-    pub ignored: u64,
-    pub failures: u64,
+    pub(crate) models_consulted: u64,
+    pub(crate) received: u64,
+    pub(crate) sent: u64,
+    pub(crate) ignored: u64,
+    pub(crate) failures: u64,
 }
 
 impl Counters {
@@ -153,7 +153,7 @@ impl Counters {
 
 /// How training one dimension ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrainResult {
+pub(crate) enum TrainResult {
     /// Trained, or nothing to do.
     Ok,
     InvalidQuery,
@@ -164,16 +164,16 @@ pub enum TrainResult {
 /// What one worker did, in total.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkerStats {
-    pub allotted: Duration,
-    pub consumed: Duration,
-    pub remaining: Duration,
-    pub pass_resolve: Duration,
-    pub pass_sort: Duration,
+    pub(crate) allotted: Duration,
+    pub(crate) consumed: Duration,
+    pub(crate) remaining: Duration,
+    pub(crate) pass_resolve: Duration,
+    pub(crate) pass_sort: Duration,
     pub ok: u64,
-    pub invalid_query: u64,
+    pub(crate) invalid_query: u64,
     pub not_enough_values: u64,
-    pub unavailable: u64,
-    pub under_replication: u64,
+    pub(crate) unavailable: u64,
+    pub(crate) under_replication: u64,
 }
 
 /// The buffers of one worker, so that training does not allocate.

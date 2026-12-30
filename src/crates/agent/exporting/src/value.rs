@@ -10,9 +10,9 @@ use crate::source::{ChartInfo, Dimension, DimensionInfo};
 
 /// The interval of one batch or scrape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Window {
-    pub after: Seconds,
-    pub before: Seconds,
+pub(crate) struct Window {
+    pub(crate) after: Seconds,
+    pub(crate) before: Seconds,
 }
 
 /// Whether a chart that the patterns accepted has something to export.

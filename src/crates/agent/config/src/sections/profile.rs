@@ -16,11 +16,10 @@ pub enum Profile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileDefaults {
     pub storage_tiers: usize,
-    pub update_every: i64,
-    pub malloc_arenas: usize,
-    pub malloc_trim: usize,
-    pub max_page_size: usize,
-    pub journal_v2_unmount_seconds: i64,
+    pub(crate) update_every: i64,
+    pub(crate) malloc_arenas: usize,
+    pub(crate) malloc_trim: usize,
+    pub(crate) journal_v2_unmount_seconds: i64,
     /// Stream senders compress for speed rather than size.
     pub fast_compression: bool,
     pub ml: OnDemand,
@@ -44,7 +43,6 @@ impl Profile {
             update_every: 1,
             malloc_arenas: 1,
             malloc_trim: 64 * 1024,
-            max_page_size: 64 * 1024,
             journal_v2_unmount_seconds: 120,
             fast_compression: false,
             ml: OnDemand::Auto,
@@ -54,19 +52,16 @@ impl Profile {
             Self::Parent => ProfileDefaults {
                 malloc_arenas: 4,
                 malloc_trim: 128 * 1024,
-                max_page_size: 2 * 1024 * 1024,
                 journal_v2_unmount_seconds: 600,
                 fast_compression: true,
                 ..base
             },
             Self::Child => ProfileDefaults {
                 malloc_trim: 32 * 1024,
-                max_page_size: 32 * 1024,
                 ..base
             },
             Self::Iot => ProfileDefaults {
                 malloc_trim: 16 * 1024,
-                max_page_size: 16 * 1024,
                 fast_compression: true,
                 ml: OnDemand::No,
                 ..base

@@ -24,9 +24,9 @@ pub(super) fn plugin_name(filename: &str) -> Option<&str> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Found {
-    pub name: String,
-    pub filename: OsString,
-    pub path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) filename: OsString,
+    pub(crate) path: PathBuf,
 }
 
 /// The plugins of one directory, enabled or not, in the order of their names.

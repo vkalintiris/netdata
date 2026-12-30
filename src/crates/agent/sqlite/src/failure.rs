@@ -27,7 +27,7 @@ pub struct InitFailure {
     /// The primary result code.
     pub code: i32,
     /// The extended result code.
-    pub extended_code: i32,
+    pub(crate) extended_code: i32,
     /// The OS error, known only for `SQLITE_CANTOPEN` and `SQLITE_IOERR`; 0 otherwise.
     pub os_errno: i32,
     pub recovery: Recovery,

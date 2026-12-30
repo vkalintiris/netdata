@@ -9,57 +9,57 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Sys {
-    pub vendor: String,
-    pub uuid: String,
+pub(crate) struct Sys {
+    pub(crate) vendor: String,
+    pub(crate) uuid: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct DmiProduct {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub sku: String,
-    pub family: String,
+pub(crate) struct DmiProduct {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) sku: String,
+    pub(crate) family: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Board {
-    pub name: String,
-    pub version: String,
-    pub vendor: String,
+pub(crate) struct Board {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) vendor: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Chassis {
+pub(crate) struct Chassis {
     /// The SMBIOS chassis type number.
     #[serde(rename = "type")]
-    pub kind: String,
-    pub vendor: String,
-    pub version: String,
+    pub(crate) kind: String,
+    pub(crate) vendor: String,
+    pub(crate) version: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Bios {
-    pub date: String,
-    pub release: String,
-    pub version: String,
-    pub vendor: String,
+pub(crate) struct Bios {
+    pub(crate) date: String,
+    pub(crate) release: String,
+    pub(crate) version: String,
+    pub(crate) vendor: String,
 }
 
 /// The `hw` object of the status file.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dmi {
-    pub sys: Sys,
-    pub product: DmiProduct,
-    pub board: Board,
-    pub chassis: Chassis,
-    pub bios: Bios,
+    pub(crate) sys: Sys,
+    pub(crate) product: DmiProduct,
+    pub(crate) board: Board,
+    pub(crate) chassis: Chassis,
+    pub(crate) bios: Bios,
 }
 
 /// Where the hardware is described.
@@ -153,7 +153,7 @@ fn clean(raw: &[u8]) -> String {
 }
 
 impl Dmi {
-    pub fn read(paths: &HardwarePaths) -> Dmi {
+    pub(crate) fn read(paths: &HardwarePaths) -> Dmi {
         // `max` is what C keeps of each value
         let field = |name: &str, max: usize, other: Option<&PathBuf>| {
             let found = paths

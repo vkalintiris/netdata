@@ -16,7 +16,7 @@ pub struct Section {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DataSource {
+pub(crate) enum DataSource {
     AsCollected,
     #[default]
     Average,
@@ -25,7 +25,7 @@ pub enum DataSource {
 
 impl DataSource {
     /// The spellings of the configuration and of the `data` query parameter.
-    pub fn from_name(name: &str) -> Option<Self> {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name {
             "raw" | "as collected" | "as-collected" | "as_collected" | "ascollected" => {
                 Some(Self::AsCollected)
@@ -38,14 +38,14 @@ impl DataSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transport {
+pub(crate) enum Transport {
     Plain,
     Http,
     Https,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Connector {
+pub(crate) enum Connector {
     Graphite(Transport),
     Json(Transport),
     /// `Plain` is the telnet protocol.
@@ -62,7 +62,7 @@ pub enum Connector {
 
 impl Connector {
     /// The name `/api/v1/info` reports.
-    pub fn info_name(&self) -> &'static str {
+    pub(crate) fn info_name(&self) -> &'static str {
         match self {
             Self::Graphite(Transport::Plain) => "Graphite",
             Self::Graphite(_) => "GraphiteHTTP",
@@ -75,7 +75,7 @@ impl Connector {
         }
     }
 
-    pub fn default_port(&self) -> u16 {
+    pub(crate) fn default_port(&self) -> u16 {
         match self {
             Self::Graphite(_) => 2003,
             Self::Json(_) => 5448,
@@ -86,7 +86,7 @@ impl Connector {
         }
     }
 
-    pub fn tls(&self) -> bool {
+    pub(crate) fn tls(&self) -> bool {
         matches!(
             self,
             Self::Graphite(Transport::Https)
@@ -99,17 +99,17 @@ impl Connector {
 
 /// Which host labels are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LabelOptions {
-    pub configured: bool,
-    pub automatic: bool,
+pub(crate) struct LabelOptions {
+    pub(crate) configured: bool,
+    pub(crate) automatic: bool,
 }
 
 impl LabelOptions {
-    pub fn any(self) -> bool {
+    pub(crate) fn any(self) -> bool {
         self.configured || self.automatic
     }
 
-    pub fn accepts(self, label: &crate::Label<'_>) -> bool {
+    pub(crate) fn accepts(self, label: &crate::Label<'_>) -> bool {
         (self.configured && label.configured) || (self.automatic && label.automatic)
     }
 }
@@ -118,45 +118,43 @@ impl LabelOptions {
 #[derive(Clone, Debug)]
 pub struct Instance {
     pub name: String,
-    pub connector: Connector,
+    pub(crate) connector: Connector,
     /// As configured: a list separated by spaces or commas, or a MongoDB URI.
-    pub destination: String,
+    pub(crate) destination: String,
     /// User name and password of HTTP basic authentication.
-    pub auth: Option<(String, String)>,
-    pub source: DataSource,
-    pub send_names: bool,
-    pub labels: LabelOptions,
-    pub send_variables: bool,
-    pub prefix: String,
+    pub(crate) auth: Option<(String, String)>,
+    pub(crate) source: DataSource,
+    pub(crate) send_names: bool,
+    pub(crate) labels: LabelOptions,
+    pub(crate) send_variables: bool,
+    pub(crate) prefix: String,
     /// What localhost is called at the destination.
-    pub hostname: String,
-    pub update_every: u32,
+    pub(crate) hostname: String,
+    pub(crate) update_every: u32,
     /// How many batches are kept while the destination cannot be reached. At least one.
-    pub buffer_on_failures: usize,
+    pub(crate) buffer_on_failures: usize,
     /// The limit of connecting, of writing a batch and of its reply; [`Duration::MAX`] is none.
-    pub timeout: Duration,
-    pub charts: SimplePattern,
-    pub hosts: SimplePattern,
+    pub(crate) timeout: Duration,
+    pub(crate) charts: SimplePattern,
+    pub(crate) hosts: SimplePattern,
 }
 
 /// `[prometheus:exporter]`: the defaults of `/api/v1/allmetrics`.
 #[derive(Clone, Debug)]
 pub struct PullConfig {
-    pub source: DataSource,
-    pub send_names: bool,
-    pub labels: LabelOptions,
-    pub update_every: u32,
-    pub charts: SimplePattern,
-    pub prefix: String,
-    pub label_prefix: String,
+    pub(crate) source: DataSource,
+    pub(crate) send_names: bool,
+    pub(crate) labels: LabelOptions,
+    pub(crate) update_every: u32,
+    pub(crate) charts: SimplePattern,
+    pub(crate) prefix: String,
+    pub(crate) label_prefix: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Config {
     /// `[exporting:global] enabled`, which `/api/v1/info` reports.
     pub enabled: bool,
-    /// `[exporting:global] update every`.
-    pub update_every: u32,
     /// In the order of the file.
     pub instances: Vec<Instance>,
     pub prometheus: PullConfig,
@@ -430,7 +428,6 @@ impl Config {
 
         Self {
             enabled: global_only.flag("enabled", false),
-            update_every: global_only.update_every(),
             instances,
             prometheus,
         }

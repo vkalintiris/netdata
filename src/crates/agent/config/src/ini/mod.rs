@@ -173,10 +173,6 @@ impl Config {
             .is_some_and(|s| s.contains_key(name))
     }
 
-    pub fn has_section(&self, section: &str) -> bool {
-        self.lock().sections.contains_key(section)
-    }
-
     /// The sections in the order they appeared.
     pub fn section_names(&self) -> Vec<String> {
         self.lock().sections.keys().cloned().collect()
@@ -199,17 +195,6 @@ impl Config {
     /// Renames or moves an option, if it exists and the target does not.
     pub fn move_option(&self, from: (&str, &str), to: (&str, &str)) -> bool {
         self.lock().move_option(from, to)
-    }
-
-    /// Renames an option in every section that has it.
-    pub fn move_everywhere(&self, from: &str, to: &str) -> bool {
-        let mut inner = self.lock();
-        let names: Vec<String> = inner.sections.keys().cloned().collect();
-        let mut moved = false;
-        for section in names {
-            moved |= inner.move_option((&section, from), (&section, to));
-        }
-        moved
     }
 
     /// The connector instances of a loaded exporting.conf as `(connector, instance)` section names, in the order

@@ -9,8 +9,6 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpStream, UnixStream};
 use tokio_rustls::server::TlsStream;
 
-use crate::request::Client;
-
 pub(crate) enum Stream {
     Tcp(TcpStream),
     Unix(UnixStream),
@@ -69,7 +67,6 @@ impl AsyncWrite for Stream {
 /// client used it, stays underneath.
 pub struct Connection {
     pub(crate) stream: Stream,
-    pub client: Client,
 }
 
 /// For the options and addresses of the socket. Reading or writing it directly breaks TLS.

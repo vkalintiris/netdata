@@ -18,32 +18,32 @@ use crate::{Label, sanitize};
 
 /// What one instance sends for one interval.
 #[derive(Clone, Debug, Default)]
-pub struct Batch {
+pub(crate) struct Batch {
     /// The request body, without protocol headers.
-    pub body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
     /// How many values are in it.
-    pub metrics: u64,
+    pub(crate) metrics: u64,
 }
 
 /// A host as one instance sees it.
 pub(crate) struct HostRecord<'a> {
-    pub info: HostInfo<'a>,
+    pub(crate) info: HostInfo<'a>,
     /// The name it is exported under.
-    pub hostname: &'a str,
+    pub(crate) hostname: &'a str,
     /// The labels the instance sends, as `(name, value)`.
-    pub labels: &'a [(String, String)],
-    pub now_ms: i64,
+    pub(crate) labels: &'a [(String, String)],
+    pub(crate) now_ms: i64,
 }
 
 pub(crate) struct ChartRecord<'a> {
-    pub info: ChartInfo<'a>,
-    pub heterogeneous: bool,
+    pub(crate) info: ChartInfo<'a>,
+    pub(crate) heterogeneous: bool,
 }
 
 pub(crate) struct DimensionRecord<'a> {
-    pub info: DimensionInfo<'a>,
-    pub latest: Latest,
-    pub metric: Option<&'a dyn Metric>,
+    pub(crate) info: DimensionInfo<'a>,
+    pub(crate) latest: Latest,
+    pub(crate) metric: Option<&'a dyn Metric>,
 }
 
 pub(crate) trait Format {
@@ -447,8 +447,9 @@ pub(crate) fn format_all<S: Source>(
         .collect()
 }
 
+#[cfg(test)]
 /// The batch of one instance over a window. `now_ms` stamps what has no time of its own.
-pub fn format_batch<S: Source>(
+pub(crate) fn format_batch<S: Source>(
     instance: &Instance,
     source: &S,
     window: Window,

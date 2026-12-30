@@ -18,7 +18,7 @@ pub enum OnDemand {
 }
 
 impl OnDemand {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::No => "no",
             Self::Yes => "yes",
@@ -231,10 +231,6 @@ impl Config {
         self.typed(section, name, default, &DOUBLE)
     }
 
-    pub fn set_double(&self, section: &str, name: &str, value: f64) {
-        self.put(section, name, value, &DOUBLE);
-    }
-
     pub fn get_duration_seconds(&self, section: &str, name: &str, default: i64) -> i64 {
         self.typed(section, name, default, &SECONDS)
     }
@@ -256,19 +252,15 @@ impl Config {
         self.typed(section, name, default_seconds, &DAYS)
     }
 
-    pub fn get_size_bytes(&self, section: &str, name: &str, default: u64) -> u64 {
+    pub(crate) fn get_size_bytes(&self, section: &str, name: &str, default: u64) -> u64 {
         self.typed(section, name, default, &BYTES)
-    }
-
-    pub fn set_size_bytes(&self, section: &str, name: &str, value: u64) {
-        self.put(section, name, value, &BYTES);
     }
 
     pub fn get_size_mib(&self, section: &str, name: &str, default: u64) -> u64 {
         self.typed(section, name, default, &MIB)
     }
 
-    pub fn set_size_mib(&self, section: &str, name: &str, value: u64) {
+    pub(crate) fn set_size_mib(&self, section: &str, name: &str, value: u64) {
         self.put(section, name, value, &MIB);
     }
 

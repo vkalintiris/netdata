@@ -12,8 +12,8 @@ pub mod status {
     pub const FORBIDDEN: u16 = 403;
     pub const NOT_FOUND: u16 = 404;
     /// Also the answer to an anonymous caller who needs to sign in.
-    pub const PRECONDITION_FAILED: u16 = 412;
-    pub const TOO_LARGE: u16 = 413;
+    pub(crate) const PRECONDITION_FAILED: u16 = 412;
+    pub(crate) const TOO_LARGE: u16 = 413;
     pub const CLIENT_CLOSED_REQUEST: u16 = 499;
     pub const SERVICE_UNAVAILABLE: u16 = 503;
     pub const GATEWAY_TIMEOUT: u16 = 504;
@@ -49,7 +49,7 @@ impl Reply {
     }
 
     /// `key` becomes `errorMsgKey`, which dashboards use to recognise a denial.
-    pub fn error_with_key(status: u16, key: Option<&str>, message: &str) -> Self {
+    pub(crate) fn error_with_key(status: u16, key: Option<&str>, message: &str) -> Self {
         let mut json = JsonWriter::new(JsonOptions::MINIFY);
         json.member_add_int64("status", i64::from(status));
         if let Some(key) = key {

@@ -46,7 +46,7 @@ impl Method {
     }
 
     /// Whether a baseline window is compared with the highlighted one.
-    pub fn has_baseline(self) -> bool {
+    pub(crate) fn has_baseline(self) -> bool {
         matches!(self, Self::Ks2 | Self::Volume)
     }
 }
@@ -90,7 +90,7 @@ pub struct Request {
     /// all of them. Without it each metric is alone: it has no score without data, and its share is 100 or 0.
     /// The other methods ignore it.
     pub as_one_query: bool,
-    pub priority: Priority,
+    pub(crate) priority: Priority,
 }
 
 impl Request {

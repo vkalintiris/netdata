@@ -54,7 +54,8 @@ pub use messages::{Commands, Inbound, Outbound, SendError};
 pub use nd_cloud_proto as proto;
 pub use nd_mqtt::{Stats, tls::Roots};
 pub use restart::Restarts;
-pub use status::{AclkStatus, CloudStatus};
+pub(crate) use status::AclkStatus;
+pub use status::CloudStatus;
 
 use conf::CloudConf;
 use state::{State, Step};
@@ -100,7 +101,7 @@ impl Default for Timing {
 }
 
 /// Reads an environment variable.
-pub type Environment = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub(crate) type Environment = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Where the daemon keeps things, who it is, and the `[cloud]` section of `netdata.conf`.
 #[derive(Clone)]
@@ -478,10 +479,6 @@ impl Cloud {
     /// Whether much waits to be sent, so that who has a lot to tell should wait too.
     pub fn is_backed_up(&self) -> bool {
         query::Replier::backlog(&*self.0) >= self.0.config.send_backlog / 4
-    }
-
-    pub fn reset_byte_counters(&self) {
-        self.0.client.reset_byte_counters();
     }
 
     /// Queues a message. Never blocks. Busy also while as much waits as

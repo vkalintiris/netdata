@@ -13,7 +13,7 @@ pub struct RuntimeDetection {
 impl RuntimeDetection {
     /// `rrdhost_system_info_detected_set()`: the answer for a runtime field, `None` for a definite absence. False,
     /// and nothing recorded, for other fields and for values that cannot be right.
-    pub fn set(&mut self, key: &str, value: Option<&str>) -> bool {
+    pub(crate) fn set(&mut self, key: &str, value: Option<&str>) -> bool {
         let Some(field) = SystemField::from_key(key) else {
             return false;
         };

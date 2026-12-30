@@ -70,16 +70,6 @@ fn find_unit(unit: &[u8]) -> Option<usize> {
         .position(|(name, mult, _)| *mult != 0 && name.as_bytes().eq_ignore_ascii_case(unit))
 }
 
-/// Rounds to the nearest multiple count, ties toward zero for even resolutions (`duration_round_to_resolution()`).
-pub fn round_to_resolution(value: i64, resolution: i64) -> i64 {
-    let half = (resolution - 1) / 2;
-    match value.signum() {
-        1 => value.wrapping_add(half) / resolution,
-        -1 => value.wrapping_sub(half) / resolution,
-        _ => 0,
-    }
-}
-
 /// `duration_parse()`. Numbers without a unit are in `default_unit`; the result is in `output_unit`, rounded.
 /// `never` and `off` are zero. `None` for text that is not a duration or does not fit.
 pub fn parse(duration: impl AsRef<[u8]>, default_unit: &str, output_unit: &str) -> Option<i64> {

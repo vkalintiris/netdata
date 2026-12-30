@@ -23,9 +23,9 @@ pub(crate) enum Kind {
 /// The names of a field. `name` is the key of logfmt and JSON, and the name of the `tracing` field.
 #[derive(Clone, Copy)]
 pub(crate) struct Key {
-    pub name: Option<&'static str>,
-    pub journal: Option<&'static str>,
-    pub kind: Kind,
+    pub(crate) name: Option<&'static str>,
+    pub(crate) journal: Option<&'static str>,
+    pub(crate) kind: Kind,
 }
 
 macro_rules! fields {
@@ -237,9 +237,9 @@ impl Packed {
 /// Collects the fields of a span or an event. Names that are no field of the daemon go to `extra`.
 #[derive(Default)]
 pub(crate) struct Collect {
-    pub record: Record,
-    pub message: String,
-    pub extra: String,
+    pub(crate) record: Record,
+    pub(crate) message: String,
+    pub(crate) extra: String,
 }
 
 impl Collect {

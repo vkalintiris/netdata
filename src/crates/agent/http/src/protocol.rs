@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 /// The reason phrase C puts after a status code.
 #[allow(clippy::match_overlapping_arm)]
-pub fn status_text(code: u16) -> &'static str {
+pub(crate) fn status_text(code: u16) -> &'static str {
     match code {
         100 => "Continue",
         101 => "Switching Protocols",
@@ -186,7 +186,7 @@ impl ContentType {
     }
 
     /// By the extension after the last dot of a path.
-    pub fn for_filename(path: &str) -> ContentType {
+    pub(crate) fn for_filename(path: &str) -> ContentType {
         use ContentType::*;
         match path.rsplit_once('.').map(|(_, e)| e) {
             Some("html") => Html,
@@ -214,7 +214,7 @@ impl ContentType {
 }
 
 /// `Thu, 01 Jan 1970 00:00:00 GMT`.
-pub fn rfc7231_date(epoch: i64) -> String {
+pub(crate) fn rfc7231_date(epoch: i64) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -252,19 +252,6 @@ pub fn html_escape(s: &str) -> String {
             '/' => out.push_str("&#x2F;"),
             '\'' => out.push_str("&#x27;"),
             c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Percent-encodes everything but letters, digits and `-_.~`; a space becomes `+`.
-pub fn url_encode(s: &[u8]) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &c in s {
-        match c {
-            b' ' => out.push('+'),
-            c if c.is_ascii_alphanumeric() || b"-_.~".contains(&c) => out.push(c as char),
-            c => out.push_str(&format!("%{c:02x}")),
         }
     }
     out

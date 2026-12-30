@@ -9,35 +9,6 @@ use nd_base::Seconds;
 use crate::features::DIMS;
 use crate::model::{Model, model_time_from_i64};
 
-/// The `PRAGMA user_version` of ml.db.
-pub const SCHEMA_VERSION: i32 = 2;
-
-/// The migration to version 2. Run it only when [`needs_migration`] says so.
-/// C: `database_ml_migrate_v1_v2` in `database/sqlite/sqlite_db_migration.c`.
-pub const SQL_MIGRATE_V1_V2: [&str; 4] = [
-    "PRAGMA journal_mode=delete",
-    "PRAGMA journal_mode=WAL",
-    "PRAGMA auto_vacuum=2",
-    "VACUUM",
-];
-
-/// Whether to run [`SQL_MIGRATE_V1_V2`], given the two pragmas of the opened database. It
-/// rewrites the whole file, so a database of the current version is never migrated.
-///
-/// C: `migrate_database()` and `do_ml_migration_v1_v2()` in
-/// `database/sqlite/sqlite_db_migration.c`.
-pub fn needs_migration(user_version: i32, auto_vacuum: i32) -> bool {
-    user_version < SCHEMA_VERSION && auto_vacuum != 2
-}
-
-pub const SQL_CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS models(\
-    \x20   dim_id BLOB, after INT, before INT,\
-    \x20   min_dist REAL, max_dist REAL,\
-    \x20   c00 REAL, c01 REAL, c02 REAL, c03 REAL, c04 REAL, c05 REAL,\
-    \x20   c10 REAL, c11 REAL, c12 REAL, c13 REAL, c14 REAL, c15 REAL,\
-    \x20   PRIMARY KEY(dim_id, after)\
-    );";
-
 /// Parameters: `dim_id` (16 byte blob), `after`, `before`, `min_dist`, `max_dist`, then the
 /// 6 values of the first center and of the second. SQLite stores a NaN as NULL.
 pub const SQL_ADD_MODEL: &str = "INSERT OR REPLACE INTO models(\

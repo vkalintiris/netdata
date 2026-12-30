@@ -50,12 +50,12 @@ pub struct HostInfo<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Label<'a> {
-    pub name: &'a str,
-    pub value: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) value: &'a str,
     /// Set by the user's configuration.
-    pub configured: bool,
+    pub(crate) configured: bool,
     /// Found by the daemon (also Kubernetes and Cloud labels).
-    pub automatic: bool,
+    pub(crate) automatic: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,7 +99,7 @@ pub enum Collected {
 }
 
 impl Collected {
-    pub fn as_f64(self) -> f64 {
+    pub(crate) fn as_f64(self) -> f64 {
         match self {
             Self::Integer(v) => v as f64,
             Self::Float(v) => v,

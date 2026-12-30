@@ -478,7 +478,6 @@ impl State {
 /// The running state of one [`TimeGrouping`] in one query.
 #[derive(Clone, Debug)]
 pub struct Aggregator {
-    grouping: TimeGrouping,
     state: State,
 }
 
@@ -598,11 +597,7 @@ impl Aggregator {
             G::NumberOfTimes => condition(Tally::Times { times: 0, count: 0 }),
         };
 
-        Self { grouping, state }
-    }
-
-    pub fn grouping(&self) -> TimeGrouping {
-        self.grouping
+        Self { state }
     }
 
     /// Whether the executor has to deliver missing data as gap points. `percentage-of-time` always does, as

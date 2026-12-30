@@ -39,7 +39,7 @@ impl AccessPattern {
 
     /// The IP address is matched first; only when no word matches it is the client's name looked
     /// up (once, cached in `host`) and verified by a forward lookup. This blocks on DNS.
-    pub fn allows(&self, peer: Option<SocketAddr>, ip: &str, host: &mut String) -> bool {
+    pub(crate) fn allows(&self, peer: Option<SocketAddr>, ip: &str, host: &mut String) -> bool {
         self.allows_with(
             ip,
             host,

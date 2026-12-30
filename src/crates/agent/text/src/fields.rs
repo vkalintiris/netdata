@@ -35,23 +35,6 @@ named!(FieldType {
     Float = "float",
 });
 
-impl FieldType {
-    /// The plain JSON type of the values (`field_type_to_json_scalar_type()`).
-    pub const fn json_scalar_type(self) -> &'static str {
-        match self {
-            Self::Integer
-            | Self::Float
-            | Self::BarWithInteger
-            | Self::Duration
-            | Self::Timestamp => "number",
-            Self::Boolean => "boolean",
-            Self::String | Self::DetailString => "string",
-            Self::Array => "array",
-            Self::None => "unknown",
-        }
-    }
-}
-
 named!(FieldVisual {
     Value = "value",
     Bar = "bar",

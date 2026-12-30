@@ -22,11 +22,11 @@ use std::{
 };
 
 /// `DB_METADATA_VERSION`
-pub const META_VERSION: u32 = 20;
+pub(crate) const META_VERSION: u32 = 20;
 /// `DB_CONTEXT_METADATA_VERSION`
-pub const CONTEXT_VERSION: u32 = 1;
+pub(crate) const CONTEXT_VERSION: u32 = 1;
 /// `ML_METADATA_VERSION`
-pub const ML_VERSION: u32 = 2;
+pub(crate) const ML_VERSION: u32 = 2;
 
 /// `SQLITE_BUSY_DELAY_MS`, set on the metadata database only.
 const META_BUSY_TIMEOUT: Duration = Duration::from_millis(30);
@@ -227,7 +227,7 @@ pub fn open_meta(config: &Config) -> Result<Database, InitFailure> {
 
 /// Why [`open_context`] failed, and the database when it could still be opened: C goes on with it.
 pub struct ContextInitError {
-    pub failure: InitFailure,
+    pub(crate) failure: InitFailure,
     pub database: Option<Box<Database>>,
 }
 

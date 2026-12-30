@@ -4,7 +4,7 @@
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
-    pub proto: Option<String>,
+    pub(crate) proto: Option<String>,
     pub host: String,
     /// Absent unless given, or implied by `http` or `https`.
     pub port: Option<u16>,

@@ -31,14 +31,6 @@ fn words() {
     }
 }
 
-#[test]
-fn reconstruct() {
-    let mut out = Vec::new();
-    assert!(reconstruct_line(&mut out, &[b"a b", b""]));
-    assert_eq!(out, b"'a b' ''");
-    assert!(!reconstruct_line(&mut out, &[]));
-}
-
 // The iterator against the splitter that edits the line as C does.
 #[test]
 fn words_match_split() {

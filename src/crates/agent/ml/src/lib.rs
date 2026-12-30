@@ -38,10 +38,10 @@ pub use chart::{Counts, MlChart};
 pub use config::{Environment, MlConfig};
 pub use dimension::MlDimension;
 pub use host::{Detection, HostCounts, MlHost, write_detection_info};
-pub use nd_ml_core::{Model, SamplingMask, dbfile, storage, wire};
-pub use queue::{PassTiming, QueueSnapshot};
+pub use nd_ml_core::{Model, SamplingMask, storage, wire};
+pub use queue::QueueSnapshot;
 pub use store::{Batch, ModelStore, NewModel, Prune, StoreError};
 pub use train::{
-    Counters, Lookup, Registry, Resolved, SampleSource, Target, TrainResult, Trainer, Worker,
-    WorkerStats, Workers,
+    Counters, Lookup, Registry, Resolved, SampleSource, Target, Trainer, Worker, WorkerStats,
+    Workers,
 };

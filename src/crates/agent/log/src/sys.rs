@@ -72,17 +72,6 @@ pub(crate) fn redirect_stderr(to: BorrowedFd<'_>) -> io::Result<()> {
     nix::unistd::dup2_stderr(to).map_err(io::Error::from)
 }
 
-/// Whether `fd` is the stream that the `JOURNAL_STREAM` variable of systemd names, as `device:inode`.
-pub(crate) fn is_stream(fd: BorrowedFd<'_>, journal_stream: &str) -> bool {
-    let Some((device, inode)) = journal_stream.split_once(':') else {
-        return false;
-    };
-    let Ok(stat) = nix::sys::stat::fstat(fd) else {
-        return false;
-    };
-    device.parse() == Ok(stat.st_dev) && inode.parse() == Ok(stat.st_ino)
-}
-
 /// Writes to a pipe, socket or terminal, waiting for room at most until `deadline`. Returns the bytes written.
 ///
 /// A pipe or socket that reports room takes `PIPE_BUF` bytes without blocking. A terminal does not promise that,

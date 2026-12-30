@@ -112,9 +112,4 @@ async fn detection_runs_the_script_in_its_mode() {
     let mut info = SystemInfo::default();
     info.detect(&script).await.unwrap();
     assert_eq!(info.get(SystemField::Architecture), Some("x86_64"));
-    // it prints nothing and fails in the other mode
-    assert!(matches!(
-        RuntimeDetection::detect(&script).await,
-        Err(ScriptError::Failed(_))
-    ));
 }

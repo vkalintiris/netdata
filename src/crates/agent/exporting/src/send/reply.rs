@@ -4,11 +4,11 @@
 /// What the start of a reply says so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Head {
-    pub status: u16,
+    pub(crate) status: u16,
     /// The whole reply was read and the server keeps the connection.
-    pub reusable: bool,
+    pub(crate) reusable: bool,
     /// Nothing more of this reply has to be read.
-    pub complete: bool,
+    pub(crate) complete: bool,
 }
 
 fn find(data: &[u8], what: &[u8]) -> Option<usize> {

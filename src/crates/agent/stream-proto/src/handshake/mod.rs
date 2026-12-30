@@ -4,7 +4,7 @@
 
 mod request;
 
-pub use request::{ChildRequest, ParentRequest, Rejection, machine_guid_is_valid};
+pub use request::{ChildRequest, ParentRequest, Rejection};
 
 use crate::capabilities::Capabilities;
 
@@ -109,7 +109,7 @@ pub fn accept_reply(capabilities: Capabilities) -> String {
 
 /// How severe the child logs a refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LogPriority {
+pub(crate) enum LogPriority {
     Critical,
     Error,
     Notice,
@@ -124,10 +124,10 @@ pub struct Refusal {
     pub reply: &'static str,
     pub reason: HandshakeReason,
     /// How long the child waits before it tries this parent again.
-    pub retry_after_s: u32,
+    pub(crate) retry_after_s: u32,
     /// What the child logs.
-    pub message: &'static str,
-    pub priority: LogPriority,
+    pub(crate) message: &'static str,
+    pub(crate) priority: LogPriority,
 }
 
 macro_rules! refusals {
@@ -176,7 +176,7 @@ pub struct ReplyError {
     pub reason: HandshakeReason,
     pub retry_after_s: u32,
     pub message: &'static str,
-    pub priority: LogPriority,
+    pub(crate) priority: LogPriority,
 }
 
 /// Reads the whole of the parent's first reply, as received by one read of at most 4095 bytes

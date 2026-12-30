@@ -213,5 +213,4 @@ fn edge_cases() {
     assert_eq!(parse("1y 3q", "d", "d"), Some(635));
     assert_eq!(parse("1ago 2", "s", "s"), None);
     assert_eq!(parse_seconds("1y 3q"), Some(54_864_000));
-    assert_eq!(round_to_resolution(-90061, 60), -1501);
 }

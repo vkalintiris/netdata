@@ -49,7 +49,7 @@ pub enum StderrKind {
 pub struct StderrLine<'a> {
     /// The name given with [`Stderr::Log`](crate::Stderr::Log).
     pub name: &'a str,
-    pub pid: u32,
+    pub(crate) pid: u32,
     /// Without its newline and without control characters other than tabs.
     pub text: &'a str,
     pub kind: StderrKind,

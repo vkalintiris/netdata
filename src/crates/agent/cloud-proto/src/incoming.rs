@@ -87,7 +87,7 @@ impl SendAlarmCheckpoint {
 pub struct SendAlarmSnapshot {
     pub node_id: String,
     pub claim_id: String,
-    pub snapshot_uuid: String,
+    pub(crate) snapshot_uuid: String,
 }
 
 impl SendAlarmSnapshot {
@@ -181,7 +181,7 @@ impl StopStreamingContexts {
 pub struct CancelPendingRequest {
     pub request_id: String,
     /// Zero if the message has none.
-    pub timestamp: Timeval,
+    pub(crate) timestamp: Timeval,
     pub trace_id: String,
 }
 

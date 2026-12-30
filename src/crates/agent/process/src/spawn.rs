@@ -233,10 +233,10 @@ impl Command {
 
 /// A started process and the parent ends of its pipes.
 pub(crate) struct Started {
-    pub pid: Pid,
-    pub stdin: Option<OwnedFd>,
-    pub stdout: Option<OwnedFd>,
-    pub stderr: Option<(String, OwnedFd)>,
+    pub(crate) pid: Pid,
+    pub(crate) stdin: Option<OwnedFd>,
+    pub(crate) stdout: Option<OwnedFd>,
+    pub(crate) stderr: Option<(String, OwnedFd)>,
 }
 
 fn c_string(text: OsString) -> io::Result<CString> {

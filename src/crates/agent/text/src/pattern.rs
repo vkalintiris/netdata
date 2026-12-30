@@ -358,49 +358,6 @@ impl SimplePattern {
         }
         (alpha || wildcards) && !colon
     }
-
-    /// The words, when every one is a plain string compared exactly (no wildcard, not negative, case sensitive,
-    /// at most `max_len` bytes), so that a hash lookup can replace the matching. `None` otherwise.
-    pub fn exact_entries(&self, max_len: usize) -> Option<Vec<&[u8]>> {
-        if !self.case_sensitive || self.words.is_empty() {
-            return None;
-        }
-        self.words
-            .iter()
-            .map(|w| match w.segments.as_slice() {
-                [s] if !w.negative && s.mode == PrefixMode::Exact && s.text.len() <= max_len => {
-                    Some(&s.text[..])
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The first segment of every word (`simple_pattern_iterate()`).
-    pub fn iter_texts(&self) -> impl Iterator<Item = &[u8]> {
-        self.words.iter().map(|w| &w.segments[0].text[..])
-    }
-}
-
-/// `simple_pattern_contains_wildcards()`: whether `s` is more than one plain word.
-pub fn contains_wildcards(s: impl AsRef<[u8]>, separators: Separators<'_>) -> bool {
-    let s = until_nul(s.as_ref());
-    if at(s, 0) == b'!' {
-        return true;
-    }
-    let is_separator = separators.table();
-    let mut escape = false;
-    for &c in s {
-        if c == b'\\' && !escape {
-            escape = true;
-        } else {
-            if !escape && (is_separator[usize::from(c)] || c == b'*') {
-                return true;
-            }
-            escape = false;
-        }
-    }
-    false
 }
 
 #[cfg(test)]

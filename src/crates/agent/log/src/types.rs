@@ -3,7 +3,7 @@
 
 /// The log a record belongs to. Each has its own output, format and level.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Source {
+pub(crate) enum Source {
     Access,
     Aclk,
     Collector,
@@ -12,7 +12,7 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Access,
         Self::Aclk,
         Self::Collector,
@@ -21,7 +21,7 @@ impl Source {
     ];
 
     /// The value of the `source` field.
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Access => "access",
             Self::Aclk => "aclk",
@@ -31,7 +31,7 @@ impl Source {
         }
     }
 
-    pub fn from_name(name: &str) -> Option<Self> {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
 
@@ -43,7 +43,7 @@ impl Source {
 
 /// The syslog priorities. A lower number is more urgent.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Priority {
+pub(crate) enum Priority {
     Emergency,
     Alert,
     Critical,
@@ -66,7 +66,7 @@ impl Priority {
         Self::Debug,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Emergency => "emergency",
             Self::Alert => "alert",
@@ -80,7 +80,7 @@ impl Priority {
     }
 
     /// Accepts the long and the short names. Anything else is `info`.
-    pub fn from_name(name: &str) -> Self {
+    pub(crate) fn from_name(name: &str) -> Self {
         match name {
             "emerg" => Self::Emergency,
             "crit" => Self::Critical,
@@ -94,7 +94,7 @@ impl Priority {
     }
 
     /// The number journald and syslog use.
-    pub const fn number(self) -> u8 {
+    pub(crate) const fn number(self) -> u8 {
         self as u8
     }
 
@@ -176,15 +176,13 @@ impl Facility {
 
 /// The `msg_id` values that users search the journal for.
 pub mod msgid {
-    pub const FATAL: &str = "23e93dfccbf64e11aac858b9410d8a82";
+    pub(crate) const FATAL: &str = "23e93dfccbf64e11aac858b9410d8a82";
     pub const STARTUP: &str = "1e6061a9fbd44501b3ccc368119f2b69";
     pub const EXIT: &str = "02f47d350af5449197bf7a95b605a468";
     pub const STREAMING_FROM_CHILD: &str = "ed4cdb8f1beb4ad3b57cb3cae2d162fa";
     pub const STREAMING_TO_PARENT: &str = "6e2e3839067648968b646045dbf28d66";
     pub const ALERT_TRANSITION: &str = "9ce0cb58ab8b44df82c4bf1ad9ee22de";
-    pub const ALERT_NOTIFICATION: &str = "6db0018e83e34320ae2a659d78019fb7";
-    pub const SENSORS_STATE_TRANSITION: &str = "8ddaf5ba33a74078b609250db1e951f3";
-    pub const FLOOD_PROTECTION: &str = "ec87a56120d5431bace51e2fb8bba243";
+    pub(crate) const FLOOD_PROTECTION: &str = "ec87a56120d5431bace51e2fb8bba243";
     pub const ACLK_CONNECTION: &str = "acb33cb95778476baac702eb7e4e151d";
     pub const EXTREME_CARDINALITY: &str = "d1f59606dd4d41e3b217a0cfcae8e632";
     pub const DYNCFG_USER_ACTION: &str = "4fdf40816c124623a032b7fe73beacb8";

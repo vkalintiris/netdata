@@ -160,19 +160,19 @@ impl Outbound {
 }
 
 pub(crate) struct Limits {
-    pub max_outbound_frame: usize,
-    pub max_inbound_message: usize,
+    pub(crate) max_outbound_frame: usize,
+    pub(crate) max_inbound_message: usize,
 }
 
 pub(crate) struct Engine {
-    pub state: State,
+    pub(crate) state: State,
     /// The connection is to be closed once `out` has been written.
-    pub remove: bool,
+    pub(crate) remove: bool,
     /// The client did not keep up.
-    pub overflowed: bool,
+    pub(crate) overflowed: bool,
     /// The first `sent` bytes of `out` have been written.
-    pub out: Vec<u8>,
-    pub sent: usize,
+    pub(crate) out: Vec<u8>,
+    pub(crate) sent: usize,
     input: Vec<u8>,
     message: Vec<u8>,
     opcode: u8,
@@ -183,7 +183,7 @@ pub(crate) struct Engine {
     session: Option<Box<dyn Session>>,
     sender: Sender,
     /// The next thing another part of the program wants to send.
-    pub commands: mpsc::UnboundedReceiver<Command>,
+    pub(crate) commands: mpsc::UnboundedReceiver<Command>,
 }
 
 impl Engine {
@@ -230,7 +230,6 @@ impl Engine {
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::Data(frames) => self.push_data(&frames),
-            Command::Close(code, reason) => self.close_and_wait(code, &reason),
             Command::Overflow => self.overflow(),
             Command::Wake => {}
         }

@@ -21,7 +21,7 @@ const CACHED_STATEMENTS: usize = 128;
 /// One SQLite connection.
 ///
 /// The `sql` of [`execute`](Self::execute) and the queries is prepared once per connection and kept. For statements
-/// built at run time use [`execute_uncached`](Self::execute_uncached).
+/// built at run time use `execute_uncached`.
 pub struct Conn {
     db: Connection,
     counters: Arc<Counters>,
@@ -64,7 +64,11 @@ impl Conn {
     }
 
     /// [`execute`](Self::execute) for a statement that is made for this one time.
-    pub fn execute_uncached(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
+    pub(crate) fn execute_uncached(
+        &self,
+        sql: &str,
+        params: impl Params,
+    ) -> rusqlite::Result<usize> {
         let mut statement = self.db.prepare(sql)?;
         self.step(&mut statement, params, |_| ControlFlow::Continue(()))?;
         Ok(self.db.changes() as usize)

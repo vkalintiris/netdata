@@ -25,15 +25,14 @@ mod status;
 mod store;
 pub mod trace;
 
-pub use classify::{Exit, Priority, STARTUP_MESSAGE_ID};
+pub use classify::{Exit, Priority};
 pub use crash::{Crash, CrashRecord, CrashWriter, Recorded, SignalCode};
 pub use exit::{ExitReason, ExitTracker};
-pub use hardware::{Bios, Board, Chassis, Dmi, DmiProduct, HardwarePaths, Sys};
+pub use hardware::{Dmi, HardwarePaths};
 pub use report::{POST_TIMEOUT, POST_URL, Report, ReportMode, default_reports_enabled};
 pub use session::{Fatal, Identity, LastExit, Runtime, Session, SystemInfo};
 pub use status::{
-    Agent, Boot, CloudStatus, DaemonStatus, Disk, DiskSpace, Fault, Footprint, Host, HostId, Id,
-    Known, Memory, Metrics, NodeCounts, Os, Pair, Product, Profile, Shutdown, Status, Timestamp,
-    Timings,
+    Agent, Boot, CloudStatus, DaemonStatus, DiskSpace, Fault, Footprint, Host, HostId, Id, Known,
+    Memory, Metrics, NodeCounts, Pair, Product, Profile, Shutdown, Status, Timings,
 };
-pub use store::{Locations, PROGRESS_FILENAME, REPORTED_FILENAME, STATUS_FILENAME};
+pub use store::{Locations, PROGRESS_FILENAME, STATUS_FILENAME};

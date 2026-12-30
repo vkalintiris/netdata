@@ -59,8 +59,6 @@ pub struct MachineGuid {
     pub text: String,
     /// When the file was written.
     pub last_modified_ut: u64,
-    /// Ready in advance for the crash report, which cannot format it.
-    pub last_modified_rfc3339: String,
 }
 
 impl MachineGuid {
@@ -69,7 +67,6 @@ impl MachineGuid {
             uuid,
             text: uuid::unparse_lower(&uuid),
             last_modified_ut,
-            last_modified_rfc3339: nd_text::datetime::rfc3339(last_modified_ut, 2, true),
         }
     }
 }

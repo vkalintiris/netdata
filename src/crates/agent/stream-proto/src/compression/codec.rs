@@ -50,7 +50,7 @@ impl Encoder {
 }
 
 /// One compressing stream.
-pub struct Compressor {
+pub(crate) struct Compressor {
     algorithm: CompressionAlgorithm,
     level: i32,
     encoder: Encoder,
@@ -58,7 +58,10 @@ pub struct Compressor {
 }
 
 impl Compressor {
-    pub fn new(algorithm: CompressionAlgorithm, level: i32) -> Result<Self, CompressionError> {
+    pub(crate) fn new(
+        algorithm: CompressionAlgorithm,
+        level: i32,
+    ) -> Result<Self, CompressionError> {
         Ok(Self {
             algorithm,
             level,
@@ -67,12 +70,8 @@ impl Compressor {
         })
     }
 
-    pub fn algorithm(&self) -> CompressionAlgorithm {
-        self.algorithm
-    }
-
     /// Starts the stream again, without history.
-    pub fn reset(&mut self) -> Result<(), CompressionError> {
+    pub(crate) fn reset(&mut self) -> Result<(), CompressionError> {
         self.encoder = Encoder::new(self.algorithm, self.level)
             .ok_or(CompressionError::Init(self.algorithm))?;
         Ok(())
@@ -80,7 +79,11 @@ impl Compressor {
 
     /// Appends the next piece of the stream to `out`, enough for the other side to get all of `data`. It fails for an
     /// empty `data`, for more than 32 KiB of it, and when the piece would not fit in a frame.
-    pub fn compress(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), CompressionError> {
+    pub(crate) fn compress(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CompressionError> {
         let failed = CompressionError::Compress(self.algorithm);
         if data.is_empty() || data.len() > MAX_INPUT {
             return Err(failed);
@@ -141,7 +144,7 @@ enum Decoder {
 }
 
 /// One decompressing stream.
-pub struct Decompressor {
+pub(crate) struct Decompressor {
     algorithm: CompressionAlgorithm,
     decoder: Decoder,
     /// One byte more than a message may have, so that a full buffer shows an oversized one. LZ4 has its own.
@@ -149,7 +152,7 @@ pub struct Decompressor {
 }
 
 impl Decompressor {
-    pub fn new(algorithm: CompressionAlgorithm) -> Result<Self, CompressionError> {
+    pub(crate) fn new(algorithm: CompressionAlgorithm) -> Result<Self, CompressionError> {
         let init = CompressionError::Init(algorithm);
         let decoder = match algorithm {
             CompressionAlgorithm::Zstd => {
@@ -181,12 +184,8 @@ impl Decompressor {
         })
     }
 
-    pub fn algorithm(&self) -> CompressionAlgorithm {
-        self.algorithm
-    }
-
     /// The plain text of the next piece of the stream, between 1 and 16384 bytes. After an error the stream is lost.
-    pub fn decompress(&mut self, data: &[u8]) -> Result<&[u8], CompressionError> {
+    pub(crate) fn decompress(&mut self, data: &[u8]) -> Result<&[u8], CompressionError> {
         let failed = CompressionError::Decompress(self.algorithm);
         if data.is_empty() {
             return Err(failed);

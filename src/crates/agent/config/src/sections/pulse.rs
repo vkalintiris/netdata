@@ -5,15 +5,10 @@ use crate::Config;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plugins {
-    pub idlejitter: bool,
     /// The daemon's own charts.
     pub pulse: bool,
     pub profile: bool,
-    pub tc: bool,
-    pub diskspace: bool,
     pub proc: bool,
-    pub cgroups: bool,
-    pub timex: bool,
 }
 
 pub fn extended(config: &Config) -> bool {
@@ -22,15 +17,19 @@ pub fn extended(config: &Config) -> bool {
 
 pub fn plugins(config: &Config) -> Plugins {
     let get = |name: &str, default: bool| config.get_bool("plugins", name, default);
+    // all are read for /netdata.conf, in the order of C; the collectors take their own switches
+    get("idlejitter", true);
+    let pulse = get("netdata pulse", true);
+    let profile = get("profile", false);
+    get("tc", true);
+    get("diskspace", true);
+    let proc = get("proc", true);
+    get("cgroups", true);
+    get("timex", true);
     Plugins {
-        idlejitter: get("idlejitter", true),
-        pulse: get("netdata pulse", true),
-        profile: get("profile", false),
-        tc: get("tc", true),
-        diskspace: get("diskspace", true),
-        proc: get("proc", true),
-        cgroups: get("cgroups", true),
-        timex: get("timex", true),
+        pulse,
+        profile,
+        proc,
     }
 }
 

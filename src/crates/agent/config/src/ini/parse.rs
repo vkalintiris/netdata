@@ -134,7 +134,7 @@ impl Config {
     }
 
     /// [`Config::load`] for the file that the command line names, which may also be a pipe.
-    pub fn load_named(&self, file: &Path, overwrite_used: bool) -> bool {
+    pub(crate) fn load_named(&self, file: &Path, overwrite_used: bool) -> bool {
         let read = nd_files::read_named(file, LARGEST_FILE, PATIENCE);
         self.add(file, read, overwrite_used, None)
     }

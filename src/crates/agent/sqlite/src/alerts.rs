@@ -24,7 +24,7 @@ use std::{
 };
 
 /// The version in `PRAGMA user_version`.
-pub const ALERTS_VERSION: u32 = 1;
+pub(crate) const ALERTS_VERSION: u32 = 1;
 
 const FILE: &str = "alerts.db";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);

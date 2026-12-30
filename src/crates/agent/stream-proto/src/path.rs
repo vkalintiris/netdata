@@ -192,11 +192,6 @@ fn write_strings<'a>(out: &mut String, items: impl Iterator<Item = &'a str>) {
     out.push(']');
 }
 
-/// The command that carries a path, in either direction.
-pub fn command(json: &str) -> String {
-    format!("JSON STREAM_PATH\n{json}\nJSON_PAYLOAD_END\n")
-}
-
 /// A received text that is not JSON. The stored path stays as it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("cannot parse the stream path JSON")]

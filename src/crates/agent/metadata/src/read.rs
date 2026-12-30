@@ -169,7 +169,7 @@ impl Reader {
         Ok(loaded)
     }
 
-    pub fn system_info(&self, host: Uuid) -> Result<Vec<(String, String)>, Error> {
+    pub(crate) fn system_info(&self, host: Uuid) -> Result<Vec<(String, String)>, Error> {
         let mut values = Vec::new();
         self.meta.query(
             "SELECT system_key, system_value FROM host_info WHERE host_id = ?1",
@@ -184,7 +184,7 @@ impl Reader {
         Ok(values)
     }
 
-    pub fn host_labels(&self, host: Uuid) -> Result<Vec<Label>, Error> {
+    pub(crate) fn host_labels(&self, host: Uuid) -> Result<Vec<Label>, Error> {
         let sql = "SELECT label_key, label_value, source_type FROM host_label WHERE host_id = ?1";
         labels(&self.meta, sql, host)
     }

@@ -29,6 +29,5 @@ zlib-rs = "0.6"
 [dev-dependencies]
 flate2 = { workspace = true }
 rcgen = { workspace = true }
-rustls = { workspace = true, features = ["std", "tls12"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

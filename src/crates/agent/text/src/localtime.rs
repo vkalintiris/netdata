@@ -6,16 +6,16 @@ use chrono::{DateTime, Datelike, Local, Timelike};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tm {
-    pub year: i64,
-    pub month: u32,
-    pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
-    pub second: u32,
+    pub(crate) year: i64,
+    pub(crate) month: u32,
+    pub(crate) day: u32,
+    pub(crate) hour: u32,
+    pub(crate) minute: u32,
+    pub(crate) second: u32,
     /// Sunday is zero.
-    pub weekday: u32,
+    pub(crate) weekday: u32,
     /// Seconds east of UTC.
-    pub offset: i64,
+    pub(crate) offset: i64,
 }
 
 /// Days since the epoch of a date of the proleptic Gregorian calendar. Days past the end of a month roll over.

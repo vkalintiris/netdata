@@ -92,28 +92,28 @@ pub(crate) enum Step {
 #[derive(Default)]
 pub(crate) struct History {
     /// The Cloud URL of the last attempt.
-    pub base_url: Option<String>,
+    pub(crate) base_url: Option<String>,
     /// Sessions since the start.
-    pub connections: u64,
-    pub last_connect: i64,
-    pub last_connect_puback: i64,
-    pub last_disconnect: i64,
-    pub next_attempt: i64,
-    pub last_backoff: Duration,
+    pub(crate) connections: u64,
+    pub(crate) last_connect: i64,
+    pub(crate) last_connect_puback: i64,
+    pub(crate) last_disconnect: i64,
+    pub(crate) next_attempt: i64,
+    pub(crate) last_backoff: Duration,
     /// Of this session, or the last one. As the next two.
-    pub pubacks: u64,
-    pub received: u64,
-    pub publish_latency: Duration,
+    pub(crate) pubacks: u64,
+    pub(crate) received: u64,
+    pub(crate) publish_latency: Duration,
 }
 
 pub(crate) struct State {
-    pub claim_id: Option<Uuid>,
+    pub(crate) claim_id: Option<Uuid>,
     /// Why there is no claim.
-    pub claim_failure: Option<String>,
-    pub banned: bool,
+    pub(crate) claim_failure: Option<String>,
+    pub(crate) banned: bool,
     /// Cloud wants no attempt with this target before. Another claim or address does not wait for it.
     blocked: Option<(Target, Instant)>,
-    pub history: History,
+    pub(crate) history: History,
     session: Option<Session>,
     /// Of this session, or the last one: an answer to a query that outlived its session still names one.
     session_id: u64,

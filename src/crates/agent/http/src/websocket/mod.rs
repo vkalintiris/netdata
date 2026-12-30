@@ -27,20 +27,18 @@ use engine::{Engine, Limits, Outbound, State};
 
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const DEFAULT_FRAME_SIZE: usize = 4 * 1024 * 1024;
-/// The largest text a broadcast may carry.
-const MAX_BROADCAST: usize = 4 * 1024 * 1024;
 
-pub mod close_code {
-    pub const NORMAL: u16 = 1000;
-    pub const GOING_AWAY: u16 = 1001;
-    pub const PROTOCOL_ERROR: u16 = 1002;
-    pub const INVALID_PAYLOAD: u16 = 1007;
-    pub const POLICY_VIOLATION: u16 = 1008;
-    pub const MESSAGE_TOO_BIG: u16 = 1009;
-    pub const INTERNAL_ERROR: u16 = 1011;
+pub(crate) mod close_code {
+    pub(crate) const NORMAL: u16 = 1000;
+    pub(crate) const GOING_AWAY: u16 = 1001;
+    pub(crate) const PROTOCOL_ERROR: u16 = 1002;
+    pub(crate) const INVALID_PAYLOAD: u16 = 1007;
+    pub(crate) const POLICY_VIOLATION: u16 = 1008;
+    pub(crate) const MESSAGE_TOO_BIG: u16 = 1009;
+    pub(crate) const INTERNAL_ERROR: u16 = 1011;
 
     /// May appear in a close frame.
-    pub fn is_valid(code: u16) -> bool {
+    pub(crate) fn is_valid(code: u16) -> bool {
         matches!(code, 1000..=1003 | 1007..=1011 | 3000..=4999)
     }
 }
@@ -54,7 +52,7 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Protocol::JsonRpc => "jsonrpc",
             Protocol::Echo => "echo",
@@ -79,7 +77,6 @@ pub enum Message {
 pub(crate) enum Command {
     /// The frames of one message.
     Data(Vec<u8>),
-    Close(u16, String),
     /// A message did not fit in the backlog.
     Overflow,
     /// The session may take messages again.
@@ -107,10 +104,6 @@ impl Sender {
     pub fn wake(&self) {
         let _ = self.tx.send(Command::Wake);
     }
-
-    pub fn close(&self, code: u16, reason: impl Into<String>) {
-        let _ = self.tx.send(Command::Close(code, reason.into()));
-    }
 }
 
 /// What the owner of a connection does with it. Calls run on the threads of heavy
@@ -132,33 +125,12 @@ pub trait Session: Send + 'static {
 
 /// The connected clients of a server.
 #[derive(Clone, Default)]
-pub struct Clients {
+pub(crate) struct Clients {
     next: Arc<AtomicU64>,
     senders: Arc<Mutex<HashMap<u64, Sender>>>,
 }
 
 impl Clients {
-    /// Sends a text to every client. Messages over 4 MiB are refused.
-    pub fn broadcast(&self, text: &str) -> bool {
-        if text.len() > MAX_BROADCAST {
-            tracing::error!("websocket broadcast too large: {} bytes", text.len());
-            return false;
-        }
-        // compressing for every client is not for under the lock
-        let senders: Vec<Sender> = {
-            let senders = self.senders.lock().unwrap_or_else(|e| e.into_inner());
-            senders.values().cloned().collect()
-        };
-        for sender in senders {
-            sender.send(Message::Text(text.to_string()));
-        }
-        true
-    }
-
-    pub fn count(&self) -> usize {
-        self.senders.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
-
     fn insert(&self, sender: Sender) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut senders = self.senders.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,7 +146,7 @@ impl Clients {
 
 /// An accepted handshake: the bytes of the 101 and the engine that takes over.
 pub(crate) struct Accepted {
-    pub response: Vec<u8>,
+    pub(crate) response: Vec<u8>,
     engine: Engine,
     sender: Sender,
 }
@@ -325,10 +297,10 @@ pub(crate) fn handshake(
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Timers {
-    pub tick: Duration,
-    pub ping_after: Duration,
-    pub close_after: Duration,
-    pub closing_wait: Duration,
+    pub(crate) tick: Duration,
+    pub(crate) ping_after: Duration,
+    pub(crate) close_after: Duration,
+    pub(crate) closing_wait: Duration,
 }
 
 impl Default for Timers {

@@ -28,7 +28,7 @@ pub enum SocketError {
 ///
 /// `ipv4_only` is memory between calls: it is set when an IPv6 address was still connecting at the
 /// deadline, and while set IPv6 addresses are skipped.
-pub async fn connect(
+pub(crate) async fn connect(
     host: &str,
     port: u16,
     timeout: Duration,

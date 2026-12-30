@@ -3,7 +3,7 @@
 //!
 //! A signal handler cannot look up names: that reads the debug information, with memory and locks. It writes
 //! addresses, relative to their module, and the build id of each module ([`Tracer::of_signal`]). The next start adds
-//! the names where its modules are the same builds ([`resolve`]). Elsewhere, such as for a panic, the names are
+//! the names where its modules are the same builds (`resolve`). Elsewhere, such as for a panic, the names are
 //! looked up at once ([`here`]).
 //!
 //! Addresses are written without `0x`: what has it does not count when reports are compared, and here they are what
@@ -249,7 +249,7 @@ fn text(frames: &[Frame<'_>], footer: &str) -> String {
 
 /// Adds the names to a trace of addresses, where a module of it is the same build as one that is loaded now. `None`
 /// when `trace` is not a trace of addresses, or nothing of it can be named.
-pub fn resolve(trace: &str) -> Option<String> {
+pub(crate) fn resolve(trace: &str) -> Option<String> {
     let lines = trace.lines();
     let ids: Vec<(&str, &str)> = lines
         .clone()

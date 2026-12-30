@@ -49,7 +49,7 @@ reasons! {
 impl ExitReason {
     pub const NONE: ExitReason = ExitReason(0);
 
-    pub const NORMAL: ExitReason = ExitReason(
+    pub(crate) const NORMAL: ExitReason = ExitReason(
         Self::SIGINT.0
             | Self::SIGTERM.0
             | Self::SIGQUIT.0
@@ -61,7 +61,7 @@ impl ExitReason {
     );
 
     /// SIGABRT is not here: it is abnormal, but a fatal error raises it too.
-    pub const DEADLY_SIGNAL: ExitReason = ExitReason(
+    pub(crate) const DEADLY_SIGNAL: ExitReason = ExitReason(
         Self::SIGBUS.0
             | Self::SIGSEGV.0
             | Self::SIGFPE.0
@@ -71,7 +71,7 @@ impl ExitReason {
             | Self::SIGXFSZ.0,
     );
 
-    pub const ABNORMAL: ExitReason = ExitReason(
+    pub(crate) const ABNORMAL: ExitReason = ExitReason(
         Self::DEADLY_SIGNAL.0
             | Self::SIGABRT.0
             | Self::FATAL.0
@@ -81,11 +81,11 @@ impl ExitReason {
     );
 
     /// Any of the bits of `other`.
-    pub fn intersects(self, other: ExitReason) -> bool {
+    pub(crate) fn intersects(self, other: ExitReason) -> bool {
         self.0 & other.0 != 0
     }
 
-    pub fn is_none(self) -> bool {
+    pub(crate) fn is_none(self) -> bool {
         self.0 == 0
     }
 

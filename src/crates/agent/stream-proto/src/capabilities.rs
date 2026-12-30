@@ -119,7 +119,7 @@ impl Capabilities {
     }
 
     /// The version number told to a peer that negotiates numbers (`stream_capabilities_to_vn`).
-    pub fn old_version(self) -> i32 {
+    pub(crate) fn old_version(self) -> i32 {
         if self.contains(Self::LZ4) {
             5
         } else if self.contains(Self::CLABELS) {
@@ -138,7 +138,7 @@ impl Capabilities {
     }
 
     /// The capability of a name; empty for an unknown one.
-    pub fn from_cap_name(name: &str) -> Self {
+    pub(crate) fn from_cap_name(name: &str) -> Self {
         NAMES
             .iter()
             .find(|(_, n)| *n == name)

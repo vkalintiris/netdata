@@ -37,9 +37,9 @@ pub(crate) fn clean(value: &str, max: usize) -> String {
 /// When something was first and last seen, and how often.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen {
-    pub first: u32,
-    pub last: u32,
-    pub usages: u32,
+    pub(crate) first: u32,
+    pub(crate) last: u32,
+    pub(crate) usages: u32,
 }
 
 impl Seen {
@@ -82,15 +82,15 @@ impl Strings {
 
 pub(crate) struct PersonUrl {
     /// The name the person's browser knows the machine by.
-    pub name: Arc<str>,
-    pub machine: Uuid,
-    pub seen: Seen,
+    pub(crate) name: Arc<str>,
+    pub(crate) machine: Uuid,
+    pub(crate) seen: Seen,
 }
 
 pub(crate) struct Person {
-    pub seen: Seen,
+    pub(crate) seen: Seen,
     /// By URL.
-    pub urls: IndexMap<Arc<str>, PersonUrl>,
+    pub(crate) urls: IndexMap<Arc<str>, PersonUrl>,
 }
 
 impl Person {
@@ -107,9 +107,9 @@ impl Person {
 }
 
 pub(crate) struct Machine {
-    pub seen: Seen,
+    pub(crate) seen: Seen,
     /// By URL.
-    pub urls: IndexMap<Arc<str>, Seen>,
+    pub(crate) urls: IndexMap<Arc<str>, Seen>,
 }
 
 impl Machine {
@@ -130,19 +130,19 @@ pub(crate) enum Change {
 }
 
 pub(crate) struct LogEntry {
-    pub change: Change,
-    pub time: u32,
-    pub person: Uuid,
-    pub machine: Uuid,
+    pub(crate) change: Change,
+    pub(crate) time: u32,
+    pub(crate) person: Uuid,
+    pub(crate) machine: Uuid,
     /// Where the browser was.
-    pub url: String,
+    pub(crate) url: String,
 }
 
 /// How long a name and a URL may be.
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
-    pub url: usize,
-    pub name: usize,
+    pub(crate) url: usize,
+    pub(crate) name: usize,
 }
 
 /// How many entries the URL lists of one side hold, and the memory they take.
@@ -162,10 +162,10 @@ impl Size {
 /// Persons and machines in the order they appeared, which is the order they are saved in.
 #[derive(Default)]
 pub(crate) struct Store {
-    pub persons: IndexMap<Uuid, Person>,
-    pub machines: IndexMap<Uuid, Machine>,
+    pub(crate) persons: IndexMap<Uuid, Person>,
+    pub(crate) machines: IndexMap<Uuid, Machine>,
     /// Accesses ever recorded.
-    pub usages: u64,
+    pub(crate) usages: u64,
     persons_urls: Size,
     machines_urls: Size,
     /// The URLs and names of all the lists.

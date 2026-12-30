@@ -20,10 +20,10 @@ const ZONE_FILE_MAX: u64 = 64 * 1024;
 /// Where the name of the timezone is looked for.
 #[derive(Clone, Debug)]
 pub struct Sources {
-    pub localtime: PathBuf,
-    pub timezone_file: PathBuf,
+    pub(crate) localtime: PathBuf,
+    pub(crate) timezone_file: PathBuf,
     /// Where the zone files are: `TZDIR`.
-    pub zoneinfo: PathBuf,
+    pub(crate) zoneinfo: PathBuf,
 }
 
 impl Sources {
@@ -47,9 +47,9 @@ pub struct Timezone {
     /// Seconds east of UTC.
     pub offset: i32,
     /// The name is one of the zone database, not an abbreviation from the C library.
-    pub is_tzdb_name: bool,
+    pub(crate) is_tzdb_name: bool,
     /// The user set `[global] timezone`.
-    pub user_configured: bool,
+    pub(crate) user_configured: bool,
 }
 
 /// What the machine says, before the configuration has its say.
@@ -57,7 +57,7 @@ pub struct Timezone {
 pub struct Detected {
     /// The default of `[global] timezone`.
     pub name: String,
-    pub is_tzdb_name: bool,
+    pub(crate) is_tzdb_name: bool,
 }
 
 fn is_name_byte(c: u8) -> bool {
@@ -65,7 +65,7 @@ fn is_name_byte(c: u8) -> bool {
 }
 
 /// `timezone_name_is_safe_tzdb_path()`: relative, and without dots.
-pub fn is_safe_tzdb_name(name: &str) -> bool {
+pub(crate) fn is_safe_tzdb_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('/') && name.bytes().all(is_name_byte)
 }
 
@@ -78,7 +78,7 @@ fn is_abbreviation(text: &str) -> bool {
 }
 
 /// `detect_system_timezone_name()`: from the target of `/etc/localtime`, else from `/etc/timezone`.
-pub fn detect_name(sources: &Sources) -> Option<String> {
+pub(crate) fn detect_name(sources: &Sources) -> Option<String> {
     use std::os::unix::ffi::OsStringExt;
 
     // the link is authoritative: the file can lag behind it

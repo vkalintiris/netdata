@@ -46,7 +46,7 @@ pub struct Db {
     /// Samples kept per metric by the modes without dbengine.
     pub history_entries: i64,
     /// Memory deduplication.
-    pub ksm: OnDemand,
+    pub(crate) ksm: OnDemand,
     pub cleanup_orphan_hosts_seconds: i64,
     /// Zero keeps ephemeral hosts.
     pub cleanup_ephemeral_hosts_seconds: i64,
@@ -175,7 +175,7 @@ pub fn load(config: &Config, profile: &ProfileDefaults) -> Db {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tier {
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Samples of the previous tier that make one of this tier; for tier 0, the update every.
     pub grouping: i64,
     /// Zero for no limit.
@@ -190,7 +190,6 @@ pub struct Dbengine {
     /// Bytes of RAM to leave free; zero disables the protection.
     pub out_of_memory_protection: u64,
     pub use_direct_io: bool,
-    pub journal_v2_unmount_seconds: i64,
     pub pages_per_extent: u32,
     pub backfill: Backfill,
     pub tiers: Vec<Tier>,
@@ -229,7 +228,8 @@ pub fn dbengine(
     }
 
     let use_direct_io = config.get_bool(SECTION, "dbengine use direct io", true);
-    let unmount = config.get_duration_seconds(
+    // read for /netdata.conf; the journals are not mapped into memory
+    config.get_duration_seconds(
         SECTION,
         "dbengine journal v2 unmount time",
         profile.journal_v2_unmount_seconds,
@@ -333,7 +333,6 @@ pub fn dbengine(
         use_all_ram_for_caches: use_all_ram && protection != 0,
         out_of_memory_protection: protection,
         use_direct_io,
-        journal_v2_unmount_seconds: unmount,
         pages_per_extent: pages as u32,
         backfill,
         tiers,

@@ -35,10 +35,10 @@ pub fn api_command(action: &str, path: &str, id: &str, name: &str) -> Result<Str
 /// `config <id> <command> [<name>]`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct UserCommand {
-    pub id: String,
-    pub action: Action,
+    pub(crate) id: String,
+    pub(crate) action: Action,
     /// Empty for a command without a name.
-    pub name: String,
+    pub(crate) name: String,
 }
 
 impl UserCommand {

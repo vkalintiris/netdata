@@ -434,11 +434,6 @@ impl MlDimension {
     pub fn models(&self) -> Vec<Model> {
         self.0.lock().models.clone()
     }
-
-    /// Bytes of the state and its models.
-    pub fn memory(&self) -> u64 {
-        self.0.lock().memory()
-    }
 }
 
 #[cfg(test)]

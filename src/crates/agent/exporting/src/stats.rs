@@ -52,7 +52,7 @@ pub struct ChartSpec {
     pub priority: i32,
     pub chart_type: ChartType,
     pub divisor: i32,
-    pub dimensions: &'static [&'static str],
+    pub(crate) dimensions: &'static [&'static str],
     values: fn(&Stats) -> [u64; 5],
 }
 

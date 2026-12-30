@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The charts of ML: what C creates in `ml/ad_charts.cc`, and the values of each update.
 //!
-//! All are of plugin `ml.plugin` and take `update every` from localhost, except those of [`Scope::Pulse`]. The values
-//! of a chart are in the order of its dimensions.
+//! All are of plugin `ml.plugin` and take `update every` from localhost, except those of the self-monitoring thread, which
+//! takes its own. `nd-pulse` puts them on their hosts. The values of a chart are in the order of its dimensions.
 
 use nd_base::{Algorithm, ChartType};
 
@@ -10,20 +10,8 @@ use crate::{Counters, Detection, QueueSnapshot, WorkerStats};
 
 pub const PLUGIN: &str = "ml.plugin";
 
-/// Where a chart is created, and how its id is formed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    /// On each host with ML: id `<id>_on_<machine guid of localhost>`, name `<id>_on_<hostname of localhost>`.
-    Host,
-    /// On localhost.
-    Localhost,
-    /// On localhost, by the self-monitoring thread with its `update every`, when its extended statistics are on.
-    Pulse,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct ChartSpec {
-    pub scope: Scope,
     /// Only with `enable statistics charts`.
     pub statistics: bool,
     /// Whether the chart is flagged as one of anomaly detection, which `stream anomaly detection charts` decides
@@ -49,7 +37,6 @@ pub struct ChartSpec {
 const FAMILY: &str = "machine learning";
 
 const fn chart(
-    scope: Scope,
     id: &'static str,
     context: &'static str,
     title: &'static str,
@@ -58,7 +45,6 @@ const fn chart(
     dimensions: &'static [&'static str],
 ) -> ChartSpec {
     ChartSpec {
-        scope,
         statistics: true,
         anomaly_detection: true,
         type_id: "netdata",
@@ -92,12 +78,11 @@ const fn detection(
         type_id: "anomaly_detection",
         family,
         module: "detection",
-        ..chart(Scope::Host, id, context, title, units, priority, dimensions)
+        ..chart(id, context, title, units, priority, dimensions)
     }
 }
 
-pub const ML_STATUS: ChartSpec = chart(
-    Scope::Host,
+pub(crate) const ML_STATUS: ChartSpec = chart(
     "machine_learning_status",
     "netdata.ml_status",
     "Machine learning status",
@@ -106,8 +91,7 @@ pub const ML_STATUS: ChartSpec = chart(
     &["enabled", "disabled-sp"],
 );
 
-pub const METRIC_TYPES: ChartSpec = chart(
-    Scope::Host,
+pub(crate) const METRIC_TYPES: ChartSpec = chart(
     "metric_types",
     "netdata.ml_metric_types",
     "Dimensions by metric type",
@@ -116,8 +100,7 @@ pub const METRIC_TYPES: ChartSpec = chart(
     &["constant", "variable"],
 );
 
-pub const TRAINING_STATUS: ChartSpec = chart(
-    Scope::Host,
+pub(crate) const TRAINING_STATUS: ChartSpec = chart(
     "training_status",
     "netdata.ml_training_status",
     "Training status of dimensions",
@@ -133,7 +116,7 @@ pub const TRAINING_STATUS: ChartSpec = chart(
     ],
 );
 
-pub const DIMENSIONS: ChartSpec = ChartSpec {
+pub(crate) const DIMENSIONS: ChartSpec = ChartSpec {
     module: "training",
     ..detection(
         "dimensions",
@@ -146,7 +129,7 @@ pub const DIMENSIONS: ChartSpec = ChartSpec {
     )
 };
 
-pub const ML_RUNNING: ChartSpec = detection(
+pub(crate) const ML_RUNNING: ChartSpec = detection(
     "ml_running",
     "anomaly_detection",
     "anomaly_detection.ml_running",
@@ -156,7 +139,7 @@ pub const ML_RUNNING: ChartSpec = detection(
     &["ml_running"],
 );
 
-pub const ANOMALY_RATE: ChartSpec = ChartSpec {
+pub(crate) const ANOMALY_RATE: ChartSpec = ChartSpec {
     divisor: 100,
     ..detection(
         "anomaly_rate",
@@ -183,7 +166,7 @@ pub const CONTEXT_ANOMALY_RATE: ChartSpec = ChartSpec {
     )
 };
 
-pub const DETECTOR_EVENTS: ChartSpec = detection(
+pub(crate) const DETECTOR_EVENTS: ChartSpec = detection(
     "anomaly_detection",
     "anomaly_detection",
     "anomaly_detection.detector_events",
@@ -193,10 +176,9 @@ pub const DETECTOR_EVENTS: ChartSpec = detection(
     &["above_threshold", "new_anomaly_event"],
 );
 
-pub const QUEUE_OPS: ChartSpec = ChartSpec {
+pub(crate) const QUEUE_OPS: ChartSpec = ChartSpec {
     algorithm: Algorithm::Incremental,
     ..chart(
-        Scope::Localhost,
         "training_queue_ops",
         "netdata.ml_queue_ops",
         "Training queue operations",
@@ -211,8 +193,7 @@ pub const QUEUE_OPS: ChartSpec = ChartSpec {
     )
 };
 
-pub const QUEUE_SIZE: ChartSpec = chart(
-    Scope::Localhost,
+pub(crate) const QUEUE_SIZE: ChartSpec = chart(
     "training_queue_size",
     "netdata.ml_queue_size",
     "Training queue size",
@@ -221,8 +202,7 @@ pub const QUEUE_SIZE: ChartSpec = chart(
     &["items"],
 );
 
-pub const TRAINING_PASS: ChartSpec = chart(
-    Scope::Localhost,
+pub(crate) const TRAINING_PASS: ChartSpec = chart(
     "training_queue_pass",
     "netdata.ml_training_pass",
     "Training pass",
@@ -231,11 +211,10 @@ pub const TRAINING_PASS: ChartSpec = chart(
     &["entries", "key-0 entries"],
 );
 
-pub const WORKER_TIME: ChartSpec = ChartSpec {
+pub(crate) const WORKER_TIME: ChartSpec = ChartSpec {
     algorithm: Algorithm::Incremental,
     divisor: 1000,
     ..chart(
-        Scope::Localhost,
         "training_queue_#_time_stats",
         "netdata.ml_training_time_stats",
         "Training time stats",
@@ -251,10 +230,9 @@ pub const WORKER_TIME: ChartSpec = ChartSpec {
     )
 };
 
-pub const WORKER_RESULTS: ChartSpec = ChartSpec {
+pub(crate) const WORKER_RESULTS: ChartSpec = ChartSpec {
     algorithm: Algorithm::Incremental,
     ..chart(
-        Scope::Localhost,
         "training_queue_#_results",
         "netdata.ml_training_results",
         "Training results",
@@ -281,11 +259,11 @@ const fn pulse(
     ChartSpec {
         anomaly_detection: false,
         module: "detection",
-        ..chart(Scope::Pulse, id, context, title, units, 890002, dimensions)
+        ..chart(id, context, title, units, 890002, dimensions)
     }
 }
 
-pub const MODELS_CONSULTED: ChartSpec = ChartSpec {
+pub(crate) const MODELS_CONSULTED: ChartSpec = ChartSpec {
     algorithm: Algorithm::Incremental,
     chart_type: ChartType::Area,
     ..pulse(
@@ -297,7 +275,7 @@ pub const MODELS_CONSULTED: ChartSpec = ChartSpec {
     )
 };
 
-pub const MODELS_STREAMED: ChartSpec = ChartSpec {
+pub(crate) const MODELS_STREAMED: ChartSpec = ChartSpec {
     algorithm: Algorithm::Incremental,
     ..pulse(
         "ml_models_streamed",
@@ -309,7 +287,7 @@ pub const MODELS_STREAMED: ChartSpec = ChartSpec {
 };
 
 /// The value is in KiB: the bytes of the state of all dimensions, summed over [`Detection::counts`].
-pub const MEMORY_USED: ChartSpec = ChartSpec {
+pub(crate) const MEMORY_USED: ChartSpec = ChartSpec {
     multiplier: 1024,
     ..pulse(
         "ml_memory_used",

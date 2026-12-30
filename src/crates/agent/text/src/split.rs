@@ -23,7 +23,7 @@ pub enum Delimiters {
 }
 
 impl Delimiters {
-    pub fn contains(self, c: u8) -> bool {
+    pub(crate) fn contains(self, c: u8) -> bool {
         match self {
             Self::Whitespace => is_space(c),
             Self::Pluginsd => is_space(c) || c == b'=',
@@ -93,19 +93,6 @@ pub fn split(line: &mut [u8], delimiters: Delimiters, max_words: usize) -> Vec<&
         .collect()
 }
 
-/// `line_splitter_reconstruct_line()`: the words, each between single quotes. False when there are none.
-pub fn reconstruct_line(out: &mut Vec<u8>, words: &[&[u8]]) -> bool {
-    for (i, word) in words.iter().enumerate() {
-        if i != 0 {
-            out.push(b' ');
-        }
-        out.push(b'\'');
-        out.extend_from_slice(word);
-        out.push(b'\'');
-    }
-    !words.is_empty()
-}
-
 const PLAIN: u8 = 0;
 const SPACE: u8 = 1;
 const QUOTE: u8 = 2;
@@ -161,17 +148,6 @@ impl<'a> Words<'a> {
             count: 0,
             class: &WHITESPACE,
         }
-    }
-
-    /// How many words have been returned so far.
-    pub fn taken(&self) -> usize {
-        self.count
-    }
-
-    /// Consumes the remaining words and returns how many the line has in total.
-    pub fn total(mut self) -> usize {
-        while self.next().is_some() {}
-        self.count
     }
 }
 

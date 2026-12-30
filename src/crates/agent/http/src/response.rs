@@ -54,7 +54,7 @@ pub struct Response {
     /// Responses are not cacheable unless said otherwise. Only a 200 can be.
     pub cacheable: bool,
     /// Seconds since the epoch; 0 takes the current time.
-    pub date: i64,
+    pub(crate) date: i64,
     /// 0 is derived from `date`.
     pub expires: i64,
     pub has_cookies: bool,
@@ -84,7 +84,7 @@ impl Response {
     }
 
     /// Replaces the body by an HTML message.
-    pub fn html(&mut self, code: u16, message: impl Into<Vec<u8>>) -> u16 {
+    pub(crate) fn html(&mut self, code: u16, message: impl Into<Vec<u8>>) -> u16 {
         self.text(code, message);
         self.content_type = ContentType::Html;
         code
@@ -107,14 +107,8 @@ impl Response {
         }
     }
 
-    pub fn service_unavailable(&mut self) -> u16 {
+    pub(crate) fn service_unavailable(&mut self) -> u16 {
         self.text(503, "This service is currently unavailable.")
-    }
-
-    /// For bodies made by plugins or children: a browser must not treat them as a document.
-    pub fn add_data_headers(&mut self) {
-        self.headers
-            .push_str("X-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox\r\n");
     }
 }
 
@@ -134,19 +128,6 @@ pub enum GzipStrategy {
     HuffmanOnly,
     Rle,
     Fixed,
-}
-
-impl GzipStrategy {
-    /// The configuration values; anything else is the default strategy.
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "filtered" => Self::Filtered,
-            "huffman only" => Self::HuffmanOnly,
-            "rle" => Self::Rle,
-            "fixed" => Self::Fixed,
-            _ => Self::Default,
-        }
-    }
 }
 
 impl Default for Gzip {
@@ -278,15 +259,15 @@ pub(crate) fn now() -> i64 {
 /// The bytes of a response as they go on the wire.
 #[derive(Debug, Default)]
 pub(crate) struct Encoded {
-    pub header: Vec<u8>,
-    pub body: Vec<u8>,
+    pub(crate) header: Vec<u8>,
+    pub(crate) body: Vec<u8>,
     /// Bytes of the body before compression.
-    pub plain: usize,
+    pub(crate) plain: usize,
     /// Bytes of the body after compression, before chunking.
-    pub content: usize,
-    pub keep_alive: bool,
+    pub(crate) content: usize,
+    pub(crate) keep_alive: bool,
     /// The status of the access log.
-    pub code: u16,
+    pub(crate) code: u16,
 }
 
 /// Drops a body the status does not allow, compresses, and writes the header block, as
@@ -503,12 +484,10 @@ mod tests {
                 (x >> 56) as u8
             })
             .collect();
-        for name in ["default", "filtered", "huffman only", "rle", "fixed"] {
+        use GzipStrategy::{Default, Filtered, Fixed, HuffmanOnly, Rle};
+        for strategy in [Default, Filtered, HuffmanOnly, Rle, Fixed] {
             for level in [1, 3, 9] {
-                let gzip = Gzip {
-                    level,
-                    strategy: GzipStrategy::from_name(name),
-                };
+                let gzip = Gzip { level, strategy };
                 let mut plain = Vec::new();
                 let mut compressed = Vec::new();
                 let whole = gzip.compress(&body, &|| false, |piece| {
@@ -520,7 +499,7 @@ mod tests {
                     &mut plain,
                 )
                 .unwrap();
-                assert!(plain == body, "{name} {level}");
+                assert!(plain == body, "{strategy:?} {level}");
             }
         }
     }

@@ -42,11 +42,11 @@ impl Action {
         Self::Userconfig,
     ];
 
-    pub fn from_name(name: &[u8]) -> Option<Self> {
+    pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
         Self::ALL.into_iter().find(|a| a.name().as_bytes() == name)
     }
 
-    pub const fn cmd(self) -> Cmds {
+    pub(crate) const fn cmd(self) -> Cmds {
         match self {
             Self::Get => Cmds::GET,
             Self::Schema => Cmds::SCHEMA,
@@ -61,7 +61,7 @@ impl Action {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         self.cmd().names().next().unwrap_or_default()
     }
 
@@ -179,55 +179,55 @@ impl Owner {
 /// What the owner last said, or what was accepted from a user since.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Current {
-    pub status: Status,
-    pub source_type: SourceType,
-    pub source: String,
-    pub created_ut: u64,
-    pub modified_ut: u64,
+    pub(crate) status: Status,
+    pub(crate) source_type: SourceType,
+    pub(crate) source: String,
+    pub(crate) created_ut: u64,
+    pub(crate) modified_ut: u64,
 }
 
 /// What users changed, which is what the file holds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Saved {
-    pub saves: u32,
-    pub user_disabled: bool,
-    pub status: Status,
-    pub source_type: SourceType,
-    pub source: String,
-    pub payload: Option<Arc<[u8]>>,
-    pub content_type: String,
+    pub(crate) saves: u32,
+    pub(crate) user_disabled: bool,
+    pub(crate) status: Status,
+    pub(crate) source_type: SourceType,
+    pub(crate) source: String,
+    pub(crate) payload: Option<Arc<[u8]>>,
+    pub(crate) content_type: String,
     /// The file has settings that cannot be trusted.
-    pub invalid_payload: bool,
-    pub created_ut: u64,
-    pub modified_ut: u64,
+    pub(crate) invalid_payload: bool,
+    pub(crate) created_ut: u64,
+    pub(crate) modified_ut: u64,
 }
 
 pub(crate) struct Node {
     /// Tells a node from an earlier one with the same id.
-    pub serial: u64,
-    pub host: Uuid,
-    pub path: String,
-    pub cmds: Cmds,
-    pub kind: ConfigType,
-    pub view_access: Access,
-    pub edit_access: Access,
-    pub current: Current,
-    pub saved: Saved,
-    pub restart_required: bool,
-    pub plugin_rejected: bool,
-    pub sync: bool,
+    pub(crate) serial: u64,
+    pub(crate) host: Uuid,
+    pub(crate) path: String,
+    pub(crate) cmds: Cmds,
+    pub(crate) kind: ConfigType,
+    pub(crate) view_access: Access,
+    pub(crate) edit_access: Access,
+    pub(crate) current: Current,
+    pub(crate) saved: Saved,
+    pub(crate) restart_required: bool,
+    pub(crate) plugin_rejected: bool,
+    pub(crate) sync: bool,
     /// The Function `config <id>` is registered.
-    pub listed: bool,
-    pub owner: Option<Owner>,
+    pub(crate) listed: bool,
+    pub(crate) owner: Option<Owner>,
     /// Counts the registrations by an owner.
-    pub registrations: u64,
+    pub(crate) registrations: u64,
     /// Counts what the daemon repeated to the owner.
-    pub replays: u64,
+    pub(crate) replays: u64,
     /// Counts what the owner said about it: registrations, statuses, answers to what was repeated.
-    pub reports: u64,
+    pub(crate) reports: u64,
     /// The owner took it back while its file was written: without a file nothing of it stays.
-    pub let_go: bool,
-    pub protocol: Protocol,
+    pub(crate) let_go: bool,
+    pub(crate) protocol: Protocol,
 }
 
 impl Node {

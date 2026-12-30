@@ -10,7 +10,7 @@ mod lz4;
 
 use nd_text::split;
 
-pub use codec::{Compressor, Decompressor};
+pub(crate) use codec::{Compressor, Decompressor};
 
 use crate::capabilities::Capabilities;
 use crate::{COMPRESSION_MAX_CHUNK, COMPRESSION_MAX_MSG_SIZE};
@@ -25,7 +25,7 @@ pub enum CompressionAlgorithm {
 }
 
 impl CompressionAlgorithm {
-    pub const ALL: [Self; 4] = [Self::Zstd, Self::Lz4, Self::Brotli, Self::Gzip];
+    pub(crate) const ALL: [Self; 4] = [Self::Zstd, Self::Lz4, Self::Brotli, Self::Gzip];
 
     pub fn capability(self) -> Capabilities {
         match self {
@@ -58,10 +58,10 @@ impl CompressionAlgorithm {
 /// codecs clamp them to what they support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompressionLevels {
-    pub zstd: i32,
+    pub(crate) zstd: i32,
     pub lz4: i32,
-    pub brotli: i32,
-    pub gzip: i32,
+    pub(crate) brotli: i32,
+    pub(crate) gzip: i32,
 }
 
 impl Default for CompressionLevels {
@@ -84,7 +84,7 @@ impl CompressionLevels {
         gzip: 1,
     };
 
-    pub fn of(&self, algorithm: CompressionAlgorithm) -> i32 {
+    pub(crate) fn of(&self, algorithm: CompressionAlgorithm) -> i32 {
         match algorithm {
             CompressionAlgorithm::Zstd => self.zstd,
             CompressionAlgorithm::Lz4 => self.lz4,
@@ -105,9 +105,14 @@ impl Default for CompressionOrder {
 }
 
 impl CompressionOrder {
+    #[cfg(test)]
+    pub(crate) fn algorithms(&self) -> &[CompressionAlgorithm] {
+        &self.0
+    }
+
     /// Reads `compression algorithms order`: unknown and repeated words are ignored, missing algorithms go last
     /// (`stream_parse_compression_order`).
-    pub fn parse(order: &str) -> Self {
+    pub(crate) fn parse(order: &str) -> Self {
         let mut list: Vec<CompressionAlgorithm> = Vec::with_capacity(4);
         let mut line = order.as_bytes().to_vec();
         // C leaves room for this many words
@@ -125,10 +130,6 @@ impl CompressionOrder {
         let mut all = CompressionAlgorithm::ALL;
         all.copy_from_slice(&list);
         Self(all)
-    }
-
-    pub fn algorithms(&self) -> &[CompressionAlgorithm] {
-        &self.0
     }
 }
 
@@ -228,14 +229,10 @@ impl StreamEncoder {
         }))
     }
 
-    pub fn algorithm(&self) -> CompressionAlgorithm {
-        self.compressor.algorithm()
-    }
-
     /// Appends the frames of `source` to `out`.
     ///
     /// A failure is retried once with a fresh compressor. A second one is returned: the child then stops offering the
-    /// capability of [`Self::algorithm`] to this parent and reconnects. `out` may hold frames of the start of `source`
+    /// capability of its algorithm to this parent and reconnects. `out` may hold frames of the start of `source`
     /// at that point, and the connection cannot use them.
     pub fn encode(&mut self, mut source: &[u8], out: &mut Vec<u8>) -> Result<(), CompressionError> {
         while !source.is_empty() {
@@ -276,10 +273,6 @@ impl StreamDecoder {
             start: 0,
             used: 0,
         }))
-    }
-
-    pub fn algorithm(&self) -> CompressionAlgorithm {
-        self.decompressor.algorithm()
     }
 
     /// Room for compressed bytes. It is not empty after [`Self::next_message`] returned `None`.

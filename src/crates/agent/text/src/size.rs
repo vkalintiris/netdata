@@ -46,24 +46,6 @@ static SIZE_UNITS: [Unit; 17] = [
     u("PiB", 2, true, KI * KI * KI * KI * KI),
 ];
 
-/// The C multipliers from `Z` up overflow 64 bits; they wrap the same way here.
-static ENTRY_UNITS: [Unit; 10] = {
-    const E: u64 = K * K * K * K * K * K;
-    const Z: u64 = E.wrapping_mul(K);
-    [
-        u("", 10, true, 1),
-        u("k", 10, false, K),
-        u("K", 10, true, K),
-        u("M", 10, true, K * K),
-        u("G", 10, true, K * K * K),
-        u("T", 10, true, K * K * K * K),
-        u("P", 10, true, K * K * K * K * K),
-        u("E", 10, true, E),
-        u("Z", 10, true, Z),
-        u("Y", 10, true, Z.wrapping_mul(K)),
-    ]
-};
-
 fn find(units: &'static [Unit], name: &[u8]) -> Option<usize> {
     units.iter().position(|x| x.name.as_bytes() == name)
 }
@@ -81,7 +63,7 @@ fn find_or_first(units: &'static [Unit], name: &str) -> Option<usize> {
 pub struct Parsed {
     pub value: u64,
     /// The unit had extra characters that were ignored, as in `50GiBs`. The C daemon warns about sizes like that.
-    pub unit_truncated: bool,
+    pub(crate) unit_truncated: bool,
 }
 
 fn parse_with(units: &'static [Unit], text: &[u8], default_unit: &str) -> Option<Parsed> {
@@ -138,11 +120,6 @@ pub fn parse(text: impl AsRef<[u8]>, default_unit: &str) -> Option<Parsed> {
     parse_with(&SIZE_UNITS, text.as_ref(), default_unit)
 }
 
-/// `entries_parse()`, with `""`, `K`, `M`, … as units.
-pub fn parse_entries(text: impl AsRef<[u8]>, default_unit: &str) -> Option<u64> {
-    parse_with(&ENTRY_UNITS, text.as_ref(), default_unit).map(|p| p.value)
-}
-
 fn two_decimals(value: u64, multiplier: u64) -> f64 {
     (value as f64 / multiplier as f64 * 100.0).round() / 100.0
 }
@@ -189,11 +166,6 @@ fn format_with(units: &'static [Unit], value: u64, unit: &str, accurate: bool) -
 /// decimals is used. With `accurate`, only a unit that loses nothing. Zero is `off`; `None` is an unknown unit.
 pub fn format(value: u64, unit: &str, accurate: bool) -> Option<String> {
     format_with(&SIZE_UNITS, value, unit, accurate)
-}
-
-/// `entries_snprintf()`.
-pub fn format_entries(value: u64, unit: &str, accurate: bool) -> Option<String> {
-    format_with(&ENTRY_UNITS, value, unit, accurate)
 }
 
 #[cfg(test)]

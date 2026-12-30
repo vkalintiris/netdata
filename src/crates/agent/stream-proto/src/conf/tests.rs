@@ -230,33 +230,6 @@ fn keepalive() {
     assert_eq!(Keepalive::resolve(&c, KEY, MACHINE), Idle(180));
 }
 
-#[test]
-fn parents() {
-    let c = conf(&[
-        (STREAM, "enabled", "yes"),
-        (KEY, "enabled", "yes"),
-        ("my-parent-key", "enabled", "yes"),
-        ("typed-key", "type", "api"),
-        ("typed-key", "enabled", "yes"),
-        ("disabled-key", "enabled", "no"),
-        ("no-enabled-key", "allow from", "*"),
-        ("machine-section", "type", "machine"),
-        ("machine-section", "enabled", "yes"),
-    ]);
-    assert_eq!(api_keys_not_uuid(&c), 2);
-    assert!(is_parent(&c));
-    assert!(!is_parent(&conf(&[("my-parent-key", "enabled", "yes")])));
-    assert!(!needs_dbengine(&c));
-    assert!(needs_dbengine(&conf(&[
-        (MACHINE, "enabled", "yes"),
-        (MACHINE, "memory mode", "dbengine")
-    ])));
-    assert!(!needs_dbengine(&conf(&[
-        (STREAM, "enabled", "yes"),
-        (STREAM, "db", "dbengine")
-    ])));
-}
-
 // Expected values: inicfg_get_duration_seconds() of the C daemon, followed by the clamp of
 // stream_conf_receiver_config().
 #[test]

@@ -3311,7 +3311,6 @@ dependencies = [
  "nd-memdb",
  "nd-model",
  "nd-query",
- "nd-storage",
  "nd-system-info",
  "nd-text",
  "nd-timegroup",
@@ -3366,7 +3365,6 @@ version = "0.1.3"
 dependencies = [
  "fastrand",
  "nd-base",
- "tempfile",
 ]
 
 [[package]]
@@ -3635,7 +3633,6 @@ name = "nd-text"
 version = "0.1.3"
 dependencies = [
  "chrono",
- "nd-base",
  "twox-hash",
 ]
 

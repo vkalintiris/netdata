@@ -22,4 +22,4 @@ pub use capabilities::Capabilities;
 /// The most plaintext a frame may decompress to.
 pub const COMPRESSION_MAX_CHUNK: usize = 0x4000;
 /// The most plaintext a sender puts in a frame, and the most compressed bytes a receiver accepts in one.
-pub const COMPRESSION_MAX_MSG_SIZE: usize = COMPRESSION_MAX_CHUNK - 128 - 1;
+pub(crate) const COMPRESSION_MAX_MSG_SIZE: usize = COMPRESSION_MAX_CHUNK - 128 - 1;

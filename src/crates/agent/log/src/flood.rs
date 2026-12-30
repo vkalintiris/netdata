@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Flood protection of a source, and the once-in-a-while limit of a single call site.
 
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// At most `logs` lines in every window of `period`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FloodLimit {
-    pub logs: u32,
-    pub period: u32,
+    pub(crate) logs: u32,
+    pub(crate) period: u32,
 }
 
 impl Default for FloodLimit {
@@ -30,9 +29,9 @@ pub(crate) struct Window {
 /// What to do with a line.
 #[derive(PartialEq, Eq, Debug)]
 pub(crate) struct Verdict {
-    pub drop: bool,
+    pub(crate) drop: bool,
     /// A message about the protection itself, to be logged now.
-    pub notice: Option<String>,
+    pub(crate) notice: Option<String>,
 }
 
 impl Window {
@@ -80,47 +79,6 @@ impl Window {
     }
 }
 
-/// Lets one call through in every period: for errors that repeat in a loop.
-///
-/// ```
-/// nd_log::throttled!(60, tracing::error!("the disk is still full"));
-/// ```
-pub struct Throttle {
-    every: Duration,
-    last: Mutex<Option<Instant>>,
-}
-
-impl Throttle {
-    pub const fn new(every: Duration) -> Self {
-        Self {
-            every,
-            last: Mutex::new(None),
-        }
-    }
-
-    pub fn allow(&self) -> bool {
-        let now = Instant::now();
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.is_some_and(|t| now.saturating_duration_since(t) < self.every) {
-            return false;
-        }
-        *last = Some(now);
-        true
-    }
-}
-
-/// Runs the logging expression at most once every `$seconds`, per call site.
-#[macro_export]
-macro_rules! throttled {
-    ($seconds:expr, $log:expr) => {{
-        static LIMIT: $crate::Throttle =
-            $crate::Throttle::new(::std::time::Duration::from_secs($seconds));
-        if LIMIT.allow() {
-            $log;
-        }
-    }};
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,12 +114,5 @@ mod tests {
                 "LOG FLOOD PROTECTION: resuming logging (prevented 3 logs in the last 2 seconds)."
             )
         );
-    }
-
-    #[test]
-    fn a_throttle_lets_one_through() {
-        let t = Throttle::new(Duration::from_secs(3600));
-        assert!(t.allow());
-        assert!(!t.allow());
     }
 }

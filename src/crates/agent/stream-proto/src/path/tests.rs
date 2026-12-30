@@ -179,7 +179,6 @@ fn text() {
              \"flags\":[\"aclk\",\"health\",\"ml\"]}}]}}"
         )
     );
-    assert_eq!(command("{}"), "JSON STREAM_PATH\n{}\nJSON_PAYLOAD_END\n");
 
     // what was written is read back, and the own entry replaces its stored copy
     let mut path = StreamPath::default();

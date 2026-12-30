@@ -132,10 +132,10 @@ impl From<nd_mqtt::PublishError> for SendError {
 }
 
 pub(crate) struct SendContext<'a> {
-    pub claim_id: &'a str,
-    pub session_id: u64,
-    pub now: Timeval,
-    pub agent: AgentCapabilities,
+    pub(crate) claim_id: &'a str,
+    pub(crate) session_id: u64,
+    pub(crate) now: Timeval,
+    pub(crate) agent: AgentCapabilities,
 }
 
 impl Outbound<'_> {

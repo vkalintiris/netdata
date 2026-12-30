@@ -19,7 +19,6 @@ mod ini;
 #[cfg(target_os = "linux")]
 pub mod linux;
 mod netdata_conf;
-pub mod paths;
 pub mod sections;
 
 pub use facts::{BuildPaths, Facts, HostFs, Memory};

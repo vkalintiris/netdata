@@ -231,7 +231,7 @@ impl Client {
     /// Connects and returns once the server accepted. A connection opened earlier is dead after
     /// this. Dropping the future abandons the attempt.
     ///
-    /// `ipv4_only` is the memory of [`net::connect`], to be kept between attempts.
+    /// `ipv4_only` is the memory of `net::connect`, to be kept between attempts.
     pub async fn connect(
         &self,
         params: &ConnectParams<'_>,

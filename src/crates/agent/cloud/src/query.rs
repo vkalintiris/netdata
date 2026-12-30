@@ -39,13 +39,13 @@ pub(crate) trait Replier: Send + Sync + 'static {
 /// How much Cloud may ask for at once.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
-    pub workers: usize,
+    pub(crate) workers: usize,
     /// Of memory, of the queries that wait or run.
-    pub bytes: usize,
+    pub(crate) bytes: usize,
     /// No query starts while so many bytes wait to be sent.
-    pub backlog: usize,
+    pub(crate) backlog: usize,
     /// Of each thread that runs a query.
-    pub stack_size: usize,
+    pub(crate) stack_size: usize,
 }
 
 /// How often to look whether answers were sent.
@@ -53,10 +53,10 @@ const BACKLOG_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Command {
-    pub msg_id: String,
-    pub callback_topic: String,
-    pub timeout: Option<Duration>,
-    pub request: Vec<u8>,
+    pub(crate) msg_id: String,
+    pub(crate) callback_topic: String,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) request: Vec<u8>,
 }
 
 /// A JSON object, an empty line, and a raw HTTP request.

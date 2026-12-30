@@ -9,7 +9,7 @@ use crate::number::{HEX_DIGITS, print_f64, print_i64, print_u64};
 use crate::{datetime, duration, uuid};
 
 /// Nesting limit (`BUFFER_JSON_MAX_DEPTH`).
-pub const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 /// Relative times above this are absolute timestamps (`API_RELATIVE_TIME_MAX`).
 pub const RELATIVE_TIME_MAX: i64 = 3 * 365 * 86_400;
 /// Longest quoting string (`BUFFER_QUOTE_MAX_SIZE`).
@@ -96,7 +96,7 @@ struct Node {
 
 /// A JSON document being written into a byte buffer.
 ///
-/// Opening more than [`MAX_DEPTH`] levels panics, as the C daemon aborts: the nesting of a response is fixed by
+/// Opening more than `MAX_DEPTH` levels panics, as the C daemon aborts: the nesting of a response is fixed by
 /// the code that writes it, never by its input.
 #[derive(Clone)]
 pub struct JsonWriter {
@@ -149,10 +149,6 @@ impl JsonWriter {
             options,
             anonymous: anonymous_object,
         }
-    }
-
-    pub fn options(&self) -> JsonOptions {
-        self.options
     }
 
     /// The bytes written so far.
@@ -263,13 +259,6 @@ impl JsonWriter {
 
     pub fn member_add_array(&mut self, key: impl AsRef<[u8]>) {
         self.key(key.as_ref());
-        self.out.push(b'[');
-        self.push_level(Kind::Array);
-    }
-
-    /// An array without a key (`buffer_json_member_add_array()` with a NULL key).
-    pub fn member_add_anonymous_array(&mut self) {
-        self.separate();
         self.out.push(b'[');
         self.push_level(Kind::Array);
     }
@@ -429,12 +418,6 @@ impl JsonWriter {
         self.uuid_value(value, uuid::unparse_lower);
     }
 
-    /// The UUID without hyphens, or `null`.
-    pub fn member_add_uuid_compact(&mut self, key: impl AsRef<[u8]>, value: Option<&uuid::Uuid>) {
-        self.key(key.as_ref());
-        self.uuid_value(value, uuid::unparse_lower_compact);
-    }
-
     fn uuid_value(&mut self, value: Option<&uuid::Uuid>, unparse: fn(&uuid::Uuid) -> String) {
         let text = value.filter(|u| !uuid::is_null(u)).map(unparse);
         self.string_value(text.as_deref().map(str::as_bytes));
@@ -459,11 +442,6 @@ impl JsonWriter {
         self.null_value();
     }
 
-    pub fn add_array_item_uuid(&mut self, value: Option<&uuid::Uuid>) {
-        self.separate();
-        self.uuid_value(value, uuid::unparse_lower);
-    }
-
     pub fn add_array_item_uuid_compact(&mut self, value: Option<&uuid::Uuid>) {
         self.separate();
         self.uuid_value(value, uuid::unparse_lower_compact);
@@ -485,12 +463,7 @@ impl JsonWriter {
         print_u64(&mut self.out, value);
     }
 
-    pub fn add_array_item_boolean(&mut self, value: bool) {
-        self.separate();
-        self.bool_value(value);
-    }
-
-    pub fn add_array_item_time_t(&mut self, value: i64) {
+    pub(crate) fn add_array_item_time_t(&mut self, value: i64) {
         self.add_array_item_int64(value);
     }
 
@@ -510,7 +483,7 @@ impl JsonWriter {
         }
     }
 
-    pub fn add_array_item_datetime_rfc3339(&mut self, usec: u64, utc: bool) {
+    pub(crate) fn add_array_item_datetime_rfc3339(&mut self, usec: u64, utc: bool) {
         self.add_array_item_string(datetime::rfc3339(usec, 2, utc));
     }
 }

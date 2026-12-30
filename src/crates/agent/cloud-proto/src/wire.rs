@@ -16,17 +16,17 @@ impl std::error::Error for DecodeError {}
 
 pub(crate) struct Message {
     /// By number.
-    pub fields: &'static [Field],
+    pub(crate) fields: &'static [Field],
 }
 
 pub(crate) struct Field {
-    pub number: u32,
-    pub json: &'static str,
-    pub repeated: bool,
-    pub map: bool,
+    pub(crate) number: u32,
+    pub(crate) json: &'static str,
+    pub(crate) repeated: bool,
+    pub(crate) map: bool,
     /// Written even when it has the default value.
-    pub presence: bool,
-    pub kind: Kind,
+    pub(crate) presence: bool,
+    pub(crate) kind: Kind,
 }
 
 pub(crate) enum Kind {

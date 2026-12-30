@@ -45,14 +45,14 @@ mod settings;
 mod stats;
 mod vacuum;
 
-pub use alerts::{ALERTS_VERSION, open_alerts, open_alerts_reader, set_alerts_aside};
+pub use alerts::{open_alerts, open_alerts_reader, set_alerts_aside};
 pub use conn::Conn;
 pub use database::{Database, Guard, ReaderError, Unavailable};
 pub use failure::{InitFailure, Recovery};
 pub use library::init_library;
 pub use open::{
-    CONTEXT_VERSION, Config, ContextInitError, Location, META_VERSION, ML_VERSION, MlInitError,
-    analyze_meta, compact_meta, open_context, open_meta, open_ml, recover_meta,
+    Config, ContextInitError, Location, MlInitError, analyze_meta, compact_meta, open_context,
+    open_meta, open_ml, recover_meta,
 };
 pub use rusqlite;
 pub use settings::Settings;

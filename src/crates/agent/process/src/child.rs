@@ -274,7 +274,7 @@ impl Child {
     }
 
     /// Signals the whole group. False when the child has been reaped or may not be signalled.
-    pub fn signal(&self, signal: Signal) -> bool {
+    pub(crate) fn signal(&self, signal: Signal) -> bool {
         self.guard.0.signal(signal)
     }
 

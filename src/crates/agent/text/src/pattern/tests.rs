@@ -58,24 +58,19 @@ fn c_unittest() {
 }
 
 #[test]
-fn extraction_is_bounded_and_words_are_listed() {
+fn extraction_is_bounded() {
     let p = SimplePattern::new("foo*", Separators::Whitespace, Exact, true);
     let mut w = Vec::new();
     assert_eq!(p.check_extract("foobar", &mut w, 3), Positive);
     assert_eq!(w, b"ba");
 
     let p = SimplePattern::new("a b c", Separators::Whitespace, Exact, true);
-    assert_eq!(p.exact_entries(4), Some(vec![&b"a"[..], b"b", b"c"]));
-    assert_eq!(p.iter_texts().count(), 3);
     assert_eq!(p.check(""), NotMatched);
 
     assert!(SimplePattern::from_config("*", Exact, true).is_none());
     let p = SimplePattern::from_config("localhost,10.*,fd*", Exact, true).unwrap();
     assert!(p.is_potential_name() && p.matches("10.0.0.1"));
     assert!(!SimplePattern::new("fe80:*", Separators::Whitespace, Exact, true).is_potential_name());
-    assert!(contains_wildcards("a b", Separators::Whitespace));
-    assert!(!contains_wildcards("a\\ b", Separators::Whitespace));
-    assert!(!contains_wildcards("a b", Separators::None));
 }
 
 #[test]

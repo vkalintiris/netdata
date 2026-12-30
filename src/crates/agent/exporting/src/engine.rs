@@ -49,10 +49,10 @@ struct State {
 
 /// The batches of one instance that wait to be sent.
 pub(crate) struct Queue {
-    pub instance: Instance,
+    pub(crate) instance: Instance,
     capacity: usize,
     state: Mutex<State>,
-    pub ready: Notify,
+    pub(crate) ready: Notify,
     cpu: Meter,
 }
 

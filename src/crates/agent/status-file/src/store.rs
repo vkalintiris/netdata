@@ -14,7 +14,7 @@ pub const STATUS_FILENAME: &str = "status-netdata.json";
 /// have their own file, so that a power loss cannot empty the synced record.
 pub const PROGRESS_FILENAME: &str = "status-netdata-progress.json";
 /// The events already reported.
-pub const REPORTED_FILENAME: &str = "reported-netdata.json";
+pub(crate) const REPORTED_FILENAME: &str = "reported-netdata.json";
 
 /// The largest file that is read, the limit of the C daemon.
 const READ_LIMIT: u64 = 65536;

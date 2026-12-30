@@ -13,9 +13,9 @@ const MIN_COMPRESS_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Options {
-    pub client_no_context_takeover: bool,
-    pub client_window_bits: u8,
-    pub server_window_bits: u8,
+    pub(crate) client_no_context_takeover: bool,
+    pub(crate) client_window_bits: u8,
+    pub(crate) server_window_bits: u8,
 }
 
 /// The sending side. The stream is reset after every message, so messages can be compressed by

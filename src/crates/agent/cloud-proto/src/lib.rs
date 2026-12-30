@@ -10,7 +10,6 @@
 //!
 //! Nothing here logs: the caller reports a [`DecodeError`].
 
-mod alarm;
 mod context;
 mod incoming;
 mod json;
@@ -33,9 +32,6 @@ mod tests;
 
 use nd_base::Microseconds;
 
-pub use alarm::{
-    AlarmConfiguration, AlarmLogEntry, AlarmSnapshot, AlarmStatus, ProvideAlarmConfiguration,
-};
 pub use context::{ContextUpdated, ContextsSnapshot, ContextsUpdated};
 pub use incoming::{
     CancelPendingRequest, ContextsCheckpoint, CreateNodeInstanceResult, DisconnectReq,
@@ -54,8 +50,8 @@ pub use wire::DecodeError;
 /// A `struct timeval`, the form in which C fills and reads a `google.protobuf.Timestamp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timeval {
-    pub sec: i64,
-    pub usec: i64,
+    pub(crate) sec: i64,
+    pub(crate) usec: i64,
 }
 
 impl From<Microseconds> for Timeval {

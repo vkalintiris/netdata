@@ -41,7 +41,7 @@ pub use spawn::{Command, Stderr, Stdout};
 pub use stderr::{StderrKind, StderrLimits, StderrLine, StderrLog, TracingLog};
 pub use stdin::Stdin;
 
-/// The signals of [`Child::signal`].
+/// The signals of `Child::signal`.
 pub use nix::sys::signal::Signal;
 
 /// Unit tests that start processes take turns: a child that has not reached `exec` holds every pipe of the others,

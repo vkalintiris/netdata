@@ -12,7 +12,7 @@ use crate::acl::Acl;
 
 const MAX_LISTENERS: usize = 50;
 const RECEIVE_BUFFER: usize = 32 * 1024 * 1024;
-pub const DEFAULT_PORT: u16 = 19999;
+pub(crate) const DEFAULT_PORT: u16 = 19999;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindKind {
@@ -31,7 +31,7 @@ pub struct Binding {
     pub interface: Option<String>,
     /// A number or a service name.
     pub port: String,
-    pub acl: Acl,
+    pub(crate) acl: Acl,
 }
 
 const EVERYTHING: Acl = Acl(Acl::DASHBOARD.0
@@ -143,8 +143,8 @@ pub(crate) enum ListenSocket {
 /// An open socket and what it offers.
 pub struct Listener {
     /// `tcp:127.0.0.1:19999`, `tcp:[::]:19999` or `unix:/path`.
-    pub name: String,
-    pub acl: Acl,
+    pub(crate) name: String,
+    pub(crate) acl: Acl,
     /// The bound address; `None` for a unix socket.
     pub address: Option<SocketAddr>,
     pub(crate) socket: ListenSocket,

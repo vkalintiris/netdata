@@ -59,8 +59,6 @@ pub enum GzipStrategy {
 pub struct Web {
     pub idle_timeout_seconds: i64,
     pub first_request_timeout_seconds: i64,
-    /// Zero accepts streaming requests as they come.
-    pub streaming_rate_seconds: i64,
     pub respect_do_not_track: bool,
     pub x_frame_options: Option<String>,
     pub connections: Access,
@@ -144,7 +142,8 @@ pub fn load(config: &Config) -> Web {
     let seconds = |name: &str, default: i64| config.get_duration_seconds(SECTION, name, default);
     let idle = seconds("disconnect idle clients after", 60);
     let first = seconds("timeout for first request", 60);
-    let streaming_rate = seconds("accept a streaming request every", 0);
+    // read for /netdata.conf; streaming takes the value itself
+    seconds("accept a streaming request every", 0);
     let respect_do_not_track = config.get_bool(SECTION, "respect do not track policy", false);
     let frame = config.get(SECTION, "x-frame-options response header", "");
 
@@ -196,7 +195,6 @@ pub fn load(config: &Config) -> Web {
     Web {
         idle_timeout_seconds: idle,
         first_request_timeout_seconds: first,
-        streaming_rate_seconds: streaming_rate,
         respect_do_not_track,
         x_frame_options: (!frame.is_empty()).then_some(frame),
         connections,

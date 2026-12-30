@@ -102,7 +102,7 @@ pub struct Fatal<'a> {
 #[derive(Clone, Debug)]
 pub struct LastExit {
     pub exit: Exit,
-    /// The startup log entry, with priority [`Exit::log_priority`] and [`crate::STARTUP_MESSAGE_ID`].
+    /// The startup log entry, with priority [`Exit::log_priority`] and the message id of a start.
     pub log: String,
 }
 

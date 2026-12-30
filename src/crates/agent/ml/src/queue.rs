@@ -21,21 +21,21 @@ use parking_lot::{Condvar, Mutex, MutexGuard};
 
 /// How long it took to prepare a pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PassTiming {
-    pub resolve: Duration,
-    pub sort: Duration,
+pub(crate) struct PassTiming {
+    pub(crate) resolve: Duration,
+    pub(crate) sort: Duration,
 }
 
 /// The queue for self-monitoring.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueueSnapshot {
     pub size: u64,
-    pub pushed: u64,
-    pub popped: u64,
-    pub received_models: u64,
+    pub(crate) pushed: u64,
+    pub(crate) popped: u64,
+    pub(crate) received_models: u64,
     pub passes: u64,
-    pub pass_entries: u64,
-    pub pass_entries_without_key: u64,
+    pub(crate) pass_entries: u64,
+    pub(crate) pass_entries_without_key: u64,
 }
 
 pub(crate) enum Popped<K> {
@@ -49,11 +49,11 @@ pub(crate) enum Popped<K> {
 
 /// A place in the line of dimensions without a model.
 pub(crate) struct Waiting<K> {
-    pub key: K,
+    pub(crate) key: K,
     /// Trainings that gave none.
-    pub attempts: u32,
+    pub(crate) attempts: u32,
     /// Of the dimension when it got in line: a reset ends the place.
-    pub generation: u32,
+    pub(crate) generation: u32,
 }
 
 struct State<K> {

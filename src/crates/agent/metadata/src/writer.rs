@@ -76,11 +76,6 @@ pub struct WriterOptions {
     pub maintenance: Option<Maintenance>,
 }
 
-impl WriterOptions {
-    /// `CMD_POOL_SIZE` of C.
-    pub const CAPACITY: usize = 32768;
-}
-
 /// How often [`Writer::shutdown_while_writing`] looks whether changes are made.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// After so many changes their pages are copied from the log into the database.

@@ -18,10 +18,6 @@ impl Default for Backoff {
 }
 
 impl Backoff {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn reset(&mut self) {
         self.attempt = -1;
     }
@@ -107,7 +103,7 @@ mod tests {
 
     #[test]
     fn first_delay_after_reset_is_zero() {
-        let mut backoff = Backoff::new();
+        let mut backoff = Backoff::default();
         for _ in 0..2 {
             assert_eq!(backoff.next_delay(2, 0, 1024), Duration::ZERO);
             let step = backoff.next_delay(2, 0, 1024).as_millis();

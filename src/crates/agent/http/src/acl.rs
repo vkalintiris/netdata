@@ -13,10 +13,9 @@ pub struct Acl(pub u32);
 
 impl Acl {
     pub const NONE: Acl = Acl(0);
-    pub const NOCHECK: Acl = Acl(1 << 0);
     pub const API: Acl = Acl(1 << 1);
-    pub const API_UDP: Acl = Acl(1 << 2);
-    pub const API_UNIX: Acl = Acl(1 << 3);
+    pub(crate) const API_UDP: Acl = Acl(1 << 2);
+    pub(crate) const API_UNIX: Acl = Acl(1 << 3);
     pub const ACLK: Acl = Acl(1 << 5);
     pub const METRICS: Acl = Acl(1 << 10);
     pub const FUNCTIONS: Acl = Acl(1 << 11);
@@ -26,16 +25,16 @@ impl Acl {
     pub const REGISTRY: Acl = Acl(1 << 15);
     pub const BADGES: Acl = Acl(1 << 16);
     pub const MANAGEMENT: Acl = Acl(1 << 17);
-    pub const STREAMING: Acl = Acl(1 << 18);
-    pub const NETDATACONF: Acl = Acl(1 << 19);
-    pub const MCP: Acl = Acl(1 << 20);
-    pub const SSL_OPTIONAL: Acl = Acl(1 << 28);
+    pub(crate) const STREAMING: Acl = Acl(1 << 18);
+    pub(crate) const NETDATACONF: Acl = Acl(1 << 19);
+    pub(crate) const MCP: Acl = Acl(1 << 20);
+    pub(crate) const SSL_OPTIONAL: Acl = Acl(1 << 28);
     pub const SSL_FORCE: Acl = Acl(1 << 29);
-    pub const SSL_DEFAULT: Acl = Acl(1 << 30);
+    pub(crate) const SSL_DEFAULT: Acl = Acl(1 << 30);
 
     pub const DASHBOARD: Acl =
         Acl(Self::METRICS.0 | Self::FUNCTIONS.0 | Self::NODES.0 | Self::ALERTS.0 | Self::DYNCFG.0);
-    pub const TRANSPORTS: Acl =
+    pub(crate) const TRANSPORTS: Acl =
         Acl(Self::API.0 | Self::API_UDP.0 | Self::API_UNIX.0 | Self::ACLK.0);
     pub const ALL_FEATURES: Acl = Acl(Self::DASHBOARD.0
         | Self::REGISTRY.0
@@ -50,7 +49,7 @@ impl Acl {
         self.0 & group.0 == group.0
     }
 
-    pub fn intersects(self, other: Acl) -> bool {
+    pub(crate) fn intersects(self, other: Acl) -> bool {
         self.0 & other.0 != 0
     }
 }
@@ -77,7 +76,7 @@ impl BitAnd for Acl {
 
 /// Permission bits of a user, as the C `HTTP_ACCESS`.
 pub mod access {
-    pub const NONE: u32 = 0;
+    pub(crate) const NONE: u32 = 0;
     pub const SIGNED_ID: u32 = 1 << 0;
     pub const ANONYMOUS_DATA: u32 = 1 << 3;
     pub const ALL: u32 = 0x7ff;
@@ -166,7 +165,7 @@ pub struct AccessLists {
     pub netdata_conf: AccessPattern,
 }
 
-pub const DEFAULT_NETDATA_CONF_FROM: &str = "localhost fd* 10.* 192.168.* 172.16.* 172.17.* \
+pub(crate) const DEFAULT_NETDATA_CONF_FROM: &str = "localhost fd* 10.* 192.168.* 172.16.* 172.17.* \
      172.18.* 172.19.* 172.20.* 172.21.* 172.22.* 172.23.* 172.24.* 172.25.* 172.26.* 172.27.* \
      172.28.* 172.29.* 172.30.* 172.31.* UNKNOWN";
 
@@ -204,7 +203,7 @@ impl AccessLists {
     }
 
     /// The ACL of a connection accepted on a port that offers `port_acl`.
-    pub fn connection_acl(
+    pub(crate) fn connection_acl(
         &self,
         port_acl: Acl,
         peer: Option<SocketAddr>,

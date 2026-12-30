@@ -45,8 +45,8 @@ enum About {
 
 /// The registration that a `CONFIG id create` asks for.
 pub(crate) struct Claim<'a> {
-    pub generation: &'a str,
-    pub role: &'a str,
+    pub(crate) generation: &'a str,
+    pub(crate) role: &'a str,
 }
 
 /// The words of a decision, and the settings that go with it.

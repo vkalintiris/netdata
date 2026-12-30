@@ -53,11 +53,6 @@ fn arrays() {
 
 #[test]
 fn fragments_close_only_what_they_opened() {
-    let mut wb = JsonWriter::with(Vec::new(), "\"", "\"", 0, false, JsonOptions::MINIFY);
-    wb.member_add_anonymous_array();
-    wb.add_array_item_uint64(1);
-    assert_eq!(done(wb), "[1]");
-
     for depth in 1..=2 {
         for anonymous in [false, true] {
             let mut wb = JsonWriter::with(
@@ -91,7 +86,6 @@ fn values() {
     wb.member_add_string_or_omit("gone", Some(""));
     wb.member_add_string_or_empty("e", None::<&str>);
     wb.member_add_uuid("z", Some(&uuid::ZERO));
-    wb.member_add_uuid_compact("u", Some(&[0xab; 16]));
     wb.member_add_time_t_formatted("t0", 0, true);
     wb.member_add_time_t_formatted("rel", -600, true);
     wb.member_add_time_t_formatted("abs", 1_714_979_289, true);
@@ -102,7 +96,7 @@ fn values() {
     let out = wb.finalize();
     let expected: &[u8] =
         b"x={'k\\u0001\\b\\u001F/':'\\t\\r\\n\\f\\\\\xff','n':null,'e':'','z':null,\
-        'u':'abababababababababababababababab','t0':null,'rel':-600,'abs':'2024-05-06T07:08:09Z',\
+        't0':null,'rel':-600,'abs':'2024-05-06T07:08:09Z',\
         'd':'2024-05-06T07:08:09.12Z','dur':'3s 599ms 999us','raw':[]}";
     assert_eq!(out, expected);
 }

@@ -70,8 +70,8 @@ impl Operator {
 #[derive(Clone, Debug)]
 pub(super) struct Condition {
     /// `*` or empty for every column.
-    pub column: String,
-    pub operator: Operator,
+    pub(crate) column: String,
+    pub(crate) operator: Operator,
     /// Never `null`.
     value: Value,
     pattern: Option<SimplePattern>,

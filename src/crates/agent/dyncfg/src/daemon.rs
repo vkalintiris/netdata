@@ -26,7 +26,6 @@ pub struct Request<'a> {
     /// The name of the new job, for `add`, `test` and `userconfig`.
     pub name: Option<&'a str>,
     pub payload: Option<&'a [u8]>,
-    pub access: Access,
     /// Who asks, for the logs.
     pub source: &'a str,
     /// The daemon repeats something it has saved, or the enabled state; no user sent this.

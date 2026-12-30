@@ -12,7 +12,6 @@ fn tables() {
     assert_eq!(label_value("___", 200), b"[none]");
     assert_eq!(prometheus_label_name("a.b-c:é", 200), b"a_b_c:_");
     assert_eq!(function_name("fn \"x\" é", 200), "fn 'x' é".as_bytes());
-    assert_eq!(external_plugins("a!b'c=d|e\\f", 200), b"a_b_c_d_e/f");
     assert_eq!(chart_name("!cpu 0+1 é", 200), "_cpu_0_1_é".as_bytes());
     assert_eq!(fix_chart_name("!a b"), b"_a_b");
     assert_eq!(variable_name("a-b c"), (b"a-b_c".to_vec(), true));
@@ -38,15 +37,7 @@ fn escapes() {
         json_string(b"a\"\\\x01\x1f\xc3\xa9", 100),
         b"a\\\"\\\\_\x1f__"
     );
-    assert_eq!(json_escape_string("a\"b\"c", 5), b"a\\\"b");
-    assert_eq!(command_argument("--a'b$\n", 100).unwrap(), b"a'\\''b__");
-    assert_eq!(command_argument("a'bc", 5), None);
     let mut out = Vec::new();
     html_escape_into(&mut out, "<a href='/'>&\"");
     assert_eq!(out, b"&lt;a href=&#x27;&#x2F;&#x27;&gt;&amp;&quot;");
-    assert!(
-        is_api_valid_character(b'a')
-            && !is_api_valid_character(b' ')
-            && !is_api_valid_character(b'$')
-    );
 }

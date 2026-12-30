@@ -27,7 +27,7 @@ impl Stdin {
         })))
     }
 
-    /// Writes all of it. Waits for as long as the child does not read, until [`Stdin::close`].
+    /// Writes all of it. Waits for as long as the child does not read, until `Stdin::close`.
     pub async fn write_all(&self, data: &[u8]) -> io::Result<()> {
         let mut closed = self.0.closed.subscribe();
         let write = async {
@@ -44,7 +44,7 @@ impl Stdin {
     }
 
     /// The child sees the end of its input. Writes in progress fail.
-    pub async fn close(&self) {
+    pub(crate) async fn close(&self) {
         self.0.closed.send_replace(true);
         self.0.pipe.lock().await.take();
     }

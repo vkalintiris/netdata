@@ -13,5 +13,3 @@ workspace = true
 fastrand = "2"
 nd-base = { workspace = true }
 
-[dev-dependencies]
-tempfile = { workspace = true }

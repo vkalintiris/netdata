@@ -153,55 +153,6 @@ pub fn parse_rfc3339(text: impl AsRef<[u8]>) -> Option<(u64, usize)> {
     Some((timestamp, i))
 }
 
-/// The fraction `iso8601()` adds. A zero fraction is left out.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Fraction {
-    #[default]
-    None,
-    Milliseconds,
-    Microseconds,
-}
-
-/// `iso8601_datetime_ut()` with a buffer of `ISO8601_MAX_LENGTH`. Local time ends in `+03` or `+05:30`.
-pub fn iso8601(usec: u64, fraction: Fraction, in_utc: bool) -> String {
-    use std::fmt::Write;
-
-    let Some(tm) = broken_down(usec, in_utc) else {
-        return String::new();
-    };
-    let mut out = format!(
-        "{}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second
-    );
-
-    match fraction {
-        Fraction::None => {}
-        Fraction::Milliseconds => {
-            let ms = usec % USEC / 1000;
-            if ms != 0 {
-                let _ = write!(out, ".{ms:03}");
-            }
-        }
-        Fraction::Microseconds => {
-            let us = usec % USEC;
-            if us != 0 {
-                let _ = write!(out, ".{us:06}");
-            }
-        }
-    }
-
-    let (hours, minutes) = offset_parts(tm.offset);
-    if in_utc || (hours == 0 && minutes == 0) {
-        out.push('Z');
-    } else {
-        let _ = write!(out, "{hours:+03}");
-        if minutes != 0 {
-            let _ = write!(out, ":{:02}", minutes.abs());
-        }
-    }
-    out
-}
-
 /// `rfc7231_datetime()`: `Mon, 06 May 2024 07:08:09 GMT`. Empty when it does not fit the 30 bytes of C.
 pub fn rfc7231(seconds: i64) -> String {
     let Some(tm) = utc(seconds) else {
@@ -218,11 +169,6 @@ pub fn rfc7231(seconds: i64) -> String {
         tm.second
     );
     if out.len() < 30 { out } else { String::new() }
-}
-
-/// `rfc7231_datetime_ut()`.
-pub fn rfc7231_ut(usec: u64) -> String {
-    rfc7231((usec / USEC) as i64)
 }
 
 /// `buffer_date()`: `2014-04-01 03:28:20`, for a year of at most four digits.

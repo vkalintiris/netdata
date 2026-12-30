@@ -95,10 +95,6 @@ fn integers_and_round_trips() {
         "#Bj5tQy"
     );
     assert_eq!(
-        text(|o| print_u64_hex_full(o, 1_676_071_986)),
-        "0x0000000063E6D432"
-    );
-    assert_eq!(
         text(|o| print_i64_encoded(o, Base64, i64::MIN)),
         "-#IAAAAAAAAAA"
     );
@@ -166,13 +162,4 @@ fn str2ndd_quirks() {
     assert_eq!(str2ndd_encoded(b"@D/4AAAAAAAA").0, 1.5);
     assert_eq!(str2ndd_encoded(b"%3FF8000000000000").0, 1.5);
     assert_eq!(str2ndd_encoded(b"-#Bj5tQy").0, -1_676_071_986.0);
-}
-
-#[test]
-fn point_flags() {
-    let flags = |v: u32, anomaly| text(|o| print_sn_flags(o, SnFlags(v), anomaly));
-    assert_eq!(flags(0, true), "''");
-    assert_eq!(flags(1 << 26, true), "E");
-    assert_eq!(flags(3 << 24, true), "AR");
-    assert_eq!(flags(3 << 24, false), "R");
 }

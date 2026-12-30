@@ -31,11 +31,6 @@ pub fn unparse_lower(uuid: &Uuid) -> String {
     unparse(uuid, b"0123456789abcdef", true)
 }
 
-/// 36 characters, upper case.
-pub fn unparse_upper(uuid: &Uuid) -> String {
-    unparse(uuid, b"0123456789ABCDEF", true)
-}
-
 /// 32 characters, lower case, no hyphens.
 pub fn unparse_lower_compact(uuid: &Uuid) -> String {
     unparse(uuid, b"0123456789abcdef", false)

@@ -122,62 +122,29 @@ fn update_every(conf: &impl ConfLookup, machine_guid: &str, default: i32) -> i32
 }
 
 /// Whether a child may never use `api_key`.
-pub fn api_key_is_reserved(api_key: &str) -> bool {
+pub(crate) fn api_key_is_reserved(api_key: &str) -> bool {
     api_key == STREAM
 }
 
 /// Whether the section is of `kind`, `api` or `machine`; one without a `type` is.
-pub fn section_is_of_type(conf: &impl ConfLookup, section: &str, kind: &str) -> bool {
+pub(crate) fn section_is_of_type(conf: &impl ConfLookup, section: &str, kind: &str) -> bool {
     let actual = conf.get(section, "type").unwrap_or(kind);
     let actual = if actual.is_empty() { "unknown" } else { actual };
     actual == kind
 }
 
 /// The `enabled` option of an API key or machine section.
-pub fn section_is_enabled(conf: &impl ConfLookup, section: &str, default: bool) -> bool {
+pub(crate) fn section_is_enabled(conf: &impl ConfLookup, section: &str, default: bool) -> bool {
     conf.get(section, "enabled").map_or(default, boolean)
 }
 
 /// The `allow from` simple pattern of an API key or machine section. `None` when the list holds no pattern, such as
 /// an empty one: `simple_pattern_create()` then makes nothing to match and every client is allowed.
-pub fn allow_from<'a>(conf: &'a impl ConfLookup, section: &str) -> Option<&'a str> {
+pub(crate) fn allow_from<'a>(conf: &'a impl ConfLookup, section: &str) -> Option<&'a str> {
     let list = conf.get(section, "allow from").unwrap_or("*");
     list.split([' ', '\t', '\r', '\n', '\x0b', '\x0c'])
         .any(|word| !matches!(word, "" | "!" | "\\" | "!\\"))
         .then_some(list)
-}
-
-fn is_uuid(section: &str) -> bool {
-    section.len() == 36 && uuid::Uuid::try_parse(section).is_ok()
-}
-
-fn is_enabled_api_key(conf: &impl ConfLookup, section: &str) -> bool {
-    conf.get(section, "type").is_none_or(|t| t == "api")
-        && conf.get(section, "enabled").is_some_and(boolean)
-}
-
-/// Whether some API key with the form of a UUID is enabled, which makes this agent a parent.
-pub fn is_parent(conf: &impl ConfLookup) -> bool {
-    conf.sections()
-        .into_iter()
-        .any(|s| is_uuid(s) && is_enabled_api_key(conf, s))
-}
-
-/// How many enabled API keys are not UUIDs, for a warning that does not name them.
-pub fn api_keys_not_uuid(conf: &impl ConfLookup) -> usize {
-    conf.sections()
-        .into_iter()
-        .filter(|s| *s != STREAM && !is_uuid(s) && is_enabled_api_key(conf, s))
-        .count()
-}
-
-/// Whether some enabled section asks for dbengine.
-pub fn needs_dbengine(conf: &impl ConfLookup) -> bool {
-    conf.sections().into_iter().any(|s| {
-        s != STREAM
-            && conf.get(s, "enabled").is_some_and(boolean)
-            && option(conf, s, "db") == Some("dbengine")
-    })
 }
 
 /// Replication as a parent does it. The global values come from `[db]` of `netdata.conf`.
@@ -446,7 +413,7 @@ impl Keepalive {
     }
 
     /// `stream_conf_parse_receiver_keepalive()`. What cannot be read means [`Self::Auto`].
-    pub fn parse(value: &str) -> Self {
+    pub(crate) fn parse(value: &str) -> Self {
         if value.eq_ignore_ascii_case("auto") || value.trim_start().starts_with('-') {
             return Self::Auto;
         }

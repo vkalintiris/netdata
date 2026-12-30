@@ -11,8 +11,8 @@ use crate::node::{Action, is_success};
 /// What the log says about a command of a user that succeeded.
 pub(crate) struct Logged {
     kind: ConfigType,
-    pub id: String,
-    pub action: Action,
+    pub(crate) id: String,
+    pub(crate) action: Action,
     name: Option<String>,
     command: String,
     source: String,

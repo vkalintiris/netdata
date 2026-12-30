@@ -23,17 +23,6 @@ pub enum ContentType {
     Prometheus,
 }
 
-impl ContentType {
-    /// The `Content-Type` header as the C daemon sends it.
-    pub fn header(self) -> &'static str {
-        match self {
-            Self::Text => "text/plain; charset=utf-8",
-            Self::Json => "application/json; charset=utf-8",
-            Self::Prometheus => "text/plain; charset=utf-8; version=0.0.4",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Response {
     pub status: u16,
@@ -66,14 +55,14 @@ pub struct AllMetrics {
 
 /// The options of one Prometheus request.
 pub(crate) struct Options<'a> {
-    pub source: DataSource,
-    pub prefix: &'a str,
-    pub names: bool,
-    pub timestamps: bool,
-    pub variables: bool,
-    pub old_units: bool,
-    pub hide_units: bool,
-    pub filter: Option<SimplePattern>,
+    pub(crate) source: DataSource,
+    pub(crate) prefix: &'a str,
+    pub(crate) names: bool,
+    pub(crate) timestamps: bool,
+    pub(crate) variables: bool,
+    pub(crate) old_units: bool,
+    pub(crate) hide_units: bool,
+    pub(crate) filter: Option<SimplePattern>,
 }
 
 impl AllMetrics {

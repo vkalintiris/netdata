@@ -28,7 +28,7 @@ pub struct Directories {
     pub plugins: Vec<PathBuf>,
 }
 
-pub fn load(config: &Config, build: &BuildPaths) -> Directories {
+pub(crate) fn load(config: &Config, build: &BuildPaths) -> Directories {
     let get = |name: &str, default: &Path| config.get_path(SECTION, name, default);
     let user = get("config", &build.config);
     let stock_config = get("stock config", &build.stock_config);

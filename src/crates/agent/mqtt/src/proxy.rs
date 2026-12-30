@@ -22,7 +22,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn scheme(self) -> &'static str {
+    pub(crate) fn scheme(self) -> &'static str {
         match self {
             Kind::Http => "http://",
             Kind::Socks5 => "socks5://",
@@ -31,7 +31,7 @@ impl Kind {
     }
 
     /// Value of the `_aclk_proxy` host label.
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Kind::Http => "HTTP",
             Kind::Socks5 => "SOCKS5",
@@ -83,15 +83,13 @@ pub struct Selection {
     /// `None` connects directly.
     pub proxy: Option<Proxy>,
     display: String,
-    censored: Option<String>,
 }
 
 impl Selection {
-    pub fn direct() -> Self {
+    pub(crate) fn direct() -> Self {
         Self {
             proxy: None,
             display: "none".into(),
-            censored: None,
         }
     }
 
@@ -113,10 +111,7 @@ impl Selection {
                      Provided Value:\"{}\"",
                     censor(value)
                 );
-                return Self {
-                    censored: Some(censor(value)),
-                    ..Self::direct()
-                };
+                return Self::direct();
             };
             return Self::of(kind, value, source);
         }
@@ -163,18 +158,12 @@ impl Selection {
         Self {
             proxy: Some(parse(kind, url)),
             display: shown,
-            censored: Some(censor(url)),
         }
     }
 
     /// `none`, or `<scheme>host:port (with|without credentials, from <source>)`.
     pub fn display(&self) -> &str {
         &self.display
-    }
-
-    /// The setting with the credentials masked, when there is something to show.
-    pub fn censored(&self) -> Option<&str> {
-        self.censored.as_deref()
     }
 
     /// Value of the `_aclk_proxy` host label.
@@ -320,7 +309,7 @@ pub enum ProxyError {
 
 /// Asks the proxy, over an already connected stream, for a tunnel to `host:port`. Reads nothing
 /// past the reply.
-pub async fn negotiate<S>(
+pub(crate) async fn negotiate<S>(
     stream: &mut S,
     proxy: &Proxy,
     host: &str,
@@ -556,10 +545,6 @@ mod tests {
         assert_eq!(
             selection.display(),
             "http://host.example:3128 (with credentials, from cloud.conf)"
-        );
-        assert_eq!(
-            selection.censored(),
-            Some("http://XXXXXXXXXXXXXXX@host.example:3128")
         );
         assert_eq!(selection.label(), "HTTP");
 

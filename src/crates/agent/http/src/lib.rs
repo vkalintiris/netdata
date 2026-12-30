@@ -38,23 +38,21 @@ mod url_log;
 mod websocket;
 mod workers;
 
-pub use acl::{AccessLists, Acl, Auth, AuthMethod, DEFAULT_NETDATA_CONF_FROM, Role, access};
+pub use acl::{AccessLists, Acl, Auth, AuthMethod, Role, access};
 pub use conn::Connection;
 pub use files::StaticFiles;
 pub use handler::{Completed, Handler, Lane, StreamReply};
-pub use listen::{BindKind, Binding, DEFAULT_PORT, Listener};
+pub use listen::{BindKind, Binding, Listener};
 pub use memory::Room;
 pub use pattern::AccessPattern;
-pub use protocol::{
-    ContentType, html_escape, rfc7231_date, status_text, url_decode, url_encode, uuid_parse_flexi,
-};
+pub use protocol::{ContentType, html_escape, url_decode, uuid_parse_flexi};
 pub use request::{
     Bearer, Client, MAX_REQUEST_SIZE, Method, ParseRules, Request, RequestReader, Transport,
-    Upgrade, Validation,
+    Validation,
 };
 pub use response::{Gzip, GzipStrategy, HeaderSettings, Later, Response};
 pub use server::{
     CloudReply, CloudScope, Config, Limits, Load, LoadFigures, Server, ServerError, execute_cloud,
 };
 pub use tls::TlsConfig;
-pub use websocket::{Clients, Message, Protocol, Sender, Session, close_code};
+pub use websocket::{Message, Protocol, Sender, Session};

@@ -18,13 +18,6 @@ const COLLECTORS: &str =
 const COLLECTORS_EMPTY: &str = "";
 const MANIFEST: &str = "0a07636c61696d2d3112066e6f64652d311a05080510f02e523e0a260a026631120468656c701a01611a01621a03630a6420072803320b0102030405060708090a0b0a0220640a100a0266ff206428ffffffff0f3202020b";
 const MANIFEST_EMPTY: &str = "1a005200";
-const ALARM_ENTRY: &str = "0a046e6f64651205636c61696d1a05636861727422046e616d654080e2cfaa064a046861736850e0c7ffffffffffffff015a02747a6204657865636a037372637203636d64780a8001ffffffff0f8801069801ffffffffffffffffff01a00102a80103b00101ba01027673c201036f7673c9010000000000000080d101000000000000f87fd80101e20104696e666fea0103637478f00109fa0103746964820205636e616d658a020473756dff90020b";
-const ALARM_ENTRY_EMPTY: &str = "";
-const ALARM_ENTRY_VALUES: &str = "880101900101c901000000000000f83fd1019a9999999999b93f";
-const SNAPSHOT: &str = "0a046e6f64651205636c61696d2002280230013ab0010a046e6f64651205636c61696d1a05636861727422046e616d654080e2cfaa064a046861736850e0c7ffffffffffffff015a02747a6204657865636a037372637203636d64780a8001ffffffff0f8801069801ffffffffffffffffff01a00102a80103b00101ba01027673c201036f7673c9010000000000000080d101000000000000f87fd80101e20104696e666fea0103637478f00109fa0103746964820205636e616d658a020473756dff90020b3a1a880101900101c901000000000000f83fd1019a9999999999b93f420475756964";
-const SNAPSHOT_EMPTY: &str = "0a046e6f64651205636c61696d20023001420475756964";
-const ALARM_CONFIG: &str = "0a046861736812bd010a026630120266311a026632220266332a026634320266353a026636420266374a026638520266395a036631306a0366313172036631327a036631338201036631348a01036631359201036631369a0103663137a20103663138aa0103663139b20103663230ba0103663231c20103663232ca0103663233d20103663234da0103663235e001a8fbffffffffffffff01e801ffffffffffffffffff01f20103663236fa010366323782020366323888020a9202036632399a0203663330";
-const ALARM_CONFIG_EMPTY: &str = "1200";
 const CTX_SNAPSHOT: &str = "0a2c0a036374781080e2cfaa06186420c801280132075469746c6520ff38a84642046c696e654a0125520366616d0a001205636c61696d1a046e6f64652006";
 const CTX_SNAPSHOT_EMPTY: &str = "";
 const CTX_UPDATED: &str = "0a2c0a036374781080e2cfaa06186420c801280132075469746c6520ff38a84642046c696e654a0125520366616d0a001205636c61696d1a046e6f646520ffffffffffffffffff01288080f9c0c1c48203";
@@ -230,113 +223,6 @@ fn manifest() {
     );
 }
 
-fn entry() -> AlarmLogEntry<'static> {
-    AlarmLogEntry {
-        node_id: b"node",
-        claim_id: b"claim",
-        chart: b"chart",
-        name: b"name",
-        when: 1_700_000_000,
-        config_hash: b"hash",
-        utc_offset: -7200,
-        timezone: b"tz",
-        exec_path: b"exec",
-        conf_source: b"src",
-        command: b"cmd",
-        duration: 10,
-        non_clear_duration: u32::MAX,
-        status: AlarmStatus::Critical,
-        old_status: AlarmStatus::Null,
-        delay: u64::MAX,
-        delay_up_to_timestamp: 2,
-        last_repeat: 3,
-        silenced: true,
-        value_string: b"vs",
-        old_value_string: b"ovs",
-        value: -0.0,
-        old_value: f64::from_bits(0x7ff8_0000_0000_0000),
-        updated: true,
-        rendered_info: b"info",
-        chart_context: b"ctx",
-        chart_name: b"cname",
-        event_id: 9,
-        version: 11,
-        transition_id: b"tid",
-        summary: b"sum\xff",
-    }
-}
-
-#[test]
-fn alarm_entries_and_snapshots() {
-    same(entry().encode(), ALARM_ENTRY);
-    same(AlarmLogEntry::default().encode(), ALARM_ENTRY_EMPTY);
-    let values = AlarmLogEntry {
-        value: 1.5,
-        old_value: 0.1,
-        status: AlarmStatus::Unknown,
-        // C turns a status it does not know into "unknown".
-        old_status: AlarmStatus::Unknown,
-        ..Default::default()
-    };
-    same(values.encode(), ALARM_ENTRY_VALUES);
-
-    let mut snapshot = AlarmSnapshot::new(b"node", b"claim", b"uuid", 2, 1);
-    same(snapshot.clone().encode(), SNAPSHOT_EMPTY);
-    snapshot.add(&entry());
-    snapshot.add(&values);
-    same(snapshot.encode(), SNAPSHOT);
-}
-
-#[test]
-fn alarm_configuration() {
-    let t: Vec<String> = (0..31).map(|i| format!("f{i}")).collect();
-    let f = |i: usize| t[i].as_bytes();
-    let message = ProvideAlarmConfiguration {
-        config_hash: b"hash",
-        config: AlarmConfiguration {
-            alarm: f(0),
-            tmpl: f(1),
-            on_chart: f(2),
-            classification: f(3),
-            r#type: f(4),
-            component: f(5),
-            os: f(6),
-            hosts: f(7),
-            plugin: f(8),
-            module: f(9),
-            charts: f(10),
-            lookup: f(11),
-            every: f(12),
-            units: f(13),
-            green: f(14),
-            red: f(15),
-            calculation_expr: f(16),
-            warning_expr: f(17),
-            critical_expr: f(18),
-            recipient: f(19),
-            exec: f(20),
-            delay: f(21),
-            repeat: f(22),
-            info: f(23),
-            options: f(24),
-            host_labels: f(25),
-            p_db_lookup_after: -600,
-            p_db_lookup_before: -1,
-            p_db_lookup_dimensions: f(26),
-            p_db_lookup_method: f(27),
-            p_db_lookup_options: f(28),
-            p_update_every: 10,
-            chart_labels: f(29),
-            summary: f(30),
-        },
-    };
-    same(message.encode(), ALARM_CONFIG);
-    same(
-        ProvideAlarmConfiguration::default().encode(),
-        ALARM_CONFIG_EMPTY,
-    );
-}
-
 #[test]
 fn contexts() {
     let full = ContextUpdated {
@@ -353,20 +239,18 @@ fn contexts() {
     };
     let empty = ContextUpdated::default();
 
-    let mut snapshot = ContextsSnapshot::new(b"claim", b"node", 5);
+    let mut snapshot = ContextsSnapshot::new(b"claim", b"node", 6);
     snapshot.add(&full);
     snapshot.add(&empty);
-    snapshot.set_version(6);
     same(snapshot.encode(), CTX_SNAPSHOT);
     same(
         ContextsSnapshot::new(b"", b"", 0).encode(),
         CTX_SNAPSHOT_EMPTY,
     );
 
-    let mut updated = ContextsUpdated::new(b"claim", b"node", 1, 1_700_000_000_000_000);
+    let mut updated = ContextsUpdated::new(b"claim", b"node", u64::MAX, 1_700_000_000_000_000);
     updated.add(&full);
     updated.add(&empty);
-    updated.set_version_hash(u64::MAX);
     same(updated.encode(), CTX_UPDATED);
     same(
         ContextsUpdated::new(b"", b"", 0, 0).encode(),

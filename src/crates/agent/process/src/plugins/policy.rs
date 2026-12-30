@@ -34,7 +34,7 @@ pub struct Report {
 
 /// Why a plugin will not be started again until the daemon restarts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GiveUp {
+pub(crate) enum GiveUp {
     Disabled,
     /// It failed and never collected anything.
     NeverCollected,
@@ -52,8 +52,8 @@ pub(super) enum Next {
 
 #[derive(Debug, Default)]
 pub(super) struct History {
-    pub collections: u64,
-    pub serial_failures: u32,
+    pub(crate) collections: u64,
+    pub(crate) serial_failures: u32,
 }
 
 /// What C makes of an exit: the code, or zero for the signals that stop a plugin on purpose, or nothing.

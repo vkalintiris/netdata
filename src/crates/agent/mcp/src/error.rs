@@ -41,9 +41,9 @@ impl Code {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct McpError {
-    pub code: Code,
+    pub(crate) code: Code,
     /// Empty stands for the name of the code.
-    pub message: String,
+    pub(crate) message: String,
 }
 
 impl McpError {

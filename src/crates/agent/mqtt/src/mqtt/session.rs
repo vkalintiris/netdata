@@ -50,10 +50,10 @@ pub struct Stats {
     pub rx_maximum: u16,
     /// Send buffer accounting: headers and bookkeeping of queued and unacknowledged packets,
     /// not payloads.
-    pub tx_buffer_used: usize,
-    pub tx_buffer_free: usize,
-    pub tx_buffer_size: usize,
-    pub tx_buffer_reclaimable: usize,
+    pub(crate) tx_buffer_used: usize,
+    pub(crate) tx_buffer_free: usize,
+    pub(crate) tx_buffer_size: usize,
+    pub(crate) tx_buffer_reclaimable: usize,
     /// Bytes not yet handed to the socket layer.
     pub tx_bytes_queued: usize,
     pub max_puback_wait_us: u64,
@@ -61,15 +61,15 @@ pub struct Stats {
     pub max_unsent_wait_us: u64,
     pub max_partial_wait_us: u64,
     /// Time the last acknowledged packet waited for its acknowledgement.
-    pub publish_latency_us: u64,
+    pub(crate) publish_latency_us: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
-    pub buffer_initial: usize,
-    pub buffer_max: usize,
-    pub ack_timeout: Duration,
-    pub ping_timeout: Duration,
+    pub(crate) buffer_initial: usize,
+    pub(crate) buffer_max: usize,
+    pub(crate) ack_timeout: Duration,
+    pub(crate) ping_timeout: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

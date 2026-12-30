@@ -16,16 +16,16 @@ const PATH_MAX: usize = 4096;
 /// The web directory of the agent.
 #[derive(Debug, Clone)]
 pub struct StaticFiles {
-    pub web_dir: PathBuf,
+    pub(crate) web_dir: PathBuf,
 }
 
 /// What the path of the request says about the wanted file.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PathHints {
     /// The dashboard version of a `/vN/` prefix.
-    pub version: Option<u8>,
-    pub trailing_slash: bool,
-    pub extension: bool,
+    pub(crate) version: Option<u8>,
+    pub(crate) trailing_slash: bool,
+    pub(crate) extension: bool,
 }
 
 impl PathHints {

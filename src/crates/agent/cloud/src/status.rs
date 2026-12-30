@@ -6,10 +6,10 @@ use nd_mqtt::{ConnectError, https, net::SocketError};
 /// Why the connection is as it is, in words for users. What it is doing is in `state.rs`. The texts are C's, which Cloud
 /// may match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AclkStatus(pub(crate) &'static str);
+pub(crate) struct AclkStatus(pub(crate) &'static str);
 
 impl AclkStatus {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         self.0
     }
 }

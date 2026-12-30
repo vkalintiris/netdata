@@ -16,9 +16,9 @@ const CHALLENGE: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BackoffParams {
-    pub base: u32,
-    pub min_s: u64,
-    pub max_s: u64,
+    pub(crate) base: u32,
+    pub(crate) min_s: u64,
+    pub(crate) max_s: u64,
 }
 
 impl Default for BackoffParams {
@@ -33,13 +33,13 @@ impl Default for BackoffParams {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Env {
-    pub auth_endpoint: String,
+    pub(crate) auth_endpoint: String,
     /// The alternative is the JSON protocol, which is gone.
-    pub proto_encoding: bool,
+    pub(crate) proto_encoding: bool,
     /// The first MQTT 5 transport.
-    pub mqtt5_endpoint: Option<String>,
-    pub backoff: BackoffParams,
-    pub capabilities: Vec<String>,
+    pub(crate) mqtt5_endpoint: Option<String>,
+    pub(crate) backoff: BackoffParams,
+    pub(crate) capabilities: Vec<String>,
 }
 
 pub(crate) fn parse_env(body: &[u8]) -> Result<Env, &'static str> {
@@ -109,8 +109,8 @@ pub(crate) fn parse_env(body: &[u8]) -> Result<Env, &'static str> {
 /// What Cloud can dictate in the body of a failed request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Refusal {
-    pub ban: bool,
-    pub retry_delay_s: Option<u64>,
+    pub(crate) ban: bool,
+    pub(crate) retry_delay_s: Option<u64>,
 }
 
 /// As `aclk_parse_otp_error()`: a body without the code, key and message is not an error reply of
@@ -170,10 +170,10 @@ const REQUIRED: [Topic; 3] = [Topic::Command, Topic::CommandV1, Topic::AgentConn
 
 /// The login of one session, wiped when dropped.
 pub(crate) struct Password {
-    pub client_id: Zeroizing<String>,
-    pub username: Zeroizing<String>,
-    pub password: Zeroizing<String>,
-    pub topics: Topics,
+    pub(crate) client_id: Zeroizing<String>,
+    pub(crate) username: Zeroizing<String>,
+    pub(crate) password: Zeroizing<String>,
+    pub(crate) topics: Topics,
 }
 
 pub(crate) fn parse_password(body: &[u8], claim_id: Uuid) -> Result<Password, &'static str> {

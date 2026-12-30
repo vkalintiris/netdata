@@ -56,7 +56,7 @@
 //!
 //! # Errors that repeat, and fatal errors
 //!
-//! [`throttled!`] limits one call site. [`fatal!`] logs at priority `alert`, calls the hook of the daemon and ends
+//! [`fatal!`] logs at priority `alert`, calls the hook of the daemon and ends
 //! the process.
 //!
 //! # What the binary does
@@ -96,15 +96,12 @@ mod sink;
 mod sys;
 mod types;
 
-use std::os::fd::AsFd as _;
-
 use nd_text::uuid::{Uuid, parse};
 
 pub use config::Settings;
 pub use fatal::Fatal;
-pub use flood::Throttle;
 pub use logger::Logger;
-pub use types::{Priority, Source, msgid};
+pub use types::msgid;
 
 /// For the macros of this crate.
 #[doc(hidden)]
@@ -120,11 +117,6 @@ pub fn flush() -> bool {
 /// For a daemon that goes to the background: closes the copy of the stderr it was started with.
 pub fn let_go_of_stderr() {
     sys::let_go_of_stderr();
-}
-
-/// Whether stderr goes to the journal, from the `JOURNAL_STREAM` variable of systemd.
-pub fn stderr_is_journal(journal_stream: Option<&str>) -> bool {
-    journal_stream.is_some_and(|s| sys::is_stream(std::io::stderr().as_fd(), s))
 }
 
 /// The id that ties the logs of one run together: `NETDATA_INVOCATION_ID`, else systemd's `INVOCATION_ID`, else a

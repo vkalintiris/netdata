@@ -5,7 +5,7 @@ use crate::cstr::{at, until_nul};
 use crate::number::hex_value;
 
 /// `url_encode()`: letters, digits and `-_.~` stay, a space becomes `+`, other bytes `%xx` in lower case.
-pub fn encode(text: impl AsRef<[u8]>) -> Vec<u8> {
+pub(crate) fn encode(text: impl AsRef<[u8]>) -> Vec<u8> {
     let text = until_nul(text.as_ref());
     let mut out = Vec::with_capacity(text.len());
     for &c in text {

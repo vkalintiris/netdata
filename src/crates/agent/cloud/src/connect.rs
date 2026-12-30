@@ -19,8 +19,8 @@ use crate::{Shared, epoch_us, lock};
 
 /// Why there is no connection, and what Cloud dictated with it.
 pub(crate) struct Failure {
-    pub reason: AclkStatus,
-    pub refusal: Refusal,
+    pub(crate) reason: AclkStatus,
+    pub(crate) refusal: Refusal,
 }
 
 impl From<AclkStatus> for Failure {
@@ -44,10 +44,10 @@ impl Failure {
 
 /// Connected, but nothing was said yet.
 pub(crate) struct Connected {
-    pub connection: Connection,
+    pub(crate) connection: Connection,
     /// Microseconds since the epoch.
-    pub session_id: u64,
-    pub session: Session,
+    pub(crate) session_id: u64,
+    pub(crate) session: Session,
 }
 
 /// How to reach Cloud in this attempt.

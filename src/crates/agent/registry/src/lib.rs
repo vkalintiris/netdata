@@ -18,7 +18,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use nd_text::uuid::Uuid;
 
 /// The cookie that holds the person GUID. The web server hands its value in [`Request::cookie`].
-pub const COOKIE_NAME: &str = "netdata_registry_id";
+pub(crate) const COOKIE_NAME: &str = "netdata_registry_id";
 
 /// The `[registry]` section.
 #[derive(Clone, Debug)]
@@ -71,7 +71,7 @@ impl Config {
 pub struct Request<'a> {
     /// The query string after URL decoding, with or without its `?`.
     pub query: &'a str,
-    /// The value of the first [`COOKIE_NAME`] cookie, empty without one.
+    /// The value of the first `COOKIE_NAME` cookie, empty without one.
     pub cookie: &'a str,
     /// The token of a request that bearer authentication accepted. Used as the person GUID when there is no
     /// cookie, and trusted as is: fill it only from a token that was verified and has not expired, never
@@ -147,10 +147,10 @@ pub struct Statistics {
     pub persons_urls: u64,
     pub machines_urls: u64,
     /// `netdata.registry_mem`, in bytes (the chart shows KiB).
-    pub persons_bytes: u64,
-    pub machines_bytes: u64,
-    pub persons_urls_bytes: u64,
-    pub machines_urls_bytes: u64,
+    pub(crate) persons_bytes: u64,
+    pub(crate) machines_bytes: u64,
+    pub(crate) persons_urls_bytes: u64,
+    pub(crate) machines_urls_bytes: u64,
 }
 
 /// The registry of one agent. It owns its two files: no other instance may use them at the same time.

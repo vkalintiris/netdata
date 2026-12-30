@@ -12,7 +12,6 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::info::{SystemField, SystemInfo};
-use crate::runtime::RuntimeDetection;
 
 /// How long the script may run.
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -186,14 +185,6 @@ impl SystemInfo {
             return Err(ScriptError::NothingApplied);
         }
         Ok(answer)
-    }
-}
-
-impl RuntimeDetection {
-    /// Runs the script with `--runtime`. Drop the future to cancel.
-    pub async fn detect(script: &Path) -> Result<Self, ScriptError> {
-        let output = run_script(script, "--runtime").await?;
-        Self::parse(&output).ok_or(ScriptError::Malformed)
     }
 }
 

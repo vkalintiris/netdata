@@ -9,7 +9,7 @@ use crate::{Config, Facts, HostFs};
 const SECTION: &str = "global";
 
 /// The most processors the daemon sizes its threads and caches for.
-pub const CPUS_MAX: usize = 256;
+pub(crate) const CPUS_MAX: usize = 256;
 
 const WORKER_THREADS_MIN: i64 = 16;
 const WORKER_THREADS_MAX: i64 = 1024;
@@ -51,7 +51,7 @@ pub fn run_as_user(config: &Config, facts: &Facts) -> String {
 }
 
 /// The stack size, the processors and the worker threads.
-pub fn threads(config: &Config, facts: &Facts) -> Threads {
+pub(crate) fn threads(config: &Config, facts: &Facts) -> Threads {
     let stack_size = config.get_size_bytes(
         SECTION,
         "pthread stack size",

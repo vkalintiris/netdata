@@ -24,11 +24,15 @@ mod source;
 mod stats;
 mod value;
 
-pub use config::{
-    Config, Connector, DataSource, Instance, LabelOptions, PullConfig, Section, Transport,
-};
+#[cfg(test)]
+pub(crate) use config::DataSource;
+#[cfg(test)]
+pub(crate) use encode::format_batch;
+#[cfg(test)]
+pub(crate) use value::Window;
+
+pub use config::{Config, Instance, PullConfig, Section};
 pub use cpu::CpuTime;
-pub use encode::{Batch, format_batch};
 pub use engine::{Environment, run};
 pub use model::{Alerts, ChartView, DimensionView, HostView, ModelSource};
 pub use pull::{AllMetrics, ContentType, PullRequest, Response};
@@ -38,7 +42,6 @@ pub use source::{
     Source,
 };
 pub use stats::{CHARTS, ChartSpec, Report, Stats, chart_id};
-pub use value::Window;
 
 #[cfg(test)]
 mod tests;

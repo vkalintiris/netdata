@@ -18,4 +18,3 @@ prost-types = "0.14"
 [dev-dependencies]
 # Only to regenerate `src/generated`; building the crate needs neither protoc nor the submodule.
 prost-build = "0.14"
-prost-types = "0.14"

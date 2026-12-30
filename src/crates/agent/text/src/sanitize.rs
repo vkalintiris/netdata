@@ -7,10 +7,10 @@
 use crate::cstr::{at, is_space, until_nul};
 
 /// What each input byte becomes.
-pub type CharMap = [u8; 256];
+pub(crate) type CharMap = [u8; 256];
 
 /// The longest health variable name (`RRDVAR_MAX_LENGTH`).
-pub const VARIABLE_NAME_MAX: usize = 1024;
+pub(crate) const VARIABLE_NAME_MAX: usize = 1024;
 
 /// Printable ASCII maps to itself, everything else to a space, and then the replacements apply.
 const fn map(replace: &[(u8, u8)]) -> CharMap {
@@ -33,7 +33,7 @@ const fn map(replace: &[(u8, u8)]) -> CharMap {
 pub static RRD_STRING: CharMap = map(&[(b'"', b'\''), (b'\\', b'/')]);
 
 /// Chart and dimension ids and names (`chart_names_allowed_chars`).
-pub static CHART_NAME: CharMap = map(&[
+pub(crate) static CHART_NAME: CharMap = map(&[
     (b'"', b'_'),
     (b'$', b'_'),
     (b'%', b'_'),
@@ -52,16 +52,6 @@ pub static CHART_NAME: CharMap = map(&[
 ]);
 
 static FUNCTION_NAME: CharMap = map(&[(b'"', b'\'')]);
-
-static EXTERNAL_PLUGINS: CharMap = map(&[
-    (b'!', b'_'),
-    (b'"', b'_'),
-    (b'\'', b'_'),
-    (b'=', b'_'),
-    (b'\\', b'/'),
-    (b'`', b'_'),
-    (b'|', b'_'),
-]);
 
 const LABEL_VALUE_REPLACEMENTS: [(u8, u8); 20] = [
     (b'!', b'_'),
@@ -121,7 +111,7 @@ static PROMETHEUS_LABEL_NAME: CharMap = {
 pub struct Sanitized {
     pub text: Vec<u8>,
     /// The count of characters, a multibyte sequence being one.
-    pub characters: usize,
+    pub(crate) characters: usize,
 }
 
 fn is_start_byte(c: u8) -> bool {
@@ -274,11 +264,6 @@ pub fn variable_name(src: impl AsRef<[u8]>) -> (Vec<u8>, bool) {
     (text, changed)
 }
 
-/// `is_netdata_api_valid_character()`.
-pub fn is_api_valid_character(c: u8) -> bool {
-    c >= 0x80 || (CHART_NAME[usize::from(c)] == c && c != b' ' && c != b'!')
-}
-
 /// `rrdlabels_sanitize_name()`.
 pub fn label_name(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
     underscore_spaces(text_sanitize(src, size, &LABEL_NAME, false, "").text)
@@ -297,11 +282,6 @@ pub fn prometheus_label_name(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
 /// `nrpc_sanitize_name()`: the name of a Function.
 pub fn function_name(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
     text_sanitize(src, size, &FUNCTION_NAME, true, "").text
-}
-
-/// `external_plugins_sanitize()`: a word sent over the plugins protocol.
-pub fn external_plugins(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
-    text_sanitize(src, size, &EXTERNAL_PLUGINS, true, "").text
 }
 
 /// `sanitize_json_string()`: quotes and backslashes are escaped, and control characters below 0x1F, as well as
@@ -325,53 +305,6 @@ pub fn json_string(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
         }
     }
     out
-}
-
-/// `json_escape_string()`: only quotes and backslashes are escaped, and an escape is never cut in half.
-pub fn json_escape_string(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let end = size.saturating_sub(1);
-    for &c in until_nul(src.as_ref()) {
-        if out.len() >= end {
-            break;
-        }
-        if c == b'\\' || c == b'"' {
-            if out.len() + 1 >= end {
-                break;
-            }
-            out.push(b'\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// `sanitize_command_argument_string()`: an argument for a shell command between single quotes. `None` when it does
-/// not fit in `size`.
-pub fn command_argument(src: impl AsRef<[u8]>, size: usize) -> Option<Vec<u8>> {
-    let src = until_nul(src.as_ref());
-    let start = src.iter().position(|&c| c != b'-').unwrap_or(src.len());
-    let mut out = Vec::new();
-    let mut left = size;
-    for &c in &src[start..] {
-        if left < 1 {
-            return None;
-        }
-        if c.is_ascii_control() || c == b'$' {
-            out.push(b'_');
-            left -= 1;
-        } else if c == b'\'' || c == b'`' {
-            if left < 4 {
-                return None;
-            }
-            out.extend_from_slice(b"'\\''");
-            left -= 4;
-        } else {
-            out.push(c);
-            left -= 1;
-        }
-    }
-    (left > 0).then_some(out)
 }
 
 /// `buffer_strcat_htmlescape()`.

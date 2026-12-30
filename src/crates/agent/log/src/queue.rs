@@ -154,8 +154,8 @@ fn count(lost: &mut [u64; 5], source: Source, lines: u64) {
 /// Files have a writer of their own: a disk that hangs must not keep an error from the journal.
 #[derive(Default)]
 pub(crate) struct Queues {
-    pub files: Queue,
-    pub others: Queue,
+    pub(crate) files: Queue,
+    pub(crate) others: Queue,
     /// A flush was in vain, so the next one, a step later in the same end, does not wait again.
     gave_up: AtomicBool,
 }

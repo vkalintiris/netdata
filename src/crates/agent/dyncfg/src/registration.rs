@@ -103,10 +103,10 @@ pub(crate) enum Stage {
 /// A command of a user on its way.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Edit {
-    pub action: Action,
-    pub revision: Revision,
+    pub(crate) action: Action,
+    pub(crate) revision: Revision,
     /// Until then no other edit is taken. A later answer still counts, if no other edit was sent.
-    pub until: Instant,
+    pub(crate) until: Instant,
 }
 
 /// One registration. All of it is dropped when a new one replaces it.
@@ -114,27 +114,27 @@ pub(crate) struct Edit {
 pub(crate) struct Registration {
     /// The plugin's name for it, `a<revision>` for a job that a user adds, `s<revision>` for one that was offered through
     /// its template.
-    pub generation: String,
-    pub binding: Binding,
+    pub(crate) generation: String,
+    pub(crate) binding: Binding,
     /// The registration of the template, if this is a job of one that takes part.
-    pub parent: Option<Binding>,
-    pub route: Route,
-    pub stage: Stage,
+    pub(crate) parent: Option<Binding>,
+    pub(crate) route: Route,
+    pub(crate) stage: Stage,
     /// Of the last decision, policy or edit.
-    pub revision: Revision,
+    pub(crate) revision: Revision,
     /// The last decision or policy that was sent; the answer to an older one says nothing any more.
-    pub delivery: Option<DeliveryId>,
+    pub(crate) delivery: Option<DeliveryId>,
     /// Until then the answer to it, or the Add, is waited for. A job offered through its template must also be published.
-    pub deadline: Option<Instant>,
+    pub(crate) deadline: Option<Instant>,
     /// A change of the policy was sent and is not confirmed. Without a deadline it failed: the next command repeats it.
-    pub policy_pending: bool,
+    pub(crate) policy_pending: bool,
     /// The user disabled it while it had not taken its settings: decisions say "disabled" until the plugin confirms it.
-    pub disable_requested: bool,
+    pub(crate) disable_requested: bool,
     /// The Add that made it is saved: the plugin has the settings already, and decisions do not repeat them.
-    pub add_saved: bool,
-    pub edit: Option<Edit>,
+    pub(crate) add_saved: bool,
+    pub(crate) edit: Option<Edit>,
     /// A user adds a job of the name of this hidden one, which stays if the plugin refuses.
-    pub adding: Option<Edit>,
+    pub(crate) adding: Option<Edit>,
 }
 
 impl Registration {

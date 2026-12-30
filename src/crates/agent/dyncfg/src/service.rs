@@ -79,26 +79,26 @@ pub(crate) enum ReplyTo {
 
 /// A command the daemon sends by itself, after it has let go of its lock.
 pub(crate) struct Effect {
-    pub owner: Option<Owner>,
+    pub(crate) owner: Option<Owner>,
     /// The configuration that gets it.
-    pub id: String,
+    pub(crate) id: String,
     /// `None` for a command of the restore protocol, which only plugins get.
-    pub action: Option<Action>,
-    pub name: Option<String>,
-    pub command: String,
-    pub payload: Option<Arc<[u8]>>,
-    pub source: String,
-    pub reply_to: ReplyTo,
+    pub(crate) action: Option<Action>,
+    pub(crate) name: Option<String>,
+    pub(crate) command: String,
+    pub(crate) payload: Option<Arc<[u8]>>,
+    pub(crate) source: String,
+    pub(crate) reply_to: ReplyTo,
 }
 
 pub(crate) struct State {
-    pub nodes: BTreeMap<String, Node>,
-    pub files: Store,
-    pub host: Uuid,
-    pub schema_dirs: SchemaDirs,
-    pub writer: Writer,
+    pub(crate) nodes: BTreeMap<String, Node>,
+    pub(crate) files: Store,
+    pub(crate) host: Uuid,
+    pub(crate) schema_dirs: SchemaDirs,
+    pub(crate) writer: Writer,
     /// The configurations whose file is being changed, and the commands that save too and wait for that.
-    pub writing: BTreeMap<String, VecDeque<(Turn, Responder)>>,
+    pub(crate) writing: BTreeMap<String, VecDeque<(Turn, Responder)>>,
     /// What to do once the lock is released.
     changes: Vec<Change>,
     me: Weak<DynCfg>,
@@ -836,7 +836,6 @@ impl DynCfg {
                         action,
                         name: effect.name.as_deref(),
                         payload: effect.payload.as_deref(),
-                        access: ALL_ACCESS,
                         source: &effect.source,
                         saved: true,
                     });

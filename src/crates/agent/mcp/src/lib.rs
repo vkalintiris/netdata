@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The server of the Model Context Protocol: AI clients ask it for metrics, alerts, functions and logs. C: `web/mcp`.
 //!
-//! [`Server::message`] takes one JSON-RPC message with the rights of its sender and gives the answer. The
+//! The server takes one JSON-RPC message with the rights of its sender and gives the answer. The
 //! transports are around it: `/mcp` and `/sse` as [`nd_api::Mcp`], and WebSocket as [`Server::websocket`].
 //!
 //! The web server must give the sender of a [`PreviewKey`] that verifies its rights (`nd_http::Bearer`).
@@ -63,27 +63,27 @@ pub struct Deps {
 
 /// Who sends a message.
 #[derive(Clone)]
-pub struct Client {
+pub(crate) struct Client {
     /// The node of the URL.
     pub host: Arc<Host>,
-    pub auth: Auth,
-    pub transport: Transport,
-    pub ip: String,
-    pub forwarded_for: String,
-    pub transaction: Uuid,
+    pub(crate) auth: Auth,
+    pub(crate) transport: Transport,
+    pub(crate) ip: String,
+    pub(crate) forwarded_for: String,
+    pub(crate) transaction: Uuid,
     /// The memory that answers may take.
-    pub room: Room,
+    pub(crate) room: Room,
 }
 
 /// Says whether the client does not wait any more for the request with this id.
-pub type Cancelled = Arc<dyn Fn(Option<&Value>) -> bool + Send + Sync>;
+pub(crate) type Cancelled = Arc<dyn Fn(Option<&Value>) -> bool + Send + Sync>;
 
 /// What the work for a message reports and listens to.
 #[derive(Clone)]
-pub struct Hooks {
-    pub cancelled: Cancelled,
+pub(crate) struct Hooks {
+    pub(crate) cancelled: Cancelled,
     /// A notification to the client. Only transports that can send one while a request runs pass it on.
-    pub notify: Arc<dyn Fn(String) + Send + Sync>,
+    pub(crate) notify: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl Default for Hooks {
@@ -151,9 +151,10 @@ impl Server {
         })
     }
 
+    #[cfg(test)]
     /// Answers one message or batch. `None` when there is nothing to send. The thread waits for functions; the
     /// transports of this crate do not.
-    pub fn message(&self, client: &Client, message: &[u8], hooks: &Hooks) -> Option<String> {
+    pub(crate) fn message(&self, client: &Client, message: &[u8], hooks: &Hooks) -> Option<String> {
         let message = match rpc::parse(message) {
             Ok(message) => message,
             Err(error) => return Some(rpc::refusal(&Value::Null, -32700, &error)),
@@ -210,12 +211,12 @@ impl Server {
 
 /// One request while it is worked on.
 pub(crate) struct Run<'a> {
-    pub server: &'a Server,
-    pub client: &'a Client,
+    pub(crate) server: &'a Server,
+    pub(crate) client: &'a Client,
     /// Seconds since the epoch.
-    pub now: i64,
-    pub gone: Arc<dyn Fn() -> bool + Send + Sync>,
-    pub notify: Arc<dyn Fn(String) + Send + Sync>,
+    pub(crate) now: i64,
+    pub(crate) gone: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub(crate) notify: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl<'a> Run<'a> {

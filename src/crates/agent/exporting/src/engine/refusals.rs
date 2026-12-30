@@ -8,9 +8,9 @@ const EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Refusal {
-    pub status: u16,
+    pub(crate) status: u16,
     /// The start of what the receiver said.
-    pub excerpt: String,
+    pub(crate) excerpt: String,
 }
 
 /// Whether sending the same request again cannot succeed: a 4xx, unless it asks to try later.

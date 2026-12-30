@@ -42,10 +42,10 @@ pub(crate) fn is_pattern(text: &str) -> bool {
 
 /// How a list of exact names is asked for.
 pub(crate) struct List<'a> {
-    pub name: &'a str,
-    pub required: bool,
+    pub(crate) name: &'a str,
+    pub(crate) required: bool,
     /// The tool that tells what the names are.
-    pub tool: Option<&'a str>,
+    pub(crate) tool: Option<&'a str>,
 }
 
 impl List<'_> {

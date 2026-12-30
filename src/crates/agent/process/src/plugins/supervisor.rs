@@ -38,9 +38,9 @@ pub struct Plugin {
     /// The file name without its suffix, as in `[plugins]` and `[plugin:NAME]`.
     pub name: String,
     pub filename: String,
-    pub path: PathBuf,
+    pub(crate) path: PathBuf,
     pub update_every: u32,
-    pub pid: u32,
+    pub(crate) pid: u32,
 }
 
 /// The reader of what plugins print.

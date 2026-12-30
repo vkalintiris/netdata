@@ -27,7 +27,7 @@ impl ModelSource {
         Self { hosts, alerts }
     }
     /// One host, for [`AllMetrics::answer`](crate::AllMetrics::answer).
-    pub fn view(&self, host: Arc<model::Host>) -> HostView {
+    pub(crate) fn view(&self, host: Arc<model::Host>) -> HostView {
         HostView {
             info: host.info().clone(),
             host,

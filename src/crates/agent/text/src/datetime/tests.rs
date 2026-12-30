@@ -10,19 +10,6 @@ fn printing() {
     assert_eq!(rfc3339(T, 2, true), "2024-05-06T07:08:09.12Z");
     assert_eq!(rfc3339(T, 9, true), "2024-05-06T07:08:09.123456000Z");
     assert_eq!(rfc3339(T - 123_456, 9, true), "2024-05-06T07:08:09Z");
-    assert_eq!(
-        iso8601(T, Fraction::Milliseconds, true),
-        "2024-05-06T07:08:09.123Z"
-    );
-    assert_eq!(
-        iso8601(T - 122_956, Fraction::Milliseconds, true),
-        "2024-05-06T07:08:09Z"
-    );
-    assert_eq!(
-        iso8601(T - 122_956, Fraction::Microseconds, true),
-        "2024-05-06T07:08:09.000500Z"
-    );
-    assert_eq!(rfc7231_ut(T), "Mon, 06 May 2024 07:08:09 GMT");
     assert_eq!(rfc7231(0), "Thu, 01 Jan 1970 00:00:00 GMT");
     assert_eq!(rfc7231(i64::MAX), "");
     assert_eq!(date(2014, 4, 1, 3, 28, 20), "2014-04-01 03:28:20");
@@ -76,38 +63,21 @@ fn parsing_skips_spaces_before_numbers() {
     }
 }
 
-/// Expected values from `rfc3339_datetime_ut()` and `iso8601_datetime_ut()` of the C build. `TZ` holds for a whole
+/// Expected values from `rfc3339_datetime_ut()` of the C build. `TZ` holds for a whole
 /// process, so the test runs itself again for each POSIX zone string, which needs no zone database.
 #[test]
 fn local_time() {
     const CHILD: &str = "ND_TEXT_TZ_TEST";
     let zones = [
-        (
-            "IST-5:30",
-            "2024-05-06T12:38:09.12+05:30",
-            "2024-05-06T12:38:09.123+05:30",
-        ),
-        (
-            "NST3:30",
-            "2024-05-06T03:38:09.12-03:30",
-            "2024-05-06T03:38:09.123-03:30",
-        ),
-        (
-            "EEST-3",
-            "2024-05-06T10:08:09.12+03:00",
-            "2024-05-06T10:08:09.123+03",
-        ),
-        (
-            "UTC0",
-            "2024-05-06T07:08:09.12Z",
-            "2024-05-06T07:08:09.123Z",
-        ),
+        ("IST-5:30", "2024-05-06T12:38:09.12+05:30"),
+        ("NST3:30", "2024-05-06T03:38:09.12-03:30"),
+        ("EEST-3", "2024-05-06T10:08:09.12+03:00"),
+        ("UTC0", "2024-05-06T07:08:09.12Z"),
     ];
 
     if let Ok(zone) = std::env::var(CHILD) {
-        let &(_, with_colon, short) = zones.iter().find(|z| z.0 == zone).unwrap();
+        let &(_, with_colon) = zones.iter().find(|z| z.0 == zone).unwrap();
         assert_eq!(rfc3339(T, 2, false), with_colon);
-        assert_eq!(iso8601(T, Fraction::Milliseconds, false), short);
         return;
     }
 

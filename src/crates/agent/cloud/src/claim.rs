@@ -231,13 +231,13 @@ fn fail(reason: impl Into<String>, retry: bool) -> ClaimError {
 }
 
 pub(crate) struct Claimer {
-    pub cloud_dir: PathBuf,
-    pub user_config_dir: PathBuf,
-    pub machine_guid: String,
-    pub hostname: String,
+    pub(crate) cloud_dir: PathBuf,
+    pub(crate) user_config_dir: PathBuf,
+    pub(crate) machine_guid: String,
+    pub(crate) hostname: String,
     /// The pause after a failed attempt, which grows by a third of it each time.
-    pub retry_delay: Duration,
-    pub env: Environment,
+    pub(crate) retry_delay: Duration,
+    pub(crate) env: Environment,
 }
 
 impl Claimer {

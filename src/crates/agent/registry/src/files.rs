@@ -18,8 +18,8 @@ use crate::store::{Change, Limits, LogEntry, Seen, Store, clean};
 
 /// The data with the files that keep it.
 pub(crate) struct Db {
-    pub store: Store,
-    pub limits: Limits,
+    pub(crate) store: Store,
+    pub(crate) limits: Limits,
     db_file: PathBuf,
     log_file: PathBuf,
     save_every: u64,

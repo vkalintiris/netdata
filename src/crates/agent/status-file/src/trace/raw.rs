@@ -11,13 +11,13 @@ const NOTES_MAX: usize = 1024;
 
 /// An executable or a shared library, as it is in memory.
 pub(super) struct Module {
-    pub name: String,
+    pub(crate) name: String,
     /// What the addresses of its file are shifted by.
-    pub base: u64,
+    pub(crate) base: u64,
     /// Its code, as addresses in memory.
-    pub code: Vec<(u64, u64)>,
+    pub(crate) code: Vec<(u64, u64)>,
     /// In hexadecimal, empty when it has none.
-    pub build_id: String,
+    pub(crate) build_id: String,
 }
 
 /// Gives the instruction pointers of the calling thread to `frame`, innermost first, until it returns `false`.

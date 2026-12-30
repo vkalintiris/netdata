@@ -8,14 +8,13 @@
 //! The parsers that return a pair give the value and the number of bytes consumed (the C `endptr`).
 
 use crate::cstr::{at, is_space, skip_spaces, until_nul};
-use nd_base::SnFlags;
 
-pub const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-pub const BASE64_DIGITS: &[u8; 64] =
+pub(crate) const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+pub(crate) const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// The value of a hex digit, in either case.
-pub fn hex_value(c: u8) -> Option<u8> {
+pub(crate) fn hex_value(c: u8) -> Option<u8> {
     match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),
@@ -25,7 +24,7 @@ pub fn hex_value(c: u8) -> Option<u8> {
 }
 
 /// The value of a base64 digit (no padding character).
-pub fn base64_value(c: u8) -> Option<u8> {
+pub(crate) fn base64_value(c: u8) -> Option<u8> {
     match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
@@ -78,18 +77,12 @@ pub fn print_i64(out: &mut Vec<u8>, value: i64) {
     print_u64(out, value.unsigned_abs());
 }
 
-pub fn print_u64_hex(out: &mut Vec<u8>, value: u64) {
+pub(crate) fn print_u64_hex(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(b"0x");
     push_radix(out, value, 16, 1);
 }
 
-/// Hex with all 16 digits.
-pub fn print_u64_hex_full(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(b"0x");
-    push_radix(out, value, 16, 16);
-}
-
-pub fn print_u64_base64(out: &mut Vec<u8>, value: u64) {
+pub(crate) fn print_u64_base64(out: &mut Vec<u8>, value: u64) {
     out.push(b'#');
     push_radix(out, value, 64, 1);
 }
@@ -179,26 +172,6 @@ pub fn print_f64_encoded(out: &mut Vec<u8>, encoding: NumberEncoding, value: f64
     }
 }
 
-/// The flags of a stored point as the exports write them: `E` for an empty slot, else `A` (not anomalous, when
-/// asked for) and `R` (reset), or `''` when there is neither (`buffer_print_sn_flags()`).
-pub fn print_sn_flags(out: &mut Vec<u8>, flags: SnFlags, send_anomaly_bit: bool) {
-    // SN_EMPTY_SLOT
-    if flags.0 == 1 << 26 {
-        out.push(b'E');
-        return;
-    }
-    let start = out.len();
-    if send_anomaly_bit && flags.0 & SnFlags::NOT_ANOMALOUS.0 != 0 {
-        out.push(b'A');
-    }
-    if flags.0 & SnFlags::RESET.0 != 0 {
-        out.push(b'R');
-    }
-    if out.len() == start {
-        out.extend_from_slice(b"''");
-    }
-}
-
 // ----------------------------------------------------------------------------
 // parsing
 
@@ -218,7 +191,7 @@ pub fn str2uint64(s: &[u8]) -> (u64, usize) {
 }
 
 /// `str2uint32_t()`.
-pub fn str2uint32(s: &[u8]) -> (u32, usize) {
+pub(crate) fn str2uint32(s: &[u8]) -> (u32, usize) {
     let (n, used) = str2uint64(s);
     (n as u32, used)
 }
@@ -271,7 +244,7 @@ pub fn str2uint64_hex(s: &[u8]) -> (u64, usize) {
 }
 
 /// Base64 digits without a prefix.
-pub fn str2uint64_base64(s: &[u8]) -> (u64, usize) {
+pub(crate) fn str2uint64_base64(s: &[u8]) -> (u64, usize) {
     radix_prefix(s, 6, base64_value)
 }
 
@@ -515,7 +488,7 @@ fn hex_float(s: &[u8], start: usize) -> Option<(f64, usize)> {
 
 /// C `strtod()` in the C locale: decimal and hex floats, `inf`, `infinity` and `nan(...)`, correctly rounded.
 /// Nothing consumed means there is no number.
-pub fn strtod(s: &[u8]) -> (f64, usize) {
+pub(crate) fn strtod(s: &[u8]) -> (f64, usize) {
     let s = until_nul(s);
     let mut i = 0;
     while is_space(at(s, i)) {

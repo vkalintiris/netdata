@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Weak};
 
-use nd_functions::{Access, Invocation, Provider, Reply, Responder, status, validate_payload};
+use nd_functions::{Invocation, Provider, Reply, Responder, status, validate_payload};
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
@@ -19,37 +19,36 @@ use crate::writer::attempt;
 /// changes nothing.
 #[derive(Clone, Copy)]
 pub(crate) struct Asked {
-    pub binding: Binding,
-    pub revision: Revision,
+    pub(crate) binding: Binding,
+    pub(crate) revision: Revision,
 }
 
 /// A user's command that the owner is asked to run, and what has to happen with its answer.
 pub(crate) struct Pending {
-    pub id: String,
+    pub(crate) id: String,
     /// The job that an `add` makes.
-    pub child: Option<String>,
-    pub action: Action,
-    pub name: Option<String>,
-    pub command: String,
-    pub source: String,
-    pub payload: Option<Arc<[u8]>>,
-    pub access: Access,
-    pub transaction: Uuid,
+    pub(crate) child: Option<String>,
+    pub(crate) action: Action,
+    pub(crate) name: Option<String>,
+    pub(crate) command: String,
+    pub(crate) source: String,
+    pub(crate) payload: Option<Arc<[u8]>>,
+    pub(crate) transaction: Uuid,
     /// `None` without the restore protocol.
-    pub asked: Option<Asked>,
+    pub(crate) asked: Option<Asked>,
     /// What the configuration had reported when it was sent: a later report is newer than the answer.
-    pub reports: u64,
+    pub(crate) reports: u64,
     /// A Disable that was sent as a decision, with the settings.
-    pub as_decision: bool,
+    pub(crate) as_decision: bool,
 }
 
 pub(crate) struct Forward {
-    pub owner: Owner,
+    pub(crate) owner: Owner,
     /// The configuration of the owner that gets it.
-    pub route: String,
-    pub command: String,
-    pub payload: Option<Arc<[u8]>>,
-    pub pending: Pending,
+    pub(crate) route: String,
+    pub(crate) command: String,
+    pub(crate) payload: Option<Arc<[u8]>>,
+    pub(crate) pending: Pending,
 }
 
 pub(crate) enum Step {
@@ -156,7 +155,6 @@ impl DynCfg {
                     action: pending.action,
                     name: pending.name.as_deref(),
                     payload: forward.payload.as_deref(),
-                    access: pending.access,
                     source: &pending.source,
                     saved: false,
                 });

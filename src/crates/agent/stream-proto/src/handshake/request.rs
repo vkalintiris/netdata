@@ -96,7 +96,7 @@ pub struct ParentRequest {
     /// 1 when the child sent none.
     pub hops: i16,
     /// A `hops` parameter was not a number from 1 to 32767; [`Self::admit`] refuses the child.
-    pub invalid_hops: bool,
+    pub(crate) invalid_hops: bool,
     /// Already reduced to what both sides have.
     pub capabilities: Capabilities,
     pub ml_capable: Option<i32>,
@@ -116,7 +116,7 @@ pub struct ParentRequest {
 pub struct Rejection(pub &'static str);
 
 /// Whether `guid` is a UUID in one of the two forms the daemon accepts for hosts.
-pub fn machine_guid_is_valid(guid: &str) -> bool {
+pub(crate) fn machine_guid_is_valid(guid: &str) -> bool {
     matches!(guid.len(), 32 | 36) && uuid::Uuid::try_parse(guid).is_ok()
 }
 

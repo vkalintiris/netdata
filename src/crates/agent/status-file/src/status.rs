@@ -53,10 +53,10 @@ impl<'de, const H: bool> Deserialize<'de> for Id<H> {
 
 /// Microseconds since the epoch, written as RFC 3339, or an empty string for zero.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Timestamp(pub u64);
+pub(crate) struct Timestamp(pub u64);
 
 impl Timestamp {
-    pub fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.0 == 0
     }
 }
@@ -184,7 +184,7 @@ pub struct Timings {
     /// Seconds spent exiting.
     pub exit: i64,
     /// Microseconds of a completed shutdown.
-    pub exit_ut: u64,
+    pub(crate) exit_ut: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -209,11 +209,11 @@ pub struct HostId {
 pub struct Agent {
     pub id: Id<true>,
     #[serde(skip_serializing_if = "Timestamp::is_zero")]
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
     /// The invocation id of the run.
-    pub ephemeral_id: Id<false>,
+    pub(crate) ephemeral_id: Id<false>,
     pub version: String,
-    pub uptime: i64,
+    pub(crate) uptime: i64,
     #[serde(alias = "ND_node_id")]
     pub node_id: Id<true>,
     #[serde(alias = "ND_claim_id")]
@@ -221,9 +221,9 @@ pub struct Agent {
     #[serde(alias = "ND_restarts")]
     pub restarts: u64,
     pub crashes: u64,
-    pub pid: u64,
+    pub(crate) pid: u64,
     pub posts: u64,
-    pub aclk: CloudStatus,
+    pub(crate) aclk: CloudStatus,
     #[serde(alias = "ND_profile")]
     pub profile: Profile,
     #[serde(alias = "ND_status")]
@@ -233,7 +233,7 @@ pub struct Agent {
     #[serde(alias = "ND_install_type")]
     pub install_type: String,
     #[serde(alias = "ND_db_mode")]
-    pub db_mode: String,
+    pub(crate) db_mode: String,
     #[serde(alias = "ND_db_tiers")]
     pub db_tiers: u64,
     #[serde(alias = "ND_kubernetes")]
@@ -242,7 +242,7 @@ pub struct Agent {
     pub sentry_available: bool,
     /// Consecutive runs that ended well (positive) or in a crash (negative).
     pub reliability: i64,
-    pub stack_traces: String,
+    pub(crate) stack_traces: String,
     #[serde(alias = "ND_timings")]
     pub timings: Timings,
     pub shutdown: Shutdown,
@@ -305,7 +305,7 @@ pub struct Footprint {
     /// Files matching `*.db`, `*.wal` and `*.shm`.
     pub sqlite: u64,
     pub other: u64,
-    pub last_updated: Timestamp,
+    pub(crate) last_updated: Timestamp,
 }
 
 /// An object that is empty when nothing is known.
@@ -317,9 +317,9 @@ pub struct Known<T> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Disk {
-    pub db: Known<DiskSpace>,
-    pub netdata: Footprint,
+pub(crate) struct Disk {
+    pub(crate) db: Known<DiskSpace>,
+    pub(crate) netdata: Footprint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -333,31 +333,31 @@ pub struct Boot {
 pub struct Host {
     /// The machine id of the system.
     pub id: Id<false>,
-    pub architecture: String,
-    pub virtualization: String,
-    pub container: String,
+    pub(crate) architecture: String,
+    pub(crate) virtualization: String,
+    pub(crate) container: String,
     /// Seconds since the system booted.
-    pub uptime: i64,
-    pub timezone: String,
-    pub cloud_provider: String,
-    pub cloud_instance: String,
-    pub cloud_region: String,
-    pub system_cpus: u64,
+    pub(crate) uptime: i64,
+    pub(crate) timezone: String,
+    pub(crate) cloud_provider: String,
+    pub(crate) cloud_instance: String,
+    pub(crate) cloud_region: String,
+    pub(crate) system_cpus: u64,
     pub boot: Boot,
     pub memory: Known<Memory>,
-    pub disk: Disk,
+    pub(crate) disk: Disk,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Os {
+pub(crate) struct Os {
     #[serde(rename = "type")]
-    pub kind: String,
-    pub kernel: String,
-    pub name: String,
-    pub version: String,
-    pub family: String,
-    pub platform: String,
+    pub(crate) kind: String,
+    pub(crate) kernel: String,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) family: String,
+    pub(crate) platform: String,
 }
 
 /// The product, normalized from the hardware and cloud information.
@@ -375,17 +375,17 @@ pub struct Product {
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fault {
-    pub line: u64,
-    pub filename: String,
+    pub(crate) line: u64,
+    pub(crate) filename: String,
     pub function: String,
     pub message: String,
-    pub errno: String,
+    pub(crate) errno: String,
     pub thread: String,
     pub thread_id: u64,
     pub stack_trace: String,
     /// Such as `SIGSEGV/SEGV_MAPERR`.
     pub signal_code: String,
-    pub sentry: bool,
+    pub(crate) sentry: bool,
     /// Hexadecimal, or empty.
     pub fault_address: String,
     pub worker_job_id: u64,
@@ -396,12 +396,12 @@ pub struct Fault {
 #[serde(default)]
 pub struct Status {
     #[serde(rename = "@timestamp")]
-    pub timestamp: Timestamp,
+    pub(crate) timestamp: Timestamp,
     pub version: u32,
     pub agent: Agent,
-    pub metrics: Metrics,
+    pub(crate) metrics: Metrics,
     pub host: Host,
-    pub os: Os,
+    pub(crate) os: Os,
     pub hw: Dmi,
     pub product: Product,
     pub fatal: Fault,
@@ -426,7 +426,7 @@ impl Status {
     }
 
     /// Whether the run it describes ended in a crash.
-    pub fn has_crashed(&self) -> bool {
+    pub(crate) fn has_crashed(&self) -> bool {
         !matches!(self.agent.status, DaemonStatus::None | DaemonStatus::Exited)
             || !self.agent.exit_reason.is_normal()
     }

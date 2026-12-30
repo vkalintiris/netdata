@@ -11,8 +11,6 @@
 //! Results are bit-identical to the C agent for the same input. The floating point
 //! operation order is therefore part of the contract and must not be changed.
 
-#[cfg(target_os = "linux")]
-pub mod dbfile;
 pub mod features;
 mod kmeans;
 mod model;
@@ -20,5 +18,5 @@ mod sort;
 pub mod storage;
 pub mod wire;
 
-pub use features::{DIMS, FeatureShape, MAX_PREDICT_VALUES, Sample, SamplingMask};
+pub use features::{FeatureShape, MAX_PREDICT_VALUES, Sample, SamplingMask};
 pub use model::{Model, model_time_clamped, model_time_from_i64};

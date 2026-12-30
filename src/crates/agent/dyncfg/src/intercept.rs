@@ -374,7 +374,6 @@ impl State {
                 command: command.to_string(),
                 source: call.source.clone(),
                 payload: call.payload.clone(),
-                access: call.access,
                 transaction: call.transaction,
                 asked,
                 reports: node.reports,

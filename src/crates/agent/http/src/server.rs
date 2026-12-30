@@ -239,11 +239,6 @@ impl Server {
         &self.listeners
     }
 
-    /// The connected WebSocket clients, for broadcasts.
-    pub fn websocket_clients(&self) -> Clients {
-        self.clients.clone()
-    }
-
     /// Serves until `stop` completes, then closes the WebSockets and every connection. Every handler learns of it from
     /// [`Request::cancelled`]. Returns how many of them did not end in time and still run: 0, unless one does not ask.
     pub async fn run(self, stop: impl Future<Output = ()> + Send) -> usize {
@@ -1067,8 +1062,7 @@ impl Session {
                 Action::Takeover(owner) => {
                     self.completed(&req, 200, received, (0, 0, 0), started, Instant::now());
                     drop(permit);
-                    let client = req.client;
-                    owner(Connection { stream, client });
+                    owner(Connection { stream });
                     return;
                 }
                 Action::WebSocket(accepted) => {

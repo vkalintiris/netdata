@@ -159,8 +159,8 @@ const INSTALL_TYPE_FILE_MAX: u64 = 64 * 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallType {
     pub install_type: Option<String>,
-    pub prebuilt_arch: Option<String>,
-    pub prebuilt_dist: Option<String>,
+    pub(crate) prebuilt_arch: Option<String>,
+    pub(crate) prebuilt_dist: Option<String>,
 }
 
 impl InstallType {

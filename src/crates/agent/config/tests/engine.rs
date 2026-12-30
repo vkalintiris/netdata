@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use nd_config::{Config, NetdataConf, OnDemand, parse_boolean, paths};
+use nd_config::{Config, NetdataConf, OnDemand, parse_boolean};
 
 /// A directory of its own, removed when dropped.
 struct Dir(PathBuf);
@@ -134,40 +134,6 @@ fn stream_conf_questions() {
     assert!(config.stream_has_api_enabled());
     assert!(config.stream_needs_dbengine());
     assert_eq!(config.stream_api_keys_not_uuid(), 1);
-}
-
-#[test]
-fn user_files_replace_stock_files() {
-    let dir = Dir::new("walk");
-    for name in [
-        "user/a.conf",
-        "user/sub/b.conf",
-        "stock/a.conf",
-        "stock/c.conf",
-        "stock/sub/b.conf",
-        "stock/x.txt",
-    ] {
-        dir.file(name, "");
-    }
-    let mut seen = Vec::new();
-    paths::walk_config_dirs(
-        &dir.0.join("user"),
-        &dir.0.join("stock"),
-        &mut |file, stock| {
-            seen.push((
-                file.strip_prefix(&dir.0).unwrap().display().to_string(),
-                stock,
-            ));
-        },
-    );
-    assert_eq!(
-        seen,
-        [
-            ("user/a.conf".to_string(), false),
-            ("user/sub/b.conf".to_string(), false),
-            ("stock/c.conf".to_string(), true),
-        ]
-    );
 }
 
 #[test]

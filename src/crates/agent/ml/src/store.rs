@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ml.db, as another crate implements it with SQLite.
 //!
-//! The statements and the columns of a row are in [`nd_ml_core::storage`], and what to do with a corrupt database in
-//! [`nd_ml_core::dbfile`]. C daemons read the same file.
+//! The statements and the columns of a row are in [`nd_ml_core::storage`]. C daemons read the same file.
 
 use nd_base::Seconds;
 use nd_ml_core::storage::ModelRow;
@@ -15,9 +14,7 @@ use uuid::Uuid;
 pub enum StoreError {
     /// This time: the database was busy, or a statement failed. Later calls may succeed.
     Failed,
-    /// Until the next start: ml.db was never opened, is closed, or is damaged ([`DbFiles::is_unusable`]).
-    ///
-    /// [`DbFiles::is_unusable`]: nd_ml_core::dbfile::DbFiles::is_unusable
+    /// Until the next start: ml.db was never opened, is closed, or is damaged.
     Unavailable,
 }
 
@@ -59,11 +56,9 @@ pub struct Batch {
 /// ml.db, for the whole daemon. Both calls block: [`crate::Trainer`] makes them from its workers and from the
 /// callers of [`crate::Trainer::load_models`] and [`crate::Trainer::flush`], several at a time.
 ///
-/// An implementation gives every SQLite result code to [`DbFiles::check`], logs its failures, and waits for a busy
+/// An implementation gives up on a database that SQLite finds corrupt, logs its failures, and waits for a busy
 /// database no longer than SQLite is set to. A database that is unusable gives [`StoreError::Unavailable`], anything
 /// else that goes wrong [`StoreError::Failed`].
-///
-/// [`DbFiles::check`]: nd_ml_core::dbfile::DbFiles::check
 pub trait ModelStore: Send + Sync {
     /// `SQL_LOAD_MODELS`: the newest `limit` rows of `dimension` that start at `after` or later, the oldest of them
     /// first. No rows is not an error. After [`StoreError::Failed`] the dimension is asked for again when its turn

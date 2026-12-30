@@ -10,7 +10,7 @@ mod policy;
 mod supervisor;
 
 pub use lines::{Lines, LinesEnd};
-pub use policy::{End, GiveUp, Report};
+pub use policy::{End, Report};
 pub use supervisor::{Handler, Plugin, Settings, Supervisor};
 
 /// The options of netdata.conf that concern plugins. The daemon implements it with its configuration; each call

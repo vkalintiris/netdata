@@ -60,7 +60,7 @@ pub struct Client {
     /// Counts the connections of this server.
     pub id: u64,
     pub transport: Transport,
-    pub peer: Option<SocketAddr>,
+    pub(crate) peer: Option<SocketAddr>,
     /// Numeric, `localhost` for the loopback addresses, `-` for a unix socket.
     pub ip: String,
     pub port: String,
@@ -71,7 +71,7 @@ pub struct Client {
 
 /// The WebSocket related headers.
 #[derive(Debug, Clone, Default)]
-pub struct Upgrade {
+pub(crate) struct Upgrade {
     pub(crate) connection_upgrade: bool,
     pub(crate) websocket: bool,
     pub(crate) key: Option<String>,
@@ -83,10 +83,10 @@ pub struct Upgrade {
 /// The parameters of a `permessage-deflate` offer; window bits of 0 mean "not given a value".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Deflate {
-    pub client_no_context_takeover: bool,
-    pub server_no_context_takeover: bool,
-    pub client_window_bits: Option<u8>,
-    pub server_window_bits: Option<u8>,
+    pub(crate) client_no_context_takeover: bool,
+    pub(crate) server_no_context_takeover: bool,
+    pub(crate) client_window_bits: Option<u8>,
+    pub(crate) server_window_bits: Option<u8>,
 }
 
 /// One parsed request.
@@ -104,11 +104,11 @@ pub struct Request {
     pub body_type: ContentType,
     /// The `Content-Type` of a body as sent, empty without one. [`Request::body_type`] knows only some types.
     pub content_type: Vec<u8>,
-    pub origin: Option<Vec<u8>>,
+    pub(crate) origin: Option<Vec<u8>>,
     pub host: Option<Vec<u8>>,
     /// Kept for STREAM only.
     pub user_agent: Option<String>,
-    pub forwarded_host: Option<String>,
+    pub(crate) forwarded_host: Option<String>,
     /// The first `X-Forwarded-For` address, when it is one.
     pub forwarded_for: String,
     pub auth_token: Option<String>,
@@ -120,19 +120,19 @@ pub struct Request {
     pub mcp_session_id: Uuid,
     pub mcp_preview_key: bool,
     pub transaction: Uuid,
-    pub accept_json: bool,
+    pub(crate) accept_json: bool,
     pub accept_sse: bool,
-    pub accept_text: bool,
+    pub(crate) accept_text: bool,
     pub do_not_track: bool,
     pub keep_alive: bool,
-    pub gzip: bool,
+    pub(crate) gzip: bool,
     pub auth: Auth,
     /// What the port offers, and what this client may use of it.
     pub port_acl: Acl,
     pub acl: Acl,
     /// The path is `/mcp` or `/sse`, or below them.
-    pub path_is_mcp: bool,
-    pub upgrade: Upgrade,
+    pub(crate) path_is_mcp: bool,
+    pub(crate) upgrade: Upgrade,
     /// The last address of `X-Forwarded-For`: whom the nearest proxy speaks for.
     pub(crate) nearest: Option<IpAddr>,
     pub(crate) link: Link,
@@ -143,10 +143,10 @@ pub struct Request {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Link {
     /// Not there for a request that came another way.
-    pub socket: Option<Weak<OwnedFd>>,
-    pub room: Room,
-    pub stopping: Option<watch::Receiver<bool>>,
-    pub received: Option<Instant>,
+    pub(crate) socket: Option<Weak<OwnedFd>>,
+    pub(crate) room: Room,
+    pub(crate) stopping: Option<watch::Receiver<bool>>,
+    pub(crate) received: Option<Instant>,
 }
 
 impl Link {
@@ -385,7 +385,7 @@ impl RequestReader {
     }
 
     /// Ready for the next request of a kept-alive connection.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
 

@@ -117,14 +117,14 @@ pub enum BuildSlot {
 }
 
 pub(super) struct Entry {
-    pub slot: BuildSlot,
-    pub category: Category,
+    pub(crate) slot: BuildSlot,
+    pub(crate) category: Category,
     /// A text, not a yes or no.
-    pub text: bool,
+    pub(crate) text: bool,
     /// The name in the list of features, when enabled.
-    pub feature: Option<&'static str>,
-    pub print: &'static str,
-    pub json: &'static str,
+    pub(crate) feature: Option<&'static str>,
+    pub(crate) print: &'static str,
+    pub(crate) json: &'static str,
 }
 
 const fn entry(

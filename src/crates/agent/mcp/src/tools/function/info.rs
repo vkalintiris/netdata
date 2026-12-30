@@ -18,44 +18,44 @@ const MAX_ENTRIES: usize = 1000;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Choice {
-    pub id: String,
-    pub name: String,
-    pub info: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) info: String,
 }
 
 /// A parameter without which the function does not answer.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Required {
-    pub id: String,
-    pub help: String,
+    pub(crate) id: String,
+    pub(crate) help: String,
     /// Any number of choices, not exactly one.
-    pub many: bool,
-    pub choices: Vec<Choice>,
+    pub(crate) many: bool,
+    pub(crate) choices: Vec<Choice>,
 }
 
 /// Where the next page of a log starts.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Pagination {
-    pub enabled: bool,
-    pub key: String,
-    pub column: String,
+    pub(crate) enabled: bool,
+    pub(crate) key: String,
+    pub(crate) column: String,
     /// The column holds microseconds, the only unit there is.
-    pub usec: bool,
+    pub(crate) usec: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Info {
     /// Parameters go in a payload, not in the command.
-    pub post: bool,
-    pub history: bool,
-    pub timeframe: bool,
-    pub last: bool,
-    pub data_only: bool,
-    pub direction: bool,
-    pub query: bool,
-    pub slice: bool,
-    pub pagination: Pagination,
-    pub required: Vec<Required>,
+    pub(crate) post: bool,
+    pub(crate) history: bool,
+    pub(crate) timeframe: bool,
+    pub(crate) last: bool,
+    pub(crate) data_only: bool,
+    pub(crate) direction: bool,
+    pub(crate) query: bool,
+    pub(crate) slice: bool,
+    pub(crate) pagination: Pagination,
+    pub(crate) required: Vec<Required>,
 }
 
 fn word(object: &Value, name: &str) -> String {

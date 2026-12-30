@@ -58,17 +58,17 @@ pub struct FieldDescription {
     /// In the output of `system-info.sh`, in the handshake of a child and in the database.
     pub key: Option<&'static str>,
     pub label: Option<&'static str>,
-    pub numeric: bool,
+    pub(crate) numeric: bool,
     /// It is detected again while the daemon runs.
     pub runtime: bool,
 }
 
 impl SystemField {
-    pub fn description(self) -> &'static FieldDescription {
+    pub(crate) fn description(self) -> &'static FieldDescription {
         &SYSTEM_FIELDS[self as usize]
     }
 
-    pub fn from_key(key: &str) -> Option<Self> {
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
         SYSTEM_FIELDS
             .iter()
             .find(|d| d.key == Some(key))

@@ -15,9 +15,9 @@ pub(crate) const MAX_VALUES: usize = 20_000;
 /// A request that passed the checks of the envelope.
 pub(crate) struct Request<'a> {
     /// `None` for a notification: it runs, and nothing is answered.
-    pub id: Option<&'a Value>,
-    pub method: &'a str,
-    pub params: Option<&'a Map<String, Value>>,
+    pub(crate) id: Option<&'a Value>,
+    pub(crate) method: &'a str,
+    pub(crate) params: Option<&'a Map<String, Value>>,
 }
 
 impl Request<'_> {
@@ -30,9 +30,9 @@ impl Request<'_> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Responses {
     /// Empty when there were only notifications.
-    pub list: Vec<String>,
+    pub(crate) list: Vec<String>,
     /// Whether they belong in an array.
-    pub batch: bool,
+    pub(crate) batch: bool,
 }
 
 impl Responses {

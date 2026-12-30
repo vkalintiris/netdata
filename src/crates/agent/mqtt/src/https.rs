@@ -86,7 +86,7 @@ pub enum Error {
     Parse,
 }
 
-/// Performs one request. `ipv4_only` is the memory of [`net::connect`].
+/// Performs one request. `ipv4_only` is the memory of `net::connect`.
 pub async fn request(request: &Request<'_>, ipv4_only: &mut bool) -> Result<Response, Error> {
     let deadline = Instant::now() + request.timeout;
     let (host, port) = match request.proxy {

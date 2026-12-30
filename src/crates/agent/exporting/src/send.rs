@@ -24,11 +24,11 @@ mod services;
 
 /// What a server answered to one request.
 pub(crate) struct Reply {
-    pub status: u16,
+    pub(crate) status: u16,
     /// Whether the connection can take another request.
-    pub reusable: bool,
+    pub(crate) reusable: bool,
     /// The start of the body.
-    pub excerpt: String,
+    pub(crate) excerpt: String,
 }
 
 /// What is kept of a reply; a longer one ends its connection.
@@ -100,13 +100,13 @@ pub fn tls_without_verification() -> Result<Arc<ClientConfig>, rustls::Error> {
 /// dropped.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Destination {
-    pub udp: bool,
+    pub(crate) udp: bool,
     /// Host and port without protocol and interface, for the `Host` header.
-    pub address: String,
-    pub host: String,
+    pub(crate) address: String,
+    pub(crate) host: String,
     /// Of an IPv6 address that does not name its own.
-    pub interface: Option<String>,
-    pub port: u16,
+    pub(crate) interface: Option<String>,
+    pub(crate) port: u16,
 }
 
 pub(crate) fn destinations(list: &str) -> impl Iterator<Item = &str> {
@@ -202,7 +202,7 @@ enum Stream {
 pub(crate) struct Connection {
     stream: Stream,
     /// The entry of the destination list that answered.
-    pub connected_to: String,
+    pub(crate) connected_to: String,
 }
 
 fn timed_out() -> io::Error {

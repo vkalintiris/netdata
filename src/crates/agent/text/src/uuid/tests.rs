@@ -8,7 +8,6 @@ fn text_forms() {
     let lower = "550e8400-e29b-41d4-a716-446655440000";
     let uuid = parse(lower).unwrap();
     assert_eq!(unparse_lower(&uuid), lower);
-    assert_eq!(unparse_upper(&uuid), "550E8400-E29B-41D4-A716-446655440000");
     assert_eq!(
         unparse_lower_compact(&uuid),
         "550e8400e29b41d4a716446655440000"

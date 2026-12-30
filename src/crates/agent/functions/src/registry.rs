@@ -69,22 +69,22 @@ pub struct Definition<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
-    pub help: String,
-    pub tags: String,
-    pub timeout_s: i32,
-    pub priority: i32,
-    pub version: u32,
-    pub access: Access,
+    pub(crate) help: String,
+    pub(crate) tags: String,
+    pub(crate) timeout_s: i32,
+    pub(crate) priority: i32,
+    pub(crate) version: u32,
+    pub(crate) access: Access,
     /// Not listed, and refused unless the caller may call restricted functions.
-    pub restricted: bool,
+    pub(crate) restricted: bool,
     /// Part of dynamic configuration (`config`, `config <id>`): not listed and not streamed one by one.
-    pub dyncfg: bool,
+    pub(crate) dyncfg: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct Method {
-    pub function: Arc<Function>,
-    pub provider: Arc<dyn Provider>,
+    pub(crate) function: Arc<Function>,
+    pub(crate) provider: Arc<dyn Provider>,
     generation: u64,
 }
 

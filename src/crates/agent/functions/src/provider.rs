@@ -57,7 +57,7 @@ pub struct Invocation {
 
 impl Invocation {
     /// Appends the `FUNCTION` or `FUNCTION_PAYLOAD` message that asks a plugin or a child for this call.
-    pub fn write_call(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write_call(&self, out: &mut Vec<u8>) {
         let transaction = self.transaction.simple().to_string();
         write::call_function(
             out,
