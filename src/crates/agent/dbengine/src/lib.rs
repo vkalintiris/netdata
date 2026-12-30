@@ -5,6 +5,17 @@
 //! - [`format`]: everything that is bytes on disk, and the startup recovery of a tier directory.
 //!
 //! - [`engine`]: the living engine on top of them. Start at [`Engine`].
+//!
+//! # In this order
+//!
+//! 1. [`Engine::open`] reads and repairs the files, so it takes a while and blocks. It fails without tier 0, and when another engine
+//!    has a directory; without a higher tier it goes on, and [`Engine::missing_tiers`] names those.
+//! 2. [`Engine::tier`] gives each tier as an `nd_storage::Tier`. A metric is made there, has one collector at a time, and its
+//!    queries work at any time.
+//! 3. At the end [`Engine::shutdown`], which dropping the engine does too. It stores also the pages of collectors that still
+//!    exist, and they store nothing after it. With a disk that may not answer use [`Engine::shutdown_while_writing`].
+//!
+//! With `on_rotation` of [`EngineConfig`] the engine tells that it has deleted files: whoever keeps retentions asks again.
 
 #![forbid(unsafe_code)]
 

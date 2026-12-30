@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Netdata daemon: it starts, joins and stops the parts of the agent.
 //!
+//! A program calls [`start::main`] as its first action, while the process has one thread: it forks, changes the user and
+//! sets variables of the environment. It returns when the daemon has ended. The rest is public for the tests of this crate.
+//!
 //! - [`start`] is what happens before there is more than one thread: the command line, the configuration, the
 //!   directories, the status file, the sockets, the change of user.
+//! - [`daemon`] comes next: it calls `open` and `start` of [`boot`], waits for signals and commands, and stops the parts.
 //! - [`boot`] makes the engines and starts the [`parts`] in order.
-//! - [`daemon`] waits for signals and commands, and stops the parts.
 //! - [`frame`] and [`shutdown`] are how parts are started, run periodically and stopped.
 //! - [`commands`] and [`protocol`] are for `netdatacli`, the second binary.
 //!

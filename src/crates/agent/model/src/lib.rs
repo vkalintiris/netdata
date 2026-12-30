@@ -7,6 +7,19 @@
 //! - All state that collection changes is in [`ChartCollection`], behind one lock per chart. Samples go in by [`collect`].
 //! - Subsystems above this crate keep their own data in the [`Slots`] of an object and learn of changes by [`Hooks`].
 //!
+//! # In this order
+//!
+//! 1. [`Hosts::unconnected`], then [`Hosts::connect`] with the hooks, once; [`Hosts::new`] does both. Until then no host
+//!    can be made.
+//! 2. [`Hosts::define_localhost`] before all other hosts. Its collection begins with that. A child is
+//!    [`Hosts::define_host`] and then [`HostPin::attach`]; a virtual node is [`Hosts::define_virtual_node`].
+//! 3. [`Host::define_chart`], then [`Chart::define_dimension`].
+//! 4. Samples: [`Chart::begin_update`] with [`collect::Now::read`], or one of the two ways of [`collect`] for a child. Finish
+//!    or drop it before anything else locks the same chart.
+//! 5. An owner that is done says so: [`Host::detach`] with the id of its attachment, or [`Host::release_virtual`].
+//! 6. Call [`Hosts::clean_up`] every 10 seconds or so, from one thread: nothing else removes what is obsolete.
+//! 7. At the end [`Hosts::end_collection`], before the storage engines of the tiers shut down.
+//!
 //! Locks are taken in this order: index of hosts, collection of a chart, index of charts, dimensions of a chart. The
 //! indexes are private to the crate and are never held while a hook runs or while an engine works. Neither is the lock of a
 //! host that decides who collects it: it is taken before the index of charts, and never with a chart locked.
