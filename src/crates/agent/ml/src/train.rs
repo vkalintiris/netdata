@@ -99,16 +99,6 @@ pub enum Resolved<T> {
     Found(T),
 }
 
-impl<T> Resolved<T> {
-    fn map<U>(self, change: impl FnOnce(T) -> U) -> Resolved<U> {
-        match self {
-            Self::Gone => Resolved::Gone,
-            Self::Unavailable => Resolved::Unavailable,
-            Self::Found(found) => Resolved::Found(change(found)),
-        }
-    }
-}
-
 /// How the workers reach the dimensions of the daemon.
 pub trait Registry: Send + Sync + 'static {
     /// Names a dimension in the queue, without keeping it alive.
@@ -662,9 +652,11 @@ impl<R: Registry> Trainer<R> {
         }
         // what the line trained less than half a `train every` ago
         let recent = self.clock(now).saturating_sub(self.config.train_every / 2);
-        let (key, pass, target) = loop {
+        // it comes with the first entry of a pass, which may be one to go past
+        let mut pass = None;
+        let (key, target) = loop {
             let key_of = |key: &R::Key| self.page_close_time(key);
-            let (key, pass) = match self.queue.pop(now, LOOK_AGAIN, key_of) {
+            let (key, timing) = match self.queue.pop(now, LOOK_AGAIN, key_of) {
                 Popped::Stop => return None,
                 Popped::Flush => {
                     self.flush();
@@ -676,42 +668,41 @@ impl<R: Registry> Trainer<R> {
                     }
                     return Some(self.queue.first_due().map_or(IDLE, idle));
                 }
-                Popped::Train(key, pass) => (key, pass),
+                Popped::Train(key, timing) => (key, timing),
             };
-            let target = self.registry.resolve(&key);
-            let claim = match &target {
-                Resolved::Found(target) => {
-                    if target.dimension().wants_load() {
-                        self.load_models(target);
+            pass = pass.or(timing);
+            let target = match self.registry.resolve(&key) {
+                Resolved::Found(target) => target,
+                // no share of time, or the entries of removed hosts stay for as long as a pass takes
+                Resolved::Gone => {
+                    let none = [Duration::ZERO; 3];
+                    self.account(worker.index, TrainResult::Ok, true, pass.take(), none);
+                    if self.queue.len() == 0 {
+                        return Some(Duration::ZERO);
                     }
-                    Some(target.dimension().claim_for_training(recent))
+                    continue;
                 }
-                Resolved::Gone | Resolved::Unavailable => None,
+                Resolved::Unavailable => break (key, None),
             };
-            if matches!(claim, Some(Claim::Skip)) {
-                self.queue.skip(key);
-                continue;
+            if target.dimension().wants_load() {
+                self.load_models(&target);
             }
-            break (key, pass, target.map(|found| (found, claim)));
+            match target.dimension().claim_for_training(recent) {
+                Claim::Skip => self.queue.skip(key),
+                claim => break (key, Some((target, claim))),
+            }
         };
         let allotted = self.allotment();
         let start = Instant::now();
-        let mut unavailable = false;
+        let unavailable = target.is_none();
         let mut result = TrainResult::Ok;
         match target {
-            Resolved::Gone => unavailable = true,
-            Resolved::Unavailable => {
-                unavailable = true;
+            None | Some((_, Claim::Keep | Claim::Skip)) => self.queue.push(key),
+            Some((_, Claim::Drop)) => {}
+            Some((target, Claim::Train(generation))) => {
+                result = self.train(&target, generation, worker);
                 self.queue.push(key);
             }
-            Resolved::Found((target, claim)) => match claim {
-                Some(Claim::Drop) | None => {}
-                Some(Claim::Keep | Claim::Skip) => self.queue.push(key),
-                Some(Claim::Train(generation)) => {
-                    result = self.train(&target, generation, worker);
-                    self.queue.push(key);
-                }
-            },
         }
         let consumed = start.elapsed();
         let remaining = allotted.saturating_sub(consumed);

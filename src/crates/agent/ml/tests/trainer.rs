@@ -438,6 +438,31 @@ fn a_dimension_that_is_gone_leaves_both_queues() {
     assert_eq!(trainer.queue().size, 0);
 }
 
+/// Else what a removed host leaves would stay for as long as a pass takes.
+#[test]
+fn dimensions_that_are_gone_take_no_time_of_a_pass() {
+    let daemon = Daemon::default();
+    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
+    let host = Arc::new(MlHost::default());
+    host.start(|| ());
+    let handles: Vec<_> = (0..100)
+        .map(|key| daemon.add(key, &host, wave(2000, key as u64)))
+        .collect();
+    for (key, handle) in handles.iter().enumerate() {
+        trainer.enqueue(key, &handle.metric.state);
+    }
+    daemon.0.lock().unwrap().retain(|&key, _| key == 99);
+    feed(&trainer, &MlChart::default(), &handles[99], &wave(20, 99));
+    let mut worker = Worker::new(0);
+    // the line looks at some, and the pass goes past all others
+    for _ in 0..10 {
+        trainer.step_at(&mut worker, after(60)).unwrap();
+    }
+    assert_eq!(handles[99].metric.state.models().len(), 1);
+    // the one that is there waits for the next pass
+    assert_eq!(trainer.queue().size, 1);
+}
+
 #[test]
 fn the_host_rate_threshold_decides_what_is_an_event() {
     let events = |threshold: &str| {
