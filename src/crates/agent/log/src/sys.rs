@@ -115,7 +115,11 @@ fn sealed_memfd(data: &[u8]) -> io::Result<OwnedFd> {
         let n = nix::unistd::write(memfd.as_fd(), rest)?;
         rest = rest.get(n..).unwrap_or_default();
     }
-    let seals = SealFlag::F_SEAL_SHRINK | SealFlag::F_SEAL_GROW | SealFlag::F_SEAL_WRITE;
+    // journald before version 255 takes no file that could still be sealed further
+    let seals = SealFlag::F_SEAL_SEAL
+        | SealFlag::F_SEAL_SHRINK
+        | SealFlag::F_SEAL_GROW
+        | SealFlag::F_SEAL_WRITE;
     fcntl(memfd.as_fd(), FcntlArg::F_ADD_SEALS(seals))?;
     Ok(memfd)
 }

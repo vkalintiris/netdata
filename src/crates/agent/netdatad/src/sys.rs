@@ -293,9 +293,15 @@ fn die_of(signal: c_int) {
     }
 }
 
-/// Calls `on_deadly` on every deadly signal, then lets it kill the process. `on_deadly` runs in a signal handler, on
-/// the small stack that Rust gives each thread for it: it must not allocate, lock, or log. When it crashes itself, or
-/// takes longer than [`WATCHDOG_S`], the process dies of the first signal.
+/// Calls `on_deadly` on every deadly signal, then lets it kill the process. `on_deadly` runs in a signal handler: it
+/// must not allocate, lock, or log. When it crashes itself, or takes longer than [`WATCHDOG_S`], the process dies of
+/// the first signal.
+///
+/// Only for `SIGSEGV`, which a stack overflow raises, does the handler run on the alternate stack that Rust gives each
+/// thread. That has 8 KiB on most processors, of which the kernel's copy of the registers takes over 3: there is room
+/// for one record and its stack trace, not for a second signal on top. So the other signals use the stack of the
+/// thread, and a fault inside their handler finds the alternate one empty. A fault inside the handler of `SIGSEGV`
+/// ends in `SIGSEGV` also when there is no room.
 ///
 /// # Safety
 ///
@@ -306,12 +312,14 @@ pub unsafe fn install_crash_handlers(
 ) -> nix::Result<()> {
     // a second call would keep the first closure, which is what tests of a process want
     let _ = ON_DEADLY.set(Box::new(on_deadly));
-    let action = SigAction::new(
-        SigHandler::SigAction(on_deadly_signal),
-        SaFlags::SA_SIGINFO | SaFlags::SA_ONSTACK,
-        SigSet::empty(),
-    );
     for signal in DEADLY {
+        let mut flags = SaFlags::SA_SIGINFO;
+        flags.set(SaFlags::SA_ONSTACK, signal == Signal::SIGSEGV);
+        let action = SigAction::new(
+            SigHandler::SigAction(on_deadly_signal),
+            flags,
+            SigSet::empty(),
+        );
         // SAFETY: the handler makes only system calls, and the caller promises the same of `on_deadly`.
         unsafe { sigaction(signal, &action) }?;
     }
