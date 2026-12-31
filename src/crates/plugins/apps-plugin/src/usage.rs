@@ -76,16 +76,16 @@ pub fn sum_up(
     );
     // a file is marked with the last target that counted it, so the processes of a target come one after the other
     members.sort_unstable_by_key(|(id, _)| *id);
-    for group in members.chunk_by(|(a, _), (b, _)| a == b) {
-        let Some(target) = group.first().and_then(|(id, _)| targets.get_mut(*id)) else {
+    for members in members.chunk_by(|(a, _), (b, _)| a == b) {
+        let Some(target) = members.first().and_then(|(id, _)| targets.get_mut(*id)) else {
             continue;
         };
-        for (_, process) in group {
+        for (_, process) in members {
             target.usage.add(process);
         }
         if let Some(files) = files.as_deref_mut() {
-            files.begin_group();
-            for (_, process) in group {
+            files.begin_target();
+            for (_, process) in members {
                 files.count(&process.descriptors, &mut target.usage.files);
             }
         }

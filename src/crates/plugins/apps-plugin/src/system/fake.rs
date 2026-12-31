@@ -7,9 +7,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Stat, State, Status, System};
+use super::{Command, Stat, State, Status, System};
 use crate::{
-    counters::{Cpu, Io, Work},
+    counters::{Cpu, Effort, Io},
     files::Walk,
 };
 
@@ -19,13 +19,15 @@ pub struct FakeProcess {
     pub command_line: String,
     /// Who asks for the arguments waits for ever.
     pub silent: bool,
+    /// While this is locked, it starts another program, and who asks for its `io` or its memory waits.
+    pub starting: Option<Arc<Mutex<()>>>,
     pub cgroup: String,
     pub parent: u32,
     pub kernel: bool,
     pub started: u64,
     pub state: State,
-    pub own: Work,
-    pub children: Work,
+    pub own: Effort,
+    pub children: Effort,
     pub status: Status,
     pub io: Option<Io>,
     pub files: Vec<String>,
@@ -37,10 +39,10 @@ pub struct FakeProcess {
 pub struct Fake {
     pub processes: BTreeMap<u32, FakeProcess>,
     /// Which processes were asked for their proportional memory.
-    pub asked: Vec<u32>,
+    pub asked: Arc<Mutex<Vec<u32>>>,
     /// The same for their ids in namespaces.
     pub asked_ids: Vec<u32>,
-    /// The processes at the start of the scan, for the thread that reads arguments.
+    /// The processes at the start of the scan, for the readers on other threads.
     seen: Arc<Mutex<BTreeMap<u32, FakeProcess>>>,
 }
 
@@ -80,10 +82,10 @@ impl System for Fake {
         Ok(())
     }
 
-    fn stat(&mut self, id: u32) -> io::Result<Stat<'_>> {
+    fn stat(&mut self, id: u32) -> io::Result<Stat> {
         let process = self.get(id)?;
         Ok(Stat {
-            command: process.command.as_bytes(),
+            command: Command::new(process.command.as_bytes()),
             state: process.state,
             parent: process.parent,
             kernel: process.kernel,
@@ -98,10 +100,16 @@ impl System for Fake {
         Ok(self.get(id)?.status)
     }
 
-    fn io(&mut self, id: u32) -> io::Result<Io> {
-        self.get(id)?
-            .io
-            .ok_or(io::ErrorKind::PermissionDenied.into())
+    fn io_reader(&self) -> impl Fn(&u32) -> io::Result<Io> + Send + Sync + 'static {
+        let seen = self.seen.clone();
+        move |id| {
+            let process = seen.lock().unwrap().get(id).cloned();
+            let process = process.ok_or(io::ErrorKind::NotFound)?;
+            if let Some(starting) = process.starting {
+                drop(starting.lock());
+            }
+            process.io.ok_or(io::ErrorKind::PermissionDenied.into())
+        }
     }
 
     fn arguments_reader(&self) -> impl Fn(&u32) -> io::Result<Box<[u8]>> + Send + Sync + 'static {
@@ -142,11 +150,20 @@ impl System for Fake {
         true
     }
 
-    fn proportional_memory(&mut self, id: u32) -> io::Result<u64> {
-        self.asked.push(id);
-        self.get(id)?
-            .proportional
-            .ok_or(io::ErrorKind::PermissionDenied.into())
+    fn proportional_memory_reader(
+        &self,
+    ) -> impl Fn(&u32) -> io::Result<u64> + Send + Sync + 'static {
+        let (seen, asked) = (self.seen.clone(), self.asked.clone());
+        move |id| {
+            asked.lock().unwrap().push(*id);
+            let process = seen.lock().unwrap().get(id).cloned();
+            let process = process.ok_or(io::ErrorKind::NotFound)?;
+            if let Some(starting) = process.starting {
+                drop(starting.lock());
+            }
+            let memory = process.proportional;
+            memory.ok_or(io::ErrorKind::PermissionDenied.into())
+        }
     }
 
     fn cpu(&mut self) -> io::Result<Cpu> {

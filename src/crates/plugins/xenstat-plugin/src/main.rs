@@ -34,11 +34,7 @@ const MODULE: ModuleDef = ModuleDef {
 
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     // not under a host prefix: the libraries read /sys and /proc of where they run
-    let host = source::XenHost::open(Path::new("/sys/hypervisor")).map_err(|error| {
-        // the framework says it too, but only at the level of information
-        tracing::error!("{error}");
-        Failure::disable(error)
-    })?;
+    let host = source::XenHost::open(Path::new("/sys/hypervisor")).map_err(Failure::disable)?;
     Ok(Box::new(charts::Collector::new(env, host)))
 }
 

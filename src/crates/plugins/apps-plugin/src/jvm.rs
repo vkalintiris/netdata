@@ -207,8 +207,8 @@ fn cgroup(process: &Process) -> &str {
 fn container<'a>(cgroups: &'a Cgroups, process: &'a Process) -> Container<'a> {
     let description = describe(cgroups, process.cgroup.as_deref(), process.name());
     Container {
-        name: description.container_name,
-        image: description.image,
+        name: description.rules.container,
+        image: description.rules.image,
     }
 }
 
@@ -312,8 +312,10 @@ pub fn function(table: Table) -> Function {
 
 #[cfg(test)]
 mod tests {
+    use app_groups::AppGroups;
+
     use super::*;
-    use crate::{groups::Groups, system::fake::Fake};
+    use crate::system::fake::Fake;
 
     #[test]
     fn what_never_changes_is_read_once() {
@@ -321,7 +323,7 @@ mod tests {
         system.start(1, 0, "init");
         system.start(5, 1, "java").command_line = "java\0-jar\0shop.jar\0".into();
         system.start(6, 1, "other");
-        let groups = Groups::parse("");
+        let groups = AppGroups::parse("");
         let mut scanner = Scanner::new(None);
         let mut details = AllDetails::default();
         for _ in 0..3 {

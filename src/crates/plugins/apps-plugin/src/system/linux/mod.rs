@@ -28,27 +28,14 @@ use crate::{
 
 mod parse;
 
-pub const MANAGERS: &[&str] = &[
-    "init",
-    "systemd",
-    "containerd-shim-runc-v2",
-    "docker-init",
-    "tini",
-    "dumb-init",
-    "openrc-run.sh",
-    "crond",
-    "gnome-shell",
-    "plasmashell",
-    "xfwm4",
-    "*python3*bin/yugabyted*",
-];
-
 /// How files are opened.
 const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 /// The most that is read of a file. Only arguments can be longer, and they are cut.
 const FILE_MAX: usize = 64 * 1024;
+/// Enough for files with some lines of names and numbers.
+const SMALL: usize = 4096;
 /// Entries of a directory that are listed with one call.
 const LIST: usize = 32 * 1024;
 const LINK_MAX: usize = 4096;
@@ -173,7 +160,7 @@ impl System for Linux {
         Ok(())
     }
 
-    fn stat(&mut self, id: u32) -> io::Result<Stat<'_>> {
+    fn stat(&mut self, id: u32) -> io::Result<Stat> {
         let guests = self.guests;
         parse::stat(self.of_process(id, "stat")?, guests).ok_or_else(malformed)
     }
@@ -182,8 +169,12 @@ impl System for Linux {
         parse::status(self.of_process(id, "status")?).ok_or_else(malformed)
     }
 
-    fn io(&mut self, id: u32) -> io::Result<Io> {
-        self.of_process(id, "io").map(parse::io)
+    fn io_reader(&self) -> impl Fn(&u32) -> io::Result<Io> + Send + Sync + 'static {
+        let proc = self.proc.clone();
+        move |id| {
+            let mut text = [0; SMALL];
+            read(&proc, &mut text, Name::of(*id, "io").as_c()).map(parse::io)
+        }
     }
 
     fn arguments_reader(&self) -> impl Fn(&u32) -> io::Result<Box<[u8]>> + Send + Sync + 'static {
@@ -249,9 +240,15 @@ impl System for Linux {
         read(&self.proc, &mut self.text, c"self/smaps_rollup").is_ok()
     }
 
-    fn proportional_memory(&mut self, id: u32) -> io::Result<u64> {
-        let text = self.of_process(id, "smaps_rollup")?;
-        parse::proportional_memory(text).ok_or_else(malformed)
+    fn proportional_memory_reader(
+        &self,
+    ) -> impl Fn(&u32) -> io::Result<u64> + Send + Sync + 'static {
+        let proc = self.proc.clone();
+        move |id| {
+            let mut text = [0; SMALL];
+            let text = read(&proc, &mut text, Name::of(*id, "smaps_rollup").as_c())?;
+            parse::proportional_memory(text).ok_or_else(malformed)
+        }
     }
 
     fn cpu(&mut self) -> io::Result<Cpu> {

@@ -44,12 +44,12 @@ mod host;
 mod limits;
 #[cfg(target_os = "linux")]
 mod lookup;
-mod names;
 mod once;
 #[cfg(test)]
 mod samples;
 #[cfg(test)]
 mod schema;
+mod services;
 mod table;
 mod topology;
 mod words;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{fs, path::Path};
 
-use nd_plugin::{ChartType, PluginSink, Rig};
+use nd_plugin::{Algorithm, ChartType, PluginSink, Rig};
 use nd_plugin_test::TestDaemon;
 use tempfile::TempDir;
 
@@ -108,9 +108,8 @@ fn without_the_file_there_is_nothing_to_do() {
 #[test]
 fn the_daemon_takes_it() {
     let host = host(&format!("{HEAD}{DENTRY}{EMPTY}"));
-    let mut rig = rig(&host);
     let daemon = TestDaemon::new();
-    rig.sink = PluginSink::to(daemon.clone());
+    let mut rig = rig(&host).with_sink(PluginSink::to(daemon.clone()));
     rig.collect().unwrap();
     write(host.path(), &format!("{HEAD}{DENTRY}"));
     rig.after(1).unwrap();

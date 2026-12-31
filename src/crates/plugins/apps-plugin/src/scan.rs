@@ -6,21 +6,21 @@
 //! 2. The system is asked for all processes, and the new ones are read.
 //! 3. What was shown for those that ended is noted at the next ancestor that lives (see [`Settlement`]), and they are
 //!    forgotten.
-//! 4. The counters become rates.
+//! 4. What the kernel may be slow to tell is read on other threads: arguments, and what was done with disks.
+//! 5. The counters become rates.
 //!
 //! [`Settlement`]: crate::process::Settlement
 
 use std::{io, sync::Arc};
 
+use app_groups::{AppGroups, Identity, line};
 use nix::time::{ClockId, clock_gettime};
 
 use crate::{
     aside::{Aside, Reply},
     cgroups::Cgroups,
-    counters::{Counters, Work},
+    counters::{Counters, Effort, Io},
     files::OpenFiles,
-    groups::Groups,
-    identity::{Identity, line},
     paths::Paths,
     process::{FilesLimit, Process},
     system::{State, System},
@@ -47,6 +47,20 @@ pub struct States {
     pub stopped: u64,
 }
 
+impl States {
+    fn count(&mut self, state: State) {
+        let count = match state {
+            State::Running => &mut self.running,
+            State::Sleeping => &mut self.sleeping,
+            State::Blocked => &mut self.blocked,
+            State::Zombie => &mut self.zombie,
+            State::Stopped => &mut self.stopped,
+            State::Other => return,
+        };
+        *count += 1;
+    }
+}
+
 pub struct Scanner {
     pub table: Table,
     /// None when they are not wanted.
@@ -62,6 +76,9 @@ pub struct Scanner {
     paths: Paths,
     /// None before the first scan.
     arguments: Option<Arguments>,
+    io: Option<Aside<u32, io::Result<Io>>>,
+    /// Microseconds since the scan before.
+    interval: u64,
 }
 
 /// Microseconds of a clock that nobody sets.
@@ -84,87 +101,48 @@ impl Scanner {
             ids: Vec::new(),
             paths: Paths::default(),
             arguments: None,
+            io: None,
+            interval: 0,
         }
     }
 
     /// Fails only when the system does not list its processes.
-    pub fn scan(&mut self, system: &mut impl System, groups: &Groups) -> io::Result<()> {
+    pub fn scan(&mut self, system: &mut impl System, app_groups: &AppGroups) -> io::Result<()> {
         system.begin_scan()?;
         self.number += 1;
         let begun = now();
+        self.interval = begun.saturating_sub(self.last);
         let mut reader = Reader {
-            groups,
+            app_groups,
             files: self.files.as_mut(),
             cgroups: &mut self.cgroups,
             paths: &mut self.paths,
             due: Vec::new(),
             number: self.number,
-            interval: begun.saturating_sub(self.last),
+            interval: self.interval,
             begun,
             tree_changed: false,
         };
         self.last = begun;
 
-        for place in 0..self.table.len() {
-            let Some(process) = self.table.at_mut(place) else {
-                break;
-            };
-            let known = reader.read(system, process);
-            // its id was given to another process, so that the one we knew ended
-            if let Some((parent, shown)) = known
-                && let Some(parent) = parent.and_then(|parent| self.table.at_mut(parent))
-            {
-                parent.settlement.child_ended(shown);
-            }
-            reader.limit_files(&mut self.table);
-        }
-
+        reader.read_known(system, &mut self.table);
         self.ids.clear();
         system.processes(&mut self.ids)?;
-        for id in &self.ids {
-            if *id == 0 || self.table.has(*id) {
-                continue;
-            }
-            let mut process = Process::new(*id);
-            reader.read(system, &mut process);
-            if process.scan == self.number {
-                self.started += 1;
-                reader.tree_changed = true;
-                self.table.push(process);
-                reader.limit_files(&mut self.table);
-            }
-        }
+        self.started += reader.read_new(system, &mut self.table, &self.ids);
+
         let Reader {
             tree_changed, due, ..
         } = reader;
-        self.identify(system, due, groups);
+        self.identify(system, due, app_groups);
+        self.read_io(system);
         self.remove_ended(tree_changed);
-
-        let ticks = system.ticks();
-        let first = self.number == 1;
-        self.states = States::default();
-        for process in self.table.iter_mut() {
-            process.rate(ticks);
-            // all that they did before we came is not of this interval
-            if first {
-                process.rates = Counters::default();
-            }
-            let count = match process.state {
-                State::Running => &mut self.states.running,
-                State::Sleeping => &mut self.states.sleeping,
-                State::Blocked => &mut self.states.blocked,
-                State::Zombie => &mut self.states.zombie,
-                State::Stopped => &mut self.states.stopped,
-                State::Other => continue,
-            };
-            *count += 1;
-        }
+        self.make_rates(system.ticks());
         self.cgroups.forget_unused();
         Ok(())
     }
 
     /// Finds the names of processes that may have a new one.
-    fn identify(&mut self, system: &impl System, due: Vec<Due>, groups: &Groups) {
+    fn identify(&mut self, system: &impl System, due: Vec<Due>, app_groups: &AppGroups) {
         let reader = &mut self.arguments;
         let reader = reader.get_or_insert_with(|| arguments_of(system));
         reader.begin_round();
@@ -203,10 +181,67 @@ impl Scanner {
                     process,
                     &due.command,
                     &command_line,
-                    groups,
+                    app_groups,
                     &mut self.paths,
                 );
             }
+        }
+    }
+
+    /// Reads what the processes did with files and disks. All are asked at once, since each hand-over to the thread costs.
+    fn read_io(&mut self, system: &impl System) {
+        let new = || {
+            Aside::new(
+                "P[appsio]",
+                "the disk usage of processes",
+                system.io_reader(),
+            )
+        };
+        let reader = self.io.get_or_insert_with(new);
+        reader.begin_round();
+        let mut places = Vec::with_capacity(self.table.len());
+        let mut questions = Vec::with_capacity(self.table.len());
+        for (place, process) in self.table.iter_mut().enumerate() {
+            process.io_silent = process.io_silent && reader.is_held_by(process.user);
+            if process.scan == self.number && !process.io_silent {
+                places.push(place);
+                questions.push((process.user, process.id));
+            }
+        }
+        let read_at = now();
+        for (place, reply) in places.into_iter().zip(reader.ask(questions)) {
+            let Some(process) = self.table.at_mut(place) else {
+                continue;
+            };
+            match reply {
+                Reply::Answer(Ok(io)) => process.count_io(io, read_at, self.interval),
+                Reply::Answer(Err(error)) => {
+                    let (logged, command) = (&mut process.logged.io, &process.identity.command);
+                    log_once(logged, &error, "the disk usage", process.id, command);
+                }
+                Reply::Silent => {
+                    tracing::debug!(
+                        "no answer about the disk usage of the process {}",
+                        process.id
+                    );
+                    process.io_silent = true;
+                }
+                Reply::Unasked => {}
+            }
+        }
+    }
+
+    /// Also counts what the processes do now.
+    fn make_rates(&mut self, ticks: u64) {
+        let first = self.number == 1;
+        self.states = States::default();
+        for process in self.table.iter_mut() {
+            process.rate(ticks);
+            // all that they did before we came is not of this interval
+            if first {
+                process.rates = Counters::default();
+            }
+            self.states.count(process.state);
         }
     }
 
@@ -249,13 +284,13 @@ fn name(
     process: &mut Process,
     command: &[u8],
     command_line: &[u8],
-    groups: &Groups,
+    app_groups: &AppGroups,
     paths: &mut Paths,
 ) {
     let user = process.user;
     let exists = |path: &[u8]| paths.exists(user, path);
-    let identity = Identity::new(command, command_line, &groups.interpreters, exists);
-    process.manager = groups.is_manager(&identity);
+    let identity = Identity::new(command, command_line, &app_groups.interpreters, exists);
+    process.manager = app_groups.is_manager(&identity);
     process.identity = Arc::new(identity);
     process.renamed = true;
 }
@@ -270,7 +305,7 @@ pub fn arguments_of(system: &impl System) -> Arguments {
 
 /// Reads processes one after the other.
 struct Reader<'a> {
-    groups: &'a Groups,
+    app_groups: &'a AppGroups,
     files: Option<&'a mut OpenFiles>,
     cgroups: &'a mut Cgroups,
     paths: &'a mut Paths,
@@ -283,84 +318,90 @@ struct Reader<'a> {
 }
 
 /// What was shown for a process, and where its parent is.
-type Ended = (Option<usize>, Work);
+type Ended = (Option<usize>, Effort);
 
 impl Reader<'_> {
+    /// Parents come before their children.
+    fn read_known(&mut self, system: &mut impl System, table: &mut Table) {
+        for place in 0..table.len() {
+            let Some(process) = table.at_mut(place) else {
+                break;
+            };
+            let ended = self.read(system, process);
+            // its id was given to another process, so that the one we knew ended
+            if let Some((parent, shown)) = ended
+                && let Some(parent) = parent.and_then(|parent| table.at_mut(parent))
+            {
+                parent.settlement.child_ended(shown);
+            }
+            self.limit_files(table);
+        }
+    }
+
+    /// Adds those of the processes `ids` that are not in the table, and returns how many.
+    fn read_new(&mut self, system: &mut impl System, table: &mut Table, ids: &[u32]) -> u64 {
+        let mut count = 0;
+        for id in ids {
+            if *id == 0 || table.has(*id) {
+                continue;
+            }
+            let mut process = Process::new(*id);
+            self.read(system, &mut process);
+            if process.scan == self.number {
+                count += 1;
+                self.tree_changed = true;
+                table.push(process);
+                self.limit_files(table);
+            }
+        }
+        count
+    }
+
     /// Reads all of a process, and marks it with the number of the scan if it is there. When another process has the id
     /// now, `process` becomes that one, and the old one is returned.
     fn read(&mut self, system: &mut impl System, process: &mut Process) -> Option<Ended> {
-        let id = process.id;
         let read_at = now();
-        let uptime = system.uptime();
-        let ticks = system.ticks();
-        // the command stays in the buffer of the system only until the next file is read
-        let mut command = [0; 64];
-        let stat = system.stat(id).ok()?;
-        let length = stat.command.len().min(command.len());
-        if let (Some(to), Some(from)) = (command.get_mut(..length), stat.command.get(..length)) {
-            to.copy_from_slice(from);
-        }
-        let command = command.get(..length).unwrap_or_default();
-        let (state, parent_id, kernel) = (stat.state, stat.parent, stat.kernel);
-        let (threads, started) = (stat.threads, stat.started);
-        let (own, children) = (stat.own, stat.children);
-        let status = system.status(id).ok()?;
+        let stat = system.stat(process.id).ok()?;
+        let status = system.status(process.id).ok()?;
+        let command = &*stat.command;
 
         let mut ended = None;
-        if process.first_scan != 0 && process.started != started {
+        if process.first_scan != 0 && process.started != stat.started {
             ended = Some((process.parent, process.shown()));
             if let Some(files) = &mut self.files {
                 files.close_all(&mut process.descriptors);
             }
-            *process = Process::new(id);
+            *process = Process::new(process.id);
             self.tree_changed = true;
         }
-        let new = process.first_scan == 0;
-        if new {
+        if process.first_scan == 0 {
             process.first_scan = self.number;
-            process.started = started;
-            process.kernel = kernel;
+            process.started = stat.started;
+            process.kernel = stat.kernel;
         }
 
-        // without the right to read it, or in kernels without it, this stays as it is
-        let io = match system.io(id) {
-            Ok(io) => io,
-            Err(error) => {
-                log_once(
-                    &mut process.logged.io,
-                    &error,
-                    "the disk usage",
-                    id,
-                    command,
-                );
-                process.counted().io
-            }
+        let counters = Counters {
+            own: stat.own,
+            children: stat.children,
+            switches: status.switches,
+            ..Counters::default()
         };
-        process.count(
-            Counters {
-                own,
-                children,
-                io,
-                switches: status.switches,
-            },
-            read_at,
-            self.interval,
-        );
-        if process.parent_id != parent_id {
-            process.parent_id = parent_id;
+        process.count(counters, read_at, self.interval);
+        if process.parent_id != stat.parent {
+            process.parent_id = stat.parent;
             self.tree_changed = true;
         }
-        process.state = state;
-        process.threads = threads;
-        process.uptime = uptime.saturating_sub(started) / ticks;
+        process.state = stat.state;
+        process.threads = stat.threads;
+        process.uptime = system.uptime().saturating_sub(stat.started) / system.ticks();
         process.user = status.user;
-        process.group = status.group;
+        process.user_group = status.user_group;
         process.memory = status.memory;
 
         self.identify(process, command);
         self.find_cgroup(system, process);
         // the kernel has none open
-        if !kernel {
+        if !stat.kernel {
             self.look_at_files(system, process, command, read_at);
         }
         process.scan = self.number;
@@ -375,14 +416,14 @@ impl Reader<'_> {
         if process.kernel {
             // its threads change their names all the time
             if renamed {
-                name(process, command, &[], self.groups, self.paths);
+                name(process, command, &[], self.app_groups, self.paths);
             }
             return;
         }
         let turn = self.number % COMMAND_LINE_EVERY == u64::from(process.id) % COMMAND_LINE_EVERY;
         if renamed || ((turn || process.unasked) && !process.mute) {
             if process.mute {
-                name(process, command, &[], self.groups, self.paths);
+                name(process, command, &[], self.app_groups, self.paths);
                 return;
             }
             self.due.push(Due {
@@ -464,34 +505,36 @@ impl Reader<'_> {
             return;
         }
 
-        let open = process.descriptors.counts.sum();
-        let known = process.files_limit;
-        let near = known.limit.is_some_and(|limit| open >= limit / 2);
-        if known.read_at == 0 || near || now.saturating_sub(known.read_at) >= LIMIT_AGE {
-            match system.open_files_limit(id) {
-                Ok(limit) => {
-                    process.files_limit.limit = limit.filter(|limit| *limit > 1);
-                    // the first time, so that not all of them are read again in the same second
-                    let early = match known.read_at {
-                        0 => u64::from(id) * 1_000_000 % LIMIT_AGE,
-                        _ => 0,
-                    };
-                    process.files_limit.read_at = now.saturating_sub(early).max(1);
-                }
-                Err(error) => {
-                    log_once(
-                        &mut process.logged.limits,
-                        &error,
-                        "the limits",
-                        id,
-                        command,
-                    );
-                }
+        look_at_limit(system, process, command, now);
+    }
+}
+
+/// How near the process is to the most files that it may have open. The limit is read from time to time, and in each scan
+/// when it is near.
+fn look_at_limit(system: &mut impl System, process: &mut Process, command: &[u8], now: u64) {
+    let id = process.id;
+    let open = process.descriptors.counts.sum();
+    let known = process.files_limit;
+    let near = known.limit.is_some_and(|limit| open >= limit / 2);
+    if known.read_at == 0 || near || now.saturating_sub(known.read_at) >= LIMIT_AGE {
+        match system.open_files_limit(id) {
+            Ok(limit) => {
+                process.files_limit.limit = limit.filter(|limit| *limit > 1);
+                // the first time, so that not all of them are read again in the same second
+                let early = match known.read_at {
+                    0 => u64::from(id) * 1_000_000 % LIMIT_AGE,
+                    _ => 0,
+                };
+                process.files_limit.read_at = now.saturating_sub(early).max(1);
+            }
+            Err(error) => {
+                let logged = &mut process.logged.limits;
+                log_once(logged, &error, "the limits", id, command);
             }
         }
-        let limit = process.files_limit.limit;
-        process.files_limit.percent = limit.map_or(0.0, |limit| open as f64 * 100.0 / limit as f64);
     }
+    let limit = process.files_limit.limit;
+    process.files_limit.percent = limit.map_or(0.0, |limit| open as f64 * 100.0 / limit as f64);
 }
 
 /// Forgets the files of a process for some time.

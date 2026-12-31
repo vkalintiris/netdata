@@ -3,10 +3,10 @@
 
 use std::{cmp::Reverse, fmt::Write as _};
 
-use crate::{apps::Apps, process::Process, system::System};
+use crate::{accounting::Accounting, process::Process, system::System};
 
-pub fn tree<S: System>(apps: &Apps<S>) -> String {
-    let table = &apps.scanner.table;
+pub fn tree<S: System>(accounting: &Accounting<S>) -> String {
+    let table = &accounting.scanner.table;
     let mut children = vec![Vec::new(); table.len()];
     let mut roots = Vec::new();
     for (place, process) in table.iter().enumerate() {
@@ -23,7 +23,7 @@ pub fn tree<S: System>(apps: &Apps<S>) -> String {
     let mut text = String::new();
     while let Some(place) = waiting.pop() {
         if let Some(process) = table.at(place) {
-            line(&mut text, apps, process);
+            line(&mut text, accounting, process);
         }
         if let Some(children) = children.get_mut(place) {
             sort(children);
@@ -33,11 +33,11 @@ pub fn tree<S: System>(apps: &Apps<S>) -> String {
     text
 }
 
-fn line<S: System>(text: &mut String, apps: &Apps<S>, process: &Process) {
+fn line<S: System>(text: &mut String, accounting: &Accounting<S>, process: &Process) {
     if let Some(depth) = process.depth.checked_sub(1) {
         let _ = write!(text, "{:1$} \\_ ", "", depth as usize * 4);
     }
-    let targets = &apps.families.apps.targets;
+    let targets = &accounting.families.apps.targets;
     let target = process.member.app.and_then(|id| targets.get(id));
     let _ = writeln!(
         text,

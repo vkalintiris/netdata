@@ -212,9 +212,9 @@ impl ChartSink for TeeChart {
         self.about.describe_dimension(position, spec);
         self.model.describe_dimension(position, spec);
     }
-    fn remove_dimension(&mut self, position: usize) {
-        self.about.remove_dimension(position);
-        self.model.remove_dimension(position);
+    fn retain_dimensions(&mut self, keep: &[bool]) {
+        self.about.retain_dimensions(keep);
+        self.model.retain_dimensions(keep);
     }
     fn set_variable(&mut self, name: &str, value: f64) {
         self.about.set_variable(name, value);
@@ -250,7 +250,7 @@ impl ChartSink for Nothing {
     fn describe(&mut self, _: &ChartSpec<'_>) {}
     fn add_dimension(&mut self, _: &DimensionSpec<'_>) {}
     fn describe_dimension(&mut self, _: usize, _: &DimensionSpec<'_>) {}
-    fn remove_dimension(&mut self, _: usize) {}
+    fn retain_dimensions(&mut self, _: &[bool]) {}
     fn set_variable(&mut self, _: &str, _: f64) {}
     fn update(&mut self, values: &[Option<i64>]) -> Result<(), Gone> {
         black_box(values);

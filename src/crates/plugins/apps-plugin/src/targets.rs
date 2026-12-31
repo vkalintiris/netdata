@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Targets: the groups of processes that get charts of their own.
+//! Targets: the sets of processes that get charts of their own.
 //!
 //! There are three families of them, for applications, users and groups of users. A process is in one target of each.
 //! Most targets come and go with processes, so a family has a limit: above it, new names are counted together in the
 //! target `other`, until a target that nobody used for long is retired. Those of `apps_groups.conf` stay for ever.
 
+use std::sync::Arc;
+
 use std::hash::Hash;
 
+use app_groups::fit;
 use nd_text::sanitize::fix_chart_name;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{charts::TargetCharts, identity::fit, usage::Usage};
+use crate::{charts::TargetCharts, usage::Usage};
 
 /// The place of a target in its family. It is given to another one after the target is retired, which happens only when
 /// no process has it.
@@ -19,7 +22,7 @@ pub struct TargetId(u32);
 
 #[derive(Default)]
 pub struct Target {
-    pub name: Box<str>,
+    pub name: Arc<str>,
     /// The part of the ids of its charts, which no other target of the family has.
     pub chart_name: Box<str>,
     /// Named in `apps_groups.conf`.
@@ -119,7 +122,7 @@ impl Targets {
         let chart_name = self.free_chart_name(&name);
         self.chart_names.insert(chart_name.clone());
         let target = Some(Target {
-            name,
+            name: name.into(),
             chart_name,
             ..target
         });
@@ -192,7 +195,7 @@ impl<K: Eq + Hash> Family<K> {
     }
 
     /// The target of `key`, a new one named by `name`, or `other`.
-    pub fn find(&mut self, key: K, now: u64, name: impl FnOnce(&K) -> Box<str>) -> TargetId {
+    pub fn find(&mut self, key: K, now: u64, name: impl FnOnce(&K) -> Arc<str>) -> TargetId {
         if let Some(id) = self.places.get(&key) {
             return *id;
         }

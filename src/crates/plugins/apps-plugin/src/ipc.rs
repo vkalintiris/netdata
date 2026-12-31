@@ -9,7 +9,6 @@ use std::{
 
 use nd_plugin::Environment;
 use netipc::protocol::{PROFILE_BASELINE, PROFILE_SHM_FUTEX, PROFILE_SHM_HYBRID};
-use twox_hash::XxHash3_64;
 
 use crate::caller::Directory;
 
@@ -28,22 +27,12 @@ impl Endpoint {
     /// As the daemon tells its plugins. None when we were not started by one.
     pub fn of(environment: &Environment) -> Option<Self> {
         let path = environment.get("NETDATA_RUN_DIR")?;
-        let token = token(environment.get("NETDATA_INVOCATION_ID")?)?;
+        let token = environment.service_token()?;
         let directory = Directory::open(path.as_ref())
             .inspect_err(|error| tracing::warn!("cannot use the directory '{path}': {error}"))
             .ok()?;
         Some(Self { directory, token })
     }
-}
-
-/// The hash of the invocation id, which only the daemon and what it starts know. None if it is no UUID.
-fn token(invocation: &str) -> Option<u64> {
-    let digits: String = invocation.chars().filter(|c| *c != '-').collect();
-    if digits.len() != 32 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
-    }
-    let id = u128::from_str_radix(&digits, 16).ok()?;
-    Some(XxHash3_64::oneshot(&id.to_be_bytes()))
 }
 
 const BOUNDS_MS: [u64; 7] = [1, 5, 10, 50, 100, 500, 1000];
@@ -69,19 +58,6 @@ impl Latency {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_token_is_that_of_the_daemon() {
-        // XXH3_64bits() of the C library
-        assert_eq!(token(&"0".repeat(32)), Some(15034821391391295848));
-        assert_eq!(
-            token("01234567-89AB-CDEF-0123-456789abcdef"),
-            Some(2806489347123921551)
-        );
-        for bad in ["", "0123", &"g".repeat(32), &"0".repeat(33)] {
-            assert_eq!(token(bad), None, "{bad}");
-        }
-    }
 
     #[test]
     fn a_request_is_counted_at_its_bound() {

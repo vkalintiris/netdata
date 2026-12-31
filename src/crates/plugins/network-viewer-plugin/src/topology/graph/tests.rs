@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::sync::Arc;
+use user_names::Names;
 
 use super::*;
 use crate::{
     cgroup::{Cgroup, Orchestrator, Status},
     functions::placements,
-    names::Users,
     samples::{OWN_NAMESPACE, Sample, sockets},
 };
 
@@ -78,7 +78,7 @@ fn with_graph<R>(samples: Vec<Sample>, words: &[&str], see: impl FnOnce(&Graph<'
     let options = Options::parse(&words, None).unwrap();
     let limits = Limits::new(None);
     let sockets = sockets(samples);
-    let users = Users::of(&[(1000, "someone")]);
+    let users = Names::with([(1000, "someone")]);
     let cgroups = cgroups();
     let selected = options.directions;
     let activity = Activity::of(&sockets, OWN_NAMESPACE, selected, &users, &limits).unwrap();

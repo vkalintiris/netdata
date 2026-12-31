@@ -7,7 +7,6 @@ use nd_plugin::{ChartType, PluginSink, Rig};
 use nd_plugin_test::TestDaemon;
 
 use super::*;
-use crate::under;
 
 const CHIP: &str = "sys/class/hwmon/hwmon0";
 
@@ -244,7 +243,7 @@ fn without_a_sensor_that_answers_the_module_is_off() {
     assert!(Rig::start(&MODULE, dir.path(), []).is_err());
     let empty = tempfile::tempdir().unwrap();
     assert!(Rig::start(&MODULE, empty.path(), []).is_err());
-    assert!(!Store::default().has_sensors(&under(empty.path(), "/sys")));
+    assert!(!Store::default().has_sensors(&empty.path().join("sys")));
 }
 
 #[test]
@@ -310,8 +309,9 @@ fn rows_that_no_pass_renews_are_not_given_out() {
 fn the_daemon_takes_it() {
     let daemon = TestDaemon::new();
     let dir = host(&[("temp1_input", "45500"), ("temp1_label", "CPU \"0\"")]);
-    let mut rig = Rig::start(&MODULE, dir.path(), []).unwrap();
-    rig.sink = PluginSink::to(daemon.clone());
+    let mut rig = Rig::start(&MODULE, dir.path(), [])
+        .unwrap()
+        .with_sink(PluginSink::to(daemon.clone()));
     rig.collect().unwrap();
     write(dir.path(), "temp1_input", "");
     rig.after(1).unwrap();

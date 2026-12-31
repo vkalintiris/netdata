@@ -4,8 +4,8 @@
 //! A line of the file is `Node 0, zone   DMA32 -1.000 -1.000 0.950 ...`, with one index for each order that the kernel has.
 
 use nd_plugin::{
-    Algorithm, ChartDef, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, DynTable, Env,
-    Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start, Value, decimal,
+    ChartDef, Cx, Device, Devices, DynChart, DynTable, Env, Failure, Instance, KeptFile, Module,
+    ModuleDef, Separators, Start, Value, decimal, dyn_dim,
 };
 
 use crate::Shared;
@@ -82,16 +82,11 @@ impl Module for Fragmentation {
                         .label("zone", zone);
                     Zone(table.chart(instance))
                 };
-                let dimensions = orders.iter().zip(indexes).map(|(order, index)| DynDim {
-                    spec: DimensionSpec {
-                        id: order,
-                        name: order,
-                        algorithm: Algorithm::Absolute,
-                        multiplier: 1,
-                        divisor: 1000,
-                        hidden: false,
-                    },
-                    value: Value::scaled(index, 1000.0),
+                let dimensions = orders.iter().zip(indexes).map(|(order, index)| {
+                    dyn_dim(order)
+                        .named(order)
+                        .scale(1, 1000)
+                        .absolute(Value::scaled(index, 1000.0))
                 });
                 zones.visit(&id, new).0.update(cx, dimensions);
             }
@@ -158,7 +153,7 @@ Node 1, zone   Normal -1.000 -1.000 -1.000 -1.000 -1.000 -1.000 -1.000 -1.000 -1
         let id = "mem.fragmentation_index_node_0_normal";
         assert_eq!(rig.recorder.chart(id).unwrap().dimensions.len(), 3);
 
-        std::fs::write(crate::under(dir.path(), FILE), "").unwrap();
+        std::fs::write(nd_plugin::host_path(dir.path(), FILE), "").unwrap();
         rig.after(1).unwrap();
         assert!(rig.recorder.live().is_empty());
     }

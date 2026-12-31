@@ -84,21 +84,58 @@
 //! | an ini file | [`Plugin::read_options`], then [`Env::options`] in the modules |
 //! | another file | [`Environment::config_file`] finds that of the user or of Netdata |
 //! | variables | [`Environment::get`]; those without `NETDATA_` must be in [`About::variables`] |
-//! | something that modules share, or show in a Function | a type of your own in [`Plugin::collect`]: [`Env::setup`]`.shared` |
+//! | a file of the host | [`Env::host_path`] in the modules, [`Plugin::host_path`] before them |
+//! | dimensions that are known only at runtime | [`Env::dynamic`] and [`dyn_dim`], as below |
+//! | something that modules share, or show in a Function | a type of your own in [`Plugin::collect`]: [`Env::shared`] |
 //! | a Function | [`Plugin::collect_and_answer`], [`Function`], [`function_table`] for tables |
 //! | to start again now and then, for libraries that leak | [`About::restart_after`] |
-//! | a long start | [`Output::keep_alive`] now and then, and look at [`Plugin::stop`] |
+//! | a start of more than a minute before [`Plugin::collect`] | `plugin.output.send(b"PLUGIN_KEEPALIVE\n")` each minute, and look at [`Plugin::stop`] |
 //! | to give up | [`End::Disable`]; a module that cannot work here returns [`Failure::Disable`] |
-//! | to be started again after a failure | a module returns [`Failure::End`]; before [`Plugin::collect`] it is [`End::Failed`] |
+//! | to end the program, and maybe be started again | a module returns [`Failure::End`] with an [`Ending`]; before [`Plugin::collect`] it is an [`End`] |
 //! | more than two minutes for one call | [`ModuleDef::patience`]; it does not watch helpers of [`Env::spawn`], so a module that needs one calls [`Env::end_program`] |
 //! | a line of the protocol that is not here | [`Output::send`], with whole lines |
 //!
 //! Logs go through the macros of `tracing`, to where the daemon logs.
 //!
+//! # Dimensions that are known only at runtime
+//!
+//! ```no_run
+//! # use nd_plugin::*;
+//! /// It has no `dims`.
+//! static QUEUES: ChartDef<()> = ChartDef {
+//!     type_id: "pools",
+//!     id: "queues",
+//!     family: "queues",
+//!     title: "Work of the queues",
+//!     units: "items/s",
+//!     priority: 3010,
+//!     ..ChartDef::STACKED
+//! };
+//!
+//! struct Queues {
+//!     chart: DynChart,
+//! }
+//!
+//! fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
+//!     Ok(Box::new(Queues { chart: env.dynamic(&QUEUES).chart(Instance::default()) }))
+//! }
+//!
+//! impl Module for Queues {
+//!     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
+//!         let queues = [("fast", 10_u64), ("slow", 3)];
+//!         // one that is not here the next time becomes obsolete
+//!         self.chart.update(cx, queues.iter().map(|(name, items)| dyn_dim(name).incremental(*items)));
+//!         Ok(())
+//!     }
+//! }
+//! ```
+//!
 //! # A Function
 //!
 //! ```no_run
 //! # use nd_plugin::*;
+//! use std::sync::Arc;
+//!
 //! # const MODULES: &[ModuleDef<Known>] = &[];
 //! /// What the module writes and the Function reads.
 //! #[derive(Default)]
@@ -107,7 +144,7 @@
 //! }
 //!
 //! # fn body(plugin: Plugin) -> Result<(), End> {
-//! plugin.collect_and_answer(MODULES, Known::default(), |setup| {
+//! plugin.collect_and_answer(MODULES, Known::default(), |setup: &Arc<Setup<Known>>| {
 //!     let setup = setup.clone();
 //!     let answer = move |call: &Call| {
 //!         if call.arguments.iter().any(|word| word == "none") {
@@ -120,8 +157,43 @@
 //! # }
 //! ```
 //!
-//! It is a plain function on a thread of its own, and may block. The caller gets an error at once when the time is over or the
-//! call was cancelled; a function that works for long looks at [`Call::is_over`] and tells [`Call::progress`].
+//! In the modules `Known` is [`Env::shared`]: `env.shared().pools.set(7)`.
+//!
+//! The function that answers is a plain one on a thread of its own, and may block. The caller gets an error at once when the
+//! time is over or the call was cancelled; a function that works for long looks at [`Call::is_over`] and tells
+//! [`Call::progress`].
+//!
+//! Most answers are tables. This one shows rows of names and numbers, as a table with a chart above it:
+//!
+//! ```
+//! use nd_plugin::{*, fields::{FieldOptions, table_begin}, function_table::{bar_column, charts, columns, text_column}};
+//!
+//! fn answer(pools: &[(&str, u64)]) -> Answer {
+//!     let mut json = JsonWriter::new(JsonOptions::MINIFY);
+//!     // without a host name; the caller asks again each second
+//!     table_begin(&mut json, None, 1, "The pools of the kernel");
+//!     json.member_add_array("data");
+//!     for (name, used) in pools {
+//!         json.add_array_item_array();
+//!         json.add_array_item_string(name);
+//!         json.add_array_item_uint64(*used);
+//!         json.array_close();
+//!     }
+//!     json.array_close();
+//!     // in the order of the values in a row
+//!     let key = FieldOptions { unique_key: true, visible: true, sticky: true, ..FieldOptions::default() };
+//!     let most = pools.iter().map(|(_, used)| *used).max().unwrap_or(0);
+//!     columns(&mut json, &[
+//!         text_column("Pool", "Name of the pool", key),
+//!         bar_column("Used", "Used items", "items", most as f64, true),
+//!     ]);
+//!     json.member_add_string("default_sort_column", "Used");
+//!     charts(&mut json, &[("Use", &["Used"])], &[("Use", "Pool")]);
+//!     Answer::table(json, 1)
+//! }
+//! # let body = String::from_utf8(answer(&[("small", 3)]).body).unwrap();
+//! # assert!(body.contains("[\"small\",3]") && body.contains("\"expires\""), "{body}");
+//! ```
 //!
 //! # What the start does
 //!
@@ -143,13 +215,23 @@
 //!
 //! # The end
 //!
-//! It comes by `QUIT`, a signal, a closed stdout, [`About::restart_after`], [`Failure::End`],
-//! or when no module can work here, which disables the plugin. Then the [`Stop`]
-//! is set, the threads have two seconds, and the process ends, also when something hangs. What the daemon does after it is at
-//! [`End`].
+//! It comes by
 //!
-//! When all modules hang in a call for longer than two minutes, or their [`ModuleDef::patience`], the program ends as failed and
-//! the daemon starts it again. One that hangs beside others that work is only logged.
+//! - `QUIT`, a signal, or a closed stdout;
+//! - a closed stdin, in programs with Functions only: the others may be run by hand with nothing to read;
+//! - [`About::restart_after`];
+//! - [`Failure::End`] or [`Env::end_program`];
+//! - no module that can work here, in programs without Functions: that disables the plugin, and the log names the reason of
+//!   each module;
+//! - modules that hang: all of them, for longer than two minutes in a call, or their [`ModuleDef::patience`]. The program
+//!   ends as failed. One that hangs beside others that work is only logged;
+//! - more than two calls of Functions that still hang a minute after their end, also as failed.
+//!
+//! Then the [`Stop`] is set, the threads have two seconds, and the process ends, also when something hangs. What the daemon
+//! does after it is at [`End`].
+//!
+//! While the daemon does not read an answer that fills the pipe, a program with Functions does not hear `QUIT`: it ends by
+//! the signal that the daemon sends three seconds later.
 //!
 //! # Threads
 //!
@@ -160,7 +242,7 @@
 //! # Tests
 //!
 //! [`Rig`] runs a module over a directory that stands for the host, and records its charts. Give it the reader of the daemon
-//! too: `rig.sink = PluginSink::to(TestDaemon::new())`, from the crate `nd-plugin-test`. What the daemon would refuse, and
+//! too: `rig.with_sink(PluginSink::to(TestDaemon::new()))`, from the crate `nd-plugin-test`. What the daemon would refuse, and
 //! then disable the plugin for, panics there.
 //!
 //! # What not to do
@@ -188,6 +270,7 @@ pub use arguments::Unknown;
 pub use environment::Environment;
 pub use functions::{Answer, Call, Function, Functions, HttpAccess};
 pub use nd_collect_framework::*;
+pub use nd_text::{JsonOptions, JsonWriter, fields};
 pub use output::Output;
 pub use plugin::{About, End, FOUR_HOURS, Plugin, run};
 pub use sink::PluginSink;

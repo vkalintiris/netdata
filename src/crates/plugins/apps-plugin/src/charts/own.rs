@@ -9,7 +9,9 @@ use nix::sys::{
     time::TimeVal,
 };
 
-use crate::{apps::Apps, cgroups, files, lookup, scan::States, system::System, targets::Targets};
+use crate::{
+    accounting::Accounting, cgroups, files, lookup, scan::States, system::System, targets::Targets,
+};
 
 static STATES: [ChartDef<States>; 1] = [ChartDef {
     type_id: "system",
@@ -40,7 +42,7 @@ struct Own {
     processes_new: u64,
     processes: u64,
     files: u64,
-    work: files::Work,
+    links: files::LinkCounts,
     targets: u64,
     dynamic: ByFamily,
     retired: ByFamily,
@@ -71,10 +73,10 @@ static OWN: [ChartDef<Own>; 4] = [
         priority: 140_001,
         dims: &[
             dim("calls").incremental(|s| s.processes_read.into()),
-            dim("files").incremental(|s| s.work.links_read.into()),
-            dim("filenames").incremental(|s| s.work.files_new.into()),
-            dim("inode_changes").incremental(|s| s.work.inodes_changed.into()),
-            dim("link_changes").incremental(|s| s.work.links_changed.into()),
+            dim("files").incremental(|s| s.links.links_read.into()),
+            dim("filenames").incremental(|s| s.links.files_new.into()),
+            dim("inode_changes").incremental(|s| s.links.inodes_changed.into()),
+            dim("link_changes").incremental(|s| s.links.links_changed.into()),
             dim("pids").absolute(|s| s.processes.into()),
             dim("fds").absolute(|s| s.files.into()),
             dim("targets").absolute(|s| s.targets.into()),
@@ -138,7 +140,7 @@ struct Asking {
     connects: u64,
     disconnects: u64,
     latency: [u64; 8],
-    cgroups: cgroups::Work,
+    cgroups: cgroups::AnswerCounts,
     waiting: u64,
 }
 
@@ -276,18 +278,18 @@ impl OwnCharts {
     pub fn update<S: System>(
         &mut self,
         cx: &Cx<'_>,
-        apps: &mut Apps<S>,
+        accounting: &mut Accounting<S>,
         client: Option<&cgroups::client::Requests>,
         server: Option<&lookup::Requests>,
     ) {
-        self.states.update(cx, &apps.scanner.states);
+        self.states.update(cx, &accounting.scanner.states);
         let Some((own, asking, serving)) = &mut self.own else {
             return;
         };
-        let processes = apps.scanner.table.len() as u64;
+        let processes = accounting.scanner.table.len() as u64;
         self.processes_read += processes;
-        own.update(cx, &sample(apps, self.processes_read, processes));
-        let scanner = &apps.scanner;
+        own.update(cx, &sample(accounting, self.processes_read, processes));
+        let scanner = &accounting.scanner;
         if let Some(client) = client {
             let sample = Asking {
                 sent: client.sent.load(Relaxed),
@@ -297,7 +299,7 @@ impl OwnCharts {
                 connects: client.connects.load(Relaxed),
                 disconnects: client.disconnects.load(Relaxed),
                 latency: client.latency.counts(),
-                cgroups: scanner.cgroups.work,
+                cgroups: scanner.cgroups.answers,
                 waiting: scanner.cgroups.waiting() as u64,
             };
             asking.update(cx, &sample);
@@ -313,23 +315,23 @@ impl OwnCharts {
     }
 }
 
-fn sample<S: System>(apps: &mut Apps<S>, processes_read: u64, processes: u64) -> Own {
+fn sample<S: System>(accounting: &mut Accounting<S>, processes_read: u64, processes: u64) -> Own {
     let mut own = Own {
         processes_read,
         processes,
-        processes_new: apps.scanner.started,
-        targets: apps.families.apps.targets.iter().count() as u64,
+        processes_new: accounting.scanner.started,
+        targets: accounting.families.apps.targets.iter().count() as u64,
         ..Own::default()
     };
     if let Ok(usage) = getrusage(UsageWho::RUSAGE_SELF) {
         own.user = microseconds(usage.user_time());
         own.system = microseconds(usage.system_time());
     }
-    if let Some(files) = &apps.scanner.files {
+    if let Some(files) = &accounting.scanner.files {
         own.files = files.len() as u64;
-        own.work = files.work;
+        own.links = files.links;
     }
-    let families = apps.families.each();
+    let families = accounting.families.each();
     let numbers = own.dynamic.iter_mut().zip(&mut own.retired).zip(families);
     for ((dynamic, retired), targets) in numbers {
         let targets: &Targets = targets;

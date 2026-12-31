@@ -14,6 +14,7 @@ name = "network-viewer-plugin"
 path = "src/main.rs"
 
 [dependencies]
+cgroup-rules = { workspace = true }
 indexmap = { workspace = true }
 local-sockets = { workspace = true }
 nd-plugin = { workspace = true }
@@ -21,14 +22,14 @@ nd-text = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 tracing = { workspace = true }
-twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
+user-names = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nd-sys = { workspace = true }
 netipc = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["hostname", "time", "user"] }
+nix = { workspace = true, features = ["hostname", "time"] }
 
 [dev-dependencies]
 nd-plugin-test = { workspace = true }

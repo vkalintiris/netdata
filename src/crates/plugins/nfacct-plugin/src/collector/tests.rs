@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
-use nd_plugin::{ChartType, MemoryOptions, Recorded, Recorder, Setup, Sink, Tick};
+use nd_plugin::{Algorithm, ChartType, MemoryOptions, Recorded, Recorder, Setup, Sink, Tick};
 use nd_plugin_test::TestDaemon;
 use netlink::testing::{attribute, done, error, record};
 

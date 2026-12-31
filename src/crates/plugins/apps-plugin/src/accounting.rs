@@ -8,8 +8,7 @@ use crate::{
     counters::{Counters, Cpu},
     ebpf::{Available, Ebpf},
     files::OpenFiles,
-    groups::Groups,
-    names::Names,
+    names::TargetNames,
     normalize::{Processors, Shares, shares},
     options::{Files, Settings},
     proportion::Sampler,
@@ -17,34 +16,35 @@ use crate::{
     system::System,
     targets::Limits,
 };
+use app_groups::AppGroups;
 
 /// When more different files than this are open, the processes with the most of them are left out, unless the user wants
 /// all.
 const FILES_MAX: usize = 100_000;
 
-pub struct Apps<S> {
+pub struct Accounting<S> {
     pub system: S,
-    groups: Groups,
+    app_groups: AppGroups,
     pub settings: Settings,
     /// Seconds between two updates.
     pub update_every: u32,
     pub scanner: Scanner,
     pub families: Families,
-    names: Names,
+    names: TargetNames,
     processors: Processors,
     /// For the processor time in charts.
     pub shares: Shares,
     sampler: Option<Sampler>,
     ebpf: Ebpf,
     /// What the eBPF plugin gave in this update.
-    pub kernel_counts: Available,
+    pub ebpf_available: Available,
 }
 
-impl<S: System> Apps<S> {
+impl<S: System> Accounting<S> {
     pub fn new(
         mut system: S,
-        groups: Groups,
-        names: Names,
+        app_groups: AppGroups,
+        names: TargetNames,
         settings: Settings,
         update_every: u32,
     ) -> Self {
@@ -66,19 +66,20 @@ impl<S: System> Apps<S> {
             // one interval without a process proves nothing
             retire_after: u64::from(settings.retire_after.max(2 * update_every)) * 1_000_000,
         };
+        let sampler = sample.then(|| Sampler::new(&system, settings.proportional, update_every));
         Self {
-            families: Families::new(&groups, limits, settings.users, settings.user_groups),
+            families: Families::new(&app_groups, limits, settings.users, settings.user_groups),
             scanner: Scanner::new(files),
             system,
-            groups,
+            app_groups,
             settings,
             update_every,
             names,
             processors: Processors::default(),
             shares: Shares::default(),
-            sampler: sample.then(|| Sampler::new(settings.proportional, update_every)),
+            sampler,
             ebpf: Ebpf::new(),
-            kernel_counts: Available::default(),
+            ebpf_available: Available::default(),
         }
     }
 
@@ -87,16 +88,16 @@ impl<S: System> Apps<S> {
     }
 
     pub fn update(&mut self) -> io::Result<()> {
-        self.scanner.scan(&mut self.system, &self.groups)?;
+        self.scanner.scan(&mut self.system, &self.app_groups)?;
         let number = self.scanner.number;
         let Scanner { table, files, .. } = &mut self.scanner;
         if let Some(sampler) = &mut self.sampler {
-            sampler.sample(&mut self.system, table, number);
+            sampler.sample(table, number);
         }
         self.families
-            .update(table, files, &self.groups, &mut self.names, now());
+            .update(table, files, &self.app_groups, &mut self.names, now());
         let apps = &mut self.families.apps.targets;
-        self.kernel_counts = self.ebpf.update(table, apps, now);
+        self.ebpf_available = self.ebpf.update(table, apps, now);
 
         let mut all = Counters::default();
         for process in table.iter() {

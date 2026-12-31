@@ -7,7 +7,7 @@ use nd_plugin::{ChartDef, Charts, Cx, Env, Instance, Table, Value, dim};
 use super::Sample;
 
 fn page_cache(s: &Sample, value: i64) -> Value {
-    if s.kernel.page_cache {
+    if s.ebpf.page_cache {
         value.into()
     } else {
         Value::Gap
@@ -15,7 +15,7 @@ fn page_cache(s: &Sample, value: i64) -> Value {
 }
 
 fn directory_cache(s: &Sample, value: u64) -> Value {
-    if s.kernel.directory_cache {
+    if s.ebpf.directory_cache {
         value.into()
     } else {
         Value::Gap
@@ -23,14 +23,14 @@ fn directory_cache(s: &Sample, value: u64) -> Value {
 }
 
 fn calls(s: &Sample, value: u64) -> Value {
-    if s.kernel.calls {
+    if s.ebpf.calls {
         value.into()
     } else {
         Value::Gap
     }
 }
 
-static KERNEL: [ChartDef<Sample>; 10] = [
+static EBPF: [ChartDef<Sample>; 10] = [
     ChartDef {
         type_id: "{}",
         id: "{}_ebpf_cachestat_hit_ratio",
@@ -174,38 +174,38 @@ static FAILURES: [ChartDef<Sample>; 2] = [
     },
 ];
 
-pub struct KernelTables {
+pub struct EbpfTables {
     all: Table<Sample>,
     failures: Table<Sample>,
 }
 
-pub struct KernelCharts {
+pub struct EbpfCharts {
     all: Charts<Sample>,
     failures: Charts<Sample>,
 }
 
-impl KernelTables {
+impl EbpfTables {
     pub fn new<X>(env: &Env<X>) -> Self {
         Self {
-            all: env.table(&KERNEL),
+            all: env.table(&EBPF),
             failures: env.table(&FAILURES),
         }
     }
 
-    pub fn charts(&self, instance: &Instance) -> KernelCharts {
-        KernelCharts {
+    pub fn charts(&self, instance: &Instance) -> EbpfCharts {
+        EbpfCharts {
             all: self.all.charts(instance.clone()),
             failures: self.failures.charts(instance.clone()),
         }
     }
 }
 
-impl KernelCharts {
+impl EbpfCharts {
     pub(super) fn update(&mut self, cx: &Cx<'_>, sample: &Sample) {
         self.all.update(cx, sample);
-        if sample.kernel.failed_calls {
+        if sample.ebpf.failed_calls {
             self.failures.update(cx, sample);
-        } else if sample.kernel.calls {
+        } else if sample.ebpf.calls {
             self.failures.obsolete();
         }
     }

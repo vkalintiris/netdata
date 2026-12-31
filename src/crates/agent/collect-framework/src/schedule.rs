@@ -9,7 +9,7 @@ use std::{
     },
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     thread::JoinHandle,
@@ -93,9 +93,41 @@ pub enum Failure {
     Skip(String),
     /// The module does not run again until the program starts again.
     Disable(String),
-    /// The whole program ends as failed, and the daemon starts it again later: for what has to begin anew, as with a server
-    /// that went away. Inside of the daemon it is [`Failure::Disable`].
-    End(String),
+    /// The whole program ends, as when a server went away and everything has to begin anew. Inside of the daemon it is
+    /// [`Failure::Disable`].
+    End(Ending),
+}
+
+/// Why a program ends by itself, which decides whether the daemon starts it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// It cannot work here: not before the daemon itself starts again.
+    Disable(String),
+    /// In ten intervals, when it had sent samples in this run. Otherwise it is disabled.
+    Failed(String),
+    /// Also without samples, but not for ever.
+    Again(String),
+}
+
+impl Ending {
+    /// For `map_err`, as the others here.
+    pub fn disable(why: impl ToString) -> Self {
+        Self::Disable(why.to_string())
+    }
+    pub fn failed(why: impl ToString) -> Self {
+        Self::Failed(why.to_string())
+    }
+    pub fn again(why: impl ToString) -> Self {
+        Self::Again(why.to_string())
+    }
+}
+
+impl std::fmt::Display for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disable(why) | Self::Failed(why) | Self::Again(why) => f.write_str(why),
+        }
+    }
 }
 
 impl Failure {
@@ -103,15 +135,16 @@ impl Failure {
     pub fn disable(error: impl ToString) -> Self {
         Self::Disable(error.to_string())
     }
-    /// For `map_err`.
+    /// For `map_err`. The program ends as [`Ending::Failed`].
     pub fn end(error: impl ToString) -> Self {
-        Self::End(error.to_string())
+        Self::End(Ending::failed(error))
     }
 }
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Skip(why) | Self::Disable(why) | Self::End(why) => f.write_str(why),
+            Self::Skip(why) | Self::Disable(why) => f.write_str(why),
+            Self::End(ending) => ending.fmt(f),
         }
     }
 }
@@ -218,6 +251,9 @@ const PATIENCE: Duration = Duration::from_secs(120);
 
 /// Seconds between two tries to start a module.
 const RETRY_START: u64 = 60;
+
+/// Why a module that panicked does not run any more.
+const BUG: &str = "it has a bug";
 
 /// The thread of the modules of a program that ask for no other.
 const THREAD: &str = "COLLECT";
@@ -339,15 +375,26 @@ pub struct JobTime {
     /// How long one run may take.
     patience: Duration,
     is_helper: bool,
-    /// Before that it is the start of the module that runs.
-    has_started: AtomicBool,
-    has_ended: AtomicBool,
-    /// The log says that it is stuck.
-    was_reported: AtomicBool,
     runs: AtomicU64,
     busy: AtomicU64,
-    /// Microseconds of [`awake`], or zero.
-    since: AtomicU64,
+    state: Mutex<State>,
+}
+
+/// What a job does now.
+#[derive(Clone, Copy)]
+enum State {
+    /// It has to start: that was not tried yet, or it failed and is tried again.
+    Waiting,
+    Idle,
+    Running {
+        /// By [`uptime`].
+        since: Duration,
+        /// It is the start that runs.
+        is_start: bool,
+        /// The log says that it is stuck.
+        is_reported: bool,
+    },
+    Ended,
 }
 
 /// The time of a job that is alive.
@@ -362,14 +409,8 @@ impl std::ops::Deref for Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        self.0.has_ended.store(true, Relaxed);
+        self.0.set(State::Ended);
     }
-}
-
-/// A clock that stands still while the machine sleeps: a run in progress is not slow because of that.
-fn awake() -> Duration {
-    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    START.elapsed()
 }
 
 fn micros(time: Duration) -> u64 {
@@ -385,30 +426,64 @@ impl JobTime {
         let done = Duration::from_micros(self.busy.load(Relaxed));
         done + self.running_for().unwrap_or_default()
     }
-    /// How long the run in progress takes already.
+    fn state(&self) -> State {
+        *lock(&self.state)
+    }
+    fn set(&self, state: State) -> State {
+        std::mem::replace(&mut *lock(&self.state), state)
+    }
+    /// How long the run in progress takes already, also when it is the start.
     fn running_for(&self) -> Option<Duration> {
-        match self.since.load(Relaxed) {
-            0 => None,
-            since => Some(awake().saturating_sub(Duration::from_micros(since))),
+        match self.state() {
+            State::Running { since, .. } => Some(uptime().saturating_sub(since)),
+            _ => None,
         }
     }
-    /// Its start failed and will be tried again.
-    fn waits_to_start(&self) -> bool {
-        !self.has_started.load(Relaxed) && self.running_for().is_none()
+    /// Its start succeeded once.
+    fn has_started(&self) -> bool {
+        match self.state() {
+            State::Waiting => false,
+            State::Idle => true,
+            State::Running { is_start, .. } => !is_start,
+            State::Ended => self.runs() > 0,
+        }
     }
-    /// Runs something that may get stuck, without counting it.
-    fn observe<T>(&self, work: impl FnOnce() -> T) -> T {
-        self.since.store(micros(awake()).max(1), Relaxed);
+    /// Says in the log that it is stuck, once for each run.
+    fn report(&self, limit: Duration) {
+        if let State::Running { is_reported, .. } = &mut *lock(&self.state)
+            && !std::mem::replace(is_reported, true)
+        {
+            tracing::error!(
+                "the module {} is stuck: it takes longer than {} seconds",
+                self.module,
+                limit.as_secs()
+            );
+        }
+    }
+    /// Runs something that may get stuck, without counting it. `next` says what follows.
+    fn observe<T>(
+        &self,
+        is_start: bool,
+        work: impl FnOnce() -> T,
+        next: impl FnOnce(&T) -> State,
+    ) -> T {
+        self.set(State::Running {
+            since: uptime(),
+            is_start,
+            is_reported: false,
+        });
         let result = work();
-        self.since.store(0, Relaxed);
-        if self.was_reported.swap(false, Relaxed) {
+        if let State::Running {
+            is_reported: true, ..
+        } = self.set(next(&result))
+        {
             tracing::info!("the module {} goes on", self.module);
         }
         result
     }
     fn measure<T>(&self, work: impl FnOnce() -> T) -> T {
         let start = Instant::now();
-        let result = self.observe(work);
+        let result = self.observe(false, work, |_| State::Idle);
         self.busy.fetch_add(micros(start.elapsed()), Relaxed);
         self.runs.fetch_add(1, Relaxed);
         result
@@ -424,8 +499,9 @@ pub(crate) struct Threads {
     sink: Mutex<Option<Arc<dyn Sink>>>,
     /// The threads that have not ended.
     alive: Arc<AtomicUsize>,
-    /// Why the program has to end.
-    failed: OnceLock<String>,
+    ending: OnceLock<Ending>,
+    /// Why modules do not run any more, each with its name.
+    disabled: Mutex<Vec<(&'static str, String)>>,
 }
 
 /// One of them. It ends also by a panic.
@@ -450,9 +526,13 @@ impl Threads {
     }
 
     /// The first reason counts.
-    pub fn end(&self, why: String) {
-        let _ = self.failed.set(why);
+    pub fn end(&self, ending: Ending) {
+        let _ = self.ending.set(ending);
         self.stop.wake();
+    }
+
+    fn disabled(&self, module: &'static str, why: String) {
+        lock(&self.disabled).push((module, why));
     }
 
     fn job<X>(&self, thread: &str, module: &ModuleDef<X>, is_helper: bool) -> Job {
@@ -462,12 +542,9 @@ impl Threads {
             module: module.name,
             patience: module.patience(),
             is_helper,
-            has_started: AtomicBool::new(false),
-            has_ended: AtomicBool::new(false),
-            was_reported: AtomicBool::new(false),
             runs: AtomicU64::new(0),
             busy: AtomicU64::new(0),
-            since: AtomicU64::new(0),
+            state: Mutex::new(State::Waiting),
         });
         lock(&self.jobs).push(time.clone());
         Job(time)
@@ -480,7 +557,7 @@ impl Threads {
             return;
         };
         let time = self.job(name, module, is_helper);
-        time.has_started.store(true, Relaxed);
+        time.set(State::Idle);
         let worker = Worker {
             stop: self.stop.clone(),
             sink,
@@ -625,15 +702,17 @@ impl<X> Slot<X> {
             }
             Ok(Err(Failure::Disable(why))) => {
                 tracing::info!("disabled: {why}");
+                threads.disabled(self.name, why);
                 return false;
             }
-            Ok(Err(Failure::End(why))) => {
-                tracing::info!("ended: {why}");
-                threads.end(why);
+            Ok(Err(Failure::End(ending))) => {
+                tracing::info!("ended: {ending}");
+                threads.end(ending);
                 return false;
             }
             Err(_) => {
                 tracing::error!("disabled, because it has a bug");
+                threads.disabled(self.name, BUG.into());
                 return false;
             }
         }
@@ -722,7 +801,14 @@ impl<X: Send + Sync + 'static> Waiting<X> {
                 Ok(None)
             }
         };
-        let started = self.time.observe(|| catch_unwind(AssertUnwindSafe(start)));
+        let started = self.time.observe(
+            true,
+            || catch_unwind(AssertUnwindSafe(start)),
+            |result| match result {
+                Ok(Ok(Some(_))) => State::Idle,
+                _ => State::Waiting,
+            },
+        );
         let first = self.tried_at.replace(now).is_none();
         match started {
             Ok(Ok(Some(module))) => {
@@ -732,7 +818,6 @@ impl<X: Send + Sync + 'static> Waiting<X> {
                 } else {
                     update_every
                 };
-                self.time.has_started.store(true, Relaxed);
                 return Started::Runs(Slot {
                     module,
                     name: def.name,
@@ -751,12 +836,18 @@ impl<X: Send + Sync + 'static> Waiting<X> {
                 }
                 return Started::Waits(self);
             }
-            Ok(Err(Failure::Disable(why))) => tracing::info!("not collected: {why}"),
-            Ok(Err(Failure::End(why))) => {
+            Ok(Err(Failure::Disable(why))) => {
                 tracing::info!("not collected: {why}");
-                setup.threads.end(why);
+                setup.threads.disabled(def.name, why);
             }
-            Err(_) => tracing::error!("not collected, because it has a bug"),
+            Ok(Err(Failure::End(ending))) => {
+                tracing::info!("not collected: {ending}");
+                setup.threads.end(ending);
+            }
+            Err(_) => {
+                tracing::error!("not collected, because it has a bug");
+                setup.threads.disabled(def.name, BUG.into());
+            }
         }
         Started::Left
     }
@@ -838,10 +929,10 @@ fn run<X: Send + Sync + 'static>(
 }
 
 impl<X> Running<X> {
-    /// The time of each module.
+    /// The time of each module that started.
     pub fn jobs(&self) -> Vec<Arc<JobTime>> {
         let jobs = lock(&self.setup.threads.jobs);
-        let started = jobs.iter().filter(|job| job.has_started.load(Relaxed));
+        let started = jobs.iter().filter(|job| job.has_started());
         started.cloned().collect()
     }
 
@@ -850,7 +941,10 @@ impl<X> Running<X> {
         // the daemon waits as long for a plugin
         let least = Duration::from_secs(u64::from(self.setup.update_every) * 2);
         let jobs = lock(&self.setup.threads.jobs);
-        let alive = || jobs.iter().filter(|job| !job.has_ended.load(Relaxed));
+        let alive = || {
+            jobs.iter()
+                .filter(|job| !matches!(job.state(), State::Ended))
+        };
         let mut next = self.patience.max(least);
         let mut stuck: Vec<&JobTime> = Vec::new();
         for job in alive() {
@@ -860,19 +954,13 @@ impl<X> Running<X> {
                 next = next.min(left);
                 continue;
             }
-            if !job.was_reported.swap(true, Relaxed) {
-                tracing::error!(
-                    "the module {} is stuck: it takes longer than {} seconds",
-                    job.module,
-                    limit.as_secs()
-                );
-            }
+            job.report(limit);
             stuck.push(job);
         }
         // a module waits for those that run before it on its thread
         let waits = |job: &JobTime| stuck.iter().any(|other| other.thread == job.thread);
         let mut modules = alive()
-            .filter(|job| !job.is_helper && !job.waits_to_start())
+            .filter(|job| !job.is_helper && !matches!(job.state(), State::Waiting))
             .peekable();
         if modules.peek().is_some() && modules.all(|job| waits(job)) {
             let names: Vec<_> = stuck.iter().map(|job| job.module).collect();
@@ -890,15 +978,24 @@ impl<X> Running<X> {
     pub fn is_over(&self) -> bool {
         self.setup.threads.alive.load(Relaxed) == 0
     }
-    /// Why the program has to end, when a module said [`Failure::End`].
-    pub fn failed(&self) -> Option<&str> {
-        self.setup.threads.failed.get().map(String::as_str)
+    /// Why modules do not run any more, as `name: reason, name: reason`. Empty when none said a reason.
+    pub fn why_over(&self) -> String {
+        let disabled = lock(&self.setup.threads.disabled);
+        let reasons: Vec<String> = disabled
+            .iter()
+            .map(|(module, why)| format!("{module}: {why}"))
+            .collect();
+        reasons.join(", ")
+    }
+    /// The program has to end: a module said [`Failure::End`], or somebody [`Env::end_program`].
+    pub fn ending(&self) -> Option<&Ending> {
+        self.setup.threads.ending.get()
     }
     /// Waits for `time` at most: until the stop, until a module says that the program ends, or, unless it `goes_on` without
     /// them, until all threads ended.
     pub fn wait(&self, time: Duration, goes_on: bool) {
         let threads = &self.setup.threads;
-        let nothing_new = || self.failed().is_none() && (goes_on || !self.is_over());
+        let nothing_new = || self.ending().is_none() && (goes_on || !self.is_over());
         threads.stop.sleep_while(time, nothing_new);
     }
 

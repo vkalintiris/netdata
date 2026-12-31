@@ -4,18 +4,45 @@
 //! A line is `name: word word ...`, where the words are [`Patterns`]. The first word of the file that names a process
 //! decides. Two names are special: the words of `managers` name processes that only start others, and those of
 //! `interpreters` programs that run scripts. Both have words from the start, which `clear` alone on a line removes.
+//!
+//! `apps.plugin` and `ebpf.plugin` make charts of the same groups, so both follow these rules. An [`Identity`] is what is
+//! known of one process and gives it its name; [`AppGroups::of`] finds its group.
+
+#![forbid(unsafe_code)]
 
 use std::{
     io::{self, Read as _},
     path::Path,
 };
 
-use crate::{
-    caller,
-    identity::{INTERPRETERS, Identity},
-    pattern::Patterns,
-    system::MANAGERS,
-};
+mod file;
+mod identity;
+mod pattern;
+
+pub use file::open;
+pub use identity::{Identity, fit, line};
+pub use pattern::Patterns;
+
+use identity::INTERPRETERS;
+
+/// Names of processes that only start others. What they start is grouped by its own name, and not with them.
+#[cfg(target_os = "linux")]
+const MANAGERS: &[&str] = &[
+    "init",
+    "systemd",
+    "containerd-shim-runc-v2",
+    "docker-init",
+    "tini",
+    "dumb-init",
+    "openrc-run.sh",
+    "crond",
+    "gnome-shell",
+    "plasmashell",
+    "xfwm4",
+    "*python3*bin/yugabyted*",
+];
+#[cfg(not(target_os = "linux"))]
+const MANAGERS: &[&str] = &["init"];
 
 /// The parents of all plugins: the daemon, or the C daemon's own process for that.
 const DAEMON: [&str; 2] = ["netdata", "spawn-plugins"];
@@ -23,7 +50,7 @@ const DAEMON: [&str; 2] = ["netdata", "spawn-plugins"];
 /// Bytes of the file that are read.
 const LARGEST: u64 = 16 << 20;
 
-pub struct Groups {
+pub struct AppGroups {
     /// In the order of the file.
     pub names: Vec<Box<str>>,
     words: Patterns,
@@ -33,10 +60,10 @@ pub struct Groups {
     pub interpreters: Patterns,
 }
 
-impl Groups {
+impl AppGroups {
     pub fn read(directory: &Path) -> io::Result<Self> {
         let mut text = Vec::new();
-        caller::open(&directory.join("apps_groups.conf"))?
+        open(&directory.join("apps_groups.conf"))?
             .take(LARGEST)
             .read_to_end(&mut text)?;
         Ok(Self::parse(&String::from_utf8_lossy(&text)))
@@ -141,7 +168,7 @@ mod tests {
         }
     }
 
-    fn group<'a>(groups: &'a Groups, name: &str) -> Option<&'a str> {
+    fn group<'a>(groups: &'a AppGroups, name: &str) -> Option<&'a str> {
         let group = groups.of(&process(name, name))?;
         groups.names.get(group).map(|name| &**name)
     }
@@ -164,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_first_line_that_matches_wins() {
-        let groups = Groups::parse("one: a b*\nempty:\ntwo: ab a *z\none: c\n");
+        let groups = AppGroups::parse("one: a b*\nempty:\ntwo: ab a *z\none: c\n");
         assert_eq!(groups.names, ["one".into(), "two".into()]);
         assert_eq!(group(&groups, "a"), Some("one"));
         assert_eq!(group(&groups, "ab"), Some("two"));
@@ -175,19 +202,19 @@ mod tests {
 
     #[test]
     fn the_same_text_with_and_without_a_star_are_two_words() {
-        let groups = Groups::parse("clam: clam* *clam\n");
+        let groups = AppGroups::parse("clam: clam* *clam\n");
         assert_eq!(group(&groups, "freshclam"), Some("clam"));
     }
 
     #[test]
     fn managers_and_interpreters_can_be_added_and_cleared() {
-        let groups = Groups::parse("managers: supervisord\ninterpreters: ruby\n");
+        let groups = AppGroups::parse("managers: supervisord\ninterpreters: ruby\n");
         assert!(groups.is_manager(&process("systemd", "")));
         assert!(groups.is_manager(&process("supervisord", "")));
         assert!(groups.interpreters.any(&process("ruby", "")));
         assert!(groups.interpreters.any(&process("bash", "")));
 
-        let groups = Groups::parse("managers: clear\nmanagers: mine\n");
+        let groups = AppGroups::parse("managers: clear\nmanagers: mine\n");
         assert!(!groups.is_manager(&process("systemd", "")));
         assert!(groups.is_manager(&process("mine", "")));
         assert!(groups.interpreters.any(&process("bash", "")));
@@ -197,7 +224,7 @@ mod tests {
     fn the_file_that_is_installed_can_be_read() {
         let directory =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../collectors/apps.plugin");
-        let groups = Groups::read(&directory).unwrap();
+        let groups = AppGroups::read(&directory).unwrap();
         assert!(groups.names.len() > 50);
         assert_eq!(group(&groups, "rsyncd-not"), None);
         assert_eq!(group(&groups, "freshclam"), Some("clam"));

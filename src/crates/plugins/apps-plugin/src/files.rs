@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Open files: which each process has, and how many different ones the processes of a group have together.
+//! Open files: which each process has, and how many different ones the processes of a target have together.
 //!
 //! What a descriptor stands for is only known by reading its link, which costs a system call for each. A descriptor that
 //! stayed the same is therefore looked at less and less often. A file is known by the hash of its name: the names of
@@ -8,6 +8,8 @@
 use rustc_hash::FxHashMap;
 use twox_hash::XxHash3_64;
 
+/// What a descriptor stands for. A new kind needs a row in [`KINDS`], a dimension in the chart, and a column in the Function;
+/// the compiler and the tests ask for all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FileKind {
     File,
@@ -21,6 +23,36 @@ pub enum FileKind {
     #[default]
     Other,
 }
+
+/// What a kind is called.
+pub struct KindNames {
+    /// The dimension of the chart.
+    pub dimension: &'static str,
+    /// The column of the Function, and its title.
+    pub column: &'static str,
+    pub title: &'static str,
+}
+
+const fn names(dimension: &'static str, column: &'static str, title: &'static str) -> KindNames {
+    KindNames {
+        dimension,
+        column,
+        title,
+    }
+}
+
+/// By [`FileKind`], in the same order.
+pub const KINDS: [KindNames; FileKind::Other as usize + 1] = [
+    names("files", "Files", "Open Files"),
+    names("pipes", "Pipes", "Open Pipes"),
+    names("sockets", "Sockets", "Open Sockets"),
+    names("inotifies", "iNotiFDs", "Open iNotify Descriptors"),
+    names("event", "EventFDs", "Open Event Descriptors"),
+    names("timer", "TimerFDs", "Open Timer Descriptors"),
+    names("signal", "SigFDs", "Open Signal Descriptors"),
+    names("eventpolls", "EvPollFDs", "Open Event Poll Descriptors"),
+    names("other", "OtherFDs", "Other Open Descriptors"),
+];
 
 impl FileKind {
     fn of(name: &[u8]) -> Self {
@@ -44,50 +76,24 @@ impl FileKind {
     }
 }
 
+/// How many there are of each kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FileCounts {
-    pub files: u32,
-    pub pipes: u32,
-    pub sockets: u32,
-    pub inotifies: u32,
-    pub events: u32,
-    pub timers: u32,
-    pub signals: u32,
-    pub event_polls: u32,
-    pub other: u32,
-}
+pub struct FileCounts([u32; KINDS.len()]);
 
 impl FileCounts {
     pub fn add(&mut self, kind: FileKind) {
-        let count = match kind {
-            FileKind::File => &mut self.files,
-            FileKind::Pipe => &mut self.pipes,
-            FileKind::Socket => &mut self.sockets,
-            FileKind::Inotify => &mut self.inotifies,
-            FileKind::Event => &mut self.events,
-            FileKind::Timer => &mut self.timers,
-            FileKind::Signal => &mut self.signals,
-            FileKind::EventPoll => &mut self.event_polls,
-            FileKind::Other => &mut self.other,
-        };
-        *count = count.saturating_add(1);
+        if let Some(count) = self.0.get_mut(kind as usize) {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// `kind` is the place of a [`FileKind`].
+    pub fn of(&self, kind: usize) -> u32 {
+        self.0.get(kind).copied().unwrap_or(0)
     }
 
     pub fn sum(&self) -> u64 {
-        [
-            self.files,
-            self.pipes,
-            self.sockets,
-            self.inotifies,
-            self.events,
-            self.timers,
-            self.signals,
-            self.event_polls,
-            self.other,
-        ]
-        .into_iter()
-        .map(u64::from)
-        .sum()
+        self.0.into_iter().map(u64::from).sum()
     }
 }
 
@@ -127,13 +133,13 @@ struct OpenFile {
     /// How many descriptors stand for it; a place with none is free.
     uses: u32,
     kind: FileKind,
-    /// The last group that counted it.
+    /// The last target that counted it.
     counted: u32,
 }
 
 /// Numbers that show what the reading of descriptors cost.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Work {
+pub struct LinkCounts {
     pub links_read: u64,
     /// Files that no process had open before.
     pub files_new: u64,
@@ -147,8 +153,8 @@ pub struct OpenFiles {
     files: Vec<OpenFile>,
     free: Vec<u32>,
     places: FxHashMap<u64, u32>,
-    /// What [`Self::count`] marks the files of a group with.
-    group: u32,
+    /// What [`Self::count`] marks the files of a target with.
+    target: u32,
     /// The longest time in scans that a link is not read again, and over how many scans this is spread.
     wait_max: u32,
     spread: u32,
@@ -159,7 +165,7 @@ pub struct OpenFiles {
     pub most: usize,
     /// It was logged that there are too many.
     pub limit_logged: bool,
-    pub work: Work,
+    pub links: LinkCounts,
 }
 
 impl OpenFiles {
@@ -169,14 +175,14 @@ impl OpenFiles {
             files: Vec::new(),
             free: Vec::new(),
             places: FxHashMap::default(),
-            group: 0,
+            target: 0,
             wait_max: cache / update_every.max(1),
             spread: cache.min(10),
             old: Vec::new(),
             uses: 0,
             most: usize::MAX,
             limit_logged: false,
-            work: Work::default(),
+            links: LinkCounts::default(),
         }
     }
 
@@ -198,7 +204,7 @@ impl OpenFiles {
             }
             return *place;
         }
-        self.work.files_new += 1;
+        self.links.files_new += 1;
         let file = OpenFile {
             hash,
             uses: 1,
@@ -259,18 +265,18 @@ impl OpenFiles {
         descriptors.counts = FileCounts::default();
     }
 
-    /// Begins to count the different files of another group of processes.
-    pub fn begin_group(&mut self) {
-        self.group = self.group.wrapping_add(1);
+    /// Begins to count the different files of another target.
+    pub fn begin_target(&mut self) {
+        self.target = self.target.wrapping_add(1);
     }
 
-    /// Adds the files of a process that no process of the group had before.
+    /// Adds the files of a process that no process of the target had before.
     pub fn count(&mut self, descriptors: &Descriptors, counts: &mut FileCounts) {
         for descriptor in &descriptors.list {
             if let Some(file) = self.files.get_mut(descriptor.file as usize)
-                && file.counted != self.group
+                && file.counted != self.target
             {
-                file.counted = self.group;
+                file.counted = self.target;
                 counts.add(file.kind);
             }
         }
@@ -317,7 +323,7 @@ impl Walk<'_> {
             return false;
         };
         if old.inode != inode {
-            self.open.work.inodes_changed += 1;
+            self.open.links.inodes_changed += 1;
             return false;
         }
         if old.wait == 0 {
@@ -331,7 +337,7 @@ impl Walk<'_> {
 
     /// The link of a descriptor. Systems that know it without a further call only call this.
     pub fn found(&mut self, number: u32, inode: u64, name: &[u8]) {
-        self.open.work.links_read += 1;
+        self.open.links.links_read += 1;
         let file = self.open.open(name);
         let mut step = 0;
         if let Some(old) = self.last_time(number) {
@@ -340,7 +346,7 @@ impl Walk<'_> {
             if old.file == file && old.inode == inode {
                 step = old.step;
             } else if old.file != file {
-                self.open.work.links_changed += 1;
+                self.open.links.links_changed += 1;
             }
         }
         let step = self.next_step(number, step);
@@ -430,7 +436,7 @@ mod tests {
         assert_eq!(read[..4], [0, 2, 5, 9]);
         assert!(read.windows(2).all(|two| two[1] - two[0] <= 68));
         assert!(read.len() < 30, "{read:?}");
-        assert_eq!(process.counts.files, 1);
+        assert_eq!(process.counts.of(FileKind::File as usize), 1);
         assert_eq!(open.len(), 1);
     }
 
@@ -454,12 +460,22 @@ mod tests {
         );
         look(&mut open, &mut two, &[(9, 1, "/a")]);
         assert_eq!(
-            (open.len(), one.counts.files, one.counts.sockets),
+            (
+                open.len(),
+                one.counts.of(FileKind::File as usize),
+                one.counts.of(FileKind::Socket as usize)
+            ),
             (2, 2, 1)
         );
 
         look(&mut open, &mut one, &[(1, 2, "/a"), (5, 9, "pipe:[1]")]);
-        assert_eq!((one.counts.files, one.counts.pipes), (1, 1));
+        assert_eq!(
+            (
+                one.counts.of(FileKind::File as usize),
+                one.counts.of(FileKind::Pipe as usize)
+            ),
+            (1, 1)
+        );
         assert_eq!(open.len(), 2);
 
         open.close_all(&mut one);
@@ -482,12 +498,18 @@ mod tests {
         let read =
             (0..10).any(|_| !look(&mut open, &mut process, &[(3, 2, "pipe:[1]")]).is_empty());
         assert!(read);
-        assert_eq!((process.counts.pipes, process.counts.files), (1, 0));
-        assert_eq!(open.work.links_changed, 2);
+        assert_eq!(
+            (
+                process.counts.of(FileKind::Pipe as usize),
+                process.counts.of(FileKind::File as usize)
+            ),
+            (1, 0)
+        );
+        assert_eq!(open.links.links_changed, 2);
     }
 
     #[test]
-    fn a_group_counts_each_file_once() {
+    fn a_target_counts_each_file_once() {
         let mut open = OpenFiles::new(60, 1);
         let (mut one, mut two) = (Descriptors::default(), Descriptors::default());
         look(
@@ -497,13 +519,13 @@ mod tests {
         );
         look(&mut open, &mut two, &[(0, 1, "/a"), (1, 1, "/c")]);
         let mut counts = FileCounts::default();
-        open.begin_group();
+        open.begin_target();
         open.count(&one, &mut counts);
         open.count(&two, &mut counts);
-        assert_eq!(counts.files, 3);
+        assert_eq!(counts.of(FileKind::File as usize), 3);
         let mut again = FileCounts::default();
-        open.begin_group();
+        open.begin_target();
         open.count(&two, &mut again);
-        assert_eq!(again.files, 2);
+        assert_eq!(again.of(FileKind::File as usize), 2);
     }
 }

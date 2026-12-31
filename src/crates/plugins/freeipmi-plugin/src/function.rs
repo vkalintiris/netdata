@@ -6,7 +6,7 @@ use nd_text::{
     JsonOptions, JsonWriter,
     fields::{
         Field, FieldFilter, FieldOptions, FieldSort, FieldSummary, FieldTransform, FieldType,
-        FieldVisual, finalize_with_expiry, table_begin,
+        FieldVisual, table_begin,
     },
 };
 
@@ -107,14 +107,12 @@ fn columns(json: &mut JsonWriter) {
     );
 }
 
-/// The body of the answer, valid for `update_every` seconds from `now`. A call with the word `info` asks only what
-/// parameters there are.
+/// The answer, up to its expiry. A call with the word `info` asks only what parameters there are.
 pub fn answer<'a>(
     sensors: impl Iterator<Item = &'a Sensor>,
     info: bool,
     update_every: u32,
-    now: i64,
-) -> Vec<u8> {
+) -> JsonWriter {
     let mut json = JsonWriter::new(JsonOptions {
         minify: false,
         newline_on_array_items: true,
@@ -125,13 +123,12 @@ pub fn answer<'a>(
         update_every.into(),
         "View IPMI sensor readings and its state",
     );
-    let expires = now.saturating_add(update_every.into());
     if info {
         json.member_add_array("accepted_params");
         json.array_close();
         json.member_add_array("required_params");
         json.array_close();
-        return finalize_with_expiry(json, expires);
+        return json;
     }
 
     json.member_add_array("data");
@@ -146,7 +143,7 @@ pub fn answer<'a>(
         &[("Sensors", &["Sensor"])],
         &[("Sensors", "Component"), ("Sensors", "State")],
     );
-    finalize_with_expiry(json, expires)
+    json
 }
 
 #[cfg(test)]
@@ -175,16 +172,19 @@ mod tests {
         inventory
     }
 
+    fn body(info: bool) -> serde_json::Value {
+        let table = answer(inventory().sensors().values(), info, 5);
+        serde_json::from_slice(&nd_plugin::Answer::table(table, 5).body).unwrap()
+    }
+
     #[test]
     fn a_table_of_the_sensors() {
-        let body = answer(inventory().sensors().values(), false, 5, 1000);
-        let got: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let got = body(false);
         assert_eq!(
             got["data"],
             serde_json::json!([["Ambient", "Temperature", "Other", 150, "Celsius", "critical", {"severity": "critical"}]])
         );
         assert_eq!(got["status"], 200);
-        assert_eq!(got["expires"], 1005);
         assert_eq!(got["columns"]["Reading"]["max"], 0);
         assert_eq!(got["columns"]["rowOptions"]["dummy"], true);
         assert_eq!(got["columns"]["Sensor"]["sticky"], true);
@@ -197,8 +197,7 @@ mod tests {
 
     #[test]
     fn info_has_no_rows() {
-        let body = answer(inventory().sensors().values(), true, 5, 1000);
-        let got: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let got = body(true);
         assert!(got["data"].is_null());
         assert_eq!(got["accepted_params"], serde_json::json!([]));
     }

@@ -140,7 +140,7 @@ fn dimensions_and_charts_end() {
     chart.update(&[Some(1), Some(2)]).unwrap();
     bench.tick();
 
-    chart.remove_dimension(0);
+    chart.retain_dimensions(&[false, true]);
     chart.update(&[Some(3)]).unwrap();
     let text = lines(&bench.tick());
     let gone = text.iter().find(|line| line.starts_with("DIMENSION"));

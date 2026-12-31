@@ -18,7 +18,6 @@
 mod cache;
 pub mod charts;
 mod metrics;
-mod token;
 mod worker;
 
 use std::{
@@ -91,16 +90,9 @@ impl State {
 }
 
 impl Lookup {
-    /// `run_dir` is where the sockets of the plugins are, `invocation` the id that all processes of one start of the agent
-    /// share, and `capacity` how many answers are kept.
-    pub fn start(
-        run_dir: &str,
-        invocation: Option<&str>,
-        capacity: usize,
-    ) -> std::io::Result<Self> {
-        let token = invocation
-            .and_then(token::of_invocation)
-            .unwrap_or_default();
+    /// `run_dir` is where the sockets of the plugins are, `token` tells them that we are of the same agent, and
+    /// `capacity` is how many answers are kept.
+    pub fn start(run_dir: &str, token: u64, capacity: usize) -> std::io::Result<Self> {
         let client = Client::new(run_dir, token);
         let abort = client.abort_handle();
         let shared = Arc::new(Shared {

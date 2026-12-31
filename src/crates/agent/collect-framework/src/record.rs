@@ -233,8 +233,11 @@ impl ChartSink for RecordedSink {
             };
         }
     }
-    fn remove_dimension(&mut self, position: usize) {
-        lock(&self.0).dimensions.remove(position);
+    fn retain_dimensions(&mut self, keep: &[bool]) {
+        let mut chart = lock(&self.0);
+        assert_eq!(keep.len(), chart.dimensions.len(), "one for each");
+        let mut keep = keep.iter();
+        chart.dimensions.retain(|_| keep.next() == Some(&true));
     }
     fn set_variable(&mut self, name: &str, value: f64) {
         lock(&self.0).variables.insert(name.into(), value);

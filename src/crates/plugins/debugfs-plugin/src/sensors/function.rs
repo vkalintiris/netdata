@@ -3,7 +3,7 @@
 //!
 //! All producers of hardware sensors of Netdata answer with the same columns, so a change here has to be made in them too.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use hwmon::Kind;
 use nd_plugin::{Answer, function_table};
@@ -164,7 +164,7 @@ fn columns() -> Vec<Field<'static>> {
     ]
 }
 
-fn table(rows: &[std::sync::Arc<Row>], hostname: &str, now: i64) -> Vec<u8> {
+fn table(rows: &[std::sync::Arc<Row>], hostname: &str) -> JsonWriter {
     let mut json = JsonWriter::new(JsonOptions::default());
     fields::table_begin(&mut json, Some(hostname), 1, HELP);
 
@@ -232,7 +232,7 @@ fn table(rows: &[std::sync::Arc<Row>], hostname: &str, now: i64) -> Vec<u8> {
         json.object_close();
     }
     json.object_close();
-    fields::finalize_with_expiry(json, now + i64::from(SECONDS as u32))
+    json
 }
 
 pub fn answer(store: &Store, hostname: &str, at: Instant) -> Answer {
@@ -243,8 +243,5 @@ pub fn answer(store: &Store, hostname: &str, at: Instant) -> Answer {
             "the sensors do not answer, their last readings are old",
         );
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |now| now.as_secs().cast_signed());
-    Answer::json(table(&rows, hostname, now), SECONDS)
+    Answer::table(table(&rows, hostname), SECONDS)
 }

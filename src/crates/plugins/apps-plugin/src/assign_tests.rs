@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::files::FileKind;
 use crate::{scan::Scanner, system::fake::Fake};
 
 struct Rig {
     system: Fake,
     scanner: Scanner,
-    groups: Groups,
+    app_groups: AppGroups,
     families: Families,
-    names: Names,
+    names: TargetNames,
     now: u64,
 }
 
 impl Rig {
     fn new(config: &str, targets: usize) -> Self {
-        let groups = Groups::parse(config);
+        let app_groups = AppGroups::parse(config);
         let limits = Limits {
             targets,
             retire_after: 2,
@@ -24,19 +25,21 @@ impl Rig {
         Self {
             system,
             scanner: Scanner::new(Some(OpenFiles::new(0, 1))),
-            families: Families::new(&groups, limits, true, true),
-            groups,
-            names: Names::new(std::path::Path::new("")),
+            families: Families::new(&app_groups, limits, true, true),
+            app_groups,
+            names: TargetNames::new(std::path::Path::new("")),
             now: 0,
         }
     }
 
     fn scan(&mut self) {
         self.now += 1;
-        self.scanner.scan(&mut self.system, &self.groups).unwrap();
+        self.scanner
+            .scan(&mut self.system, &self.app_groups)
+            .unwrap();
         let Scanner { table, files, .. } = &mut self.scanner;
         self.families
-            .update(table, files, &self.groups, &mut self.names, self.now);
+            .update(table, files, &self.app_groups, &mut self.names, self.now);
         self.families.retire(self.now);
     }
 
@@ -138,8 +141,14 @@ fn a_file_that_two_have_open_counts_once_for_a_target() {
     rig.system.start(12, 1, "other").files = vec!["/a".into()];
     rig.scan();
     let files = rig.app(10).usage.files;
-    assert_eq!((files.files, files.sockets), (2, 1));
-    assert_eq!(rig.app(12).usage.files.files, 1);
+    assert_eq!(
+        (
+            files.of(FileKind::File as usize),
+            files.of(FileKind::Socket as usize)
+        ),
+        (2, 1)
+    );
+    assert_eq!(rig.app(12).usage.files.of(FileKind::File as usize), 1);
 }
 
 #[test]
@@ -165,7 +174,7 @@ fn a_user_whose_name_comes_late_gets_a_new_target() {
     }
     let guard = HANGS.lock().unwrap();
     let mut rig = Rig::new("", 100);
-    rig.names = Names::with(std::path::Path::new(""), slow, |_| None);
+    rig.names.users = user_names::Names::asking(slow).into();
     let users = |rig: &Rig| {
         let names = rig
             .families

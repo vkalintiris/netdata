@@ -3,14 +3,15 @@
 use std::{collections::HashMap, sync::Arc};
 
 use serde_json::{Value, json};
+use user_names::Names;
 
 use super::*;
 use crate::{
     cgroup::{Cgroup, Orchestrator, Status},
     ebpf::SocketRates,
-    names::{Services, Users},
     samples::{OWN_NAMESPACE, Sample, sockets},
     schema,
+    services::Services,
 };
 
 fn some_sockets() -> Vec<Socket> {
@@ -42,7 +43,7 @@ fn answer_within(view: View, sockets: &[Socket], limits: &Limits<'_>) -> Answer 
         name: "shop".into(),
         labels: Vec::new(),
     };
-    let users = Users::of(&[(1000, "someone")]);
+    let users = Names::with([(1000, "someone")]);
     let cgroups = HashMap::from([(10, Arc::new(container))]);
     let context = row::Context {
         own_namespace: OWN_NAMESPACE,

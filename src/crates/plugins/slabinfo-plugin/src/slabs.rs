@@ -10,8 +10,8 @@
 //! A kernel built to debug its caches adds statistics at the end of each line.
 
 use nd_plugin::{
-    Algorithm, ChartDef, Cx, DimensionSpec, DynChart, DynDim, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, number, page_size,
+    ChartDef, Cx, DynChart, DynDim, Env, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, dyn_dim, number, page_size,
 };
 
 pub const MODULE: ModuleDef = ModuleDef {
@@ -84,17 +84,7 @@ impl<'a> Slab<'a> {
     }
 
     fn dimension(&self, value: u64) -> DynDim<'a> {
-        DynDim {
-            spec: DimensionSpec {
-                id: self.name,
-                name: "",
-                algorithm: Algorithm::Absolute,
-                multiplier: 1,
-                divisor: 1,
-                hidden: false,
-            },
-            value: value.into(),
-        }
+        dyn_dim(self.name).absolute(value)
     }
 }
 

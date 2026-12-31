@@ -159,7 +159,7 @@ mod tests {
     fn the_daemon_takes_the_charts() {
         let dir = tempfile::tempdir().unwrap();
         let run_dir = dir.path().to_str().unwrap();
-        let lookup = Lookup::start(run_dir, None, 10).unwrap();
+        let lookup = Lookup::start(run_dir, 0, 10).unwrap();
         let shared = lookup.shared.clone();
         // the start is not used: that of a plugin needs all its sources
         let definition = module::<()>(Start::Module(|_| Err(Failure::disable("unused"))));
@@ -181,8 +181,8 @@ mod tests {
         let mut rig = Rig::start_with(&definition, dir.path(), [], |env| {
             Ok(Box::new(AboutLookups::new(env, shared)))
         })
-        .unwrap();
-        rig.sink = PluginSink::to(daemon.clone());
+        .unwrap()
+        .with_sink(PluginSink::to(daemon.clone()));
         rig.collect().unwrap();
         lookup.shared.metrics.sent.add(3);
         rig.after(1).unwrap();

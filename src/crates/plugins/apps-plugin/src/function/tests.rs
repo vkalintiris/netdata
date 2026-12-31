@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::path::Path;
 
+use app_groups::AppGroups;
 use serde_json::Value;
 
 use super::*;
-use crate::{groups::Groups, names::Names, options::Settings, system::fake::Fake};
+use crate::{names::TargetNames, options::Settings, system::fake::Fake};
 
-fn apps(settings: Settings) -> Apps<Fake> {
+fn accounting(settings: Settings) -> Accounting<Fake> {
     let mut system = Fake::default();
     system.start(1, 0, "init");
     system.start(5, 1, "web").status.user = 77;
     system.start(6, 5, "worker").command_line = "worker --secret".into();
-    let groups = Groups::parse("site: web");
-    let names = Names::new(Path::new("/nowhere"));
-    let mut apps = Apps::new(system, groups, names, settings, 2);
-    apps.update().unwrap();
-    apps
+    let groups = AppGroups::parse("site: web");
+    let names = TargetNames::new(Path::new("/nowhere"));
+    let mut accounting = Accounting::new(system, groups, names, settings, 2);
+    accounting.update().unwrap();
+    accounting
 }
 
-fn ask(apps: &mut Apps<Fake>, words: &[&str]) -> Value {
-    let answer = answer(&Call::of(NAME, words, None), apps);
+fn ask(accounting: &mut Accounting<Fake>, words: &[&str]) -> Value {
+    let answer = answer(&Call::of(NAME, words, None), accounting);
     assert_eq!(
         answer.status,
         200,
@@ -43,7 +44,7 @@ fn every_column_has_a_cell_in_each_row() {
             proportional,
             ..Settings::DEFAULT
         };
-        let table = ask(&mut apps(settings), &[]);
+        let table = ask(&mut accounting(settings), &[]);
         let columns = table["columns"].as_object().unwrap();
         let rows = table["data"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
@@ -63,7 +64,7 @@ fn every_column_has_a_cell_in_each_row() {
 
 #[test]
 fn rows_show_processes() {
-    let table = ask(&mut apps(Settings::DEFAULT), &[]);
+    let table = ask(&mut accounting(Settings::DEFAULT), &[]);
     assert_eq!(cells(&table, "PID"), [1, 5, 6]);
     assert_eq!(cells(&table, "PPID"), [0, 1, 5]);
     assert_eq!(cells(&table, "Category"), ["init", "site", "site"]);
@@ -80,8 +81,8 @@ fn rows_show_processes() {
 
 #[test]
 fn filters_choose_processes() {
-    let mut apps = apps(Settings::DEFAULT);
-    let mut ids = |words: &[&str]| cells(&ask(&mut apps, words), "PID");
+    let mut accounting = accounting(Settings::DEFAULT);
+    let mut ids = |words: &[&str]| cells(&ask(&mut accounting, words), "PID");
     assert_eq!(ids(&["category:site"]), [5, 6]);
     assert_eq!(ids(&["category:site", "user:77"]), [5]);
     assert_eq!(ids(&["pid:5"]), [5, 6]);
@@ -91,8 +92,8 @@ fn filters_choose_processes() {
 
 #[test]
 fn the_first_of_a_filter_counts() {
-    let mut apps = apps(Settings::DEFAULT);
-    let mut ids = |words: &[&str]| cells(&ask(&mut apps, words), "PID");
+    let mut accounting = accounting(Settings::DEFAULT);
+    let mut ids = |words: &[&str]| cells(&ask(&mut accounting, words), "PID");
     assert_eq!(ids(&["pid:6", "pid:1", "pid:x"]), [6]);
     assert_eq!(ids(&["user:77", "user:none"]), [5]);
     assert_eq!(ids(&["process:worker", "process:init"]), [6]);
@@ -100,28 +101,28 @@ fn the_first_of_a_filter_counts() {
 
 #[test]
 fn users_without_charts_are_in_the_table() {
-    let mut apps = apps(Settings {
+    let mut accounting = accounting(Settings {
         users: false,
         user_groups: false,
         ..Settings::DEFAULT
     });
     let group = {
-        let table = ask(&mut apps, &["user:77"]);
+        let table = ask(&mut accounting, &["user:77"]);
         assert_eq!(cells(&table, "PID"), [5]);
         assert_eq!(cells(&table, "User"), ["77"]);
         cells(&table, "Group")[0].as_str().unwrap().to_string()
     };
     assert_ne!(group, "-");
-    let table = ask(&mut apps, &[&format!("group:{group}")]);
+    let table = ask(&mut accounting, &[&format!("group:{group}")]);
     assert_eq!(cells(&table, "PID"), [1, 5, 6]);
 }
 
 #[test]
 fn wrong_filters_are_refused() {
-    let mut apps = apps(Settings::DEFAULT);
+    let mut accounting = accounting(Settings::DEFAULT);
     for word in ["category:none", "user:none", "group:none", "pid:x"] {
         assert_eq!(
-            answer(&Call::of(NAME, &[word], None), &mut apps).status,
+            answer(&Call::of(NAME, &[word], None), &mut accounting).status,
             400
         );
     }
@@ -131,25 +132,25 @@ fn wrong_filters_are_refused() {
 fn arguments_are_for_those_who_may_see_the_configuration() {
     let mut call = Call::of(NAME, &[], None);
     call.access = HttpAccess::SIGNED_ID | HttpAccess::SAME_SPACE | HttpAccess::SENSITIVE_DATA;
-    let mut apps = apps(Settings::DEFAULT);
-    let has_secret = |apps: &mut Apps<Fake>| {
-        let body = answer(&call, apps).body;
+    let mut accounting = accounting(Settings::DEFAULT);
+    let has_secret = |accounting: &mut Accounting<Fake>| {
+        let body = answer(&call, accounting).body;
         String::from_utf8(body).unwrap().contains("--secret")
     };
-    assert!(!has_secret(&mut apps));
-    apps.settings.show_arguments = true;
-    assert!(has_secret(&mut apps));
+    assert!(!has_secret(&mut accounting));
+    accounting.settings.show_arguments = true;
+    assert!(has_secret(&mut accounting));
 }
 
 #[test]
 fn long_arguments_are_cut() {
-    let mut apps = apps(Settings::DEFAULT);
+    let mut accounting = accounting(Settings::DEFAULT);
     // no character is cut into two
     let line = format!("worker {}", "\u{e9}".repeat(ARGUMENTS_MAX));
-    apps.system.start(6, 5, "worker").command_line = line;
-    apps.system.at(6).started = 9;
-    apps.update().unwrap();
-    let lines = cells(&ask(&mut apps, &[]), "CmdLine");
+    accounting.system.start(6, 5, "worker").command_line = line;
+    accounting.system.at(6).started = 9;
+    accounting.update().unwrap();
+    let lines = cells(&ask(&mut accounting, &[]), "CmdLine");
     let shown = lines[2].as_str().unwrap();
     assert!(shown.ends_with("\u{e9}\u{2026}"));
     assert!(
@@ -161,21 +162,21 @@ fn long_arguments_are_cut() {
 
 #[test]
 fn a_table_that_is_too_large_has_short_arguments_or_a_reason() {
-    let mut apps = apps(Settings::DEFAULT);
-    apps.system.start(6, 5, "worker").command_line = "x".repeat(3000);
-    apps.system.at(6).started = 9;
-    apps.update().unwrap();
+    let mut accounting = accounting(Settings::DEFAULT);
+    accounting.system.start(6, 5, "worker").command_line = "x".repeat(3000);
+    accounting.system.at(6).started = 9;
+    accounting.update().unwrap();
     let call = Call::of(NAME, &[], None);
-    let whole = answer(&call, &mut apps).body.len();
+    let whole = answer(&call, &mut accounting).body.len();
 
-    let short = answer_within(&call, &mut apps, 2500);
+    let short = answer_within(&call, &mut accounting, 2500);
     assert_eq!(short.status, 200);
     assert!(short.body.len() < whole - 2000);
     let table = serde_json::from_slice(&short.body).unwrap();
     assert_eq!(cells(&table, "PID"), [1, 5, 6]);
     assert_eq!(cells(&table, "CmdLine")[1], "web");
 
-    let none = answer_within(&call, &mut apps, 100);
+    let none = answer_within(&call, &mut accounting, 100);
     assert_eq!(none.status, 413);
     assert!(
         String::from_utf8(none.body)
@@ -186,15 +187,15 @@ fn a_table_that_is_too_large_has_short_arguments_or_a_reason() {
 
 #[test]
 fn descriptions_have_no_rows() {
-    let mut apps = apps(Settings::DEFAULT);
-    assert_eq!(ask(&mut apps, &["info"]).get("data"), None);
-    let help = answer(&Call::of(NAME, &["help"], None), &mut apps);
+    let mut accounting = accounting(Settings::DEFAULT);
+    assert_eq!(ask(&mut accounting, &["info"]).get("data"), None);
+    let help = answer(&Call::of(NAME, &["help"], None), &mut accounting);
     assert_eq!(help.format, "text/plain");
 }
 
 #[test]
 fn the_tree_shows_targets() {
-    let text = crate::print::tree(&apps(Settings::DEFAULT));
+    let text = crate::print::tree(&accounting(Settings::DEFAULT));
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],

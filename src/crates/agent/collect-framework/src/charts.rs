@@ -4,8 +4,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Every, Label, Reading, Section, Switch,
-    Toggle,
+    Algorithm, ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Every, Label, Reading, Section,
+    Switch, Toggle, Value,
 };
 
 /// What tells the charts of one device from those of another. `default()` is for charts that exist once.
@@ -422,7 +422,7 @@ impl Live {
         for (dim, position) in def.dims.iter().zip(&mut self.positions) {
             let value = (dim.get)(s);
             if *position == NOWHERE {
-                if value == crate::Value::Absent {
+                if value == Value::Absent {
                     continue;
                 }
                 self.chart.add_dimension(&DimensionSpec {
@@ -457,11 +457,74 @@ impl Live {
     }
 }
 
-/// One dimension of an update of a [`DynChart`].
+/// One dimension of an update of a [`DynChart`]. Made by [`dyn_dim`].
 #[derive(Clone, Copy, Debug)]
 pub struct DynDim<'a> {
     pub spec: DimensionSpec<'a>,
-    pub value: crate::Value,
+    pub value: Value,
+}
+
+/// Begins a dimension that is known only at runtime, with its value last:
+/// `dyn_dim(&queue.name).scale(1, 1024).incremental(queue.bytes)`.
+pub const fn dyn_dim(id: &str) -> DynDimBuilder<'_> {
+    DynDimBuilder(DimensionSpec {
+        id,
+        name: "",
+        algorithm: Algorithm::Absolute,
+        multiplier: 1,
+        divisor: 1,
+        hidden: false,
+    })
+}
+
+/// See [`dyn_dim`].
+#[derive(Clone, Copy, Debug)]
+#[must_use]
+pub struct DynDimBuilder<'a>(DimensionSpec<'a>);
+
+impl<'a> DynDimBuilder<'a> {
+    pub const fn named(self, name: &'a str) -> Self {
+        Self(DimensionSpec { name, ..self.0 })
+    }
+    /// The multiplier and the divisor.
+    pub const fn scale(self, multiplier: i32, divisor: i32) -> Self {
+        Self(DimensionSpec {
+            multiplier,
+            divisor,
+            ..self.0
+        })
+    }
+    pub const fn hidden(self) -> Self {
+        Self(DimensionSpec {
+            hidden: true,
+            ..self.0
+        })
+    }
+    /// The value as it is.
+    pub fn absolute(self, value: impl Into<Value>) -> DynDim<'a> {
+        self.with(Algorithm::Absolute, value)
+    }
+    /// A counter, shown per second.
+    pub fn incremental(self, value: impl Into<Value>) -> DynDim<'a> {
+        self.with(Algorithm::Incremental, value)
+    }
+    /// A value, shown as its part of all dimensions of the chart.
+    pub fn percent_of_absolute(self, value: impl Into<Value>) -> DynDim<'a> {
+        self.with(Algorithm::PercentOfAbsoluteRow, value)
+    }
+    /// A counter, shown as its part of the increase of all dimensions of the chart.
+    pub fn percent_of_incremental(self, value: impl Into<Value>) -> DynDim<'a> {
+        self.with(Algorithm::PercentOfIncrementalRow, value)
+    }
+    fn with(self, algorithm: Algorithm, value: impl Into<Value>) -> DynDim<'a> {
+        DynDim {
+            spec: DimensionSpec {
+                algorithm,
+                ..self.0
+            },
+            value: value.into(),
+        }
+    }
 }
 
 /// A chart whose dimensions are found at runtime: interrupts, queues, classes. Its table entry has no dimensions.
@@ -537,7 +600,7 @@ impl DynChart {
 
         let mut next = 0;
         for DynDim { spec, value } in dims {
-            if value == crate::Value::Absent
+            if value == Value::Absent
                 || self.nameless.dimension(def.id, spec.id)
                 || (self.chart.is_none() && self.nameless.chart(def, &self.instance))
             {
@@ -594,15 +657,15 @@ impl DynChart {
         }
 
         let Some(chart) = &mut self.chart else { return };
-        for at in (0..self.known.len()).rev() {
-            if self.known.get(at).is_some_and(|known| !known.seen) {
-                self.known.remove(at);
-                self.values.remove(at);
-                self.positions.clear();
-                if !self.known.is_empty() {
-                    chart.remove_dimension(at);
-                }
+        if self.known.iter().any(|known| !known.seen) {
+            let keep: Vec<bool> = self.known.iter().map(|known| known.seen).collect();
+            if keep.contains(&true) {
+                chart.retain_dimensions(&keep);
             }
+            let mut kept = keep.iter();
+            self.values.retain(|_| kept.next() == Some(&true));
+            self.known.retain(|known| known.seen);
+            self.positions.clear();
         }
         if self.known.is_empty() {
             self.obsolete();

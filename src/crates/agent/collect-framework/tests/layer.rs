@@ -2,6 +2,7 @@
 //! The framework with small modules.
 
 use std::{
+    collections::HashMap,
     fs,
     process::Command,
     sync::{
@@ -12,9 +13,9 @@ use std::{
 };
 
 use nd_collect_framework::{
-    Algorithm, Attribute, ChartDef, Charts, Cx, DimensionSpec, DynDim, Env, Every, Factor, Failure,
-    Helper, Instance, KeptFile, Key, Keys, Line, MemoryOptions, Module, ModuleDef, Recorder,
-    Separators, Setup, Start, Stop, Switch, Tick, Toggle, Value, Var, dim, start,
+    Attribute, ChartDef, Charts, Cx, Env, Every, Factor, Failure, Helper, Instance, KeptFile, Key,
+    Keys, Line, MemoryOptions, Module, ModuleDef, Recorder, Separators, Setup, Start, Stop, Switch,
+    Tick, Toggle, Value, Var, dim, dyn_dim, start,
 };
 
 #[derive(Default)]
@@ -215,17 +216,8 @@ fn dynamic_dimensions() {
     let mut update = |dims: &[(&str, &str, i64)]| {
         chart.update(
             &bench.cx(),
-            dims.iter().map(|(id, name, value)| DynDim {
-                spec: DimensionSpec {
-                    id,
-                    name,
-                    algorithm: Algorithm::Incremental,
-                    multiplier: 1,
-                    divisor: 1,
-                    hidden: false,
-                },
-                value: Value::Is(*value),
-            }),
+            dims.iter()
+                .map(|(id, name, value)| dyn_dim(id).named(name).incremental(*value)),
         );
         let chart = bench.recorder.chart("test.classes")?;
         let dims = chart.dimensions.iter();
@@ -240,6 +232,37 @@ fn dynamic_dimensions() {
     assert_eq!(second.unwrap(), "a=a:Some(6) c=C:Some(5) d=d:Some(4)");
     assert_eq!(update(&[]), None);
     assert_eq!(update(&[("a", "", 1)]).unwrap(), "a=a:Some(1)");
+}
+
+/// Removing them one by one would move the others each time.
+#[test]
+fn half_of_many_dimensions_change() {
+    const MANY: i64 = 20_000;
+    let bench = Bench::new(&[]);
+    let mut chart = bench.env.dynamic(&CLASSES).chart(Instance::default());
+    let ids: Vec<String> = (0..2 * MANY).map(|id| id.to_string()).collect();
+    let mut update = |numbers: &[i64]| {
+        let dims = numbers.iter().zip(1000_i64..).map(|(number, value)| {
+            dyn_dim(&ids[usize::try_from(*number).unwrap()]).absolute(value)
+        });
+        chart.update(&bench.cx(), dims);
+        let chart = bench.recorder.chart("test.classes").unwrap();
+        assert_eq!(chart.dimensions.len(), numbers.len());
+        // each has its own value, wherever it is now
+        let expected: HashMap<&str, i64> = numbers
+            .iter()
+            .zip(1000..)
+            .map(|(number, value)| (&*ids[usize::try_from(*number).unwrap()], value))
+            .collect();
+        for dimension in &chart.dimensions {
+            assert_eq!(dimension.value, expected.get(&*dimension.id).copied());
+        }
+    };
+    let all: Vec<i64> = (0..MANY).collect();
+    update(&all);
+    let half: Vec<i64> = (0..MANY).map(|id| id + id % 2 * MANY).collect();
+    update(&half);
+    update(&all);
 }
 
 #[test]
@@ -529,17 +552,7 @@ fn what_has_no_name_is_left_out() {
     assert_eq!(recorder.live(), Vec::<String>::new());
 
     let mut classes = env.dynamic(&CLASSES).chart(Instance::default());
-    let class = |id| DynDim {
-        spec: DimensionSpec {
-            id,
-            name: "",
-            algorithm: Algorithm::Absolute,
-            multiplier: 1,
-            divisor: 1,
-            hidden: false,
-        },
-        value: 1_i64.into(),
-    };
+    let class = |id| dyn_dim(id).absolute(1_i64);
     classes.update(&cx, [class("")]);
     assert_eq!(recorder.live(), Vec::<String>::new());
     classes.update(&cx, [class(""), class("a")]);

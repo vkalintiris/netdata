@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use app_groups::Identity;
 use netipc::{
     protocol::{
         APPS_CGROUP_HOST_ROOT, APPS_CGROUP_KNOWN, APPS_CGROUP_UNKNOWN_PERMANENT,
@@ -26,7 +27,6 @@ use netipc::{
 use crate::{
     caller::Directory,
     cgroups::{self, Cgroups, Container, is_host_root},
-    identity::Identity,
     ipc::{Endpoint, Latency, PREFERRED_PROFILE, PROFILES},
     table::Table,
 };

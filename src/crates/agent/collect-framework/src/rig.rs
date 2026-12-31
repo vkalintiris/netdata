@@ -8,8 +8,8 @@ pub struct Rig<X = ()> {
     pub setup: Arc<Setup<X>>,
     pub options: Arc<MemoryOptions>,
     pub recorder: Arc<Recorder>,
-    /// Where the samples go: the recorder, unless a test gives something else before the first collection.
-    pub sink: Arc<dyn Sink>,
+    sink: Arc<dyn Sink>,
+    has_collected: bool,
     pub tick: Tick,
     module: Box<dyn Module>,
 }
@@ -43,6 +43,7 @@ impl<X: Default + Send + Sync + 'static> Rig<X> {
             setup,
             options,
             sink: recorder.clone(),
+            has_collected: false,
             recorder,
             tick: Tick {
                 now: 1_700_000_000_000_000,
@@ -55,8 +56,17 @@ impl<X: Default + Send + Sync + 'static> Rig<X> {
 }
 
 impl<X> Rig<X> {
+    /// The samples go to `sink` in place of the recorder.
+    ///
+    /// Panics after the first collection: the charts that exist then would stay with the recorder.
+    #[must_use]
+    pub fn with_sink(self, sink: Arc<dyn Sink>) -> Self {
+        assert!(!self.has_collected, "the sink comes too late");
+        Self { sink, ..self }
+    }
     /// Collects now.
     pub fn collect(&mut self) -> Result<(), Failure> {
+        self.has_collected = true;
         let cx = Cx {
             sink: &*self.sink,
             tick: self.tick,

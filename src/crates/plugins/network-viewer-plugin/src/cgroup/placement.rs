@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The fields that tables and topologies show about where a process runs.
 
+use cgroup_rules::{Called, Description, Options};
 use nd_text::fields::FieldOptions;
+use user_names::Names;
 
-use super::{
-    Cgroup, Status,
-    classify::{Class, Unit, classify, names_a_container, user_of_session},
-    labels::Names,
-};
-use crate::{
-    names::Users,
-    table::{HIDDEN, VISIBLE},
-};
+use super::{Cgroup, Status};
+use crate::table::{HIDDEN, VISIBLE};
 
 /// Where a process runs. Fields that are empty are not known.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,70 +82,44 @@ pub static FIELDS: [PlacementField; 13] = [
 ];
 
 impl Placement {
-    /// Of a process that is known by its name only.
-    fn unknown(process: &str) -> Self {
-        Self {
-            cgroup_status: "unknown",
-            cgroup_path: String::new(),
-            cgroup_name: String::new(),
-            container_name: process.into(),
-            orchestrator: Class::PROCESS.orchestrator,
-            pod: String::new(),
-            namespace: String::new(),
-            workload: String::new(),
-            docker_container_name: String::new(),
-            image: String::new(),
-            unit_name: String::new(),
-            unit_kind: "",
-            actor_kind: Class::PROCESS.actor_kind,
-            actor_type: Class::PROCESS.actor_type,
-        }
-    }
-
     /// `process` is the name to show for the process, and `uid` its user.
-    pub fn of(process: &str, uid: Option<u32>, cgroup: Option<&Cgroup>, users: &Users) -> Self {
-        let mut found = Self::unknown(process);
-        let Some(cgroup) = cgroup else { return found };
-        found.cgroup_status = cgroup.status.as_str();
-        found.cgroup_path = cgroup.path.clone();
-        found.cgroup_name = cgroup.name.clone();
-        if cgroup.status == Status::RetryLater && cgroup.path.is_empty() {
-            return found;
-        }
-
-        let unit = Unit::of(&cgroup.path);
-        if let Some(unit) = unit {
-            found.unit_name = unit.name.into();
-            found.unit_kind = unit.kind;
-        }
-        let user = user_of_session(&cgroup.path)
-            .filter(|_| !names_a_container(cgroup))
-            .map(|of_path| users.name(uid.unwrap_or(of_path)));
-        let class = match user {
-            Some(_) => Class::USER,
-            None => classify(cgroup, unit),
+    pub fn of(process: &str, uid: Option<u32>, cgroup: Option<&Cgroup>, users: &Names) -> Self {
+        // the path of a new one is not known at once
+        let described = cgroup
+            .filter(|cgroup| cgroup.status != Status::RetryLater || !cgroup.path.is_empty())
+            .map_or(Description::UNKNOWN, |cgroup| {
+                let rules = cgroup_rules::Cgroup {
+                    status: cgroup.status,
+                    orchestrator: cgroup.orchestrator,
+                    path: &cgroup.path,
+                    name: &cgroup.name,
+                    labels: &cgroup.labels,
+                };
+                rules.describe(Options {
+                    user_sessions: true,
+                })
+            });
+        let container_name = match described.called {
+            Called::User(of_path) => users.name(uid.unwrap_or(of_path)).to_string(),
+            Called::Unit(name) | Called::Container(name) => name.into(),
+            Called::Pending | Called::Process => process.into(),
         };
-        found.orchestrator = class.orchestrator;
-        found.actor_type = class.actor_type;
-        found.actor_kind = class.actor_kind;
-
-        if cgroup.status == Status::Known {
-            let names = Names::of(cgroup);
-            found.pod = names.pod;
-            found.namespace = names.namespace;
-            found.workload = names.workload;
-            found.image = names.image;
-            found.docker_container_name = names.container;
+        Self {
+            cgroup_status: cgroup.map_or("unknown", |cgroup| cgroup.status.as_str()),
+            cgroup_path: cgroup.map_or_else(String::new, |cgroup| cgroup.path.clone()),
+            cgroup_name: cgroup.map_or_else(String::new, |cgroup| cgroup.name.clone()),
+            container_name,
+            orchestrator: described.orchestrator,
+            pod: described.pod.into(),
+            namespace: described.namespace.into(),
+            workload: described.workload.into(),
+            docker_container_name: described.container.into(),
+            image: described.image.into(),
+            unit_name: described.unit.into(),
+            unit_kind: described.unit_kind,
+            actor_kind: described.actor_kind,
+            actor_type: described.actor_type,
         }
-        let name = match (user, unit) {
-            (Some(user), _) => Some(user.to_string()),
-            (None, Some(unit)) if class.is_systemd_unit() => Some(unit.name.into()),
-            _ => Some(found.docker_container_name.clone()).filter(|name| !name.is_empty()),
-        };
-        if let Some(name) = name {
-            found.container_name = name;
-        }
-        found
     }
 }
 
@@ -164,7 +133,7 @@ mod tests {
             "proc",
             uid,
             Some(cgroup),
-            &Users::of(&[(1000, "someone"), (1001, "other")]),
+            &Names::with([(1000, "someone"), (1001, "other")]),
         )
     }
 
@@ -186,7 +155,7 @@ mod tests {
 
     #[test]
     fn without_a_cgroup_the_process_stands_for_itself() {
-        let found = Placement::of("proc", Some(1000), None, &Users::of(&[]));
+        let found = Placement::of("proc", Some(1000), None, &Names::with([]));
         assert_eq!(
             (
                 found.actor_type,

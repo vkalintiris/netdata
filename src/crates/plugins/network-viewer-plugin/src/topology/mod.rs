@@ -36,12 +36,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use local_sockets::{Query, Socket};
 use nd_plugin::{Answer, Call};
+use user_names::Names;
 
 use crate::{
     functions::{Cgroups, Placements, Sources, placements},
     host::Host,
     limits::{Limits, Stop},
-    names::Users,
 };
 use activity::Activity;
 use answer::{Data, Envelope};
@@ -106,7 +106,7 @@ struct Found<'a> {
     placements: Placements,
     cgroups: Cgroups,
     host: &'a Host,
-    users: &'a Users,
+    users: &'a Names,
     /// When the sockets were read, in microseconds since the epoch.
     at: u64,
 }

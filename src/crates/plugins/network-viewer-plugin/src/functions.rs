@@ -11,6 +11,7 @@ use std::{
 
 use local_sockets::{Query, Snapshot, Socket};
 use nd_plugin::{Environment, Function, Functions, HttpAccess};
+use user_names::Names;
 
 use crate::{
     cgroup::{Cgroup, Placement},
@@ -18,7 +19,7 @@ use crate::{
     ebpf::SocketRates,
     host::Host,
     limits::Limits,
-    names::{Services, Users},
+    services::Services,
     topology,
     words::process_name,
 };
@@ -36,7 +37,7 @@ pub struct Sources {
     host_prefix: PathBuf,
     /// The id of the agent, if one started the plugin.
     machine_guid: Option<String>,
-    pub users: Users,
+    pub users: Names,
     pub services: Services,
     #[cfg(target_os = "linux")]
     pub lookup: Lookup,
@@ -73,12 +74,12 @@ impl Sources {
             machine_guid: environment
                 .get("NETDATA_REGISTRY_UNIQUE_ID")
                 .map(str::to_owned),
-            users: Users::new(&host_prefix),
+            users: Names::of_users(&host_prefix),
             services: Services::new(),
             #[cfg(target_os = "linux")]
             lookup: Lookup::start(
                 &run_dir(environment),
-                environment.get("NETDATA_INVOCATION_ID"),
+                environment.service_token().unwrap_or_default(),
                 kept_lookups,
             )?,
             host_prefix,
@@ -157,7 +158,7 @@ impl Sources {
 }
 
 /// Where the processes of these sockets run.
-pub fn placements(sockets: &[Socket], cgroups: &Cgroups, users: &Users) -> Placements {
+pub fn placements(sockets: &[Socket], cgroups: &Cgroups, users: &Names) -> Placements {
     let mut placements = Placements::new();
     for socket in sockets {
         let key = ProcessKey::of(socket);

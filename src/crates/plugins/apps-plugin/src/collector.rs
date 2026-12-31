@@ -2,7 +2,7 @@
 //! Everything that runs while the plugin collects: the update at each tick, the charts, the Functions, and the services
 //! for other parts of Netdata.
 //!
-//! They share [`Apps`] under one lock. The tick holds it while it reads `/proc`, so that all others see whole scans; a
+//! They share [`Accounting`] under one lock. The tick holds it while it reads `/proc`, so that all others see whole scans; a
 //! Function that comes in this moment waits for a part of a second.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,7 +13,7 @@ use nd_plugin::{
 };
 
 use crate::{
-    apps::Apps,
+    accounting::Accounting,
     cgroups::client::Client,
     charts::{ChartMaker, Moment, own::OwnCharts},
     function,
@@ -32,10 +32,10 @@ const MODULE: ModuleDef<Shared> = ModuleDef {
 /// How often `profile-speed` collects.
 const PROFILE_ROUNDS: u32 = 500;
 
-type State = Arc<Mutex<Apps<Host>>>;
+type State = Arc<Mutex<Accounting<Host>>>;
 
 struct Shared {
-    apps: State,
+    accounting: State,
     /// Asks the daemon about cgroups. None without a daemon.
     client: Option<Client>,
     server: Option<Server>,
@@ -49,12 +49,12 @@ fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub fn run(plugin: Plugin, apps: Apps<Host>) -> Result<(), End> {
-    let shared = share(&plugin, apps);
+pub fn run(plugin: Plugin, accounting: Accounting<Host>) -> Result<(), End> {
+    let shared = share(&plugin, accounting);
     let jvm = lock(&shared.jvm).as_ref().map(Jvm::table);
     plugin.collect_and_answer(&[MODULE], shared, |setup| {
         let setup = setup.clone();
-        let answer = move |call: &Call| function::answer(call, &mut lock(&setup.shared.apps));
+        let answer = move |call: &Call| function::answer(call, &mut lock(&setup.shared.accounting));
         let processes = Function::new(function::NAME, function::HELP, answer);
         let mut all = vec![processes.timeout(10).priority(10)];
         all.extend(jvm.map(jvm::function));
@@ -63,13 +63,13 @@ pub fn run(plugin: Plugin, apps: Apps<Host>) -> Result<(), End> {
 }
 
 /// Collects many times without a pause.
-pub fn profile(plugin: &Plugin, apps: Apps<Host>) -> Result<(), End> {
+pub fn profile(plugin: &Plugin, accounting: Accounting<Host>) -> Result<(), End> {
     let setup = Setup::new(
         plugin.options.clone(),
         plugin.host_prefix.clone(),
         plugin.update_every,
         Arc::default(),
-        share(plugin, apps),
+        share(plugin, accounting),
         plugin.stop.clone(),
     );
     let mut module = start(&setup.env(&MODULE)).map_err(End::failed)?;
@@ -88,15 +88,15 @@ pub fn profile(plugin: &Plugin, apps: Apps<Host>) -> Result<(), End> {
     Ok(())
 }
 
-fn share(plugin: &Plugin, apps: Apps<Host>) -> Shared {
-    let apps = Arc::new(Mutex::new(apps));
+fn share(plugin: &Plugin, accounting: Accounting<Host>) -> Shared {
+    let accounting = Arc::new(Mutex::new(accounting));
     let endpoint = Endpoint::of(&plugin.environment);
     let (client, server) = match &endpoint {
-        Some(endpoint) => connect(endpoint, &apps),
+        Some(endpoint) => connect(endpoint, &accounting),
         None => (None, None),
     };
     Shared {
-        apps,
+        accounting,
         client,
         server,
         jvm: Mutex::new(Jvm::start(plugin)),
@@ -104,16 +104,16 @@ fn share(plugin: &Plugin, apps: Apps<Host>) -> Shared {
     }
 }
 
-fn connect(endpoint: &Endpoint, apps: &State) -> (Option<Client>, Option<Server>) {
-    let state = apps.clone();
+fn connect(endpoint: &Endpoint, accounting: &State) -> (Option<Client>, Option<Server>) {
+    let state = accounting.clone();
     let answered = move |answered| {
         lock(&state).scanner.cgroups.answered(answered);
         true
     };
-    let state = apps.clone();
+    let state = accounting.clone();
     let look_up = move |ids: &[u32]| {
-        let apps = lock(&state);
-        let scanner = &apps.scanner;
+        let accounting = lock(&state);
+        let scanner = &accounting.scanner;
         Answer::new(ids, scanner.number, &scanner.table, &scanner.cgroups)
     };
     let client = Client::start(endpoint, answered)
@@ -132,9 +132,13 @@ struct Collector {
 
 fn start(env: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
     let shared = &env.setup.shared;
-    let apps = lock(&shared.apps);
+    let accounting = lock(&shared.accounting);
     Ok(Box::new(Collector {
-        maker: ChartMaker::new(env, &apps.settings, apps.has_proportional_memory()),
+        maker: ChartMaker::new(
+            env,
+            &accounting.settings,
+            accounting.has_proportional_memory(),
+        ),
         own: OwnCharts::new(env, shared.about_the_plugin),
         jvm: lock(&shared.jvm).take(),
         setup: env.setup.clone(),
@@ -144,30 +148,30 @@ fn start(env: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
 impl Module for Collector {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let shared = &self.setup.shared;
-        let mut guard = lock(&shared.apps);
-        let apps = &mut *guard;
-        apps.update()?;
+        let mut guard = lock(&shared.accounting);
+        let accounting = &mut *guard;
+        accounting.update()?;
         if let Some(client) = &shared.client {
-            client.ask(apps.scanner.cgroups.questions());
+            client.ask(accounting.scanner.cgroups.questions());
         }
 
-        for target in apps.families.retire(now()) {
+        for target in accounting.families.retire(now()) {
             if let Some(mut charts) = target.charts {
                 charts.obsolete();
             }
         }
         let client = shared.client.as_ref().map(|client| &*client.requests);
         let server = shared.server.as_ref().map(|server| &*server.requests);
-        self.own.update(cx, apps, client, server);
+        self.own.update(cx, accounting, client, server);
         let moment = Moment {
-            shares: apps.shares,
-            kernel: apps.kernel_counts,
+            shares: accounting.shares,
+            ebpf: accounting.ebpf_available,
         };
-        for targets in apps.families.each() {
+        for targets in accounting.families.each() {
             self.maker.update(cx, targets, moment);
         }
         if let Some(jvm) = &mut self.jvm {
-            jvm.update(cx, &mut apps.system, &apps.scanner);
+            jvm.update(cx, &mut accounting.system, &accounting.scanner);
         }
         Ok(())
     }

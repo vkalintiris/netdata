@@ -3,10 +3,10 @@
 //! first two start a thread that asks the controller, and at each tick make charts of what it has found. All run on one
 //! thread, which never waits for the controller.
 
-use std::{cell::RefCell, path::PathBuf, sync::Arc, time::Duration};
+use std::{cell::RefCell, path::PathBuf, time::Duration};
 
 use nd_plugin::{
-    Charts, Clock, Cx, Env, Failure, Instance, Module, ModuleDef, Output, Start, Tick, Worker,
+    Charts, Clock, Cx, Ending, Env, Failure, Instance, Module, ModuleDef, Start, Tick, Worker,
 };
 
 use crate::{
@@ -23,7 +23,6 @@ pub struct App {
     pub options: Options,
     pub cache_directory: PathBuf,
     pub store: Store,
-    pub output: Arc<Output>,
 }
 
 const SENSORS: ModuleDef<App> =
@@ -72,21 +71,14 @@ impl Timer for WorkerTimer<'_> {
     }
 }
 
-/// Tells the daemon what to do with the plugin, and ends it.
-fn end(env: &Env<App>, keyword: &str) {
-    env.setup
-        .shared
-        .output
-        .send(format!("{keyword}\n").as_bytes());
-    env.stop().set();
-}
-
 /// Says when nothing is read any more. A read that hangs ends the program, to be started again: its thread cannot be
 /// stopped, and the collectors' own watch does not see it.
 fn watch(env: &Env<App>, what: &str, feed: &Feed, silence: &mut Silence, now: Duration) {
     if let Some(taken) = feed.hangs(now) {
         let seconds = taken.as_secs();
-        env.end_program(format!("a read of the {what} hangs for {seconds} seconds"));
+        env.end_program(Ending::Failed(format!(
+            "a read of the {what} hangs for {seconds} seconds"
+        )));
     } else if let Some(age) = silence.news(feed, now) {
         tracing::warn!(
             "no read of the {what} has finished for {} seconds; nothing is sent until one does",
@@ -102,9 +94,9 @@ struct SensorsModule {
 }
 
 fn sensors(env: &Env<App>) -> Result<Box<dyn Module>, Failure> {
-    let shared = env.clone();
+    let own = env.clone();
     env.spawn("IPMI[sensors]", move |worker| {
-        let app = &shared.setup.shared;
+        let app = own.shared();
         let mut session = Session::new(app.ipmi, &app.options, &app.cache_directory);
         collect::sensors(
             &mut session,
@@ -123,29 +115,27 @@ fn sensors(env: &Env<App>) -> Result<Box<dyn Module>, Failure> {
 
 impl Module for SensorsModule {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        let sensors = self.env.setup.shared.store.sensors();
+        let sensors = self.env.shared().store.sensors();
         let now = cx.tick.uptime;
         watch(&self.env, "sensors", &sensors.feed, &mut self.silence, now);
         match sensors.feed.health {
             Health::Starting => {}
             Health::Unusable => {
-                tracing::error!("the sensors failed to initialize; disabling the plugin");
-                end(&self.env, "DISABLE");
+                let why = Ending::disable("the sensors failed to initialize");
+                return Err(Failure::End(why));
             }
             Health::Failed => {
-                tracing::error!("the sensors fail repeatedly; ending to be started again");
-                end(&self.env, "EXIT");
+                let why = Ending::again("the sensors fail repeatedly; ending to be started again");
+                return Err(Failure::End(why));
             }
             Health::Running => {
                 if let Some(age) = sensors.feed.starved(now) {
-                    tracing::error!(
+                    return Err(Failure::End(Ending::Again(format!(
                         "the sensors have not been read for {} seconds; ending to be started again",
                         age.as_secs()
-                    );
-                    end(&self.env, "EXIT");
-                } else {
-                    self.charts.update(cx, &sensors);
+                    ))));
                 }
+                self.charts.update(cx, &sensors);
             }
         }
         Ok(())
@@ -164,9 +154,9 @@ struct EventsModule {
 }
 
 fn events(env: &Env<App>) -> Result<Box<dyn Module>, Failure> {
-    let shared = env.clone();
+    let own = env.clone();
     env.spawn("IPMI[sel]", move |worker| {
-        let app = &shared.setup.shared;
+        let app = own.shared();
         let mut session = Session::new(app.ipmi, &app.options, &app.cache_directory);
         collect::events(
             &mut session,
@@ -185,7 +175,7 @@ fn events(env: &Env<App>) -> Result<Box<dyn Module>, Failure> {
 
 impl Module for EventsModule {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        let app = &self.env.setup.shared;
+        let app = self.env.shared();
         let running = sensors_run(app);
         let events = app.store.events();
         let now = cx.tick.uptime;
@@ -211,7 +201,7 @@ fn availability(env: &Env<App>) -> Result<Box<dyn Module>, Failure> {
 
 impl Module for AvailabilityModule {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        if sensors_run(&self.env.setup.shared) {
+        if sensors_run(self.env.shared()) {
             self.chart.update(cx, &());
         }
         Ok(())

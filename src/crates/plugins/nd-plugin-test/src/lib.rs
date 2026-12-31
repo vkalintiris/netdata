@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! let daemon = TestDaemon::new();
-//! rig.sink = PluginSink::to(daemon.clone());
+//! let mut rig = Rig::start(&MODULE, host, [])?.with_sink(PluginSink::to(daemon.clone()));
 //! rig.collect().unwrap();
 //! rig.after(1).unwrap();
 //! assert_eq!(daemon.charts(), ["mem.pools"]);
@@ -133,11 +133,13 @@ impl io::Write for TestDaemon {
     #[allow(clippy::panic, reason = "it is for tests")]
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
-        reader.rest.extend_from_slice(bytes);
-        while let Some(end) = reader.rest.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = reader.rest.drain(..=end).collect();
-            if let Err(why) = reader.session.feed(&line, &mut Vec::new()) {
-                let line = String::from_utf8_lossy(&line);
+        let mut text = std::mem::take(&mut reader.rest);
+        text.extend_from_slice(bytes);
+        for line in text.split_inclusive(|byte| *byte == b'\n') {
+            if !line.ends_with(b"\n") {
+                reader.rest = line.to_vec();
+            } else if let Err(why) = reader.session.feed(line, &mut Vec::new()) {
+                let line = String::from_utf8_lossy(line);
                 panic!("the daemon ends the plugin: {why}, at the line {line}");
             }
         }

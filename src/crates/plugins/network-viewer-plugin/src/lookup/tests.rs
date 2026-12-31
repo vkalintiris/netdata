@@ -18,7 +18,7 @@ use netipc::{
 use super::*;
 use crate::cgroup::{Orchestrator, Status};
 
-const INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+const TOKEN: u64 = 42;
 const LONG: Duration = Duration::from_secs(20);
 
 /// Processes started at their PID times 100. 1 is unknown, 2 is new, and the others are in a container.
@@ -86,7 +86,7 @@ impl Server {
             true
         };
         let config = ServerConfig {
-            auth_token: token::of_invocation(INVOCATION).unwrap(),
+            auth_token: TOKEN,
             ..ServerConfig::default()
         };
         let handler = Handler {
@@ -116,7 +116,7 @@ impl Drop for Server {
 }
 
 fn lookup(run_dir: &Path) -> Lookup {
-    Lookup::start(run_dir.to_str().unwrap(), Some(INVOCATION), 100).unwrap()
+    Lookup::start(run_dir.to_str().unwrap(), TOKEN, 100).unwrap()
 }
 
 #[test]

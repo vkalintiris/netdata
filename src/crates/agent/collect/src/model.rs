@@ -177,13 +177,15 @@ impl ChartSink for ModelChart {
         }
     }
 
-    fn remove_dimension(&mut self, position: usize) {
-        if position < self.dimensions.len() {
-            let dimension = self.dimensions.remove(position);
-            if let Some(chart) = &self.chart {
-                chart.set_dimension_obsolete(&dimension);
+    fn retain_dimensions(&mut self, keep: &[bool]) {
+        let mut keep = keep.iter();
+        self.dimensions.retain(|dimension| {
+            let stays = keep.next() != Some(&false);
+            if !stays && let Some(chart) = &self.chart {
+                chart.set_dimension_obsolete(dimension);
             }
-        }
+            stays
+        });
     }
 
     fn set_variable(&mut self, name: &str, value: f64) {
@@ -530,7 +532,7 @@ mod tests {
         }
         let model = f.chart("test.life");
         let b = model.dimension("b").unwrap();
-        chart.remove_dimension(1);
+        chart.retain_dimensions(&[true, false]);
         assert!(b.flags().contains(DimensionFlags::OBSOLETE));
         f.at(3);
         chart.update(&[Some(3)]).unwrap();

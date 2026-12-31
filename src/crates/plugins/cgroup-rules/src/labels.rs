@@ -5,33 +5,33 @@ use super::Cgroup;
 
 /// The names of a container, empty when there is no such label.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Names {
-    pub pod: String,
-    pub namespace: String,
-    pub workload: String,
-    pub image: String,
+pub(super) struct Names<'a> {
+    pub pod: &'a str,
+    pub namespace: &'a str,
+    pub workload: &'a str,
+    pub image: &'a str,
     /// The name that the container has where it was made, or else that of the cgroup.
-    pub container: String,
+    pub container: &'a str,
 }
 
-impl Names {
-    pub fn of(cgroup: &Cgroup) -> Self {
-        let label = |name| cgroup.label(name).unwrap_or_default().to_owned();
+impl<'a> Names<'a> {
+    pub fn of<S: AsRef<str>>(cgroup: &Cgroup<'a, S>) -> Self {
+        let label = |name| cgroup.label(name).unwrap_or_default();
         let container = cgroup
             .label("k8s_container_name")
             .or_else(|| cgroup.label("container_name"));
         Self {
             pod: label("k8s_pod_name"),
             namespace: label("k8s_namespace"),
-            workload: workload(cgroup).unwrap_or_default().to_owned(),
+            workload: workload(cgroup).unwrap_or_default(),
             image: label("image"),
-            container: container.unwrap_or(&cgroup.name).to_owned(),
+            container: container.unwrap_or(cgroup.name),
         }
     }
 }
 
 /// What runs the pod. Without a label with its name, it is the name of the pod without what Kubernetes added.
-fn workload(cgroup: &Cgroup) -> Option<&str> {
+fn workload<'a, S: AsRef<str>>(cgroup: &Cgroup<'a, S>) -> Option<&'a str> {
     if let Some(name) = cgroup.label("k8s_controller_name") {
         return Some(name);
     }
@@ -71,14 +71,13 @@ mod tests {
     use super::super::{Orchestrator, Status};
     use super::*;
 
-    fn cgroup(labels: &[(&str, &str)]) -> Cgroup {
-        let own = |(key, value): &(&str, &str)| ((*key).to_owned(), (*value).to_owned());
+    fn cgroup<'a>(labels: &'a [(&'a str, &'a str)]) -> Cgroup<'a, &'a str> {
         Cgroup {
             status: Status::Known,
             orchestrator: Orchestrator::Kubernetes,
-            path: String::new(),
-            name: "cgroup_name".into(),
-            labels: labels.iter().map(own).collect(),
+            path: "",
+            name: "cgroup_name",
+            labels,
         }
     }
 
@@ -101,10 +100,9 @@ mod tests {
             ("-12345", "", ""),
             ("job-x2x4z", "Job", "job"),
         ] {
-            let names = Names::of(&cgroup(&[
-                ("k8s_pod_name", pod),
-                ("k8s_controller_kind", kind),
-            ]));
+            let labels = [("k8s_pod_name", pod), ("k8s_controller_kind", kind)];
+            let cgroup = cgroup(&labels);
+            let names = Names::of(&cgroup);
             assert_eq!(names.workload, expected, "{pod} of {kind}");
             assert_eq!(names.pod, pod);
         }
@@ -117,7 +115,7 @@ mod tests {
 
     #[test]
     fn the_name_of_the_container_is_the_most_specific() {
-        let name = |labels: &[(&str, &str)]| Names::of(&cgroup(labels)).container;
+        let name = |labels: &[(&str, &str)]| Names::of(&cgroup(labels)).container.to_owned();
         assert_eq!(
             name(&[("container_name", "b"), ("k8s_container_name", "a")]),
             "a"
