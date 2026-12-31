@@ -69,7 +69,7 @@ async fn a_disk_that_hangs_holds_up_only_what_it_saves() {
     let dir = TempDir::new().unwrap();
     let (functions, host, dyncfg) = daemon(&dir);
     assert!(config(&dyncfg, SINGLE));
-    let release: mpsc::Sender<()> = lock(&dyncfg.state).writer.hang();
+    let (release, _): (mpsc::Sender<()>, _) = lock(&dyncfg.state).writer.hang();
 
     let call = |command: &'static str| {
         let (functions, host) = (functions.clone(), host.clone());
@@ -180,7 +180,7 @@ async fn what_the_plugin_says_during_a_write_stands() {
         &dyncfg,
         "CONFIG test:tmpl create accepted template /collectors/test internal 'src' 'add' 0x0 0x0",
     ));
-    let release = lock(&dyncfg.state).writer.hang();
+    let (release, _) = lock(&dyncfg.state).writer.hang();
     // an id too long for a file name: the write fails
     let name = "n".repeat(300);
     let id = format!("test:tmpl:{name}");

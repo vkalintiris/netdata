@@ -6,6 +6,9 @@
 //! on a machine with 16 processors and the memory below. Paths and the user name are replaced, and of the sections
 //! that other crates own only the migrated options are kept.
 
+// the stored files are those of Linux, whose plugins and collectors differ
+#![cfg(target_os = "linux")]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

@@ -513,7 +513,12 @@ mod tests {
         assert!(matches!(scoped(v6, 7), SocketAddr::V6(a) if a.scope_id() == 7));
         assert_eq!(scoped(v4, 7), v4);
         assert_eq!(interface_index("3"), Some(3));
-        assert!(interface_index("lo").is_some());
+        let loopback = if cfg!(target_os = "linux") {
+            "lo"
+        } else {
+            "lo0"
+        };
+        assert!(interface_index(loopback).is_some());
     }
 
     #[test]
