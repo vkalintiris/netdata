@@ -48,7 +48,7 @@ const EXCLUDED_PATHS: &str = "/dev /dev/shm /proc/* /sys/* /var/run/user/* /run/
 const EXCLUDED_FILESYSTEMS: &str = "*gvfs *gluster* *s3fs *ipfs *davfs2 *httpfs *sshfs *gdfs *moosefs fusectl autofs cgroup cgroup2 hugetlbfs devtmpfs fuse.lxcfs";
 const EXCLUDED_INODE_FILESYSTEMS: &str = "msdosfs msdos vfat overlayfs aufs* *unionfs";
 
-/// A mount point whose first answers take longer than this, per second of the interval, is slow.
+/// A mount point with two answers in a row that take longer than this, per second of the interval, is slow.
 const SLOW: Duration = Duration::from_millis(10);
 /// And this long is waited for an answer. A later one is used by the slow thread when it comes.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -219,8 +219,7 @@ struct Pending {
 struct Entry {
     space: Toggle,
     inodes: Toggle,
-    /// It is read by the slow thread.
-    slow: bool,
+    pace: Pace,
     /// A chart of it was made.
     collected: bool,
     /// Unmounted: nothing may be made any more.
@@ -239,6 +238,23 @@ struct Entry {
     late_shown: bool,
     /// The options of this mount point alone.
     own: Section,
+}
+
+/// How fast a mount point answers.
+#[derive(Default)]
+struct Pace {
+    /// It is read by the slow thread, until it is mounted again.
+    slow: bool,
+    was_long: bool,
+}
+
+impl Pace {
+    /// One long answer says little: the whole host may have been busy.
+    fn answered(&mut self, taken: Duration, limit: Duration) {
+        let is_long = taken > limit;
+        self.slow |= is_long && self.was_long;
+        self.was_long = is_long;
+    }
 }
 
 impl Entry {
@@ -268,7 +284,7 @@ impl Entry {
 
     /// Keeps a call that is still running.
     fn late(&mut self, m: &Mount, question: Question) {
-        self.slow = true;
+        self.pace.slow = true;
         self.pending = Some(Pending {
             mount: m.number,
             question,
@@ -464,7 +480,7 @@ impl Diskspace {
         let mut entry = Entry {
             space: own.toggle("space usage", space),
             inodes: own.toggle("inodes usage", inodes),
-            slow: false,
+            pace: Pace::default(),
             collected: false,
             gone: false,
             published: false,
@@ -484,7 +500,7 @@ impl Diskspace {
         match call.map(|call| call.wait(Instant::now() + self.patience)) {
             Some(Wait::Done(result, taken)) => {
                 entry.directory(m, result);
-                entry.slow = taken > SLOW * self.config.update_every;
+                entry.pace.answered(taken, SLOW * self.config.update_every);
             }
             Some(Wait::Late(call)) => entry.late(m, Question::Directory(call)),
             Some(Wait::Unasked) | None => {}
@@ -509,14 +525,14 @@ impl Diskspace {
         entry.mount = m.number;
         let off = entry.off();
         // read-only filesystems are full from the start; the slow thread charts them nevertheless
-        let read_only = !entry.slow
+        let read_only = !entry.pace.slow
             && m.read_only
             && !m.protected
             && !entry.collected
             && entry.space != Toggle::Yes
             && entry.inodes != Toggle::Yes;
         let skip = off || read_only || lock(&self.both.zfs).known_excluded(cx.tick.uptime, m);
-        if entry.slow {
+        if entry.pace.slow {
             slow.push((m.clone(), shared.clone()));
             return if skip { Plan::Not } else { Plan::Elsewhere };
         }
@@ -530,7 +546,7 @@ impl Diskspace {
         match answer {
             Wait::Done(result, taken) => {
                 if result.is_ok() {
-                    entry.slow = taken > SLOW * self.config.update_every;
+                    entry.pace.answered(taken, SLOW * self.config.update_every);
                 }
                 self.both.answered(cx, &mut entry, m, result)
             }

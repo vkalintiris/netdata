@@ -308,6 +308,21 @@ fn a_mount_point_that_hangs_costs_one_call_and_comes_back() {
     assert_eq!(MountPointsTable::read(&host.main.both.setup).rows.len(), 2);
 }
 
+#[test]
+fn two_long_answers_in_a_row_are_slow() {
+    let limit = Duration::from_millis(10);
+    let slow_after = |answers: &[u64]| {
+        let mut pace = Pace::default();
+        for taken in answers {
+            pace.answered(Duration::from_millis(*taken), limit);
+        }
+        pace.slow
+    };
+    assert!(!slow_after(&[30, 1, 30, 1]));
+    assert!(slow_after(&[1, 30, 30]));
+    assert!(slow_after(&[30, 30, 1]));
+}
+
 /// Every call takes longer than is waited for, as on a far server.
 #[test]
 fn a_mount_point_that_is_always_late_is_charted_all_the_same() {
