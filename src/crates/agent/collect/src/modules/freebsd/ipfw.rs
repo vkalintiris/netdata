@@ -3,13 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nd_base::Algorithm;
 use nd_sys::freebsd::network::{Configuration, Ipfw};
 
 use super::freebsd_module;
 use crate::{
-    ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Failure, Instance, Module,
-    ModuleDef, Start, Switch, Value, dim,
+    ChartDef, Charts, Cx, DynChart, Env, Failure, Instance, Module, ModuleDef, Start, Switch, dim,
+    dyn_dim,
 };
 
 pub(super) const MODULE: ModuleDef = freebsd_module("ipfw", "ipfw", Start::Module(start));
@@ -63,20 +62,6 @@ static BYTES: ChartDef<()> = of_rules("bytes", "Bytes", "bytes/s", 3002);
 static ACTIVE: ChartDef<()> = of_rules("active", "Active rules", "rules", 3003);
 static EXPIRED: ChartDef<()> = of_rules("expired", "Expired rules", "rules", 3004);
 
-fn dimension(id: &str, algorithm: Algorithm, value: u64) -> DynDim<'_> {
-    DynDim {
-        spec: DimensionSpec {
-            id,
-            name: "",
-            algorithm,
-            multiplier: 1,
-            divisor: 1,
-            hidden: false,
-        },
-        value: Value::from(value),
-    }
-}
-
 /// The active and expired states of each rule number.
 fn states_of_rules(
     all: &Configuration,
@@ -123,7 +108,7 @@ impl Rules {
             .map(|rule| format!("{}_{}", rule.number, rule.id))
             .collect();
         let counters = || ids.iter().zip(&all.rules);
-        let counter = |id, value| dimension(id, Algorithm::Incremental, value);
+        let counter = |id, value: u64| dyn_dim(id).incremental(value);
         self.packets
             .update(cx, counters().map(|(id, rule)| counter(id, rule.packets)));
         self.bytes
@@ -132,7 +117,7 @@ impl Rules {
         let counts = states_of_rules(all, &mut self.with_states);
         let numbers: Vec<String> = counts.keys().map(u32::to_string).collect();
         let states = || numbers.iter().zip(counts.values());
-        let gauge = |id, value| dimension(id, Algorithm::Absolute, value);
+        let gauge = |id, value: u64| dyn_dim(id).absolute(value);
         self.active
             .update(cx, states().map(|(id, (active, _))| gauge(id, *active)));
         self.expired

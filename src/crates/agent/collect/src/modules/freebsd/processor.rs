@@ -4,7 +4,6 @@
 use std::ffi::CString;
 use std::io;
 
-use nd_base::Algorithm;
 use nd_sys::freebsd::{
     memory::{CpuTimes, counter, cpu_times, processors},
     sysctl,
@@ -12,8 +11,8 @@ use nd_sys::freebsd::{
 
 use super::{freebsd_module, sampled};
 use crate::{
-    ChartDef, Charts, Cx, Devices, Dim, DimensionSpec, DynChart, DynDim, Env, Failure, Instance,
-    Module, ModuleDef, Start, Table, Value, dim,
+    ChartDef, Charts, Cx, Devices, Dim, DynChart, Env, Failure, Instance, Module, ModuleDef, Start,
+    Table, Value, dim, dyn_dim,
 };
 
 pub(super) const CP_TIME: ModuleDef =
@@ -168,21 +167,9 @@ impl Module for Temperature {
             .iter()
             .map(|sensor| sensor.read())
             .collect::<io::Result<_>>()?;
-        let dims = self
-            .sensors
-            .iter()
-            .zip(values)
-            .map(|(sensor, value)| DynDim {
-                spec: DimensionSpec {
-                    id: &sensor.dimension,
-                    name: "",
-                    algorithm: Algorithm::Absolute,
-                    multiplier: 1,
-                    divisor: 1,
-                    hidden: false,
-                },
-                value: value.map_or(Value::Absent, celsius),
-            });
+        let dims = self.sensors.iter().zip(values).map(|(sensor, value)| {
+            dyn_dim(&sensor.dimension).absolute(value.map_or(Value::Absent, celsius))
+        });
         self.chart.update(cx, dims);
         Ok(())
     }

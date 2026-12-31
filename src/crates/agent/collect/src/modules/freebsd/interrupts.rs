@@ -4,7 +4,6 @@
 use std::io;
 use std::slice::from_ref;
 
-use nd_base::Algorithm;
 use nd_sys::freebsd::{
     memory::{NetisrWork, NetisrWorkstream, counter, netisr_work, netisr_workstreams, processors},
     sysctl,
@@ -12,10 +11,10 @@ use nd_sys::freebsd::{
 
 use super::{freebsd_module, sampled};
 use crate::{
-    ChartDef, Charts, Cx, Devices, Dim, DimensionSpec, DynChart, DynDim, Env, Failure, Instance,
-    Module, ModuleDef, Start, Switch, Table, Value,
+    ChartDef, Charts, Cx, Devices, Dim, DynChart, Env, Failure, Instance, Module, ModuleDef, Start,
+    Switch, Table, Value,
     common::{PROCESSES, Processes},
-    dim,
+    dim, dyn_dim,
 };
 
 pub(super) const BY_SOURCE: ModuleDef =
@@ -92,17 +91,9 @@ impl Module for Sources {
         };
         self.total.update(cx, &total);
         let sources = sources(&names, &counts);
-        let dims = sources.iter().map(|(name, count)| DynDim {
-            spec: DimensionSpec {
-                id: name,
-                name: "",
-                algorithm: Algorithm::Incremental,
-                multiplier: 1,
-                divisor: 1,
-                hidden: false,
-            },
-            value: Value::from(*count),
-        });
+        let dims = sources
+            .iter()
+            .map(|(name, count)| dyn_dim(name).incremental(*count));
         self.by_name.update(cx, dims);
         Ok(())
     }

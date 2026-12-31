@@ -43,8 +43,8 @@ pub use nd_collect_framework::{
     DimBuilder, DimensionSpec, DynChart, DynDim, DynTable, Every, Factor, Failure, Gone, Helper,
     IniOptions, Instance, JobTime, KeptFile, Key, Keys, Label, Line, MemoryOptions, Module, Number,
     Options, Reading, Recorded, RecordedDimension, Recorder, Scan, Section, Separators, Sink, Stop,
-    Stored, Switch, Table, Tick, Toggle, Value, Var, Words, Worker, decimal, dim, function_table,
-    hex, number, read_once, signed, start,
+    Stored, Switch, Table, Tick, Toggle, Value, Var, Words, Worker, decimal, dim, dyn_dim,
+    function_table, hex, number, read_once, signed, start,
 };
 pub use network_interfaces::{NetworkInterfaces, register_network_interfaces};
 pub use shared::setup;

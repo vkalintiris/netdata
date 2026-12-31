@@ -483,7 +483,7 @@ impl Module for Interfaces {
                 .iter()
                 .filter_map(|(_, interface)| interface.row()),
         );
-        rules.env.setup.shared.network_interfaces.publish(rows);
+        rules.env.shared().network_interfaces.publish(rows);
         Ok(())
     }
 }
