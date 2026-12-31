@@ -9,4 +9,23 @@ description = "The units of systemd, as a Function"
 [lints]
 workspace = true
 
+# Cargo does not accept a dot in a binary name. The build installs it as
+# `systemd-units.plugin`.
+[[bin]]
+name = "systemd-units-plugin"
+path = "src/main.rs"
+
 [dependencies]
+async-trait = { workspace = true }
+futures = { workspace = true }
+netdata-plugin-protocol = { workspace = true }
+netdata-plugin-rt = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+# D-Bus without libsystemd or libdbus.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "net"] }
+zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
