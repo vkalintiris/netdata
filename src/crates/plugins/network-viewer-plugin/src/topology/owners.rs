@@ -69,8 +69,8 @@ impl Owners {
         }
     }
 
-    /// Who has `peer`, for a socket `own` that is connected to it. `is_server` is whether `peer` is the one that was
-    /// called.
+    /// Who may have `peer`, the most likely first, for a socket `own` that is connected to it. `is_server` is whether
+    /// `peer` is the one that was called.
     pub fn find(
         &self,
         namespace: u64,
@@ -78,10 +78,7 @@ impl Owners {
         own: SocketAddr,
         peer: SocketAddr,
         is_server: bool,
-    ) -> Option<&Owner> {
-        if peer.port() == 0 {
-            return None;
-        }
+    ) -> impl Iterator<Item = &Owner> {
         let other_end = Place::Connection {
             own: peer,
             peer: own,
@@ -95,12 +92,12 @@ impl Owners {
             Some(Some(namespace)),
             (!peer.ip().is_loopback()).then_some(None),
         ];
-        let mut keys = places.into_iter().flatten().flat_map(|place| {
+        // no socket was added for port 0
+        let keys = places.into_iter().flatten().flat_map(move |place| {
             let namespaces = namespaces.into_iter().flatten();
             namespaces.map(move |namespace| (namespace, protocol, place))
         });
-        let index = keys.find_map(|key| self.places.get(&key))?;
-        self.owners.get(*index)
+        keys.filter_map(|key| self.owners.get(*self.places.get(&key)?))
     }
 }
 
@@ -125,8 +122,8 @@ mod tests {
         is_server: bool,
     ) -> Option<u32> {
         let (own, peer) = (own.parse().unwrap(), peer.parse().unwrap());
-        let owner = owners.find(namespace, Protocol::Tcp, own, peer, is_server);
-        owner.map(|owner| owner.process.pid)
+        let mut found = owners.find(namespace, Protocol::Tcp, own, peer, is_server);
+        found.next().map(|owner| owner.process.pid)
     }
 
     #[test]

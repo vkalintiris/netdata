@@ -228,6 +228,18 @@ fn a_connection_within_the_host_has_two_processes() {
     assert_eq!(graph.connections(), [link("app", "db", "socket", 1)]);
 }
 
+/// As with a server whose workers are not the process that listens.
+#[test]
+fn a_connection_ends_at_the_listener_when_the_accepted_socket_is_not_selected() {
+    let samples = vec![
+        Sample::tcp("web", 10).listening("127.0.0.1:80"),
+        Sample::tcp("worker", 11).local_inbound("127.0.0.1:80", "127.0.0.1:6000"),
+        Sample::tcp("curl", 20).local_outbound("127.0.0.1:6000", "127.0.0.1:80"),
+    ];
+    let shown = shown(samples, &["sockets:listening,outbound"]);
+    assert_eq!(shown.connections(), [link("curl", "web", "socket", 1)]);
+}
+
 #[test]
 fn a_process_that_calls_itself_is_shown_once() {
     let app = Sample::tcp("app", 1);

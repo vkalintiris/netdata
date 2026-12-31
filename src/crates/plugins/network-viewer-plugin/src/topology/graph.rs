@@ -403,7 +403,8 @@ impl<'i, 'a> Builder<'i, 'a> {
         Ok(())
     }
 
-    /// The actor on the other side.
+    /// The actor on the other side. The process that has the other end is none when its sockets are not selected; then
+    /// it is the one that listens there.
     fn peer_actor(
         &self,
         conversation: &Conversation,
@@ -419,20 +420,22 @@ impl<'i, 'a> Builder<'i, 'a> {
             placements,
             ..
         } = *self.input;
-        let owner = activity.owners.find(
+        let mut owners = activity.owners.find(
             instance.namespace,
             conversation.protocol,
             conversation.own(),
             peer,
             conversation.is_client,
-        )?;
-        let container = placements
-            .get(&owner.process)
-            .map_or("", |placement| &placement.container_name);
-        let id = self
-            .ids
-            .process(owner.process, owner.namespace, &owner.name, container);
-        self.by_id.get(&id).copied()
+        );
+        owners.find_map(|owner| {
+            let container = placements
+                .get(&owner.process)
+                .map_or("", |placement| &placement.container_name);
+            let id = self
+                .ids
+                .process(owner.process, owner.namespace, &owner.name, container);
+            self.by_id.get(&id).copied()
+        })
     }
 
     fn add_conversation(

@@ -69,6 +69,7 @@ impl Jvm {
             }
         };
         Function::new(apps_jvm::FUNCTION_NAME, apps_jvm::FUNCTION_HELP, answer)
+            .timeout(10)
             .access(apps_jvm::function_access())
             .priority(apps_jvm::FUNCTION_PRIORITY)
     }

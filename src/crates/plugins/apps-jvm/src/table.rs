@@ -350,9 +350,10 @@ impl Table {
             Some(Ok(reading)) => Some(reading),
             _ => None,
         };
+        // a reading is taken in one collection after it was made, so up to two intervals are usual
         let aged = row
             .last_read
-            .is_some_and(|(at, _)| now.saturating_sub(at) > self.interval * 3 / 2);
+            .is_some_and(|(at, _)| now.saturating_sub(at) > self.interval * 5 / 2);
         let fresh = reading.filter(|_| current && !aged && row.progress != Progress::Stalled);
         let read = if !current {
             "Unconfirmed"

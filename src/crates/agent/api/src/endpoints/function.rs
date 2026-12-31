@@ -82,16 +82,13 @@ fn source(caller: &Caller<'_>) -> String {
 
 /// The answer of a function as an HTTP answer.
 pub(super) fn reply(answer: nd_functions::Reply, now: i64) -> Reply {
-    use nd_functions::ResultFormat as Format;
-
-    // pages that a plugin made must not run as pages of this server
-    let page = matches!(answer.format, Format::Html | Format::Xml | Format::TextXml);
     let cacheable = answer.status < 400 && answer.expires > now;
     let mut reply = Reply::new(ContentType::from_name(answer.format.name()), answer.body)
         .code(answer.status)
         .cacheable(cacheable);
     reply.expires = answer.expires;
-    if page { reply.untrusted() } else { reply }
+    // what a plugin made must not run as a page of this server
+    reply.untrusted()
 }
 
 /// Refuses a body that a function could not be given.
