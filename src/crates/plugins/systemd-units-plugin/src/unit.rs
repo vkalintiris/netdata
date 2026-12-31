@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What is known about one unit.
 
+use std::collections::BTreeMap;
+
 /// The unit types of systemd. Their order here is the order in which the table sorts units of the
 /// same severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,20 +37,47 @@ impl Kind {
             _ => return None,
         })
     }
+
+    /// The D-Bus interface with the properties of this type.
+    pub(crate) fn interface(self) -> &'static str {
+        match self {
+            Self::Service => "org.freedesktop.systemd1.Service",
+            Self::Mount => "org.freedesktop.systemd1.Mount",
+            Self::Swap => "org.freedesktop.systemd1.Swap",
+            Self::Socket => "org.freedesktop.systemd1.Socket",
+            Self::Target => "org.freedesktop.systemd1.Target",
+            Self::Device => "org.freedesktop.systemd1.Device",
+            Self::Automount => "org.freedesktop.systemd1.Automount",
+            Self::Timer => "org.freedesktop.systemd1.Timer",
+            Self::Path => "org.freedesktop.systemd1.Path",
+            Self::Slice => "org.freedesktop.systemd1.Slice",
+            Self::Scope => "org.freedesktop.systemd1.Scope",
+        }
+    }
 }
 
-/// The properties that the list of units does not have. A property is `None` when the unit's type
-/// does not have it, or this version of systemd does not know it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Properties {
-    /// How a service starts; for a mount, the type of its file system.
-    pub(crate) service_type: Option<String>,
-    pub(crate) result: Option<String>,
-    pub(crate) unit_file_state: Option<String>,
-    pub(crate) unit_file_preset: Option<String>,
-    /// Not in systemd older than 246.
-    pub(crate) freezer_state: Option<String>,
+/// Which units have a property.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Holders {
+    /// It is on the interface that all units share.
+    EveryUnit,
+    /// It is on the own interface of these types.
+    Only(&'static [Kind]),
 }
+
+/// A property that the list of units does not have, so it is asked of each unit that has it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Property {
+    /// Its name in systemd.
+    pub(crate) name: &'static str,
+    pub(crate) of: Holders,
+}
+
+/// The one property that also the severity needs. Not in systemd older than 246.
+pub(crate) const FREEZER_STATE: Property = Property {
+    name: "FreezerState",
+    of: Holders::EveryUnit,
+};
 
 /// One unit, as systemd gave it. Strings that systemd left empty stay empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -63,7 +92,9 @@ pub(crate) struct Unit {
     pub(crate) job_id: u32,
     pub(crate) job_type: String,
     pub(crate) job_path: String,
-    pub(crate) properties: Properties,
+    /// The values by the names of the properties. One is missing when the unit's type does not
+    /// have it, or this version of systemd does not know it.
+    pub(crate) properties: BTreeMap<&'static str, String>,
 }
 
 impl Unit {
@@ -76,6 +107,10 @@ impl Unit {
 
     pub(crate) fn kind(&self) -> Option<Kind> {
         Kind::from_suffix(self.suffix())
+    }
+
+    pub(crate) fn property(&self, property: &Property) -> Option<&str> {
+        self.properties.get(property.name).map(String::as_str)
     }
 }
 

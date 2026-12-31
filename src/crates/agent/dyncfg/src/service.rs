@@ -20,8 +20,8 @@ use crate::call::{Method, Turn};
 use crate::daemon::{Configurable, Declaration, Request};
 use crate::files::{self, Store};
 use crate::node::{
-    Action, Current, Node, Owner, Protocol, Saved, is_job_of, is_success, is_valid_id, now_ut,
-    sanitize_cmds, status_of, template_of,
+    Action, Current, Node, Owner, Protocol, Saved, ends_the_plugin, is_job_of, is_success,
+    is_valid_id, now_ut, sanitize_cmds, status_of, template_of,
 };
 use crate::outbox::{Change, Outbox, definition};
 use crate::registration::{Edit, Revision, Route, Stage};
@@ -683,12 +683,16 @@ impl DynCfg {
     }
 
     /// A `CONFIG` line of a local plugin; `connection` is the provider of its Functions. `false` for a line that
-    /// is a protocol error, as with any other keyword.
+    /// is a protocol error, as with any other keyword. An id that only we refuse costs the plugin that configuration.
     pub fn config(self: &Arc<Self>, line: &Config<'_>, connection: &Arc<dyn Provider>) -> bool {
-        let Ok(id) = std::str::from_utf8(line.id) else {
-            tracing::error!("DYNCFG: an id is not UTF-8");
-            return false;
-        };
+        let id = std::str::from_utf8(line.id).unwrap_or_default();
+        if !is_valid_id(id) && !ends_the_plugin(line.id) {
+            tracing::error!(
+                "DYNCFG: id '{}' cannot be used. Ignoring dynamic configuration for it.",
+                String::from_utf8_lossy(line.id)
+            );
+            return true;
+        }
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         let generation = |g: Option<&[u8]>| g.map(text);
         match line.action {

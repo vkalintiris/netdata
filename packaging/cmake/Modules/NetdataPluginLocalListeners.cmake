@@ -24,21 +24,25 @@ set(LOCAL_LISTENERS_FILES
 )
 
 if(ENABLE_PLUGIN_LOCAL_LISTENERS)
-        add_executable(local-listeners ${LOCAL_LISTENERS_FILES})
+        if(local-listeners IN_LIST NETDATA_RUST_PROGRAMS)
+                netdata_install_rust_program(local-listeners COMPONENT netdata DESTINATION ${PLUGINS_DEST})
+        else()
+                add_executable(local-listeners ${LOCAL_LISTENERS_FILES})
 
-        target_compile_options(local-listeners PRIVATE
-                               "$<$<BOOL:${MNL_FOUND}>:${MNL_CFLAGS_OTHER}>")
-        target_include_directories(local-listeners PRIVATE
-                                   "$<$<BOOL:${MNL_FOUND}>:${MNL_INCLUDE_DIRS}>")
-        target_link_libraries(local-listeners libnetdata
-                              "$<$<BOOL:${MNL_FOUND}>:${MNL_LIBRARIES}>")
+                target_compile_options(local-listeners PRIVATE
+                                       "$<$<BOOL:${MNL_FOUND}>:${MNL_CFLAGS_OTHER}>")
+                target_include_directories(local-listeners PRIVATE
+                                           "$<$<BOOL:${MNL_FOUND}>:${MNL_INCLUDE_DIRS}>")
+                target_link_libraries(local-listeners libnetdata
+                                      "$<$<BOOL:${MNL_FOUND}>:${MNL_LIBRARIES}>")
 
-        install(TARGETS local-listeners
-                COMPONENT netdata
-                DESTINATION ${PLUGINS_DEST})
+                install(TARGETS local-listeners
+                        COMPONENT netdata
+                        DESTINATION ${PLUGINS_DEST})
+        endif()
 endif()
 
-if(ENABLE_PLUGIN_LOCAL_LISTENERS AND OS_LINUX AND MNL_FOUND)
+if(ENABLE_PLUGIN_LOCAL_LISTENERS AND NETDATA_BUILD_C AND OS_LINUX AND MNL_FOUND)
         add_executable(local-sockets-mnl-test EXCLUDE_FROM_ALL
                 src/libnetdata/local-sockets/tests/test_local_sockets_mnl.c)
         target_compile_options(local-sockets-mnl-test PRIVATE ${MNL_CFLAGS_OTHER})
@@ -46,7 +50,7 @@ if(ENABLE_PLUGIN_LOCAL_LISTENERS AND OS_LINUX AND MNL_FOUND)
         target_link_libraries(local-sockets-mnl-test libnetdata ${MNL_LIBRARIES})
 endif()
 
-if(ENABLE_PLUGIN_LOCAL_LISTENERS AND OS_LINUX)
+if(ENABLE_PLUGIN_LOCAL_LISTENERS AND NETDATA_BUILD_C AND OS_LINUX)
         add_executable(local-sockets-namespaces-test EXCLUDE_FROM_ALL
                 src/libnetdata/local-sockets/tests/test_local_sockets_namespaces.c)
         target_compile_options(local-sockets-namespaces-test PRIVATE

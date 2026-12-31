@@ -6,7 +6,7 @@
 
 include_guard()
 
-if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW OR ENABLE_RUST_DAEMON)
+if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW OR ENABLE_RUST_DAEMON OR ENABLE_RUST_PLUGINS)
     # Check for the toolchain before fetching Corrosion: without this, a missing
     # rustc surfaces as an error deep inside Corrosion's FindRust with no hint of
     # which option to turn off (#23315). Corrosion's own Rust_COMPILER knob wins
@@ -21,7 +21,7 @@ if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW 
         find_program(RUSTC_EXECUTABLE rustc HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin")
     endif()
     if(NOT RUSTC_EXECUTABLE)
-        message(FATAL_ERROR "A Rust toolchain (rustc) is required by the enabled Rust-based features but was not found. Install one (e.g. via rustup), or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_PLUGIN_SYSTEMD_JOURNAL=Off -DENABLE_RUST_DAEMON=Off to build without them.")
+        message(FATAL_ERROR "A Rust toolchain (rustc) is required by the enabled Rust-based features but was not found. Install one (e.g. via rustup), or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_PLUGIN_SYSTEMD_JOURNAL=Off -DENABLE_RUST_DAEMON=Off -DENABLE_RUST_PLUGINS=Off to build without them.")
     endif()
 
     file(STRINGS src/crates/Cargo.toml _nd_rust_version_line REGEX "^rust-version = \"")
@@ -37,7 +37,7 @@ if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW 
                     OUTPUT_STRIP_TRAILING_WHITESPACE)
     string(REGEX REPLACE "^rustc ([0-9.]+).*$" "\\1" _nd_rustc_version "${_nd_rustc_version}")
     if(_nd_rustc_result OR _nd_rustc_version VERSION_LESS _nd_min_rust_version)
-        message(FATAL_ERROR "The enabled Rust-based features need rustc >= ${_nd_min_rust_version}, but ${RUSTC_EXECUTABLE} reports '${_nd_rustc_version}'. Update the toolchain, or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_PLUGIN_SYSTEMD_JOURNAL=Off -DENABLE_RUST_DAEMON=Off to build without them.")
+        message(FATAL_ERROR "The enabled Rust-based features need rustc >= ${_nd_min_rust_version}, but ${RUSTC_EXECUTABLE} reports '${_nd_rustc_version}'. Update the toolchain, or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_PLUGIN_SYSTEMD_JOURNAL=Off -DENABLE_RUST_DAEMON=Off -DENABLE_RUST_PLUGINS=Off to build without them.")
     endif()
     unset(_nd_rust_version_line)
     unset(_nd_min_rust_version)
@@ -192,8 +192,105 @@ if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW 
       endif()
     endif()
 
+    if(ENABLE_RUST_PLUGINS)
+      # The same for all of them, also what only one reads: they are built by one command and share libraries.
+      set(NETDATA_RUST_PROGRAMS_ENV
+              "NETDATA_BUILD_VERSION=${NETDATA_VERSION_STRING}"
+              "NETDATA_BUILD_USER=${NETDATA_USER}"
+              "NETDATA_BUILD_CONFIG_DIR=${CONFIG_DIR}"
+              "NETDATA_BUILD_STOCK_CONFIG_DIR=${LIBCONFIG_DIR}"
+              "NETDATA_BUILD_STOCK_DATA_DIR=${STOCK_DATA_DIR}"
+              "NETDATA_BUILD_LOG_DIR=${LOG_DIR}"
+              "NETDATA_BUILD_CACHE_DIR=${CACHE_DIR}"
+              "NETDATA_BUILD_LIB_DIR=${VARLIB_DIR}"
+              "NETDATA_BUILD_PLUGINS_DIR=${PLUGINS_DIR}"
+              # Built from the sources in the crate, else log2journal needs libpcre2 only if the build host has it.
+              "PCRE2_SYS_STATIC=1"
+              ${_nd_rust_release_env})
+      if(ENABLE_PLUGIN_JAVA)
+        list(APPEND NETDATA_RUST_PROGRAMS_ENV "NETDATA_BUILD_JAVA_HELPER=${PLUGINS_DIR}/nd-java-monitor")
+      endif()
+      if(_nd_rust_plugin_rustflags)
+        list(JOIN _nd_rust_plugin_rustflags " " _nd_joined)
+        list(APPEND NETDATA_RUST_PROGRAMS_ENV "RUSTFLAGS=${_nd_joined}")
+        unset(_nd_joined)
+      endif()
+
+      # Where Corrosion puts what it builds, so that cargo compiles a library that both need once.
+      set(NETDATA_RUST_PROGRAMS_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo/build")
+      if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(NETDATA_RUST_PROGRAMS_PROFILE dev)
+        set(NETDATA_RUST_PROGRAMS_DIR "${NETDATA_RUST_PROGRAMS_TARGET_DIR}/${_CORROSION_RUST_CARGO_TARGET}/debug")
+      else()
+        set(NETDATA_RUST_PROGRAMS_PROFILE release)
+        set(NETDATA_RUST_PROGRAMS_DIR "${NETDATA_RUST_PROGRAMS_TARGET_DIR}/${_CORROSION_RUST_CARGO_TARGET}/release")
+      endif()
+    endif()
+
     unset(_nd_rust_release_env)
     unset(_nd_rust_lto_env)
     unset(_nd_rust_plugin_rustflags)
     unset(_nd_rust_link_flags)
 endif()
+
+# Installs a program of src/crates/plugins, and adds it to what netdata_build_rust_programs() builds.
+#
+#   netdata_install_rust_program(<binary> COMPONENT <component> DESTINATION <directory>
+#                                [PACKAGE <package>] [PERMISSIONS <permission>...])
+#
+# Cargo does not accept a dot in the name of a binary, so <name>-plugin is installed as <name>.plugin. The package has
+# the name of the binary unless PACKAGE says otherwise.
+function(netdata_install_rust_program binary)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "COMPONENT;DESTINATION;PACKAGE" "PERMISSIONS")
+  if(NOT arg_PACKAGE)
+    set(arg_PACKAGE "${binary}")
+  endif()
+  if(NOT arg_PERMISSIONS)
+    set(arg_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  endif()
+  string(REGEX REPLACE "-plugin$" ".plugin" installed "${binary}")
+
+  set_property(GLOBAL APPEND PROPERTY NETDATA_RUST_PROGRAMS_CARGO_ARGS --package "${arg_PACKAGE}" --bin "${binary}")
+  set_property(GLOBAL APPEND PROPERTY NETDATA_RUST_PROGRAMS_FILES "${NETDATA_RUST_PROGRAMS_DIR}/${binary}")
+  install(PROGRAMS "${NETDATA_RUST_PROGRAMS_DIR}/${binary}"
+          RENAME "${installed}"
+          PERMISSIONS ${arg_PERMISSIONS}
+          COMPONENT "${arg_COMPONENT}"
+          DESTINATION "${arg_DESTINATION}")
+endfunction()
+
+# Builds all of them with one cargo command. Corrosion would start one cargo for each, and they would wait for each
+# other: every program is a link of several seconds to minutes that uses one processor (fat LTO), and one command runs
+# them side by side. It also gives all of them the same features of the libraries, which are then compiled once.
+# The environment is the one that Corrosion gives to cargo.
+function(netdata_build_rust_programs)
+  get_property(cargo_args GLOBAL PROPERTY NETDATA_RUST_PROGRAMS_CARGO_ARGS)
+  get_property(files GLOBAL PROPERTY NETDATA_RUST_PROGRAMS_FILES)
+  if(NOT files)
+    return()
+  endif()
+
+  set(triple "${_CORROSION_RUST_CARGO_TARGET_UNDERSCORE}")
+  set(tools
+          "CARGO_BUILD_RUSTC=${_CORROSION_RUSTC}"
+          "CARGO_TARGET_${_CORROSION_RUST_CARGO_TARGET_UPPER}_LINKER=${CMAKE_C_COMPILER}"
+          "CC_${triple}=${CMAKE_C_COMPILER}"
+          "CXX_${triple}=${CMAKE_CXX_COMPILER}")
+  if(CMAKE_AR)
+    list(APPEND tools "AR_${triple}=${CMAKE_AR}")
+  endif()
+
+  # Cargo knows what is out of date, so it is asked in every build.
+  add_custom_target(rust-programs ALL
+          COMMAND "${CMAKE_COMMAND}" -E env ${NETDATA_RUST_PROGRAMS_ENV} ${tools}
+                  "${_CORROSION_CARGO}" build --locked
+                  --profile "${NETDATA_RUST_PROGRAMS_PROFILE}"
+                  --target "${_CORROSION_RUST_CARGO_TARGET}"
+                  --target-dir "${NETDATA_RUST_PROGRAMS_TARGET_DIR}"
+                  ${cargo_args}
+          BYPRODUCTS ${files}
+          WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src/crates"
+          COMMENT "Building the Rust plugins and helper programs"
+          USES_TERMINAL
+          VERBATIM)
+endfunction()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! How much attention each unit needs, and the order of the units that follows from it.
 
-use crate::unit::{Kind, Unit};
+use crate::unit::{FREEZER_STATE, Kind, Unit};
 
 /// The row severities of the dashboard, the least important first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,7 +52,7 @@ pub(crate) fn severity(unit: &Unit) -> Severity {
     };
     let verdicts = [
         active_verdict(&unit.active_state),
-        freezer_verdict(unit.properties.freezer_state.as_deref()),
+        freezer_verdict(unit.property(&FREEZER_STATE)),
         unit.kind()
             .map_or(WARNING, |kind| sub_verdict(kind, &unit.sub_state)),
     ];
@@ -153,7 +153,6 @@ pub(crate) fn priorities(units: &[Unit], severities: &[Severity]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::Properties;
     use Severity::*;
 
     fn unit(id: &str, load: &str, active: &str, sub: &str) -> Unit {
@@ -203,12 +202,10 @@ mod tests {
     #[test]
     fn a_frozen_unit_is_a_warning() {
         let mut frozen = unit("a.service", "loaded", "active", "running");
-        frozen.properties = Properties {
-            freezer_state: Some("frozen".to_string()),
-            ..Properties::default()
-        };
+        let name = FREEZER_STATE.name;
+        frozen.properties.insert(name, "frozen".to_string());
         assert_eq!(severity(&frozen), Warning);
-        frozen.properties.freezer_state = Some("running".to_string());
+        frozen.properties.insert(name, "running".to_string());
         assert_eq!(severity(&frozen), Normal);
     }
 

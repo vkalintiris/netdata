@@ -230,18 +230,33 @@ fn longest_entry(n: u32) -> String {
     json[from..json.len() - 2].to_string()
 }
 
-#[test]
-fn the_longest_honest_path_is_taken_and_a_longer_text_is_not_parsed() {
-    let entries: Vec<String> = (0..u32::from(u16::MAX)).map(longest_entry).collect();
-    let json = format!(
+fn longest_path(entries: u32) -> String {
+    let entries: Vec<String> = (0..entries).map(longest_entry).collect();
+    format!(
         "{{\"version\":1,\"streaming_path\":[{}]}}",
         entries.join(",")
-    );
+    )
+}
+
+#[test]
+fn the_longest_honest_path_is_taken_and_a_longer_text_is_not_parsed() {
+    let json = longest_path(1024);
     let mut path = StreamPath::default();
     assert!(path.apply(&json).unwrap().rejected.is_empty());
-    assert_eq!(path.entries().len(), usize::from(u16::MAX));
+    assert_eq!(path.entries().len(), 1024);
 
-    let longer = json + &" ".repeat(1 << 20);
+    let longer = json + &" ".repeat(1 << 16);
     assert!(path.apply(&longer).is_err());
-    assert_eq!(path.entries().len(), usize::from(u16::MAX));
+    assert_eq!(path.entries().len(), 1024);
+}
+
+#[test]
+fn a_path_of_more_agents_than_there_can_be_leaves_no_entry() {
+    let entries = vec![entry(HOST, "0", "1", "0", "0", "0"); 1025];
+    let (path, applied) = path(&entries);
+    assert!(path.entries().is_empty());
+    assert_eq!(
+        applied.rejected,
+        ["array has 1025 items, the maximum is 1024"]
+    );
 }

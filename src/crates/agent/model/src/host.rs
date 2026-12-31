@@ -145,8 +145,9 @@ impl Host {
     pub fn charts(&self) -> Vec<Arc<Chart>> {
         self.charts.read().by_id.values().cloned().collect()
     }
-    /// By id only, obsolete charts included.
+    /// By id only, obsolete charts included. An id that is too long finds the chart that was defined with it.
     pub fn chart_by_id(&self, id: &str) -> Option<Arc<Chart>> {
+        let id = crate::chart::cut_id(id);
         self.charts.read().by_id.get(id).cloned()
     }
     /// For viewers: by id, or else by name. Obsolete charts are not found, except while they replicate. It counts as an

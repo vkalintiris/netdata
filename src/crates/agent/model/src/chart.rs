@@ -8,6 +8,7 @@ mod retire;
 mod tests;
 
 pub use define::{ChartSpec, DefineError, DimensionSpec};
+pub(crate) use name::cut as cut_id;
 pub(crate) use retire::{Told, change_labels};
 
 use std::sync::{

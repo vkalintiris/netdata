@@ -25,7 +25,7 @@ impl Interface {
 /// `struct ifinfomsg`.
 const LINK_HEADER: usize = 16;
 const NETNSID: u16 = 37;
-/// The kernel answers at once; a dump that takes longer is given up.
+/// The kernel answers at once; a dump that it leaves silent for this long is given up.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// A dump during which interfaces changed is asked for again, this many times in all.
 const ATTEMPTS: usize = 5;

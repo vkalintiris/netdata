@@ -12,7 +12,7 @@
 #
 # Built only when libpcre2-8 was found. The lookup lives in NetdataDependencies.cmake, and
 # log2journal is optional, so this reads PCRE2_FOUND instead of requiring it.
-# ENABLE_LOG2JOURNAL=Off skips it even when the library is there.
+# ENABLE_LOG2JOURNAL=Off skips it even when the library is there. The Rust program needs no library.
 
 include_guard()
 
@@ -39,7 +39,9 @@ set(LOG2JOURNAL_FILES
 # build log2journal
 #
 
-if(ENABLE_LOG2JOURNAL AND PCRE2_FOUND)
+if(ENABLE_LOG2JOURNAL AND log2journal IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(log2journal COMPONENT netdata DESTINATION "${BINDIR}")
+elseif(ENABLE_LOG2JOURNAL AND PCRE2_FOUND)
         add_executable(log2journal ${LOG2JOURNAL_FILES})
         target_include_directories(log2journal BEFORE PUBLIC ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}/src ${PCRE2_INCLUDE_DIRS})
         target_compile_options(log2journal PUBLIC ${PCRE2_CFLAGS_OTHER})
@@ -51,7 +53,9 @@ if(ENABLE_LOG2JOURNAL AND PCRE2_FOUND)
         install(TARGETS log2journal
                 COMPONENT netdata
                 DESTINATION "${BINDIR}")
+endif()
 
+if(ENABLE_LOG2JOURNAL AND (PCRE2_FOUND OR log2journal IN_LIST NETDATA_RUST_PROGRAMS))
         install(DIRECTORY src/collectors/log2journal/log2journal.d
                 COMPONENT netdata
                 DESTINATION ${LIBCONFIG_DEST})

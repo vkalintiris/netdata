@@ -1053,6 +1053,15 @@ dependencies = [
 [[package]]
 name = "cups-plugin"
 version = "0.1.3"
+dependencies = [
+ "nd-plugin",
+ "nd-plugin-test",
+ "nix",
+ "rustls",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+]
 
 [[package]]
 name = "darling"
@@ -1532,6 +1541,17 @@ dependencies = [
 [[package]]
 name = "freeipmi-plugin"
 version = "0.1.3"
+dependencies = [
+ "indexmap",
+ "libc",
+ "libloading",
+ "nd-collect-framework",
+ "nd-plugin",
+ "nd-plugin-test",
+ "nd-text",
+ "serde_json",
+ "tracing",
+]
 
 [[package]]
 name = "fs_extra"
@@ -2660,6 +2680,16 @@ name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
+]
 
 [[package]]
 name = "libm"
@@ -4265,10 +4295,32 @@ dependencies = [
 [[package]]
 name = "network-viewer-plugin"
 version = "0.1.3"
+dependencies = [
+ "indexmap",
+ "local-sockets",
+ "nd-plugin",
+ "nd-plugin-test",
+ "nd-sys",
+ "nd-text",
+ "netipc",
+ "nix",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "twox-hash",
+]
 
 [[package]]
 name = "nfacct-plugin"
 version = "0.1.3"
+dependencies = [
+ "nd-plugin",
+ "nd-plugin-test",
+ "netlink",
+ "tracing",
+]
 
 [[package]]
 name = "ng-flatten"
@@ -4998,6 +5050,14 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "perf-plugin"
 version = "0.1.3"
+dependencies = [
+ "libc",
+ "nd-plugin",
+ "nd-plugin-test",
+ "nix",
+ "tempfile",
+ "tracing",
+]
 
 [[package]]
 name = "petgraph"
@@ -6555,6 +6615,18 @@ dependencies = [
 [[package]]
 name = "systemd-cat-native"
 version = "0.1.3"
+dependencies = [
+ "memchr",
+ "nd-text",
+ "nix",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "rustls-webpki",
+ "tempfile",
+ "ureq",
+ "uuid",
+]
 
 [[package]]
 name = "systemd-journal-plugin"
@@ -6581,11 +6653,10 @@ dependencies = [
 name = "systemd-units-plugin"
 version = "0.1.3"
 dependencies = [
- "async-trait",
  "futures",
- "netdata-plugin-protocol",
- "netdata-plugin-rt",
+ "nd-plugin",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "zbus",
@@ -7200,6 +7271,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
+name = "ureq"
+version = "3.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71a613995874d87599dc425d9d6da30b237ec89044efa7845909f4755931ddfd"
+dependencies = [
+ "base64 0.23.1",
+ "log",
+ "percent-encoding",
+ "ureq-proto",
+ "utf8-zero",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841583fc36089d7d59419568ae157f43a5a03a2e5a81ba87c77d1596ef46e922"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7222,6 +7318,12 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -7780,6 +7882,15 @@ dependencies = [
 [[package]]
 name = "xenstat-plugin"
 version = "0.1.3"
+dependencies = [
+ "libc",
+ "libloading",
+ "nd-plugin",
+ "nd-plugin-test",
+ "nd-text",
+ "tempfile",
+ "tracing",
+]
 
 [[package]]
 name = "yansi"

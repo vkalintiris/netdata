@@ -2,6 +2,7 @@
 //! A systemd of its own, on one end of a socket pair.
 
 use super::*;
+use crate::table;
 use futures::StreamExt;
 use tokio::net::UnixStream;
 use zbus::connection::Builder;
@@ -77,10 +78,13 @@ async fn units_of(manager: Manager) -> Vec<Unit> {
     let client = Builder::unix_stream(ours).p2p().build();
     let (server, client) = tokio::join!(server, client);
     let server = tokio::spawn(serve(server.unwrap(), manager));
-    let units = tokio::time::timeout(std::time::Duration::from_secs(30), units(&client.unwrap()))
-        .await
-        .unwrap()
-        .unwrap();
+    let units = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        units(&client.unwrap(), &table::properties()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     server.abort();
     units
 }
@@ -106,32 +110,27 @@ async fn each_type_is_asked_for_its_properties() {
     })
     .await;
 
-    let some = |text: &str| Some(text.to_string());
-    let of_unit = Properties {
-        unit_file_state: some("Unit.UnitFileState"),
-        unit_file_preset: some("Unit.UnitFilePreset"),
-        freezer_state: some("Unit.FreezerState"),
-        ..Properties::default()
+    let of_unit = [
+        ("FreezerState", "Unit.FreezerState"),
+        ("UnitFilePreset", "Unit.UnitFilePreset"),
+        ("UnitFileState", "Unit.UnitFileState"),
+    ];
+    let with = |own: &[(&'static str, &'static str)]| -> BTreeMap<&str, String> {
+        of_unit
+            .iter()
+            .chain(own)
+            .map(|&(name, value)| (name, value.to_string()))
+            .collect()
     };
     assert_eq!(units[0].id, "a-b.service");
     assert_eq!(units[0].path, "/unit/0");
     assert_eq!(units[0].job_path, "/");
     assert_eq!(
         units[0].properties,
-        Properties {
-            service_type: some("Service.Type"),
-            result: some("Service.Result"),
-            ..of_unit.clone()
-        }
+        with(&[("Result", "Service.Result"), ("Type", "Service.Type")])
     );
-    assert_eq!(
-        units[1].properties,
-        Properties {
-            result: some("Socket.Result"),
-            ..of_unit.clone()
-        }
-    );
-    assert_eq!(units[2].properties, of_unit);
+    assert_eq!(units[1].properties, with(&[("Result", "Socket.Result")]));
+    assert_eq!(units[2].properties, with(&[]));
 }
 
 #[tokio::test]
@@ -144,11 +143,10 @@ async fn an_old_or_reluctant_systemd_leaves_values_unknown() {
     .await;
     assert_eq!(
         units[0].properties,
-        Properties {
-            service_type: Some("Service.Type".to_string()),
-            unit_file_state: Some("Unit.UnitFileState".to_string()),
-            ..Properties::default()
-        }
+        BTreeMap::from([
+            ("Type", "Service.Type".to_string()),
+            ("UnitFileState", "Unit.UnitFileState".to_string()),
+        ])
     );
 }
 
@@ -164,5 +162,9 @@ async fn thousands_of_units() {
     })
     .await;
     assert_eq!(units.len(), 3000);
-    assert!(units.iter().all(|unit| unit.properties.result.is_some()));
+    assert!(
+        units
+            .iter()
+            .all(|unit| unit.properties.contains_key("Result"))
+    );
 }

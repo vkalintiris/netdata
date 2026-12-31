@@ -10,8 +10,13 @@ const NAME_SIZE: usize = 2048;
 /// `type.part`, cut to what the databases take. It is not sanitized.
 pub(super) fn full(type_id: &str, part: &str) -> String {
     let mut text = format!("{type_id}.{part}");
-    text.truncate(text.floor_char_boundary(ID_SIZE - 1));
+    text.truncate(cut(&text).len());
     text
+}
+
+/// The id that a chart gets when it is defined with `id`: whoever looks for it has the long one.
+pub(crate) fn cut(id: &str) -> &str {
+    id.get(..id.floor_char_boundary(ID_SIZE - 1)).unwrap_or(id)
 }
 
 /// The name for a chart that has the name `current`, empty when it has none. None when it must keep what it has, because

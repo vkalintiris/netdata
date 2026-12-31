@@ -43,7 +43,8 @@ pub struct Entry {
     pub local: SocketAddr,
     /// Address and port are zero when there is no other side.
     pub remote: SocketAddr,
-    /// Identifies the socket. Never zero: a socket that no process can hold, such as one in `TIME_WAIT`, is left out.
+    /// Identifies the socket that a process holds; the subflows of an MPTCP connection are several
+    /// entries with the inode of that one socket. Never zero: a socket that no process can hold, such as one in `TIME_WAIT`, is left out.
     pub inode: u64,
     /// The network namespace that the socket is in. Compare it with [`crate::Snapshot::own_namespace`].
     pub namespace: u64,

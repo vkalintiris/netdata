@@ -16,12 +16,16 @@ set(SYSTEMD_CAT_NATIVE_FILES src/libnetdata/log/systemd-cat-native.c
 # build systemd-cat-native
 #
 
-add_executable(systemd-cat-native ${SYSTEMD_CAT_NATIVE_FILES})
-target_link_libraries(systemd-cat-native
-        libnetdata
-        PkgConfig::CURL
-)
+if(systemd-cat-native IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(systemd-cat-native COMPONENT netdata DESTINATION "${BINDIR}")
+else()
+        add_executable(systemd-cat-native ${SYSTEMD_CAT_NATIVE_FILES})
+        target_link_libraries(systemd-cat-native
+                libnetdata
+                PkgConfig::CURL
+        )
 
-install(TARGETS systemd-cat-native
-        COMPONENT netdata
-        DESTINATION "${BINDIR}")
+        install(TARGETS systemd-cat-native
+                COMPONENT netdata
+                DESTINATION "${BINDIR}")
+endif()

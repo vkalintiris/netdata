@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The patterns of `chip` statements: `lm78-*`, `*-isa-0290`, `lm75-i2c-1-48`.
 
-use crate::bus::{Bus, BusKind};
+use crate::bus::{Bus, BusKind, sdio_device};
 
 /// What a pattern is matched against.
 pub(crate) struct ChipName<'a> {
@@ -48,6 +48,14 @@ impl Selector {
 
         let (kind, mut rest) = rest.split_once('-')?;
         let kind = BusKind::from_name(kind)?;
+        if kind == BusKind::Sdio && rest != "*" {
+            let (number, address) = sdio_device(rest)?;
+            return Some(Selector {
+                driver,
+                bus: BusPattern::Kind(kind, Some(number)),
+                address: Some(address),
+            });
+        }
         let mut number = None;
         if kind.numbered() {
             let (text, after) = rest.split_once('-')?;

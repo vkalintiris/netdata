@@ -16,16 +16,15 @@ name = "systemd-units-plugin"
 path = "src/main.rs"
 
 [dependencies]
-async-trait = { workspace = true }
 futures = { workspace = true }
-netdata-plugin-protocol = { workspace = true }
-netdata-plugin-rt = { workspace = true }
+nd-plugin = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "time"] }
 tracing = { workspace = true }
 # D-Bus without libsystemd or libdbus.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "net"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }

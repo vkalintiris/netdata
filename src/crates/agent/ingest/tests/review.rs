@@ -239,3 +239,40 @@ fn a_row_cut_by_a_lost_connection_is_not_stored() {
         assert_eq!(points(&host, "t.c", "a"), [(NOW - 1, 5.0)], "{cut}");
     }
 }
+
+/// Anybody can give a process a name of any length, and plugins make ids of them. The C daemon ends such a plugin.
+#[test]
+fn a_chart_with_a_long_id_collects() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    for long in ["x".repeat(5000), "\u{4e2d}".repeat(2000)] {
+        let id = format!("t.{long}");
+        let define = format!("CHART {id} '' T u f ctx line 1 1 hidden\nDIMENSION {long}\n");
+        let collect = format!("BEGIN {id}\nSET {long} = 1\nEND\n");
+        let again = format!("CHART {id}\n");
+        feed(
+            &mut session,
+            &format!("{define}{collect}{collect}{again}{collect}"),
+        )
+        .unwrap();
+        let chart = daemon.hosts.localhost().unwrap().chart_by_id(&id).unwrap();
+        assert!(chart.id.len() < 1200);
+        assert!(chart.flags().contains(nd_model::ChartFlags::HIDDEN));
+    }
+    assert_eq!(session.collections(), 6);
+}
+
+#[test]
+fn a_commit_of_labels_without_usable_names_removes_the_others() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    let lines = "CHART t.c '' T u f ctx line 1 1\nCLABEL first 1 1\nCLABEL_COMMIT\nCLABEL _ 2 1\nCLABEL_COMMIT\n";
+    feed(&mut session, lines).unwrap();
+    let chart = daemon
+        .hosts
+        .localhost()
+        .unwrap()
+        .chart_by_id("t.c")
+        .unwrap();
+    assert!(chart.labels().get("first").is_none());
+}

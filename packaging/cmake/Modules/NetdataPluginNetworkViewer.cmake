@@ -73,7 +73,10 @@ set(NETWORK_VIEWER_MACOS_FILES
         src/libnetdata/local-sockets/local-sockets-macos.h
 )
 
-if(ENABLE_PLUGIN_NETWORK_VIEWER)
+if(ENABLE_PLUGIN_NETWORK_VIEWER AND network-viewer-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(network-viewer-plugin COMPONENT plugin-network-viewer DESTINATION ${PLUGINS_DEST})
+        netdata_add_deb_copyright(plugin-network-viewer netdata-plugin-network-viewer)
+elseif(ENABLE_PLUGIN_NETWORK_VIEWER)
         if(USE_LTO AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SIZEOF_VOID_P EQUAL 4)
                 # GCC still performs LTO when linking slim LTO static archives into a
                 # non-LTO target. Build these archives as fat objects and force a

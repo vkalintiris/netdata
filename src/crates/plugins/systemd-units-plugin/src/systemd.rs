@@ -6,8 +6,9 @@
 //! each, where the few properties used here cost it a twentieth of that. The questions are
 //! sent without waiting for one another.
 
-use crate::unit::{Kind, Properties, Unit, unescape};
+use crate::unit::{Holders, Kind, Property, Unit, unescape};
 use futures::stream::{self, StreamExt, TryStreamExt};
+use std::collections::BTreeMap;
 use zbus::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
@@ -18,9 +19,6 @@ const UNIT: &str = "org.freedesktop.systemd1.Unit";
 
 /// Questions that wait for their answers at one time. The system bus allows a connection 128.
 const IN_FLIGHT: usize = 32;
-
-/// The socket that libsystemd uses. zbus would look under `/var/run`.
-const DEFAULT_BUS_ADDRESS: &str = "unix:path=/run/dbus/system_bus_socket";
 
 /// A unit in the reply of `ListUnits`: name, description, load, active and sub state, followed
 /// unit, object path, job id, job type and job path.
@@ -37,68 +35,19 @@ type Listed = (
     OwnedObjectPath,
 );
 
-#[derive(Debug, Clone, Copy)]
-enum Property {
-    Type,
-    Result,
-    UnitFileState,
-    UnitFilePreset,
-    FreezerState,
-}
-
-impl Property {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Type => "Type",
-            Self::Result => "Result",
-            Self::UnitFileState => "UnitFileState",
-            Self::UnitFilePreset => "UnitFilePreset",
-            Self::FreezerState => "FreezerState",
-        }
-    }
-
-    fn slot(self, properties: &mut Properties) -> &mut Option<String> {
-        match self {
-            Self::Type => &mut properties.service_type,
-            Self::Result => &mut properties.result,
-            Self::UnitFileState => &mut properties.unit_file_state,
-            Self::UnitFilePreset => &mut properties.unit_file_preset,
-            Self::FreezerState => &mut properties.freezer_state,
-        }
+/// Where to ask a unit of the kind for the property; `None` when it does not have it.
+fn interface_of(property: &Property, kind: Option<Kind>) -> Option<&'static str> {
+    match property.of {
+        Holders::EveryUnit => Some(UNIT),
+        Holders::Only(kinds) => kind
+            .filter(|kind| kinds.contains(kind))
+            .map(Kind::interface),
     }
 }
 
-/// The properties to ask of a unit, each with the interface that has it.
-fn questions(kind: Option<Kind>) -> impl Iterator<Item = (&'static str, Property)> {
-    use Property::*;
-    let (interface, of_kind): (&str, &[Property]) = match kind {
-        Some(Kind::Service) => ("org.freedesktop.systemd1.Service", &[Type, Result]),
-        Some(Kind::Mount) => ("org.freedesktop.systemd1.Mount", &[Type, Result]),
-        Some(Kind::Swap) => ("org.freedesktop.systemd1.Swap", &[Result]),
-        Some(Kind::Socket) => ("org.freedesktop.systemd1.Socket", &[Result]),
-        Some(Kind::Automount) => ("org.freedesktop.systemd1.Automount", &[Result]),
-        Some(Kind::Timer) => ("org.freedesktop.systemd1.Timer", &[Result]),
-        Some(Kind::Path) => ("org.freedesktop.systemd1.Path", &[Result]),
-        Some(Kind::Scope) => ("org.freedesktop.systemd1.Scope", &[Result]),
-        Some(Kind::Target | Kind::Device | Kind::Slice) | None => ("", &[]),
-    };
-    [UnitFileState, UnitFilePreset, FreezerState]
-        .into_iter()
-        .map(|property| (UNIT, property))
-        .chain(of_kind.iter().map(move |&property| (interface, property)))
-}
-
-/// A connection to the system bus, or to the one that `DBUS_SYSTEM_BUS_ADDRESS` names.
-pub(crate) async fn connect() -> zbus::Result<Connection> {
-    let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
-        .unwrap_or_else(|_| DEFAULT_BUS_ADDRESS.to_string());
-    zbus::connection::Builder::address(address.as_str())?
-        .build()
-        .await
-}
-
-/// The units that systemd has loaded, in its order.
-pub(crate) async fn units(bus: &Connection) -> zbus::Result<Vec<Unit>> {
+/// The units that systemd has loaded, in its order, each with those of the `properties` that it
+/// has.
+pub(crate) async fn units(bus: &Connection, properties: &[Property]) -> zbus::Result<Vec<Unit>> {
     let reply = bus
         .call_method(Some(SERVICE), MANAGER_PATH, Some(MANAGER), "ListUnits", &())
         .await?;
@@ -130,16 +79,17 @@ pub(crate) async fn units(bus: &Connection) -> zbus::Result<Vec<Unit>> {
             job_id,
             job_type,
             job_path: job_path.to_string(),
-            properties: Properties::default(),
+            properties: BTreeMap::new(),
         };
-        asked.extend(
-            questions(unit.kind()).map(|(interface, property)| Question {
+        let kind = unit.kind();
+        asked.extend(properties.iter().filter_map(|property| {
+            Some(Question {
                 unit: i,
                 path: path.clone(),
-                interface,
-                property,
-            }),
-        );
+                interface: interface_of(property, kind)?,
+                property: property.name,
+            })
+        }));
         units.push(unit);
     }
 
@@ -150,7 +100,7 @@ pub(crate) async fn units(bus: &Connection) -> zbus::Result<Vec<Unit>> {
         match answer {
             Answer::Value(value) => {
                 if let Some(unit) = units.get_mut(question.unit) {
-                    *question.property.slot(&mut unit.properties) = Some(value);
+                    unit.properties.insert(question.property, value);
                 }
             }
             Answer::Absent => {}
@@ -167,7 +117,7 @@ struct Question {
     unit: usize,
     path: OwnedObjectPath,
     interface: &'static str,
-    property: Property,
+    property: &'static str,
 }
 
 enum Answer {
@@ -187,7 +137,7 @@ async fn ask(bus: &Connection, question: Question) -> zbus::Result<(Question, An
             &question.path,
             Some("org.freedesktop.DBus.Properties"),
             "Get",
-            &(question.interface, property.name()),
+            &(question.interface, property),
         )
         .await;
     let answer = match reply {
@@ -195,7 +145,7 @@ async fn ask(bus: &Connection, question: Question) -> zbus::Result<(Question, An
             let value: OwnedValue = reply.body().deserialize()?;
             match String::try_from(value) {
                 Ok(value) => Answer::Value(value),
-                Err(err) => Answer::Refused(format!("{}: {err}", property.name())),
+                Err(err) => Answer::Refused(format!("{property}: {err}")),
             }
         }
         Err(zbus::Error::MethodError(name, detail, _)) => match name.as_str() {
@@ -203,8 +153,7 @@ async fn ask(bus: &Connection, question: Question) -> zbus::Result<(Question, An
             | "org.freedesktop.DBus.Error.UnknownInterface"
             | "org.freedesktop.DBus.Error.UnknownObject" => Answer::Absent,
             _ => Answer::Refused(format!(
-                "{}: {} {}",
-                property.name(),
+                "{property}: {} {}",
                 name.as_str(),
                 detail.unwrap_or_default()
             )),

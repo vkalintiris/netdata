@@ -4,68 +4,55 @@
 //!
 //! The way of the data, for each call: `systemd` asks the manager over the system bus for the
 //! list of units and then for a few properties of each, into `unit` records; `severity` judges
-//! each record; `table` writes the response. Nothing is kept between calls, and nothing is
-//! collected between them. `function` is what the Netdata plugin runtime calls.
+//! each record; `table` writes the response. `bus` makes the connection. Nothing is kept between calls, and nothing is
+//! collected between them. `function` is what `nd-plugin` calls, on a thread that may block.
 //!
-//! `debug-units` as the only argument prints one response and exits, to try it by hand. All other
-//! arguments are ignored: the Agent gives its update frequency, which has no use here.
+//! `debug-units` prints one response and exits, to try it by hand.
 
+mod bus;
 mod function;
 mod severity;
 mod systemd;
 mod table;
 mod unit;
 
-use netdata_plugin_rt::PluginRuntime;
-use std::process::ExitCode;
+use nd_plugin::{About, End, Plugin, Unknown, run};
 
-const PLUGIN_NAME: &str = "systemd-units.plugin";
+const BUS_VARIABLE: &str = "DBUS_SYSTEM_BUS_ADDRESS";
 
-fn main() -> ExitCode {
-    netdata_plugin_rt::init_tracing_with_identifier(PLUGIN_NAME);
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            eprintln!("cannot start the async runtime: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+const ABOUT: About = About {
+    name: "systemd-units.plugin",
+    summary: "The units of systemd, as a Function",
+    options: "  debug-units             print one response of the Function and exit\n",
+    unknown: Unknown::IgnoreAfterFirst,
+    variables: &[BUS_VARIABLE],
+    ..About::DEFAULT
+};
 
-    let code = if std::env::args_os().skip(1).eq(["debug-units"]) {
-        runtime.block_on(print_once())
-    } else {
-        runtime.block_on(serve())
-    };
-    // Dropping the runtime would wait for its read of stdin, which tokio cannot cancel.
-    runtime.shutdown_background();
-    code
+fn main() {
+    run(&ABOUT, body)
 }
 
-async fn serve() -> ExitCode {
-    let mut plugin = PluginRuntime::new(PLUGIN_NAME);
-    plugin.register_result_handler(function::declaration(), function::ListUnits::default());
-    match plugin.run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!("{err}");
-            ExitCode::FAILURE
-        }
+fn body(mut plugin: Plugin) -> Result<(), End> {
+    let mut once = false;
+    plugin.arguments(|argument, _| {
+        let is_ours = argument == "debug-units";
+        once |= is_ours;
+        Ok(is_ours)
+    })?;
+    let bus_address = plugin
+        .environment
+        .get(BUS_VARIABLE)
+        .unwrap_or(bus::DEFAULT_ADDRESS)
+        .to_string();
+    if !once {
+        return plugin.collect_and_answer(&[], (), |_| function::functions(bus_address));
     }
-}
-
-async fn print_once() -> ExitCode {
-    match function::units_response().await {
-        Ok(response) => {
-            println!("{response}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("{err}");
-            ExitCode::FAILURE
-        }
+    let mut answer = function::units_once(&bus_address);
+    if answer.status != 200 {
+        return Err(End::failed(String::from_utf8_lossy(&answer.body)));
     }
+    answer.body.push(b'\n');
+    plugin.output.send(&answer.body);
+    Ok(())
 }

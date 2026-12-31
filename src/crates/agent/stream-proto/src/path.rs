@@ -13,11 +13,12 @@ use uuid::Uuid;
 
 use crate::capabilities::Capabilities;
 
-/// The most entries a received path may have.
-const MAX_ENTRIES: usize = u16::MAX as usize;
+/// The most entries a received path may have: the agents between a host and the last parent, of which there are some
+/// tens at most. C takes 65,535. A longer array leaves no entry, as in C.
+const MAX_ENTRIES: usize = 1024;
 
 /// The longest text read: [`MAX_ENTRIES`] entries, each with a hostname of 253 bytes and every capability and flag.
-/// A tree of the values takes many times the memory of its text, so this is looked at first.
+/// A tree of the values takes up to 15 times the memory of its text, so this is looked at first.
 const MAX_BYTES: usize = MAX_ENTRIES * 864;
 
 /// `JSON_TOKENER_DEFAULT_DEPTH`: json-c reads no value nested deeper.

@@ -9,7 +9,10 @@
 
 include_guard()
 
-if(ENABLE_PLUGIN_CUPS)
+if(ENABLE_PLUGIN_CUPS AND cups-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+    netdata_install_rust_program(cups-plugin COMPONENT plugin-cups DESTINATION ${PLUGINS_DEST})
+    netdata_add_deb_copyright(plugin-cups netdata-plugin-cups)
+elseif(ENABLE_PLUGIN_CUPS)
     # A module counts only if pkg-config also returned its libraries: since CMake 4.5,
     # pkg_check_modules() reports a module found when --modversion succeeds, even if
     # --libs fails (e.g. a Requires.private package is not installed).

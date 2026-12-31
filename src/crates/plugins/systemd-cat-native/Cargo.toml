@@ -10,3 +10,19 @@ description = "Sends entries in the native format to a local or remote systemd j
 workspace = true
 
 [dependencies]
+memchr = { workspace = true }
+nd-text = { workspace = true }
+nix = { workspace = true, features = ["fs", "hostname", "poll", "socket", "time", "uio"] }
+# for memfd_create: it needs no function of glibc 2.27
+rustix = { version = "1.1", features = ["fs"] }
+rustls = { workspace = true, features = ["std", "tls12"] }
+# HTTP/1.1 and proxies; TLS is our own connector. 3.6 would move rustls of the whole workspace
+ureq = { version = "~3.4", default-features = false }
+uuid = { workspace = true, features = ["v4"] }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+nix = { workspace = true, features = ["socket", "uio"] }
+tempfile = { workspace = true }

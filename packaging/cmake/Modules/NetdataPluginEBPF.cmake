@@ -63,16 +63,21 @@ set(EBPF_PLUGIN_FILES
  )
 
 if(ENABLE_PLUGIN_EBPF)
-    add_executable(ebpf.plugin ${EBPF_PLUGIN_FILES} ${INTERCOMMUNICATION_COLLECTORS_FILES})
-    target_link_libraries(ebpf.plugin libnetdata)
+    if(ebpf-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(ebpf-plugin COMPONENT plugin-ebpf DESTINATION ${PLUGINS_DEST}
+                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE SETUID)
+    else()
+        add_executable(ebpf.plugin ${EBPF_PLUGIN_FILES} ${INTERCOMMUNICATION_COLLECTORS_FILES})
+        target_link_libraries(ebpf.plugin libnetdata)
 
-    netdata_add_libbpf_to_target(ebpf.plugin)
-    netdata_add_ebpf_co_re_to_target(ebpf.plugin)
+        netdata_add_libbpf_to_target(ebpf.plugin)
+        netdata_add_ebpf_co_re_to_target(ebpf.plugin)
 
-    install(TARGETS ebpf.plugin
-            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE SETUID
-            COMPONENT plugin-ebpf
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS ebpf.plugin
+                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE SETUID
+                COMPONENT plugin-ebpf
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 
     # Keep fixed workspace and module files out of the recursive glob so CMake
     # does not scan their parent trees on every build.

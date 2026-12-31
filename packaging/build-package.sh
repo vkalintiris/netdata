@@ -267,6 +267,13 @@ case "${ENABLE_RUST_DAEMON:-}" in
     ;;
 esac
 
+# ENABLE_RUST_PLUGINS=true packages the Rust plugins and helper programs.
+case "${ENABLE_RUST_PLUGINS:-}" in
+  1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | [Oo][Nn])
+    add_cmake_option ENABLE_RUST_PLUGINS On
+    ;;
+esac
+
 if [ "${ENABLE_SENTRY}" = "true" ]; then
     if [ -z "${SENTRY_DSN}" ]; then
         echo "ERROR: Sentry enabled but no DSN specified, exiting."

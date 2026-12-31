@@ -3,12 +3,12 @@
 
 use std::io::IoSliceMut;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nix::errno::Errno;
 use nix::sys::socket::{
-    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, bind, recvmsg, sendto,
-    setsockopt, socket, sockopt,
+    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, bind, connect, recvmsg,
+    sendto, setsockopt, socket, sockopt,
 };
 use nix::sys::time::TimeVal;
 
@@ -22,7 +22,8 @@ const BUFFER: usize = 64 * 1024;
 /// namespace that the thread was in then: a program that changes namespaces needs a new client.
 pub struct Client {
     protocol: SockProtocol,
-    /// A dump that takes longer is given up.
+    /// A dump is given up when the kernel is silent for this long. One that goes on is read to its
+    /// end, however long that takes.
     patience: Duration,
     /// Closed after a failed dump: the kernel may still be sending the rest of it.
     socket: Option<OwnedFd>,
@@ -60,8 +61,7 @@ impl Client {
         sendto(socket.as_raw_fd(), &request, &kernel, MsgFlags::empty()).map_err(Error::Socket)?;
 
         let mut dump = Dump::new(self.seq);
-        let deadline = Instant::now() + self.patience;
-        while Instant::now() < deadline {
+        loop {
             let Some(length) = receive(&socket, &mut self.buffer)? else {
                 continue;
             };
@@ -76,7 +76,6 @@ impl Client {
                 Err(error) => return Err(error),
             }
         }
-        Err(Error::TimedOut)
     }
 }
 
@@ -91,12 +90,13 @@ fn open(protocol: SockProtocol, patience: Duration) -> Result<OwnedFd, Errno> {
     setsockopt(&socket, sockopt::ReceiveTimeout, &timeout)?;
     // port zero lets the kernel choose a free one
     bind(socket.as_raw_fd(), &NetlinkAddr::new(0, 0))?;
+    // connected to the kernel, so that only its messages arrive
+    connect(socket.as_raw_fd(), &NetlinkAddr::new(0, 0))?;
     Ok(socket)
 }
 
-/// The length of the next datagram, or `None` for one that did not come from the kernel: the
-/// administrator of a namespace can send to our socket too, and must not be able to make up
-/// records or end the dump.
+/// The length of the next datagram, or `None` for one that did not come from the kernel: one
+/// that was sent before the socket was connected must not make up records or end the dump.
 fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> Result<Option<usize>, Error> {
     let mut slices = [IoSliceMut::new(buffer)];
     loop {
@@ -122,23 +122,14 @@ mod tests {
 
     // `NETLINK_USERSOCK` lets one program send to another without privileges
     #[test]
-    fn what_another_program_sends_is_not_an_answer() {
+    fn another_program_cannot_send_to_our_socket() {
         let ours = open(SockProtocol::NetlinkUserSock, PATIENCE).unwrap();
         let other = open(SockProtocol::NetlinkUserSock, PATIENCE).unwrap();
         let address = getsockname::<NetlinkAddr>(ours.as_raw_fd()).unwrap();
-        let mut buffer = [0; 16];
-        // also one that is too large for the buffer does no harm
-        for length in [16, 32] {
-            sendto(
-                other.as_raw_fd(),
-                &vec![0; length],
-                &address,
-                MsgFlags::empty(),
-            )
-            .unwrap();
-            assert_eq!(receive(&ours, &mut buffer), Ok(None));
-        }
-        assert_eq!(receive(&ours, &mut buffer), Err(Error::TimedOut));
+        // the socket of the other program is connected too, so it names whom it sends to
+        let sent = sendto(other.as_raw_fd(), &[0; 16], &address, MsgFlags::empty());
+        assert_eq!(sent, Err(Errno::ECONNREFUSED));
+        assert_eq!(receive(&ours, &mut [0; 16]), Err(Error::TimedOut));
     }
 
     /// Every system has a loopback interface, and anyone may ask for it.

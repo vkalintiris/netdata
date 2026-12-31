@@ -129,7 +129,8 @@ impl Tracked {
     }
 
     fn label(&self) -> &str {
-        self.sensor.label.as_deref().unwrap_or(&self.sensor.feature)
+        let label = self.sensor.label.as_deref().filter(|l| !l.is_empty());
+        label.unwrap_or(&self.sensor.feature)
     }
 }
 
@@ -154,7 +155,9 @@ fn unique(id: String, taken: &mut HashSet<String>) -> String {
     candidate
 }
 
-fn track(env: &Env, chips: Vec<Chip>) -> Vec<Tracked> {
+fn track(env: &Env, mut chips: Vec<Chip>) -> Vec<Tracked> {
+    // which of two chips of one name gets the suffix must not depend on the `hwmonN` of this boot
+    chips.sort_by(|a, b| a.device_path.cmp(&b.device_path));
     let prefix = &env.setup.host_prefix;
     let mut taken = HashSet::new();
     let mut all = Vec::new();
@@ -182,7 +185,7 @@ fn track(env: &Env, chips: Vec<Chip>) -> Vec<Tracked> {
                 .label("driver", chip.driver.clone());
             all.push(Tracked {
                 charts: env.table(charts::of(sensor.kind)).charts(instance),
-                judge: Judge::default(),
+                judge: Judge::on_trial(),
                 id,
                 chip_id: chip.id.clone(),
                 driver: chip.driver.clone(),
@@ -228,6 +231,9 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
             answered |= one.read().1;
         }
         slowest = slowest.max(begin.elapsed());
+    }
+    for one in &mut all {
+        one.judge.end_trial();
     }
     if !answered {
         return Err(Failure::disable("there is no sensor that can be read"));

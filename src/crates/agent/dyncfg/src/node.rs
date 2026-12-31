@@ -111,6 +111,11 @@ pub(crate) fn is_valid_id(id: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == '\'' || c == '"')
 }
 
+/// Whether a plugin with this id breaks the protocol: the C daemon refuses these ids and takes all others.
+pub(crate) fn ends_the_plugin(id: &[u8]) -> bool {
+    id.iter().any(|c| matches!(c, b' ' | b'\t'..=b'\r' | b'\''))
+}
+
 /// The commands that a configuration of this kind and origin has, out of those its owner declared.
 pub(crate) fn sanitize_cmds(kind: ConfigType, source_type: SourceType, cmds: Cmds) -> Cmds {
     let mut bits = cmds.0 | Cmds::SCHEMA.0;

@@ -29,8 +29,12 @@ if(CAP_FOUND AND OS_LINUX)
   set(HAVE_CAPABILITY True)
 endif()
 
-add_executable(nd-run ${NDRUN_FILES})
-target_include_directories(nd-run PRIVATE ${CMAKE_BINARY_DIR})
-install(TARGETS nd-run
-        COMPONENT netdata
-        DESTINATION "${BINDIR}")
+if(nd-run IN_LIST NETDATA_RUST_PROGRAMS)
+  netdata_install_rust_program(nd-run COMPONENT netdata DESTINATION "${BINDIR}")
+else()
+  add_executable(nd-run ${NDRUN_FILES})
+  target_include_directories(nd-run PRIVATE ${CMAKE_BINARY_DIR})
+  install(TARGETS nd-run
+          COMPONENT netdata
+          DESTINATION "${BINDIR}")
+endif()

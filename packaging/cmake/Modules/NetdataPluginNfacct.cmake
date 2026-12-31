@@ -10,16 +10,20 @@
 include_guard()
 
 if(ENABLE_PLUGIN_NFACCT)
-    set(NFACCT_PLUGIN_FILES src/collectors/nfacct.plugin/plugin_nfacct.c)
+    if(nfacct-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(nfacct-plugin COMPONENT plugin-nfacct DESTINATION ${PLUGINS_DEST})
+    else()
+        set(NFACCT_PLUGIN_FILES src/collectors/nfacct.plugin/plugin_nfacct.c)
 
-    add_executable(nfacct.plugin ${NFACCT_PLUGIN_FILES})
-    target_link_libraries (nfacct.plugin libnetdata ${MNL_LIBRARIES} ${NFACCT_LIBRARIES})
-    target_include_directories(nfacct.plugin PRIVATE ${MNL_INCLUDE_DIRS} ${NFACCT_INCLUDE_DIRS})
-    target_compile_options(nfacct.plugin PRIVATE ${MNL_CFLAGS_OTHER} ${NFACCT_CFLAGS_OTHER})
+        add_executable(nfacct.plugin ${NFACCT_PLUGIN_FILES})
+        target_link_libraries (nfacct.plugin libnetdata ${MNL_LIBRARIES} ${NFACCT_LIBRARIES})
+        target_include_directories(nfacct.plugin PRIVATE ${MNL_INCLUDE_DIRS} ${NFACCT_INCLUDE_DIRS})
+        target_compile_options(nfacct.plugin PRIVATE ${MNL_CFLAGS_OTHER} ${NFACCT_CFLAGS_OTHER})
 
-    install(TARGETS nfacct.plugin
-            COMPONENT plugin-nfacct
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS nfacct.plugin
+                COMPONENT plugin-nfacct
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 
     netdata_add_deb_copyright(plugin-nfacct netdata-plugin-nfacct)
 endif()

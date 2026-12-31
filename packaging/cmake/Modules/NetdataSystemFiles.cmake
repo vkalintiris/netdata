@@ -39,6 +39,9 @@ list(APPEND CONFIGURE_OPTIONS
 if(ENABLE_RUST_DAEMON)
         list(APPEND CONFIGURE_OPTIONS "-DENABLE_RUST_DAEMON=On")
 endif()
+if(ENABLE_RUST_PLUGINS)
+        list(APPEND CONFIGURE_OPTIONS "-DENABLE_RUST_PLUGINS=On")
+endif()
 
 # The flags carry absolute paths of the build tree and the sysroot, so they are
 # the part a reproducible build leaves out.

@@ -10,3 +10,14 @@ description = "Sensors and events of the management controller (IPMI), as charts
 workspace = true
 
 [dependencies]
+indexmap = { workspace = true }
+libc = { workspace = true }
+libloading = "0.8"
+nd-collect-framework = { workspace = true }
+nd-plugin = { workspace = true }
+nd-text = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+nd-plugin-test = { workspace = true }
+serde_json = { workspace = true }

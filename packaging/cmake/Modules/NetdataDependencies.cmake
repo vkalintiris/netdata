@@ -152,22 +152,26 @@ endif()
 # The message does the naming, not the location: it says which feature is affected,
 # and most name the option that turns that feature off.
 #
+# NETDATA_BUILD_C is false when nothing links libnetdata. The Rust plugins (ENABLE_RUST_PLUGINS) link none of the
+# libraries that the C ones need.
+#
 
-if(NOT CURL_FOUND)
+
+if(NETDATA_BUILD_C AND NOT CURL_FOUND)
   message(FATAL_ERROR "libcurl >= 7.21 is required for building Netdata, but could not be found.")
 endif()
 
-if(NOT ZLIB_FOUND)
+if((NETDATA_BUILD_C OR ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_EBPF_DEV) AND NOT ZLIB_FOUND)
   message(FATAL_ERROR "zlib is required for building Netdata, but could not be found.")
 endif()
 
 # macOS and Windows provide the UUID functions in their system libraries, so the OS
 # condition is the requirement rather than an optimisation of the lookup.
-if(NOT (OS_MACOS OR OS_WINDOWS) AND NOT UUID_FOUND)
+if(NETDATA_BUILD_C AND NOT (OS_MACOS OR OS_WINDOWS) AND NOT UUID_FOUND)
   message(FATAL_ERROR "libuuid is required for building Netdata on this platform, but could not be found.")
 endif()
 
-if(ENABLE_LIBUNWIND AND NOT TARGET PkgConfig::LIBUNWIND)
+if(NETDATA_BUILD_C AND ENABLE_LIBUNWIND AND NOT TARGET PkgConfig::LIBUNWIND)
   message(FATAL_ERROR "Could not find libunwind for logging of stack traces")
 endif()
 
@@ -176,7 +180,7 @@ if((ENABLE_PLUGIN_EBPF OR ENABLE_PLUGIN_EBPF_DEV) AND NOT ELF_FOUND)
           "To build without eBPF, pass -DENABLE_PLUGIN_EBPF=OFF -DENABLE_PLUGIN_EBPF_DEV=OFF.")
 endif()
 
-if(ENABLE_PLUGIN_FREEIPMI AND NOT IPMI_FOUND)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_FREEIPMI AND NOT IPMI_FOUND)
   message(FATAL_ERROR "The freeipmi plugin needs libipmimonitoring, but it could not be found. Pass -DENABLE_PLUGIN_FREEIPMI=Off to build without it.")
 endif()
 
@@ -184,33 +188,33 @@ if(ENABLE_PLUGIN_IBM AND NOT ODBC_FOUND)
   message(FATAL_ERROR "The IBM plugin needs unixODBC, but it could not be found. Pass -DENABLE_PLUGIN_IBM=Off to build without it.")
 endif()
 
-if(ENABLE_PLUGIN_NFACCT AND NOT USE_LIBMNL)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_NFACCT AND NOT USE_LIBMNL)
   message(FATAL_ERROR "The nfacct plugin needs libmnl, but USE_LIBMNL is off. Pass -DENABLE_PLUGIN_NFACCT=Off to build without it, or -DUSE_LIBMNL=On.")
 endif()
 
-if(ENABLE_PLUGIN_NFACCT AND NOT MNL_FOUND)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_NFACCT AND NOT MNL_FOUND)
   message(FATAL_ERROR "Can not build nfacct.plugin because MNL library could not be found.")
 endif()
 
-if(ENABLE_PLUGIN_NFACCT AND NOT NFACCT_FOUND)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_NFACCT AND NOT NFACCT_FOUND)
   message(FATAL_ERROR "The nfacct plugin needs libnetfilter_acct, but it could not be found. Pass -DENABLE_PLUGIN_NFACCT=Off to build without it.")
 endif()
 
-if(ENABLE_PLUGIN_SYSTEMD_UNITS AND NOT SYSTEMD_FOUND)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_SYSTEMD_UNITS AND NOT SYSTEMD_FOUND)
   message(FATAL_ERROR "Systemd units plugin requires systemd, but systemd was not found.")
 endif()
 
 # Reached only when the check above did not abort, so systemd is known to be present.
 # VERSION_LESS, not LESS: pkg-config can report shapes like 251.rc1, which a
 # numeric comparison parses as 0 and falsely rejects.
-if(ENABLE_PLUGIN_SYSTEMD_UNITS AND SYSTEMD_VERSION VERSION_LESS 221)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_SYSTEMD_UNITS AND SYSTEMD_VERSION VERSION_LESS 221)
   message(FATAL_ERROR "Systemd units plugin requires systemd 221 or newer, but only systemd ${SYSTEMD_VERSION} was found.")
 endif()
 
-if(ENABLE_PLUGIN_XENSTAT AND NOT XENSTAT_FOUND)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_XENSTAT AND NOT XENSTAT_FOUND)
   message(FATAL_ERROR "The xenstat plugin needs xenstat, but it could not be found. Pass -DENABLE_PLUGIN_XENSTAT=Off to build without it.")
 endif()
 
-if(ENABLE_PLUGIN_XENSTAT AND NOT XENLIGHT_FOUND)
+if(NOT ENABLE_RUST_PLUGINS AND ENABLE_PLUGIN_XENSTAT AND NOT XENLIGHT_FOUND)
   message(FATAL_ERROR "The xenstat plugin needs xenlight, but it could not be found. Pass -DENABLE_PLUGIN_XENSTAT=Off to build without it.")
 endif()

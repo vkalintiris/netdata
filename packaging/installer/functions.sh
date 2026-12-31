@@ -231,15 +231,15 @@ netdata_banner() {
   echo >&2
 }
 
-# Whether CMake options ask for the Rust daemon. As for CMake, the last definition counts, and any value but its
-# false constants is on. Quotes are not looked at.
-cmake_options_want_rust_daemon() {
-  printf '%s\n' "${1}" | tr -d "\"'" | awk '
+# Whether CMake options (2nd argument) switch on an option (1st). As for CMake, the last definition counts, and any
+# value but its false constants is on. Quotes are not looked at.
+cmake_options_want() {
+  printf '%s\n' "${2}" | tr -d "\"'" | awk -v option="${1}" '
     {
       for (i = 1; i <= NF; i++) {
         word = $i
         if (word == "-D") word = "-D" $(++i)
-        if (word ~ /^-DENABLE_RUST_DAEMON(:[A-Za-z]+)?=/) {
+        if (word ~ ("^-D" option "(:[A-Za-z]+)?=")) {
           sub(/^[^=]*=/, "", word)
           value = toupper(word)
           seen = 1
@@ -434,13 +434,19 @@ prepare_cmake_options() {
 
   enable_feature PLUGIN_SYSTEMD_JOURNAL "${ENABLE_SYSTEMD_JOURNAL}"
 
-  if check_for_module 'libsystemd >= 221'; then
+  # The Rust plugins need no library to be built, so these are not decided by what the build host has.
+  rust_plugins=0
+  if cmake_options_want ENABLE_RUST_PLUGINS "${NETDATA_CMAKE_OPTIONS}"; then
+    rust_plugins=1
+  fi
+
+  if [ "${rust_plugins}" -eq 1 ] || check_for_module 'libsystemd >= 221'; then
     enable_feature PLUGIN_SYSTEMD_UNITS 1
   else
     enable_feature PLUGIN_SYSTEMD_UNITS 0
   fi
 
-  if command -v cups-config >/dev/null 2>&1 || check_for_module libcups || check_for_module cups; then
+  if [ "${rust_plugins}" -eq 1 ] || command -v cups-config >/dev/null 2>&1 || check_for_module libcups || check_for_module cups; then
     ENABLE_CUPS=1
   else
     ENABLE_CUPS=0
@@ -480,9 +486,14 @@ prepare_cmake_options() {
 
   check_for_feature EXPORTER_PROMETHEUS_REMOTE_WRITE "${EXPORTER_PROMETHEUS}" snappy
   check_for_feature EXPORTER_MONGODB "${EXPORTER_MONGODB}" libmongoc-1.0
+  # Also in Rust these two are of use only where their library is: it is loaded when they start.
   check_for_feature PLUGIN_FREEIPMI "${ENABLE_FREEIPMI}" libipmimonitoring
-  check_for_feature PLUGIN_NFACCT "${ENABLE_NFACCT}" libnetfilter_acct libnml
   check_for_feature PLUGIN_XENSTAT "${ENABLE_XENSTAT}" xenstat xenlight
+  if [ "${rust_plugins}" -eq 1 ]; then
+    enable_feature PLUGIN_NFACCT "${ENABLE_NFACCT:-1}"
+  else
+    check_for_feature PLUGIN_NFACCT "${ENABLE_NFACCT}" libnetfilter_acct libnml
+  fi
 }
 
 # -----------------------------------------------------------------------------

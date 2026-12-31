@@ -10,3 +10,11 @@ description = "Hardware and software performance counters of the processors, as 
 workspace = true
 
 [dependencies]
+libc = { workspace = true }
+nd-plugin = { workspace = true }
+nix = { workspace = true, features = ["fs", "ioctl", "resource"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+nd-plugin-test = { workspace = true }
+tempfile = { workspace = true }
