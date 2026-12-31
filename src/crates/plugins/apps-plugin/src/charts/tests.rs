@@ -12,8 +12,12 @@ use nd_plugin::{
 
 use super::{own::OwnCharts, *};
 use crate::{
-    accounting::Accounting, counters::Memory, names::TargetNames, options::Files, scan::now,
-    system::fake::Fake,
+    accounting::Accounting,
+    counters::Memory,
+    names::TargetNames,
+    options::Files,
+    scan::now,
+    system::{System, fake::Fake},
 };
 
 fn none(_: &Env) -> Result<Box<dyn Module>, Failure> {
@@ -41,7 +45,7 @@ impl Rig {
         let system = Fake::default();
         Self {
             accounting: Accounting::new(system, groups, names, settings, 1),
-            maker: ChartMaker::new(&env, &settings, false),
+            maker: ChartMaker::new(&env, Fake::KNOWN, &settings, false),
             own: OwnCharts::new(&env, true),
             recorder: Recorder::new(),
         }
@@ -149,7 +153,10 @@ fn a_target_without_processes_shows_only_that() {
 
 #[test]
 fn charts_of_files_are_there_when_they_are_followed() {
-    let mut rig = Rig::new(Settings::DEFAULT);
+    let mut rig = Rig::new(Settings {
+        files: Files::Auto,
+        ..Settings::DEFAULT
+    });
     rig.system().start(5, 1, "web").files = vec!["/a".into(), "pipe:[3]".into()];
     rig.tick();
     let chart = rig.chart("app.site_fds_open");

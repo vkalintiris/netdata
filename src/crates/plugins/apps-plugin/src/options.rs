@@ -4,6 +4,8 @@
 use nd_plugin::{End, Plugin};
 use nd_text::duration;
 
+use crate::system::FILES;
+
 /// Whether to look at open files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Files {
@@ -51,7 +53,7 @@ pub struct Settings {
 impl Settings {
     pub const DEFAULT: Self = Self {
         mode: Mode::Collect,
-        files: Files::Auto,
+        files: FILES,
         children: true,
         guests: false,
         users: true,
@@ -137,7 +139,8 @@ pub const USAGE: &str =
     "  print                   show the processes as a tree with their groups, and exit
   test-permissions, -t    tell whether the rights suffice, and exit
   with-files              enable / disable what is about open files
-  without-files           (default: enabled, but not for processes with too many)
+  without-files           (default: enabled, but not for processes with too many;
+                          disabled on FreeBSD)
   with-childs             enable / disable adding what ended children used to their
   without-childs          parents (default: enabled)
   with-guest              enable / disable charts of the time of virtual machines

@@ -16,6 +16,7 @@ use crate::{
     counters::{Counters, Cpu, DETAIL, NANOSECONDS},
     files::{FileKind, KINDS},
     process::Process,
+    system::Known,
 };
 
 /// A process, and what others know about it.
@@ -55,13 +56,13 @@ enum Shape {
     Seconds,
 }
 
-/// Some columns are only there when their values are.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Need {
-    Nothing,
-    Arguments,
-    TotalMemory,
-    Proportion,
+/// What an answer has. Some columns are only there when their values are.
+#[derive(Clone, Copy)]
+pub struct Has {
+    pub known: Known,
+    pub arguments: bool,
+    pub total_memory: bool,
+    pub proportion: bool,
 }
 
 type Value = for<'r> fn(&'r Row<'_>) -> Cell<'r>;
@@ -73,7 +74,7 @@ pub struct Column {
     options: FieldOptions,
     /// The column that has the row which this one leads to.
     points_to: Option<&'static str>,
-    need: Need,
+    is_there: fn(&Has) -> bool,
     pub value: Value,
 }
 
@@ -94,13 +95,18 @@ const fn column(key: &'static str, name: &'static str, shape: Shape, value: Valu
         shape,
         options: PLAIN,
         points_to: None,
-        need: Need::Nothing,
+        is_there: |_| true,
         value,
     }
 }
 
 const fn text(key: &'static str, name: &'static str, value: Value) -> Column {
     column(key, name, Shape::Text, value)
+}
+
+/// About the container or service of a process.
+const fn container(key: &'static str, name: &'static str, value: Value) -> Column {
+    column(key, name, Shape::Text, value).when(|has| has.known.cgroups)
 }
 
 const fn id(key: &'static str, name: &'static str, value: Value) -> Column {
@@ -148,8 +154,8 @@ impl Column {
         self.points_to = Some(key);
         self
     }
-    const fn needs(mut self, need: Need) -> Self {
-        self.need = need;
+    const fn when(mut self, is_there: fn(&Has) -> bool) -> Self {
+        self.is_there = is_there;
         self
     }
     const fn summary(mut self, by: FieldSummary) -> Self {
@@ -233,13 +239,8 @@ impl Shape {
 }
 
 /// The columns of an answer, in the order of the cells of a row.
-pub fn shown(arguments: bool, total_memory: bool, proportion: bool) -> Vec<&'static Column> {
-    let is_there = |column: &&Column| match column.need {
-        Need::Nothing => true,
-        Need::Arguments => arguments,
-        Need::TotalMemory => total_memory,
-        Need::Proportion => proportion,
-    };
+pub fn shown(has: &Has) -> Vec<&'static Column> {
+    let is_there = |column: &&Column| (column.is_there)(has);
     COLUMNS.iter().filter(is_there).collect()
 }
 
@@ -307,7 +308,19 @@ pub const FILES: [&str; KINDS.len()] = {
     keys
 };
 
-static COLUMNS: [Column; 67] = [
+const fn logical_reads() -> Column {
+    bar("LReads", "Logical I/O Reads", "KiB/s", |r| {
+        kib(r, |c| c.io.logical_read)
+    })
+}
+
+const fn logical_writes() -> Column {
+    bar("LWrites", "Logical I/O Writes", "KiB/s", |r| {
+        kib(r, |c| c.io.logical_written)
+    })
+}
+
+static COLUMNS: [Column; 69] = [
     id("PID", "Process ID", |r| Cell::Count(r.process.id.into()))
         .sticky()
         .unique(),
@@ -323,7 +336,7 @@ static COLUMNS: [Column; 67] = [
             cut(line, r.arguments_most)
         })
     })
-    .needs(Need::Arguments),
+    .when(|has| has.arguments),
     id("PPID", "Parent Process ID", |r| {
         Cell::Count(r.process.parent_id.into())
     })
@@ -338,43 +351,43 @@ static COLUMNS: [Column; 67] = [
     id("Gid", "Group ID", |r| {
         Cell::Count(r.process.user_group.into())
     }),
-    text("CgroupStatus", "Cgroup Status", |r| known(r.cgroup.status)),
-    text("CgroupPath", "Cgroup Path", |r| known(r.cgroup.path)).wide(),
-    text("CgroupName", "Cgroup Name", |r| known(r.cgroup.name)),
-    text("ContainerName", "Container / Service Name", |r| {
+    container("CgroupStatus", "Cgroup Status", |r| known(r.cgroup.status)),
+    container("CgroupPath", "Cgroup Path", |r| known(r.cgroup.path)).wide(),
+    container("CgroupName", "Cgroup Name", |r| known(r.cgroup.name)),
+    container("ContainerName", "Container / Service Name", |r| {
         known(r.cgroup.called)
     })
     .shown(),
-    text("Orchestrator", "Orchestrator", |r| {
+    container("Orchestrator", "Orchestrator", |r| {
         known(r.cgroup.rules.orchestrator)
     })
     .shown(),
-    text("K8sPodName", "Kubernetes Pod", |r| {
+    container("K8sPodName", "Kubernetes Pod", |r| {
         known(r.cgroup.rules.pod)
     }),
-    text("K8sNamespace", "Kubernetes Namespace", |r| {
+    container("K8sNamespace", "Kubernetes Namespace", |r| {
         known(r.cgroup.rules.namespace)
     }),
-    text("K8sWorkload", "Kubernetes Workload", |r| {
+    container("K8sWorkload", "Kubernetes Workload", |r| {
         known(r.cgroup.rules.workload)
     }),
-    text("DockerContainerName", "Container Name", |r| {
+    container("DockerContainerName", "Container Name", |r| {
         known(r.cgroup.rules.container)
     }),
-    text("DockerImage", "Container Image", |r| {
+    container("DockerImage", "Container Image", |r| {
         known(r.cgroup.rules.image)
     })
     .wide(),
-    text("SystemdUnitName", "Systemd Unit", |r| {
+    container("SystemdUnitName", "Systemd Unit", |r| {
         known(r.cgroup.rules.unit)
     }),
-    text("SystemdUnitKind", "Systemd Unit Kind", |r| {
+    container("SystemdUnitKind", "Systemd Unit Kind", |r| {
         known(r.cgroup.rules.unit_kind)
     }),
-    text("ActorKind", "Actor Kind", |r| {
+    container("ActorKind", "Actor Kind", |r| {
         known(r.cgroup.rules.actor_kind)
     }),
-    text("ActorType", "Actor Type", |r| {
+    container("ActorType", "Actor Type", |r| {
         known(r.cgroup.rules.actor_type)
     }),
     bar("CPU", "Total CPU Time (100% = 1 core)", "%", |r| {
@@ -389,7 +402,8 @@ static COLUMNS: [Column; 67] = [
     }),
     bar("GuestCPU", "Guest CPU Time (100% = 1 core)", "%", |r| {
         cpu(r, |c| c.own.cpu.guest)
-    }),
+    })
+    .when(|has| has.known.guests),
     bar(
         "CUserCPU",
         "Children User CPU Time (100% = 1 core)",
@@ -407,25 +421,28 @@ static COLUMNS: [Column; 67] = [
         "Children Guest CPU Time (100% = 1 core)",
         "%",
         |r| cpu(r, |c| c.children.cpu.guest),
-    ),
+    )
+    .when(|has| has.known.guests),
     bar(
         "vCtxSwitch",
         "Voluntary Context Switches",
         "switches/s",
         |r| events(r, |c| c.switches.voluntary),
-    ),
+    )
+    .when(|has| has.known.switches),
     bar(
         "iCtxSwitch",
         "Involuntary Context Switches",
         "switches/s",
         |r| events(r, |c| c.switches.involuntary),
-    ),
+    )
+    .when(|has| has.known.switches),
     bar("Memory", "Memory Percentage", "%", |r| {
         Cell::Number(r.process.memory.resident as f64 * 100.0 / r.total_memory as f64)
     })
     .full(100.0)
     .shown()
-    .needs(Need::TotalMemory),
+    .when(|has| has.total_memory),
     bar("Resident", "Resident Set Size", "MiB", |r| {
         mib(r.process.memory.resident)
     })
@@ -434,50 +451,54 @@ static COLUMNS: [Column; 67] = [
         mib(r.process.proportion.estimate(r.process.memory.resident))
     })
     .shown()
-    .needs(Need::Proportion),
+    .when(|has| has.proportion),
     bar("Pss", "Proportional Set Size", "MiB", |r| {
         mib(r.process.proportion.bytes)
     })
-    .needs(Need::Proportion),
+    .when(|has| has.proportion),
     bar("PssAge", "Time since last smaps sample", "s", |r| {
         Cell::Number(r.proportion_age.map_or(f64::NAN, |age| age as f64))
     })
     .summary(FieldSummary::Max)
-    .needs(Need::Proportion),
+    .when(|has| has.proportion),
     bar("SharedRatio", "Shared Memory Ratio", "%", |r| {
         Cell::Number(r.process.proportion.ratio.unwrap_or(1.0) * 100.0)
     })
     .summary(FieldSummary::Mean)
-    .needs(Need::Proportion),
+    .when(|has| has.proportion),
     bar("Shared", "Shared Pages", "MiB", |r| {
         mib(r.process.memory.shared)
     })
-    .shown(),
+    .shown()
+    .when(|has| has.known.shared_memory),
     bar("Virtual", "Virtual Memory Size", "MiB", |r| {
         mib(r.process.memory.virtual_size)
     })
     .shown(),
-    bar("Swap", "Swap Memory", "MiB", |r| mib(r.process.memory.swap)),
+    bar("Swap", "Swap Memory", "MiB", |r| mib(r.process.memory.swap)).when(|has| has.known.swap),
     bar("PReads", "Physical I/O Reads", "KiB/s", |r| {
         kib(r, |c| c.io.physical_read)
     })
-    .shown(),
+    .shown()
+    .when(|has| has.known.physical_io),
     bar("PWrites", "Physical I/O Writes", "KiB/s", |r| {
         kib(r, |c| c.io.physical_written)
     })
-    .shown(),
-    bar("LReads", "Logical I/O Reads", "KiB/s", |r| {
-        kib(r, |c| c.io.logical_read)
-    }),
-    bar("LWrites", "Logical I/O Writes", "KiB/s", |r| {
-        kib(r, |c| c.io.logical_written)
-    }),
+    .shown()
+    .when(|has| has.known.physical_io),
+    // these are shown at first only where nothing better is known
+    logical_reads().when(|has| has.known.physical_io),
+    logical_writes().when(|has| has.known.physical_io),
+    logical_reads().shown().when(|has| !has.known.physical_io),
+    logical_writes().shown().when(|has| !has.known.physical_io),
     bar("ROps", "I/O Read Operations", "ops/s", |r| {
         events(r, |c| c.io.read_calls)
-    }),
+    })
+    .when(|has| has.known.io_calls),
     bar("WOps", "I/O Write Operations", "ops/s", |r| {
         events(r, |c| c.io.write_calls)
-    }),
+    })
+    .when(|has| has.known.io_calls),
     bar("MinFlt", "Minor Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.own.faults.minor)
     }),

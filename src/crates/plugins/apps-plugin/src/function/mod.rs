@@ -22,7 +22,7 @@ mod filter;
 #[cfg(test)]
 mod tests;
 
-use columns::{Cell, Column, Row};
+use columns::{Cell, Column, Has, Row};
 use filter::{Filter, Wanted};
 
 pub const NAME: &str = "processes";
@@ -150,11 +150,12 @@ fn write_table<S: System>(
     most: usize,
 ) -> bool {
     let total_memory = accounting.total_memory();
-    let columns = columns::shown(
-        arguments.is_some(),
-        total_memory > 0,
-        accounting.has_proportional_memory(),
-    );
+    let columns = columns::shown(&Has {
+        known: S::KNOWN,
+        arguments: arguments.is_some(),
+        total_memory: total_memory > 0,
+        proportion: accounting.has_proportional_memory(),
+    });
 
     json.member_add_array("data");
     let mut largest = vec![0.0_f64; columns.len()];
@@ -245,13 +246,14 @@ fn write_charts(json: &mut JsonWriter, columns: &[&Column]) {
     let has = |key: &str| columns.iter().any(|column| column.key == key);
     json.member_add_object("charts");
     for (key, name, of) in CHARTS {
-        if !of.iter().all(|column| has(column)) {
+        let of: Vec<&str> = of.iter().copied().filter(|column| has(column)).collect();
+        if of.is_empty() {
             continue;
         }
         json.member_add_object(key);
         json.member_add_string("name", name);
         json.member_add_string("type", "stacked-bar");
-        write_strings(json, "columns", of);
+        write_strings(json, "columns", &of);
         json.object_close();
     }
     json.object_close();

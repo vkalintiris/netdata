@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{io, path::Path};
-
-use super::{
-    layout::{HEADER, ROW},
-    segment::Lock,
-    *,
+use std::{
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
 };
+
+use ebpf_shm::Lock;
+
+use super::*;
 use crate::{
     process::Process,
     targets::{Family, Limits, TargetId},
 };
 
-const SEGMENT: &[u8] = include_bytes!("testdata/segment-v6.bin");
+const SEGMENT: &[u8] = include_bytes!("../../../ebpf-shm/src/testdata/processes-v6.bin");
+/// Where the row starts.
+const ROW: usize = 24;
 /// When it was published.
 const PUBLISHED: u64 = 123_456_789_012;
-const ALL: u32 = CACHESTAT | DCSTAT | FD | FD_ERRORS;
+/// Which numbers there are.
+const DCSTAT: u32 = 4;
+const FD: u32 = 8;
+const ALL: u32 = 1 | DCSTAT | FD | 16;
 
 struct Free;
 
@@ -29,6 +39,7 @@ impl Lock for Free {
 struct Rig {
     directory: tempfile::TempDir,
     bytes: Vec<u8>,
+    now: Arc<AtomicU64>,
     ebpf: Ebpf,
     table: Table,
     apps: Family<String>,
@@ -54,10 +65,14 @@ impl Rig {
         table.push(process);
         table.push(Process::new(5));
         table.arrange();
+        let now = Arc::new(AtomicU64::new(PUBLISHED));
+        let clock = now.clone();
+        let clock = Box::new(move || clock.load(Relaxed));
         Self {
             ebpf: Ebpf {
-                segment: Segment::new(path, Box::new(|| Ok(Box::new(Free)))),
+                segment: Segment::new(path, Box::new(|| Ok(Box::new(Free))), clock),
             },
+            now,
             directory,
             bytes: SEGMENT.to_vec(),
             table,
@@ -75,13 +90,13 @@ impl Rig {
     }
 
     fn set(&mut self, at: usize, value: u64) {
-        self.bytes[HEADER + at..HEADER + at + 8].copy_from_slice(&value.to_ne_bytes());
+        self.bytes[ROW + at..ROW + at + 8].copy_from_slice(&value.to_ne_bytes());
     }
 
     fn update(&mut self, now: u64) -> Available {
         write(&self.path(), &self.bytes);
-        self.ebpf
-            .update(&mut self.table, &mut self.apps.targets, || now)
+        self.now.store(now, Relaxed);
+        self.ebpf.update(&mut self.table, &mut self.apps.targets)
     }
 
     fn totals(&self) -> Totals {
@@ -178,25 +193,10 @@ fn failed_calls_need_their_own_flag() {
 #[test]
 fn nothing_is_there_without_a_plugin_that_lives() {
     let mut rig = Rig::new();
-    let missing = rig
-        .ebpf
-        .update(&mut rig.table, &mut rig.apps.targets, || PUBLISHED);
+    let missing = rig.ebpf.update(&mut rig.table, &mut rig.apps.targets);
     assert_eq!(missing, Available::default());
     // the fixture says 7 seconds between two publications
     let limit = 19_000_000;
     assert!(rig.update(PUBLISHED + limit).page_cache);
     assert_eq!(rig.update(PUBLISHED + limit + 1), Available::default());
-}
-
-#[test]
-fn a_file_that_the_plugin_would_not_make_is_refused() {
-    let mut rig = Rig::new();
-    rig.bytes.truncate(HEADER + ROW - 1);
-    assert_eq!(rig.update(PUBLISHED), Available::default());
-    let mut rig = Rig::new();
-    std::os::unix::fs::symlink("/dev/zero", rig.path()).unwrap();
-    let refused = rig
-        .ebpf
-        .update(&mut rig.table, &mut rig.apps.targets, || PUBLISHED);
-    assert_eq!(refused, Available::default());
 }

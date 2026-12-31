@@ -15,7 +15,9 @@ struct Rig {
 
 impl Rig {
     fn new(config: &str, targets: usize) -> Self {
-        let app_groups = AppGroups::parse(config);
+        // not all systems have these from the start
+        let managers = "managers: systemd containerd-shim-runc-v2 tini\n";
+        let app_groups = AppGroups::parse(&format!("{managers}{config}"));
         let limits = Limits {
             targets,
             retire_after: 2,

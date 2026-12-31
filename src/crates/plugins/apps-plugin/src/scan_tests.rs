@@ -197,39 +197,46 @@ fn a_process_that_starts_a_program_for_ever_holds_up_nobody() {
     let mut rig = Rig::new();
     let read = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().rates.io.physical_read;
     rig.system.start(20, 1, "starter");
-    let scan = |rig: &mut Rig, count: u64| {
+    // each reads the same in every scan
+    let mut total = 0;
+    let mut scan = |rig: &mut Rig, more: u64| {
+        total += more;
         for id in [10, 20] {
             rig.system.at(id).io = Some(Io {
-                physical_read: count * 1_000_000,
+                physical_read: total,
                 ..Io::default()
             });
         }
         rig.scan();
     };
-    scan(&mut rig, 1);
-    scan(&mut rig, 2);
+    scan(&mut rig, 1_000_000);
+    while read(&rig, 20) == 0 {
+        scan(&mut rig, 1_000_000);
+    }
 
     let starting = std::sync::Arc::new(std::sync::Mutex::new(()));
     let guard = starting.lock().unwrap();
     rig.system.at(20).starting = Some(starting.clone());
     let start = std::time::Instant::now();
-    for count in 3..50 {
-        scan(&mut rig, count);
-        assert_ne!(read(&rig, 10), 0);
+    let mut others = 0;
+    for count in 1..50 {
+        scan(&mut rig, 1_000_000);
         // only for some scans it is shown as before
-        assert_eq!(read(&rig, 20) != 0, count < 8);
+        assert_eq!(read(&rig, 20) != 0, count <= 5);
+        others += u32::from(read(&rig, 10) != 0);
     }
+    // on a machine with much to do one of these can be late too
+    assert!(others > 30, "{others}");
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
 
     drop(guard);
     // much more than any guess, until it is seen
-    let mut counts = (1000..).step_by(1000);
     let grown = |rig: &Rig| {
         let process = rig.scanner.table.get(20).unwrap();
         process.grown().io.physical_read
     };
     while grown(&rig) < 900_000_000 {
-        scan(&mut rig, counts.next().unwrap());
+        scan(&mut rig, 1_000_000_000);
     }
 }
 

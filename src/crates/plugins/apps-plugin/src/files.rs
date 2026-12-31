@@ -318,6 +318,10 @@ impl Walk<'_> {
     }
 
     /// True when this descriptor need not be read now. If not, [`Self::found`] is to be called with its link.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "others tell all at once")
+    )]
     pub fn still_known(&mut self, number: u32, inode: u64) -> bool {
         let Some(mut old) = self.last_time(number) else {
             return false;

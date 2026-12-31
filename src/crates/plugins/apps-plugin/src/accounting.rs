@@ -97,19 +97,21 @@ impl<S: System> Accounting<S> {
         self.families
             .update(table, files, &self.app_groups, &mut self.names, now());
         let apps = &mut self.families.apps.targets;
-        self.ebpf_available = self.ebpf.update(table, apps, now);
+        self.ebpf_available = self.ebpf.update(table, apps);
 
         let mut all = Counters::default();
         for process in table.iter() {
             all = all.plus(process.rates);
         }
         // read last, so that it has at least what the processes have
-        let ticks = self.system.cpu().unwrap_or_else(|error| {
+        let time = self.system.cpu().unwrap_or_else(|error| {
             tracing::debug!("cannot read the processor time of the system: {error}");
-            Cpu::default()
+            Some((Cpu::default(), 0))
         });
-        let (hz, processors) = (self.system.ticks(), self.system.processors());
-        self.shares = shares(self.processors.rate(ticks, now(), hz, processors), &all);
+        self.shares = time.map_or(Shares::WHOLE, |(ticks, processors)| {
+            let hz = self.system.ticks();
+            shares(self.processors.rate(ticks, now(), hz, processors), &all)
+        });
         Ok(())
     }
 

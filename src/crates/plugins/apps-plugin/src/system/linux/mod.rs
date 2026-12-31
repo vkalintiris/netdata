@@ -10,7 +10,7 @@ use std::{
     io::{self, Read as _, Write as _},
     mem::MaybeUninit,
     os::fd::{AsFd, OwnedFd},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -20,13 +20,17 @@ use nix::{
 };
 use rustix::fs::{CWD, Mode, OFlags, RawDir, openat, readlinkat_raw};
 
-use super::{Stat, Status, System, under};
+use super::{Known, Stat, Status, System};
 use crate::{
     counters::{Cpu, Io, NANOSECONDS},
     files::Walk,
+    options::Files,
 };
 
 mod parse;
+
+/// Whether open files are followed unless the user says otherwise.
+pub const FILES: Files = Files::Auto;
 
 /// How files are opened.
 const READ: OFlags = OFlags::RDONLY
@@ -53,6 +57,15 @@ pub struct Linux {
     uptime: u64,
     processors: u64,
     until_recount: u32,
+}
+
+/// A path of the host, which `prefix` leads to when we are in a container.
+fn under(prefix: &Path, path: &str) -> PathBuf {
+    if prefix.as_os_str().is_empty() {
+        path.into()
+    } else {
+        prefix.join(path.trim_start_matches('/'))
+    }
 }
 
 /// `PID/file` with its end, in a small buffer.
@@ -104,6 +117,10 @@ fn read<'a>(proc: &OwnedFd, text: &'a mut [u8], name: &CStr) -> io::Result<&'a [
     Ok(text.get(..length).unwrap_or_default())
 }
 
+/// What gives the program its rights.
+pub const RIGHTS: &str =
+    "the capabilities cap_dac_read_search and cap_sys_ptrace, or to be of root with mode 4750";
+
 /// Whether we may read what the kernel shows only to the user of a process and to those with special rights.
 pub fn check_rights() -> io::Result<()> {
     std::fs::read("/proc/1/io")
@@ -140,6 +157,8 @@ impl Linux {
 }
 
 impl System for Linux {
+    const KNOWN: Known = Known::ALL;
+
     fn begin_scan(&mut self) -> io::Result<()> {
         // the kernel dates the start of processes by this clock, which runs on while the system is suspended
         let now = clock_gettime(ClockId::CLOCK_BOOTTIME)?;
@@ -251,7 +270,7 @@ impl System for Linux {
         }
     }
 
-    fn cpu(&mut self) -> io::Result<Cpu> {
+    fn cpu(&mut self) -> io::Result<Option<(Cpu, u64)>> {
         if self.until_recount == 0 {
             // with hundreds of processors it is longer than the buffer
             let file = openat(
@@ -272,11 +291,8 @@ impl System for Linux {
             self.text.get_mut(..512).unwrap_or_default(),
             c"stat",
         )?;
-        parse::cpu(text, self.guests).ok_or_else(malformed)
-    }
-
-    fn processors(&self) -> u64 {
-        self.processors
+        let time = parse::cpu(text, self.guests).ok_or_else(malformed)?;
+        Ok(Some((time, self.processors)))
     }
 
     fn ticks(&self) -> u64 {
