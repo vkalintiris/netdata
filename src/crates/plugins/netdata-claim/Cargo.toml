@@ -1,0 +1,28 @@
+[package]
+name = "netdata-claim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Writes claim.conf on Windows, for the installer and for users"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "NetdataClaim"
+path = "src/main.rs"
+# it has no tests, and on Windows a test binary with its manifest would ask for elevation
+test = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

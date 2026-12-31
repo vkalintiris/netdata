@@ -135,6 +135,7 @@ members = [
     "plugins/nd-plugin-test",
     "plugins/nd-run",
     "plugins/ndsudo",
+    "plugins/netdata-claim",
     "plugins/netlink",
     "plugins/network-viewer-plugin",
     "plugins/nfacct-plugin",
