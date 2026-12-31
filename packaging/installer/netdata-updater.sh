@@ -1417,7 +1417,8 @@ update_build() {
     restore_preview_channel
 
     # We no longer store checksum info here. but leave this so that we clean up all environment files upon next update.
-    sed -i '/NETDATA_TARBALL/d' "${ENVIRONMENT_FILE}"
+    # The suffix is for the sed of BSD, which takes none without an argument.
+    sed -i.old '/NETDATA_TARBALL/d' "${ENVIRONMENT_FILE}" && rm -f "${ENVIRONMENT_FILE}.old"
 
     info "Updating tarball checksum info"
     echo "${NEW_CHECKSUM}" > "${NETDATA_LIB_DIR}/netdata.tarball.checksum"
