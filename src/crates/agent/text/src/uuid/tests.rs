@@ -39,3 +39,31 @@ fn derived_from_content() {
 fn lower_bytes() -> &'static [u8] {
     b"550e8400-e29b-41d4-a716-446655440000"
 }
+
+/// The values are those of `XXH3_64bits()` of the C library.
+#[test]
+fn the_token_of_the_services_is_that_of_c() {
+    for (id, token) in [
+        (
+            "00000000000000000000000000000000",
+            15_034_821_391_391_295_848,
+        ),
+        (
+            "0123456789abcdef0123456789abcdef",
+            2_806_489_347_123_921_551,
+        ),
+        (
+            "01234567-89AB-CDEF-0123-456789abcdef",
+            2_806_489_347_123_921_551,
+        ),
+        (
+            "fffefdfc-fbfa-f9f8-8040-201008040201",
+            5_531_136_924_804_939_837,
+        ),
+    ] {
+        assert_eq!(service_token(id), Some(token), "{id}");
+    }
+    for bad in ["", "0123", &"g".repeat(32), &"-".repeat(36)] {
+        assert_eq!(service_token(bad), None, "{bad}");
+    }
+}

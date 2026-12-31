@@ -78,5 +78,10 @@ pub fn from_hash(payload: &[u8]) -> Uuid {
     uuid
 }
 
+/// The number by which processes of one agent know each other, from `NETDATA_INVOCATION_ID`. `netipc_auth_token()` in C.
+pub fn service_token(invocation: &str) -> Option<u64> {
+    parse(invocation).map(|id| twox_hash::XxHash3_64::oneshot(&id))
+}
+
 #[cfg(test)]
 mod tests;
