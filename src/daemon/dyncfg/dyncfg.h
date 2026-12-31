@@ -93,6 +93,9 @@ bool dyncfg_transaction_is_echo(const char *transaction);
 // a removed configuration goes away only after the callback of the removal has returned
 bool dyncfg_exists(const char *id);
 
+// true when the user disabled this job or its template; the job may not be registered yet
+bool dyncfg_job_is_user_disabled(const char *id);
+
 void dyncfg_init(bool load_saved);
 void dyncfg_shutdown(void);
 

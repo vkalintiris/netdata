@@ -126,6 +126,7 @@ Alerts created or modified through the Netdata UI or API behave differently:
 
 - **UI/API changes replace** any existing definition with the same name
 - This is the only case where a definition overwrites another
+- If you disable an alert there, it stays disabled when you change its definition. To run it again, enable it.
 
 When you edit an alert through the dashboard, it completely replaces any file-based definition with that name.
 

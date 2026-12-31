@@ -8,13 +8,9 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
-	paramSort          = "__sort"
-	maxQueryTextLength = 4096
-
 	// queryStoreWaitColumn is the column of sys.query_store_wait_stats that the wait columns need.
 	queryStoreWaitColumn = "total_query_wait_time_ms"
 )
@@ -82,8 +78,9 @@ var queryColumns = slices.Concat(
 		},
 		{
 			ColumnMeta: funcapi.ColumnMeta{
-				Name:      "Query",
-				Tooltip:   "Query",
+				Name: "Query",
+				Tooltip: "Text of the query without its parameter list. Rows with the same text can differ in the types of " +
+					"their parameters. Query Plan shows the text with the list.",
 				Type:      funcapi.FieldTypeString,
 				Visible:   true,
 				Transform: funcapi.FieldTransformSQL,
@@ -98,7 +95,11 @@ var queryColumns = slices.Concat(
 		},
 		totalTimeColumn(queryColumnTotalTime, "Total Time", "Total Time").of("avg_duration", "total_elapsed_time"),
 		totalTimeColumn("totalCpu", "Total CPU", "Total CPU Time").of("avg_cpu_time", "total_worker_time"),
-		totalTimeColumn(queryColumnLockWait, "Lock Wait", "Total Lock Wait Time").ofWaits("rs.lock_wait_ms"),
+		totalTimeColumn(
+			queryColumnLockWait,
+			"Lock Wait",
+			"Time spent waiting for locks. Every thread of a parallel query counts, so this can exceed the total time.",
+		).ofWaits("rs.lock_wait_ms"),
 		totalCountColumn("totalReads", "Total Reads", "Total Logical Reads").
 			of("avg_logical_io_reads", "total_logical_reads").
 			as("CONVERT(BIGINT, ROUND(SUM(rs.avg_logical_io_reads * rs.count_executions), 0))"),
@@ -372,7 +373,7 @@ func (c queryColumn) scanSpec() sqlquery.ScanColumnSpec {
 		if c.id == queryColumnText {
 			spec.Transform = func(v any) any {
 				s, _ := v.(string)
-				return strmutil.TruncateText(s, maxQueryTextLength)
+				return tableQueryText(s)
 			}
 		}
 	case funcapi.FieldTypeInteger, funcapi.FieldTypeTimestamp:

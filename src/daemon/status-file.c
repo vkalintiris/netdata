@@ -2022,7 +2022,7 @@ void daemon_status_file_shutdown_gave_up(const char *services, const char *threa
     daemon_status_file_session_status_writer_leave();
 }
 
-// The end of the Agent leaves a database open, because some thread still uses it or may do so. The first reason stays.
+// The end of the Agent leaves a database open, because some thread still uses it or may do so, or no time was left. The first reason stays.
 void daemon_status_file_shutdown_left_database_open(const char *reason) {
     daemon_status_file_session_status_writer_enter();
     dsf_acquire(session_status);

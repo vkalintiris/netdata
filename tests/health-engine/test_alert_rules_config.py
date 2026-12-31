@@ -212,12 +212,68 @@ def test_an_own_alert_that_is_switched_off(rules, tmp_path):
     assert before["new"][1] == "disabled" and after["other"][1] == "disabled" and levels(trace) == []
 
 
+@pytest.mark.parametrize("all_off", [False, True], ids=["itself", "with all others"])
+def test_a_change_does_not_switch_an_alert_on(rules, tmp_path, all_off):
+    high, off = {"disk.root": 95}, ALL if all_off else DISK
+    change = {"warning": {"is": "above", "limit": 40, "clear": 30}}
+    trace = rules([ROOT, run(20, high), ask("disable", off), run(20, high), ask("update", payload={"enabled": False}), ask("update", payload=change),
+                   run(20, high), tree(), {"do": "reload"}, run(20, high), tree()], root=tmp_path)
+    codes, listed = zip(*answers(trace))
+    assert codes == (200 if all_off else 298, 298, 298, 200, 200)
+    assert [jobs(answer)["disk_usage"][1] for answer in listed[3:]] == ["disabled"] * 2
+    assert levels(trace) == [("disk_usage", "clear", "critical"), ("disk_usage", "critical", "clear")]
+
+    # after a restart too, until somebody switches it on
+    trace = rules([ROOT, run(20, high), tree(), ask("update", payload=change), run(20, high), ask("enable", off), run(20, high), ask("get")],
+                  root=tmp_path, start={"at": BEGIN + 200})
+    (_, listed), (code, _), (_, _), _ = answers(trace)
+    assert code == 298 and jobs(listed)["disk_usage"][1] == "disabled" and limits(trace) == (40, 90)
+    assert levels(trace) == [("disk_usage", "clear", "critical")]
+    assert [r["now"] > BEGIN + 240 for r in scenario.records(trace, "alert_rule")] == [True]
+
+
+def test_a_new_alert_below_alerts_that_are_off_never_runs(rules):
+    """Not even in a run between its rules and what the page says about it."""
+    high = {"disk.root": 95}
+    steps = [ROOT, run(20, high), ask("disable", ALL), run(20, high), {"do": "when_changed", "alert": "new", "run": 1}, ask("add", ALL, NEW, "new")]
+    trace = rules([*steps, run(20, high), tree(), ask("enable", ALL), run(20, high)])
+    (_, _), (code, _), (_, listed), _ = answers(trace)
+    assert code == 298 and jobs(listed)["new"][1] == "disabled"
+    assert [(name, end) for name, _, end in levels(trace) if name == "new"] == [("new", "warning")]
+    assert [r["now"] > BEGIN + 60 for r in scenario.records(trace, "alert_rule") if r["name"] == "new"] == [True]
+
+
+def test_an_alert_that_is_as_in_its_file_again_stays_off_with_all_others(rules):
+    high = {"disk.root": 95}
+    trace = rules([ROOT, run(1, {"disk.root": 10}), ask("update", payload={"warning": {"is": "above", "limit": 40, "clear": 30}}), ask("disable", ALL), run(20, high),
+                   ask("remove"), run(20, high), tree(), ask("enable", ALL), run(20, high), tree()])
+    (_, _), (_, _), (code, _), (_, listed), _, (_, last) = answers(trace)
+    assert code == 200 and [jobs(answer)["disk_usage"][1] for answer in (listed, last)] == ["disabled", "running"]
+    assert levels(trace) == [("disk_usage", "clear", "critical")]
+    assert [r["now"] > BEGIN + 40 for r in scenario.records(trace, "alert_rule")] == [True]
+
+
+@pytest.mark.parametrize("before, after", [("enable", "disable"), ("disable", "enable")])
+def test_all_alerts_are_switched_while_one_is_added(rules, before, after):
+    """What somebody wants of all alerts holds for the new one too, although the page has already asked for what it said before."""
+    high, is_on = {"disk.root": 95}, after == "enable"
+    trace = rules([ROOT, run(1, high), ask(before, ALL), {"do": "when_changed", "alert": "new", "questions": [ask(after, ALL)]}, ask("add", ALL, NEW, "new"),
+                   run(20, high), tree(), ask("disable" if is_on else "enable", ALL), run(20, high), tree()])
+    *_, (code, _), (_, listed), _, (_, last) = answers(trace)
+    assert code == (200 if is_on else 298)
+    assert [jobs(answer)["new"][1] for answer in (listed, last)] == (["running", "disabled"] if is_on else ["disabled", "running"])
+    found = [(end, r["now"] > BEGIN + 21) for (name, _, end), r in zip(levels(trace), scenario.records(trace, "alert_rule")) if name == "new"]
+    assert found == ([("warning", False), ("clear", True)] if is_on else [("warning", True)])
+
+
 def test_a_name_that_dyncfg_cannot_store(rules):
     """It can only be changed in the file; the page would say that it is off, until a restart."""
     name, id = "\u03b1" * 50, "%CE%B1" * 50
     text = USAGE.replace("alert: disk_usage", f"alert: {name}")
-    trace = rules([ROOT, run(20, {"disk.root": 95}), ask("disable", ALL + ":" + id), run(20, {"disk.root": 95})], text)
-    assert answers(trace)[-1][0] == 400 and [end for _, _, end in levels(trace)] == ["critical"]
+    trace = rules([ROOT, run(20, {"disk.root": 95}), ask("disable", ALL + ":" + id), run(20, {"disk.root": 95}), tree()], text)
+    (code, answer), (_, listed) = answers(trace)
+    assert code == 500 and "nothing was changed" in json.dumps(answer) and jobs(listed)[id][1] == "running"
+    assert [end for _, _, end in levels(trace)] == ["critical"]
 
 
 def test_an_update_of_the_package_does_not_switch_an_alert_on(rules):
@@ -255,7 +311,7 @@ def test_a_file_that_switches_its_alert_on(rules):
     (ask("add", ALL, NEW, "disk_usage"), "exists"),
     (ask("add", ALL, NEW, "old_usage"), "old_usage"),
     (ask("add", ALL, NEW, "a%62"), "write the name as ab"),
-    (ask("add", ALL, NEW, "n" * 300), "too long"),
+    (ask("add", ALL, NEW, "n" * 300), "nothing was changed"),
     (ask("update", payload={"exceptions": [{"labels": {"mount_point": "/"}, "warning": {"limit": 40, "clear": 30}}]}), "say what the value is"),
     (ask("userconfig", ALL, {**NEW, "annotations": {"summary": "{{ " + "(" * 20000 + "1" + ")" * 20000 + " }}"}}, "new"), "nested too deep"),
     (ask("update", payload={"exceptions": [{"labels": {str(n): "" for n in range(60000)}}]}), "larger than"),

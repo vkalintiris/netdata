@@ -115,7 +115,7 @@ def answers(trace, root):
             lines = f"== {r['now'] - first} tool {r['name']} {r['arguments']} {tool_said(r)}"
             yield from (numbered(line) for line in lines.splitlines(keepends=True) if line.strip())
             continue
-        more = "".join(f" {name}={r[name]!r}" for name in ("expires_in", "no_cache", "header") if name in r)
+        more = "".join(f" {name}={r[name]!r}" for name in ("expires_in", "no_cache", "header") if name in r and r[name] != outside.FOR_BROWSERS)
         answer = "\n".join(about_alerts(r["answer"])) if "topology" in r["query"] and r["code"] == 200 else plain(r["answer"])
         text = f"== {r['now'] - first} {r['path']}?{r['query']} {r['code']} {r['type']}{more}\n{answer}\n"
         for line in numbered(text).split("\n")[:-1]:

@@ -47,7 +47,8 @@ static void mrg_stress(void *ptr) {
         step = -1;
     }
 
-    while(!__atomic_load_n(&t->stop, __ATOMIC_RELAXED) && !nd_thread_signaled_to_cancel()) {
+    // stop is checked last: a thread that starts late still does one round
+    do {
         for (ssize_t i = start; i != end; i += step) {
             struct mrg_stress_entry *e = &t->array[i];
 
@@ -59,7 +60,7 @@ static void mrg_stress(void *ptr) {
 
             __atomic_add_fetch(&t->updates, 1, __ATOMIC_RELAXED);
         }
-    }
+    } while(!__atomic_load_n(&t->stop, __ATOMIC_RELAXED) && !nd_thread_signaled_to_cancel());
 }
 
 static int mrg_unittest_expect_counter_sub(
@@ -1922,7 +1923,9 @@ static int mrg_jv2_real_writer_unittest(void) {
     int errors = 0;
 
     enum { TEST_FILENO = 11 };
-    enum { START_TIME = 100, END_SHORT = 200, END_LONG = 400 };
+    // a present-day epoch: its microseconds do not fit in a 32-bit time_t, so on such builds
+    // this also catches a writer that narrows them before converting to seconds
+    enum { START_TIME = 1700000000, END_SHORT = START_TIME + 100, END_LONG = START_TIME + 300 };
 
     struct jv2_journal_fixture fx;
     if(!jv2_journal_fixture_init(&fx, TEST_FILENO))
@@ -2022,6 +2025,14 @@ static int mrg_jv2_real_writer_unittest(void) {
                     fprintf(stderr, "ERROR: the serialized page ends at %ld (expected %d) - "
                                     "the writer kept the wrong duplicate\n",
                             (long)got_end_s, END_LONG);
+                    errors++;
+                }
+                // the reader selects pages by both deltas, so check them as they are on disk
+                uint32_t want_start_s = (uint32_t)(START_TIME - journal_start_s);
+                uint32_t want_end_s = (uint32_t)(END_LONG - journal_start_s);
+                if(page_list[0].delta_start_s != want_start_s || page_list[0].delta_end_s != want_end_s) {
+                    fprintf(stderr, "ERROR: the serialized page has deltas %u - %u (expected %u - %u)\n",
+                            page_list[0].delta_start_s, page_list[0].delta_end_s, want_start_s, want_end_s);
                     errors++;
                 }
                 if(page_list[0].extent_index >= j2->extent_count) {
@@ -3080,7 +3091,7 @@ cleanup:
     return errors;
 }
 
-int mrg_unittest(void) {
+int mrg_unittest(unsigned stress_ms) {
     int errors = dbengine_accounting_helpers_unittest();
     errors += mrg_read_promises_unittest();
     errors += mrg_destroy_referenced_metric_unittest();
@@ -3181,7 +3192,6 @@ int mrg_unittest(void) {
     size_t entries = 100000;  // Reduced from 1M to make deletion test feasible
     size_t threads = _countof(mrg->index) / 3 + 1;
     size_t tiers = 3;
-    size_t run_for_secs = 5;
     fprintf(stderr, "preparing stress test of %zu entries...\n", entries);
     struct mrg_stress t = {
         .mrg = mrg,
@@ -3219,7 +3229,7 @@ int mrg_unittest(void) {
         th[i] = nd_thread_create(buf, NETDATA_THREAD_OPTION_DONT_LOG, mrg_stress, &t);
     }
 
-    sleep_usec(run_for_secs * USEC_PER_SEC);
+    sleep_usec(stress_ms * USEC_PER_MS);
     __atomic_store_n(&t.stop, true, __ATOMIC_RELAXED);
 
     for(size_t i = 0; i < threads ; i++)
@@ -3243,12 +3253,12 @@ int mrg_unittest(void) {
                      ended_ut - started_ut);
 
     fprintf(stderr, "DBENGINE METRIC: updates performance: %0.2fk/sec total, %0.2fk/sec/thread\n",
-                     (double)t.updates / (double)((ended_ut - started_ut) / USEC_PER_SEC) / 1000.0,
-                     (double)t.updates / (double)((ended_ut - started_ut) / USEC_PER_SEC) / 1000.0 / threads);
+                     (double)t.updates / ((double)(ended_ut - started_ut) / USEC_PER_SEC) / 1000.0,
+                     (double)t.updates / ((double)(ended_ut - started_ut) / USEC_PER_SEC) / 1000.0 / threads);
 
     fprintf(stderr, "DBENGINE METRIC: addition rate: %0.2fk/sec, search rate: %0.2fk/sec, deletion rate: %zu/%zu attempted\n",
-                     (double)stats.additions / (double)((ended_ut - started_ut) / USEC_PER_SEC) / 1000.0,
-                     (double)(stats.search_hits + stats.search_misses) / (double)((ended_ut - started_ut) / USEC_PER_SEC) / 1000.0,
+                     (double)stats.additions / ((double)(ended_ut - started_ut) / USEC_PER_SEC) / 1000.0,
+                     (double)(stats.search_hits + stats.search_misses) / ((double)(ended_ut - started_ut) / USEC_PER_SEC) / 1000.0,
                      stats.deletions, stats.deletions + stats.delete_misses);
 
     // Phase 3: Measure final statistics
@@ -3257,19 +3267,40 @@ int mrg_unittest(void) {
     fprintf(stderr, "DBENGINE METRIC: final MRG state - %zu entries, %zd acquired\n",
                      final_stats.entries, final_stats.entries_acquired);
 
+    // every update expanded the retention of its metric by one second on each side, so none may be lost
+    size_t wrong_retention = 0;
+    for(size_t i = 0; i < entries ;i++) {
+        struct mrg_stress_entry *e = &t.array[i];
+        time_t first = 0, last = 0;
+        METRIC *m = mrg_metric_get_and_acquire_by_uuid(mrg, &e->uuid, (Word_t)&test_ctx_0);
+        if(m) {
+            mrg_metric_get_retention(mrg, m, &first, &last, NULL);
+            mrg_metric_release(mrg, m);
+        }
+        if(first != e->after || last != e->before)
+            wrong_retention++;
+    }
+    if(!t.updates || wrong_retention) {
+        fprintf(stderr, "ERROR: MRG stress: %zu updates, %zu of %zu metrics have wrong retention\n",
+                t.updates, wrong_retention, entries);
+        errors++;
+    }
+
     freez(t.array);
 
     // Destroy MRG (will handle cleanup of any remaining metrics)
     size_t leaked = mrg_destroy(mrg);
     if(leaked > 0) {
-        fprintf(stderr, "DBENGINE METRIC: warning - %zu metrics still referenced during destroy\n", leaked);
+        fprintf(stderr, "ERROR: DBENGINE METRIC: %zu metrics still referenced during destroy\n", leaked);
+        errors++;
     } else {
         fprintf(stderr, "DBENGINE METRIC: all metrics properly cleaned up\n");
     }
 
-    fprintf(stderr, "DBENGINE METRIC: all tests passed!\n");
+    if(!errors)
+        fprintf(stderr, "DBENGINE METRIC: all tests passed!\n");
 
-    return 0;
+    return errors;
 }
 
 // ============================================================================

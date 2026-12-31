@@ -6,7 +6,7 @@
 use crate::{
     database::{Database, turn, turn_until},
     failure::Failure,
-    interface::Model,
+    interface::{Closing, Model},
     loose, told,
     work::Work,
 };
@@ -55,6 +55,8 @@ pub struct Models {
     /// `None` when there is nothing more to open.
     unopened: Mutex<Option<Unopened>>,
     shrink_after_s: AtomicI64,
+    /// The Agent ends: what is stored now does nothing else that needs the disk.
+    is_last: AtomicBool,
 }
 
 /// When the file was tried, by the clock that nobody sets.
@@ -74,6 +76,7 @@ impl Models {
             is_damaged: AtomicBool::new(false),
             unopened: Mutex::default(),
             shrink_after_s: AtomicI64::new(0),
+            is_last: AtomicBool::new(false),
         };
         match fs::remove_file(&models.mark) {
             Ok(()) => models.set_aside(now_us),
@@ -148,10 +151,16 @@ impl Models {
         now_s: i64,
     ) -> Result<(), Failure> {
         self.opened(false)?;
+        let is_last = self.is_last.load(Ordering::Relaxed);
         self.noted(self.database.write(|writer| {
+            if is_last {
+                // without it, the last batch is stored all the same
+                let _ = writer.work().run_once("PRAGMA wal_autocheckpoint=0");
+            }
             let result =
                 writer.write(|work| write(work, models, keep_s, prune_before_s, prune_most));
-            if !result.is_err_and(Failure::is_of_the_file)
+            if !is_last
+                && !result.is_err_and(Failure::is_of_the_file)
                 && now_s >= self.shrink_after_s.load(Ordering::Relaxed)
             {
                 let next_s = now_s.saturating_add(SHRINK_EVERY_S);
@@ -161,6 +170,11 @@ impl Models {
             }
             result
         }))
+    }
+
+    /// From now on [`Models::store`] neither copies the log into the file nor gives free pages back: on a slow disk that takes long.
+    pub fn store_only(&self) {
+        self.is_last.store(true, Ordering::Relaxed);
     }
 
     /// Gives the newest `most` models of a dimension that begin at `after_s` or later to `visit`, the oldest of them first.
@@ -185,8 +199,8 @@ impl Models {
         }))
     }
 
-    /// Nothing is stored or loaded from now on. Returns whether the file is closed.
-    pub fn close(&self) -> bool {
+    /// Nothing is stored or loaded from now on. `most`: for the disk.
+    pub fn close(&self, most: Duration) -> Closing {
         // else a thread is at the opening now, and may use the file after this
         let is_known = match turn_until(&self.unopened, Instant::now() + PATIENCE) {
             Some(mut unopened) => {
@@ -195,7 +209,10 @@ impl Models {
             }
             None => false,
         };
-        self.database.close(PATIENCE) && is_known
+        match self.database.close(PATIENCE, most) {
+            Closing::Done if !is_known => Closing::InUse,
+            closing => closing,
+        }
     }
 
     fn usable(&self) -> Result<(), Failure> {

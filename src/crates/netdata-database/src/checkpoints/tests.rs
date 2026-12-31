@@ -48,7 +48,7 @@ fn the_thread_copies_a_long_log_into_the_file() {
         assert!(Instant::now() < until, "nobody copies the log");
         thread::sleep(Duration::from_millis(5));
     }
-    checkpoints.stop();
+    assert!(checkpoints.stop(PATIENCE));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn who_writes_much_waits_for_the_thread_when_the_log_is_long() {
     assert_eq!((state.asked, state.done), (1, 1));
     drop(state);
 
-    checkpoints.stop();
+    assert!(checkpoints.stop(PATIENCE));
     checkpoints.wait();
     let state = turn(&checkpoints.state);
     assert_eq!((state.asked, state.done), (2, 1));
@@ -89,7 +89,28 @@ fn who_writes_copies_a_very_long_log_now_and_then() {
     assert_eq!(asked(&checkpoints), before);
     assert!(!checkpoints.committed(1));
     assert!(checkpoints.committed(very_long));
-    checkpoints.stop();
+    assert!(checkpoints.stop(PATIENCE));
+}
+
+#[test]
+fn the_end_does_not_wait_for_ever_for_the_thread() {
+    settings::set_usual();
+    let directory = TempDir::new().expect("a directory");
+    let (file, _writer) = open(&directory);
+    let checkpoints = start(&file);
+    assert!(checkpoints.stop(PATIENCE));
+    assert!(checkpoints.stop(Duration::ZERO), "it ended already");
+
+    // as one that a write to the disk keeps
+    let (end, may_end) = std::sync::mpsc::channel::<()>();
+    let stuck = thread::spawn(move || {
+        let _ = may_end.recv_timeout(PATIENCE);
+    });
+    *turn(&checkpoints.thread) = Some(stuck);
+    let begun = Instant::now();
+    assert!(!checkpoints.stop(Duration::from_millis(50)));
+    assert!(begun.elapsed() < PATIENCE);
+    drop(end);
 }
 
 #[test]

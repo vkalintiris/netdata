@@ -16,9 +16,9 @@ use crate::page::{
     self, ACCEPTED, ACCEPTED_BUT_OFF, Answer, Command, Form, Kind, NOT_IMPLEMENTED, OK, Origin,
     REFUSED, Request, Status, UNKNOWN, message,
 };
-#[cfg(feature = "agent-tests")]
-use crate::trace;
 use crate::{cloud, definitions, round, settings};
+#[cfg(feature = "agent-tests")]
+use crate::{player, trace};
 
 #[derive(Default)]
 struct State {
@@ -233,10 +233,13 @@ fn configure(request: &Request<'_>) -> Answer {
         Command::Get => in_form(Form::Json, form),
         Command::Schema => message(NOT_IMPLEMENTED, "schema not implemented yet"),
         Command::ToFile => to_file(alert, payload),
-        Command::Update => match replace(alert, payload, is_saved, "update") {
-            Ok(status) => message(status, "updated"),
-            Err(refused) => refused,
-        },
+        Command::Update => {
+            if let Err(refused) = replace(alert, payload, is_saved, "update") {
+                return refused;
+            }
+            follow_page(alert);
+            message(status_of(alert), "updated")
+        }
         Command::Disable if !is_on => message(OK, "already disabled"),
         Command::Disable => {
             switch(alert, false);
@@ -269,6 +272,7 @@ fn add(name: &[u8], payload: &[u8], is_saved: bool) -> Answer {
     }
     // this can switch it off
     list(name);
+    follow_page(name);
     message(status_of(name), "accepted")
 }
 
@@ -290,6 +294,22 @@ fn switch(name: &[u8], is_on: bool) {
     page::show::<HealthD>(name, is_on);
 }
 
+fn follow_page(name: &[u8]) {
+    page::follow::<HealthD>(name, |is_off| {
+        let state = lock(&STATE);
+        let Some(alert) = state.configuration.get(name) else {
+            return true;
+        };
+        let is_on = !is_off && alert.has_rule_that_is_on();
+        if alert.is_on == is_on {
+            return true;
+        }
+        drop(state);
+        switch(name, is_on);
+        false
+    });
+}
+
 /// Changes the alert with this name, and then renews its alerts on all hosts.
 fn change(name: &[u8], change: impl FnOnce(&mut Configuration)) {
     {
@@ -301,8 +321,8 @@ fn change(name: &[u8], change: impl FnOnce(&mut Configuration)) {
     round::renew(name);
 }
 
-/// Takes the rules of a payload into use. Returns the status of the answer.
-fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<u16, Answer> {
+/// Takes the rules of a payload into use. An alert that a person has switched off stays off.
+fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<(), Answer> {
     let definitions = read_payload(name, payload, Need::Required, is_saved).map_err(|error| {
         // A saved change has no caller who reads the answer. The reason stays out of the log: the texts of an alert can be
         // confidential.
@@ -331,8 +351,13 @@ fn replace(name: &[u8], payload: &[u8], is_saved: bool, action: &str) -> Result<
         }
         rules.push(rule);
     }
-    change(name, |configuration| configuration.replace(name, rules));
-    Ok(status_of(name))
+    let is_off = page::is_switched_off::<HealthD>(name);
+    #[cfg(feature = "agent-tests")]
+    player::before_change(name);
+    change(name, |configuration| {
+        configuration.replace(name, rules, is_off);
+    });
+    Ok(())
 }
 
 fn read_payload(

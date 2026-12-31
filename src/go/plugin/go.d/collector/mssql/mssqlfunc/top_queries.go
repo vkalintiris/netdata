@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -15,8 +16,6 @@ import (
 const (
 	topQueriesMethodID = "top-queries"
 	topQueriesName     = "Top Queries"
-
-	queryTextWarning = "WARNING: Query text may contain unmasked literals (potential PII)."
 
 	// topQueriesInfoHelp is for a dashboard that has no answer yet. The period is an option of the job.
 	topQueriesInfoHelp = "The queries that cost the most, from Query Store. " +
@@ -29,7 +28,7 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             topQueriesMethodID,
 		Name:           topQueriesName,
-		UpdateEvery:    10,
+		UpdateEvery:    60, // the read can be expensive
 		Help:           topQueriesInfoHelp,
 		RequireCloud:   true,
 		RawRequest:     true,
@@ -41,6 +40,7 @@ func topQueriesFunctionConfig() funcapi.FunctionConfig {
 // funcTopQueries lists the queries that cost the most in the last days. Query Store answers, or the plan cache when no
 // database has a Query Store that can be read.
 type funcTopQueries struct {
+	rawFunction
 	router    *router
 	planCache *planCache
 }
@@ -53,16 +53,6 @@ func newFuncTopQueries(r *router) *funcTopQueries {
 }
 
 var _ funcapi.RawMethodHandler = (*funcTopQueries)(nil)
-
-func (f *funcTopQueries) Cleanup(context.Context) {}
-
-func (f *funcTopQueries) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcTopQueries) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
 
 // Discovery and the read share a single deadline. A saved sort may no longer be
 // available after a source change, so distinguish it from an unknown ID.
@@ -92,7 +82,11 @@ func (f *funcTopQueries) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 			return f.errorResponse(queryCtx, timeout, err)
 		}
 		if req.Info {
-			return &funcapi.FunctionResponse{Status: 200, RequiredParams: []funcapi.ParamConfig{source.sortParam()}, Help: source.help}
+			return &funcapi.FunctionResponse{
+				Status:         200,
+				RequiredParams: []funcapi.ParamConfig{source.sortParam()},
+				Help:           source.help,
+			}
 		}
 		response, err := f.read(queryCtx, source, sort)
 		// With cached columns, only the read may discover that every database became unreadable.
@@ -214,7 +208,7 @@ func (f *funcTopQueries) read(
 	}
 	notices := source.history.missing.texts()
 	response := queryTableResponse(source.cols, sort, source.sortParam(), notices, queryHistoryTableRows(found))
-	response.Help = source.help
+	response.Help = strings.TrimSpace(source.help + "\n\n" + source.history.offText())
 	response.RowLinks = r.queryPlanLink("Query Plan", "Show the plans of this query", "")
 	return response, nil
 }
@@ -245,7 +239,7 @@ func (r *router) topQueriesHelp(period string) string {
 
 func (f *funcTopQueries) errorResponse(
 	ctx context.Context,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	err error,
 ) *funcapi.FunctionResponse {
 	if errors.Is(err, errPlanCacheNotUsable) {

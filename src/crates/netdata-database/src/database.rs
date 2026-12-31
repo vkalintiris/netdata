@@ -3,7 +3,7 @@
 use crate::{
     connection::{File, Reader, Writer},
     failure::Failure,
-    interface::Cache,
+    interface::{Cache, Closing},
     told,
     turns::{Haste, Turn, Turns},
     work::Work,
@@ -13,8 +13,9 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
     },
-    thread::sleep,
+    thread::{self, sleep},
     time::{Duration, Instant},
 };
 
@@ -134,24 +135,59 @@ impl Database {
         }
     }
 
-    /// From now on nothing is read or written. When a thread needs longer than `patience` to end its work, the file stays open.
-    /// Returns whether it is closed.
-    pub(crate) fn close(&self, patience: Duration) -> bool {
-        let until = Instant::now() + patience;
+    /// From now on nothing is read or written. When a thread needs longer than `patience` to end its work, or the file more than `most`
+    /// to be closed, it stays open.
+    pub(crate) fn close(&self, patience: Duration, most: Duration) -> Closing {
+        let until = Instant::now() + patience.min(most);
         // the last one that closes moves the WAL into the file, which a reader cannot
         let are_closed = self.readers.close(until);
         let writer = self.writer_until(until);
         let (true, Some(mut writer)) = (are_closed, writer) else {
             let name = self.file().name();
             told::warning(&format!("SQL: {name}: it is still in use and stays open"));
-            return false;
+            return Closing::InUse;
         };
-        if let Some(writer) = writer.take() {
+        let Some(writer) = writer.take() else {
+            return Closing::Done;
+        };
+        let is_closed = is_done_within(most, move || {
             // the log has what does not work
             let _ = writer.work().run_once("PRAGMA optimize");
+        });
+        if !is_closed {
+            let name = self.file().name();
+            told::warning(&format!(
+                "SQL: {name}: there is no time to close it. The next start replays its log"
+            ));
+            return Closing::NoTime;
         }
-        true
+        Closing::Done
     }
+}
+
+/// Copying a long log into its file takes long on a slow disk, and nothing interrupts a thread that waits for the disk. So another
+/// one does the work, and goes on alone when it needs longer than `most`. Without any time the work is not begun.
+fn is_done_within(most: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    if most.is_zero() {
+        // what it owns stays as it is, until the process ends
+        std::mem::forget(work);
+        return false;
+    }
+    let (done, is_done) = mpsc::channel::<()>();
+    let worker = thread::Builder::new()
+        .name("DBCLOSE".into())
+        .spawn(move || {
+            work();
+            drop(done);
+        });
+    if is_done.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+        return false;
+    }
+    // without a thread the work was dropped, which closes the file too, but without a limit
+    if let Ok(worker) = worker {
+        let _ = worker.join();
+    }
+    true
 }
 
 /// Connections that read a file, as many as there are threads that do.

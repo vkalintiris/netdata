@@ -50,4 +50,7 @@ bool ml_flush_pending_models(ml_worker_t *worker);
 // Opens ml.db in the cache directory, after it set a damaged one aside. ml_fini() closes it.
 void ml_db_open();
 
+// ml_fini(), when the shutdown is aborted at abort_ut, by the monotonic clock, or never if that is 0.
+void ml_fini_before(usec_t abort_ut);
+
 #endif /* NETDATA_ML_PRIVATE_H */

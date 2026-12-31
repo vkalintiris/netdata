@@ -22,9 +22,7 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 	}
 
 	t.Run("Query Store without waits", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		expectQueryHistoryDatabases(mock, "it's ]")
 		mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 		mock.ExpectQuery(`SELECT TOP 0 \* FROM \[it's \]\]\]\.sys\.query_store_runtime_stats`).
@@ -36,13 +34,10 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 		assert.Equal(t, []string{
 			"queryHash", "query", "totalTime", "calls", "database", "avgTime", "stdevTime", "avgDop",
 		}, ids(cols))
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("Azure SQL Database", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		mock.ExpectQuery("sys.database_query_store_options").
 			WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("shop"))
 		mock.ExpectQuery("query_store_wait_stats").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
@@ -58,13 +53,10 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"queryHash", "query", "totalLockWait", "calls", "database"}, ids(cols))
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("plan cache", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		mock.ExpectQuery("dm_exec_query_stats").WillReturnRows(sqlmock.NewRows([]string{
 			"query_hash", "execution_count", "total_worker_time", "min_worker_time", "total_rows", "avg_duration",
 		}))
@@ -81,9 +73,7 @@ func TestQueryColumns_FollowTheServer(t *testing.T) {
 }
 
 func TestScanQueryColumns(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	cols := []queryColumn{
 		queryColumns[queryColumnIndex(queryColumns, "query")],
 		queryColumns[queryColumnIndex(queryColumns, "totalTime")],
@@ -91,6 +81,7 @@ func TestScanQueryColumns(t *testing.T) {
 	}
 	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"query", "totalTime", "calls", "lastPlan"}).
 		AddRow(strings.Repeat("q", maxQueryTextLength+1), 12.5, 7, 3).
+		AddRow("(@a int"+strings.Repeat(",@b decimal(18,2)", 500)+")SELECT 1", 2.5, 1, 4).
 		AddRow(nil, nil, nil, nil))
 	rows, err := db.Query("SELECT")
 	require.NoError(t, err)
@@ -101,6 +92,7 @@ func TestScanQueryColumns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{
 		{strings.Repeat("q", maxQueryTextLength-3) + "...", 12.5, int64(7), int64(3)},
+		{"SELECT 1", 2.5, int64(1), int64(4)},
 		{nil, nil, nil, int64(0)},
 	}, data)
 }

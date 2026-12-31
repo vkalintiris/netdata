@@ -7,12 +7,14 @@ package mssql
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,19 +29,33 @@ func TestIntegration_NetdataCausesNoErrors(t *testing.T) {
 	mustExec(t, admin, fmt.Sprintf(`CREATE LOGIN [%[1]s] WITH PASSWORD = '%[2]s';
 GRANT VIEW SERVER STATE TO [%[1]s];
 GRANT VIEW ANY DEFINITION TO [%[1]s];`, login, password))
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		_, _ = admin.ExecContext(ctx, fmt.Sprintf("USE msdb; DROP USER IF EXISTS [%s]; USE master", login))
+		_, err := admin.ExecContext(ctx, fmt.Sprintf("DROP LOGIN [%s]", login))
+		assert.NoError(t, err)
+	})
 	mustExec(t, admin, fmt.Sprintf(`CREATE EVENT SESSION [%[1]s] ON SERVER
 ADD EVENT sqlserver.error_reported(WHERE severity >= 11 AND sqlserver.client_app_name = N'%[2]s')
-ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS);
-ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName))
+ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`, session, applicationName))
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(
+			context.WithoutCancel(t.Context()),
+			fmt.Sprintf("DROP EVENT SESSION [%s] ON SERVER", session),
+		)
+		assert.NoError(t, err)
+	})
+	mustExec(t, admin, fmt.Sprintf("ALTER EVENT SESSION [%s] ON SERVER STATE = START", session))
 	closed, reserved := "nd_closed_"+id, "nd_reserved_"+id
 	for _, database := range []string{closed, reserved} {
-		mustExec(t, admin, fmt.Sprintf(
-			"CREATE DATABASE [%[1]s]; ALTER DATABASE [%[1]s] SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)", database))
+		mustExec(t, admin, fmt.Sprintf("CREATE DATABASE [%s]", database))
 		t.Cleanup(func() {
 			_, err := admin.ExecContext(context.WithoutCancel(t.Context()), fmt.Sprintf(
 				"ALTER DATABASE [%[1]s] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [%[1]s]", database))
 			assert.NoError(t, err)
 		})
+		mustExec(t, admin, fmt.Sprintf(
+			"ALTER DATABASE [%s] SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)", database))
 	}
 	mustExec(t, admin, fmt.Sprintf(
 		"CREATE TABLE [%s].dbo.orders (id int); ALTER DATABASE [%s] SET RESTRICTED_USER", closed, reserved))
@@ -51,14 +67,6 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName)
 			"SELECT COUNT(*) FROM [%s].sys.query_store_runtime_stats", closed)).Scan(&recorded))
 		return recorded > 0
 	}, 10*time.Second, 100*time.Millisecond)
-	t.Cleanup(func() {
-		ctx := context.WithoutCancel(t.Context())
-		_, err := admin.ExecContext(ctx, fmt.Sprintf("DROP EVENT SESSION [%s] ON SERVER", session))
-		assert.NoError(t, err)
-		_, _ = admin.ExecContext(ctx, fmt.Sprintf("USE msdb; DROP USER IF EXISTS [%s]; USE master", login))
-		_, err = admin.ExecContext(ctx, fmt.Sprintf("DROP LOGIN [%s]", login))
-		assert.NoError(t, err)
-	})
 
 	dsn, err := url.Parse(getDSN(t))
 	require.NoError(t, err)
@@ -69,6 +77,42 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, session, applicationName)
 	defer c.Cleanup(context.WithoutCancel(t.Context()))
 	require.NoError(t, c.Check(t.Context()))
 
+	// A session with the application name of a job step makes the Functions and the session history look for the job.
+	job := "nd_job_" + id
+	var jobStep string
+	require.NoError(t, admin.QueryRowContext(t.Context(), `DECLARE @id uniqueidentifier;
+EXEC msdb.dbo.sp_add_job @job_name = @p1, @job_id = @id OUTPUT;
+SELECT 'SQLAgent - TSQL JobStep (Job ' + CONVERT(varchar(34), CONVERT(binary(16), @id), 1) + ' : Step 1)'`, job).Scan(&jobStep))
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(
+			context.WithoutCancel(t.Context()),
+			"EXEC msdb.dbo.sp_delete_job @job_name = @p1",
+			job,
+		)
+		assert.NoError(t, err)
+	})
+	runJobStep(t, jobStep)
+	require.Eventually(t, func() bool {
+		var running int
+		require.NoError(t, admin.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sys.dm_exec_requests AS r
+INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id WHERE s.program_name = @p1`, jobStep).Scan(&running))
+		return running == 1
+	}, 10*time.Second, 50*time.Millisecond)
+	readApplications := func() string {
+		response := callFunction(t.Context(), c.funcRouter, "running-queries")
+		require.Equal(t, 200, response.Status, response.Message)
+		_, sessions, err := mssqlfunc.NewSessionSampler(c.db).Read(t.Context())
+		require.NoError(t, err)
+		applications := fmt.Sprintln(response.Data)
+		for _, s := range sessions {
+			applications += "sample: " + s.Application + "\n"
+		}
+		return applications
+	}
+	applications := readApplications()
+	assert.Contains(t, applications, "sample: "+jobStep)
+	assert.Equal(t, 2, strings.Count(applications, jobStep), applications)
+
 	// No grant, then a grant missing one required column. Neither should trigger a refused read.
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	mustExec(t, admin, fmt.Sprintf(`USE msdb;
@@ -78,7 +122,12 @@ GRANT SELECT ON dbo.sysjobhistory (job_id, instance_id, run_date, run_time, run_
 GRANT SELECT ON dbo.sysjobactivity (job_id, session_id, start_execution_date) TO [%[1]s];
 USE master`, login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
-	_, err = c.queryJobAccess(t.Context())
+	readJobAccess := func() (jobAccess, error) {
+		require.NoError(t, c.connect(t.Context()))
+		defer c.disconnect()
+		return c.queryJobAccess(t.Context())
+	}
+	_, err = readJobAccess()
 	assert.Error(t, err)
 
 	// Grant just the columns the queries use. History and activity are independent.
@@ -91,13 +140,37 @@ USE master`, login))
 		{"dbo.sysjobactivity (stop_execution_date)", jobAccess{history: true, activity: true}},
 	} {
 		mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON %s TO [%s]; USE master", step.grant, login))
-		got, err := c.queryJobAccess(t.Context())
+		got, err := readJobAccess()
 		require.NoError(t, err)
 		assert.Equal(t, step.want, got)
 		require.NoError(t, collectCycle(t, c, t.Context()))
 	}
 	mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON dbo.sysjobs TO [%s]; USE master", login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
+	assert.Equal(t, 2, strings.Count(readApplications(), `SQLAgent - Job "`+job+`", step 1`))
+
+	// Every login can read the backup history by default. An administrator can take away the right or close msdb.
+	for _, step := range []struct {
+		change   string
+		readable bool
+	}{
+		{"DENY SELECT ON dbo.backupset (time_zone)", false},
+		{"GRANT SELECT ON dbo.backupset (time_zone)", true},
+		{"DENY SELECT ON dbo.restorehistory", false},
+		{"GRANT SELECT ON dbo.restorehistory", true},
+		{"DENY CONNECT", false},
+		{"GRANT CONNECT", true},
+	} {
+		mustExec(t, admin, fmt.Sprintf("USE msdb; %s TO [%s]; USE master", step.change, login))
+		ages := timesWithoutBackup(t, c)
+		if step.readable {
+			assert.Contains(t, ages, closed+" full", step.change)
+		} else {
+			assert.Empty(t, ages, step.change)
+		}
+		require.NoError(t, collectCycle(t, c, t.Context()))
+		readApplications()
+	}
 
 	callFunctions := func(statuses ...int) {
 		for _, method := range []string{
@@ -135,7 +208,11 @@ USE master`, distribution, login))
 		{"MSpublications (publisher_db, publication)", true, true},
 	} {
 		if step.grant != "" {
-			mustExec(t, admin, fmt.Sprintf("USE [%s]; GRANT SELECT ON dbo.%s TO [%s]; USE master", distribution, step.grant, login))
+			mustExec(
+				t,
+				admin,
+				fmt.Sprintf("USE [%s]; GRANT SELECT ON dbo.%s TO [%s]; USE master", distribution, step.grant, login),
+			)
 		}
 		var publications, subscriptions bool
 		require.NoError(t, c.db.QueryRowContext(t.Context(), query).Scan(&publications, &subscriptions))
@@ -154,4 +231,27 @@ WHERE s.name = @p1`, session).Scan(&events))
 		return strings.Contains(events, "last error of the test")
 	}, 10*time.Second, 100*time.Millisecond)
 	assert.Equal(t, 1, strings.Count(events, "<event name="), events)
+}
+
+// runJobStep keeps a request running under the application name of a job step until the test ends.
+func runJobStep(t *testing.T, application string) {
+	dsn, err := url.Parse(getDSN(t))
+	require.NoError(t, err)
+	query := dsn.Query()
+	query.Set("app name", application)
+	dsn.RawQuery = query.Encode()
+	db, err := sql.Open("sqlserver", dsn.String())
+	require.NoError(t, err)
+	require.NoError(t, db.PingContext(t.Context()))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = db.ExecContext(ctx, "WAITFOR DELAY '00:10:00'")
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = db.Close()
+	})
 }

@@ -2,6 +2,7 @@
 use super::*;
 use crate::settings;
 use rusqlite::Connection;
+use std::time::Duration;
 use tempfile::TempDir;
 
 const NOW_S: i64 = 1_700_000_000;
@@ -74,7 +75,7 @@ fn a_median_is_read_once() {
     assert_eq!(meta.median_of_agent_event(AgentEvent::Start), 7);
     add(&meta, AgentEvent::Start, &[1000, 1000]);
     assert_eq!(meta.median_of_agent_event(AgentEvent::Start), 7);
-    meta.close();
+    meta.close(Duration::MAX);
     assert_eq!(meta.median_of_agent_event(AgentEvent::Start), 7);
     // the first question fails, and nobody asks the disk again
     assert_eq!(meta.median_of_agent_event(AgentEvent::End), 0);

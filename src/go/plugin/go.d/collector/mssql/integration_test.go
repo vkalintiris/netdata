@@ -5,6 +5,9 @@
 package mssql
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -33,6 +36,30 @@ func getDSN(t *testing.T) string {
 	return dsn
 }
 
+// Reserved performance instances are never databases, even if a database with that name exists.
+func TestIntegration_ReservedCounterInstances(t *testing.T) {
+	rows, err := openAdmin(t).QueryContext(t.Context(), queryPerformanceCounters)
+	require.NoError(t, err)
+	defer rows.Close()
+	var databases bool
+	var errorKinds []string
+	for rows.Next() {
+		var object, counter, instance string
+		var value int64
+		require.NoError(t, rows.Scan(&object, &counter, &instance, &value))
+		switch {
+		case strings.HasSuffix(object, ":Databases"):
+			databases = true
+			assert.NotContains(t, []string{"_Total", "mssqlsystemresource"}, instance, counter)
+		case strings.HasSuffix(object, ":SQL Errors"):
+			errorKinds = append(errorKinds, instance)
+		}
+	}
+	require.NoError(t, rows.Err())
+	assert.True(t, databases)
+	assert.ElementsMatch(t, []string{"User Errors", "Info Errors", "DB Offline Errors", "Kill Connection Errors"}, errorKinds)
+}
+
 func TestIntegration_FullCollection(t *testing.T) {
 	c := New()
 	c.DSN = getDSN(t)
@@ -46,25 +73,19 @@ func TestIntegration_FullCollection(t *testing.T) {
 		require.NotEmpty(t, plan.Actions)
 		reader := c.MetricStore().Read()
 		for _, metric := range []string{
-			"batch_requests", "sql_compilations", "sql_recompilations",
-			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
+			"batch_requests", "sql_compilations", "sql_recompilations", "user_connections",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
 			assert.GreaterOrEqual(t, value, 0.0, metric)
-			switch metric {
-			case "user_connections", "memory_total":
+			if metric == "user_connections" {
 				assert.Positive(t, value, metric)
 			}
 		}
-		if ratio, ok := reader.Value("buffer_cache_hit_ratio", nil); ok {
-			assert.GreaterOrEqual(t, ratio, 0.0)
-			assert.LessOrEqual(t, ratio, 100.0)
+		if ratio, ok := reader.MeasureSet("buffer_cache_hit", nil); ok {
+			assert.LessOrEqual(t, ratio.Values[0], 100.0)
 		}
-		if life, ok := reader.Value("buffer_page_life_expectancy", nil); ok {
-			assert.GreaterOrEqual(t, life, 0.0)
-		}
-		// An optional read can fail without failing the cycle. Check actual samples.
+		// Every read except that of the sessions can fail without failing the cycle. Check actual samples.
 		if c.currentServerInfo().hasProcessCPU() {
 			for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
 				value, ok := reader.Value(name, nil)
@@ -72,13 +93,17 @@ func TestIntegration_FullCollection(t *testing.T) {
 				assert.GreaterOrEqual(t, value, 0.0, name)
 			}
 		}
-		for _, name := range []string{"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space"} {
+		for _, name := range []string{
+			"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space", "blocked", "longest_block",
+			"oldest_transaction", "process_memory", "os_memory", "os_pagefile", "buffer_cache_hit", "buffer_page_life",
+			"memory", "memory_pending",
+		} {
 			values, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			require.NotEmpty(t, values.Values, name)
 			if name == "worker_threads" {
-				require.Len(t, values.Values, 3)
-				assert.Positive(t, values.Values[1], "worker thread limit")
+				require.Len(t, values.Values, 2)
+				assert.Positive(t, values.Values[1], "worker thread utilization")
 			}
 			for _, v := range values.Values {
 				assert.GreaterOrEqual(t, v, 0.0, name)
@@ -112,10 +137,56 @@ func TestIntegration_FullCollection(t *testing.T) {
 	assert.Nil(t, c.db)
 }
 
-func TestIntegration_ErrorHandling(t *testing.T) {
+// newServerCollector returns a collector for the server of the tests. It has not connected yet.
+func newServerCollector(t *testing.T) *Collector {
+	t.Helper()
 	c := New()
-	c.DSN = "sqlserver://127.0.0.1:0"
+	c.DSN = getDSN(t)
 	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(t.Context())
-	assert.Error(t, c.Check(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
+}
+
+func openAdmin(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlserver", getDSN(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func mustExec(t *testing.T, db *sql.DB, query string) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), query)
+	require.NoError(t, err, query)
+}
+
+func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
+	t.Helper()
+	name := fmt.Sprintf("nd_%s_%d", prefix, time.Now().UnixNano())
+	mustExec(t, db, "CREATE DATABASE "+name)
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP DATABASE " + name)
+		assert.NoError(t, err)
+	})
+	return name
+}
+
+// createQueryStoreDatabase returns a database whose Query Store has recorded a query. The Functions about queries and
+// plans need one, and a new server has none.
+func createQueryStoreDatabase(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	name := createTestDatabase(t, db, "querystore")
+	mustExec(t, db, "ALTER DATABASE "+name+" SET QUERY_STORE = ON (QUERY_CAPTURE_MODE = ALL)")
+	recorded := fmt.Sprintf(`
+SELECT COUNT(*)
+FROM %[1]s.sys.query_store_runtime_stats AS s
+JOIN %[1]s.sys.query_store_plan AS p ON p.plan_id = s.plan_id`, name)
+	// The first queries after the change are not recorded yet.
+	require.Eventually(t, func() bool {
+		var count int
+		_, err := db.ExecContext(t.Context(), "EXEC "+name+".sys.sp_executesql N'SELECT COUNT(*) FROM sys.objects'")
+		return err == nil && db.QueryRowContext(t.Context(), recorded).Scan(&count) == nil && count > 0
+	}, 15*time.Second, 200*time.Millisecond, "Query Store recorded no query")
+	return name
 }

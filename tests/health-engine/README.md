@@ -61,8 +61,9 @@ a second time, on the C engine of that binary, and both have to write the same t
 noticed this way, so run it after a change of the engine. Tests with the mark `reference` do nothing without it.
 
 The C engine is not in the source any more. A binary that has it is a test build, as above, of commit `3466588264` or of an
-earlier one of the branch that brought the Rust engine, with the player of the present source for steps and records that came later. `engine = c` in the section `[health]` of `netdata.conf` selects it
-there.
+earlier one of the branch that brought the Rust engine, with the player of the present source for steps and records that came later.
+It also needs what `a21f6b017b` and `db37f5bdf3` changed in `src/database` and `src/plugins.d`: since then a missed reading leaves a gap, and the stored
+runs have these gaps. `engine = c` in the section `[health]` of `netdata.conf` selects it there.
 
 A build without `ENABLE_PROMQL` does not have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
 
@@ -104,6 +105,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `database` | `refuses`: from now on the database refuses `writes`, or `growth` as on a full disk, or `nothing`. Or `sql`: runs it, for values that the Agent does not write, and for triggers; `in: "alerts.d"`: in the database of `alerts.d`. Or `watch`: from now on the trace has a record `statement` for each statement whose text has this |
 | `log` | writes the log in memory and in the tables as it is now |
 | `when_told` | `alert`, `steps`: they are played while the next message of this alert is sent, right before its script starts. No `run` among them |
+| `when_changed` | `alert`, `questions` as for `ask`: they are asked the next time that this alert gets other rules from the configuration page, right before these are in use; for one of `alerts.d` the next time that it is switched on or off, as also when it is added, right before that is done. Each has to be answered with 200. `run`: then the rules of `alerts.d` have a run |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `get` | `path`, `query`: asks the API; `payload`: a text, or bytes, to send with it; `rights`: who asks, `anonymous`, or `none` when the Agent wants a token from everybody and gets none; `gone`: the client does not wait for the answer; with a number n it goes at the nth look at it; `slow_ms`: how long each look at the clock takes, for limits of time |

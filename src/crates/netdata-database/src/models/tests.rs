@@ -75,7 +75,7 @@ fn a_dimension_gets_its_newest_models_back() {
         assert_eq!(load(models, 3, 0, 9), []);
     };
     check(&models);
-    models.close();
+    models.close(Duration::MAX);
     assert_eq!(names(&directory), ["ml.db"]);
     check(&open(&directory));
 }
@@ -95,6 +95,11 @@ fn a_model_replaces_older_ones() {
     assert_eq!(store(&models, &batch), Ok(()));
     assert_eq!(load(&models, 1, 0, 9), [batch[1], batch[4]]);
     assert_eq!(load(&models, 2, 0, 9), [batch[3]]);
+
+    // near 1970 the time before which they are deleted is below 0
+    let early = [model(3, 0, 0), model(3, 1000, 4600)];
+    assert_eq!(models.store(&early, 194_400, 0, 0, NOW_S), Ok(()));
+    assert_eq!(load(&models, 3, 0, 9), early);
 }
 
 #[test]
@@ -151,7 +156,7 @@ fn a_damaged_file_is_not_asked_again_and_the_next_start_has_a_new_one() {
     let models = open(&directory);
     let many: Vec<_> = (0..200).map(|number| model(number, 10, 100)).collect();
     assert_eq!(store(&models, &many), Ok(()));
-    models.close();
+    models.close(Duration::MAX);
     // after the start, which reads the file for the statistics of SQLite
     let models = open(&directory);
     let path = directory.path().join("ml.db");
@@ -170,7 +175,7 @@ fn a_damaged_file_is_not_asked_again_and_the_next_start_has_a_new_one() {
     assert!(store(&models, &many).is_err());
     let counts = COUNTS.take();
     assert_eq!((counts.ok, counts.failed), (0, 0));
-    models.close();
+    models.close(Duration::MAX);
 
     let models = open(&directory);
     let aside = format!("ml.db.bad.{NOW_US}");
@@ -188,13 +193,13 @@ fn a_damaged_file_is_not_asked_again_and_the_next_start_has_a_new_one() {
 #[test]
 fn a_mark_that_cannot_be_removed_leaves_all_as_it_is() {
     let directory = directory();
-    open(&directory).close();
+    open(&directory).close(Duration::MAX);
     let before = fs::read(directory.path().join("ml.db")).unwrap();
     // `remove_file` does not remove a directory
     fs::create_dir(directory.path().join(".ml.db.delete")).unwrap();
     let models = open(&directory);
     assert!(store(&models, &[model(1, 10, 100)]).is_err());
-    models.close();
+    models.close(Duration::MAX);
     assert_eq!(names(&directory), [".ml.db.delete", "ml.db"]);
     assert_eq!(fs::read(directory.path().join("ml.db")).unwrap(), before);
     assert!(ERRORS.take()[0].contains("Remove both files"));
@@ -203,7 +208,7 @@ fn a_mark_that_cannot_be_removed_leaves_all_as_it_is() {
 #[test]
 fn a_file_that_cannot_be_set_aside_is_tried_again() {
     let directory = directory();
-    open(&directory).close();
+    open(&directory).close(Duration::MAX);
     fs::write(directory.path().join(".ml.db.delete"), "").unwrap();
     // a directory of the new name with something in it
     let aside = directory.path().join(format!("ml.db.bad.{NOW_US}"));
@@ -231,7 +236,7 @@ fn a_file_that_is_locked_at_the_start_opens_later() {
     let directory = directory();
     let models = open(&directory);
     assert_eq!(store(&models, &[model(1, 10, 100)]), Ok(()));
-    models.close();
+    models.close(Duration::MAX);
     let ask = |models: &Models| models.load(&[1; 16], 0, 9, |_| ());
 
     let other = locked(&directory);
@@ -242,7 +247,7 @@ fn a_file_that_is_locked_at_the_start_opens_later() {
     assert_eq!(ask(&models), Err(Failure::NotOpenYet));
     later(OPEN_EVERY_US);
     assert_eq!(load(&models, 1, 0, 9).len(), 1);
-    models.close();
+    models.close(Duration::MAX);
 
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let models = open(&directory);
@@ -259,11 +264,11 @@ fn a_file_that_is_locked_at_the_start_opens_later() {
 #[test]
 fn a_file_that_did_not_open_is_not_tried_after_the_end() {
     let directory = directory();
-    open(&directory).close();
+    open(&directory).close(Duration::MAX);
     let other = locked(&directory);
     let models = open(&directory);
     other.execute_batch("ROLLBACK").unwrap();
-    assert!(models.close());
+    assert_eq!(models.close(Duration::MAX), Closing::Done);
     let batch = [model(1, 10, 100)];
     assert_eq!(store(&models, &batch), Err(Failure::Closed));
 }
@@ -272,7 +277,7 @@ fn a_file_that_did_not_open_is_not_tried_after_the_end() {
 fn nothing_is_asked_after_the_end() {
     let directory = directory();
     let models = open(&directory);
-    models.close();
+    models.close(Duration::MAX);
     assert!(store(&models, &[model(1, 10, 100)]).is_err());
     assert_eq!(models.load(&[1; 16], 0, 9, |_| ()), Err(Failure::Closed));
 }
@@ -284,7 +289,9 @@ fn the_end_does_not_wait_for_ever() {
     let hold = |_: &mut _| {
         thread::scope(|scope| {
             let end = scope.spawn(|| {
-                models.database.close(Duration::from_millis(50));
+                models
+                    .database
+                    .close(Duration::from_millis(50), Duration::MAX);
                 WARNINGS.take()
             });
             assert!(end.join().unwrap()[0].contains("ml.db: it is still in use"));
@@ -315,6 +322,47 @@ fn free_pages_go_back_to_the_disk() {
     assert!(all == full && free > 10, "{all} {free}");
     assert_eq!(delete(NOW_S + 60), Ok(()));
     assert_eq!(pages(), (full - free / 10, free - free / 10));
+}
+
+#[test]
+fn the_last_models_are_stored_and_nothing_else_is_done() {
+    let directory = directory();
+    let models = open(&directory);
+    let file = directory.path().join("ml.db");
+    let pages = || {
+        let file = Connection::open(&file).unwrap();
+        file.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let size = || fs::metadata(&file).unwrap().len();
+    let many: Vec<_> = (0..=255).map(|number| model(number, 10, 100)).collect();
+    assert_eq!(store(&models, &many), Ok(()));
+    let full = pages();
+    models.store_only();
+
+    // as many as would be cleaned and copied before, and a minute later
+    let clean = models.store(&[model(1, 20, 100)], 1000, 20, 1000, NOW_S + 60);
+    assert_eq!(clean, Ok(()));
+    assert_eq!(pages(), full);
+    let many = (0..40_000_u32).map(|number| {
+        let mut model = model(2, 10, 100);
+        model.dimension[..4].copy_from_slice(&number.to_le_bytes());
+        model
+    });
+    let many: Vec<_> = many.collect();
+    let end = models.store(&many, 1000, 0, 0, NOW_S + 120);
+    assert_eq!(end, Ok(()));
+    let log = fs::metadata(directory.path().join("ml.db-wal"))
+        .unwrap()
+        .len();
+    assert!(size() < 1_000_000 && log > 5_000_000, "{} {log}", size());
+    let last = many[39_999].dimension;
+    let mut count = 0;
+    assert_eq!(models.load(&last, 0, 9, |_| count += 1), Ok(()));
+    assert_eq!(count, 1);
+
+    assert_eq!(models.close(Duration::MAX), Closing::Done);
+    assert!(size() > 5_000_000);
 }
 
 /// As an older Agent, or somebody with a tool, could have written them.

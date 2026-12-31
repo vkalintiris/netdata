@@ -101,8 +101,8 @@ class Store:
             self.lines.append(f"dimension {number}")
             self.call(f"load {dimension(number)}")
 
-    def stop(self):
-        self.call("close")
+    def stop(self, before=None):
+        self.call("close" if before is None else f"close-before {before}")
         self.agent.stdin.close()
         if self.agent.wait() != 0:
             raise RuntimeError(f"{self.directory.name}: the Agent ended with {self.agent.returncode}")
@@ -197,15 +197,17 @@ def numbers(s):
 
 
 def times(s):
-    """0, before 1970, future, over 32 bits, over what a double can count"""
+    """0, before 1970, future, over 32 bits, over what a double can count: from a training, and as an older Agent has stored them"""
     pairs = [(0, 0), (0, 1), (1, 0), (-1, 5), (-5, -1), (NOW, NOW), (NOW + 1, NOW + 2), (NOW + 10**9, NOW + 10**9), (2**31, 2**32 + 1), (2**53 + 1, 2**53 + 3), (2**63 - 1, 2**63 - 1), (NOW, 0)]
     s.start(now=SPAN + 1000)
     for i, (after, before) in enumerate(pairs):
         s.add(i, after, before)
         s.add(100, after + 1 if after < 2**63 - 1 else after, before)
     s.flush()
+    old = [*pairs, (5, -1), (2**32 - 2, 2**32 - 1), (2**32 - 1, 2**32), (2**32, 2**32 + 1)]
+    s.sql(*(row(s, 200 + i, after, before) for i, (after, before) in enumerate(old)))
     s.dump()
-    everything = [*range(len(pairs)), 100]
+    everything = [*range(len(pairs)), 100, *range(200, 200 + len(old))]
     for now in (0, 1, SPAN - 1, SPAN, SPAN + 1, NOW, NOW + 10**9 + SPAN, 2**33):
         s.note(f"clock {now}")
         s.clock(now)
@@ -533,6 +535,20 @@ def at_the_end(s):
     s.stop()
 
 
+def late_end(s):
+    """the shutdown of the Agent is aborted after so many seconds: a model is stored only while 30 are left, and the file is closed while 10 are"""
+    for number, (seconds, waits) in enumerate([(0, True), (29, True), (600, True), (29, False), (9, False)]):
+        s.note(f"{seconds} seconds are left, {'a model waits' if waits else 'no model waits'}")
+        s.start()
+        if waits:
+            s.add(number, NOW - 10, NOW)
+        s.stop(before=seconds)
+        s.files()
+    s.start()
+    s.load(0, 1, 2)
+    s.stop()
+
+
 def sentinel(s):
     """the file that asks the next start to set ml.db aside"""
     mark = s.directory / ".ml.db.delete"
@@ -703,7 +719,7 @@ def random_run(s):
 
 
 BROKEN = "the scenario cannot go on"  # as a difference is wanted, not a traceback, when a store leaves a lock behind or ends the Agent
-SCENARIOS = [numbers, times, limits, edges, prune, transactions, full_disk, full_at_start, locked, read_only, damaged, at_the_end, sentinel, old_files, odd_rows, crash, vacuum]
+SCENARIOS = [numbers, times, limits, edges, prune, transactions, full_disk, full_at_start, locked, read_only, damaged, at_the_end, late_end, sentinel, old_files, odd_rows, crash, vacuum]
 
 
 def play(program, directory, seed=1, count=20, only=()):

@@ -66,7 +66,7 @@ const TESTED_IN_AGENT: &[(&str, &[&str])] = &[
         "page.rs",
         &[
             "dyncfg_exists",
-            "nd_agent_page_can_store",
+            "dyncfg_job_is_user_disabled",
             "nd_agent_page_list",
             "nd_agent_page_reply",
             "nd_agent_page_show",

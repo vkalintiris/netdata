@@ -112,10 +112,50 @@ fn sqlite_copies_a_long_log_when_no_thread_does() {
         assert!(Instant::now() < until, "the thread does not copy the log");
         thread::sleep(Duration::from_millis(5));
     }
-    test.meta.stop_checkpoints();
+    assert!(test.meta.stop_checkpoints());
     assert!(test.meta.checkpoints().is_none());
     fill();
     assert!(size() > 15_000_000);
+}
+
+#[test]
+fn nobody_copies_a_log_that_is_kept_until_the_file_is_closed() {
+    let test = open("WAL");
+    let file = test.directory.path().join("netdata-meta.db");
+    let size = || fs::metadata(&file).unwrap().len();
+    let megabytes = "INSERT INTO t VALUES (zeroblob(5000000))";
+    let fill = || assert_eq!(test.meta.write(|work| work.run(megabytes, [])), Ok(()));
+    test.meta.start_checkpoints();
+    test.meta.keep_log();
+    fill();
+    // as long as this one no log is: who writes much does not wait for the thread, nor copies it
+    test.meta.checkpoints().unwrap().committed(1_000_000);
+    drop(test.meta.patient_turn().unwrap());
+    fill();
+    assert!(test.meta.stop_checkpoints());
+    fill();
+    assert!(size() < 1_000_000);
+
+    test.other.close().unwrap();
+    assert_eq!(test.meta.close(Duration::MAX), Closing::Done);
+    assert!(size() > 15_000_000);
+}
+
+#[test]
+fn the_log_is_kept_without_waiting_for_who_writes() {
+    let test = open("WAL");
+    test.meta.start_checkpoints();
+    let (kept, is_kept) = channel();
+    let turn = test.meta.patient_turn().unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            test.meta.keep_log();
+            kept.send(()).unwrap();
+        });
+        assert_eq!(is_kept.recv_timeout(PATIENCE), Ok(()));
+        drop(turn);
+    });
+    assert!(test.meta.stop_checkpoints());
 }
 
 #[test]
@@ -135,7 +175,7 @@ fn a_damaged_file_is_marked_by_who_writes_too() {
 #[test]
 fn nothing_is_stored_after_the_end() {
     let test = open("WAL");
-    assert!(test.meta.close());
+    assert_eq!(test.meta.close(Duration::MAX), Closing::Done);
     assert_eq!(store(&test.meta), Err(Failure::Closed));
     assert_eq!(test.meta.read(count), Err(Failure::Closed));
     assert!(test.meta.cache().is_none());
@@ -156,7 +196,7 @@ fn the_end_leaves_one_file_and_counts_for_the_next_start() {
     let one = |work: &Work<'_>| work.run("DELETE FROM t WHERE a = 1", []);
     assert_eq!(test.meta.write(one), Ok(()));
     test.other.close().unwrap();
-    assert!(test.meta.close());
+    assert_eq!(test.meta.close(Duration::MAX), Closing::Done);
     assert!(!path.with_file_name("netdata-meta.db-wal").exists());
     let file = Connection::open(path).unwrap();
     let counted = "SELECT count(*) FROM sqlite_stat1 WHERE tbl = 't'";
@@ -180,7 +220,7 @@ fn the_one_of_the_agent_for_tests_is_in_memory() {
         [[5, 1], [6, 1], [7, 1]]
     );
     assert_eq!(probe::bytes("SELECT a FROM t WHERE a > 'a'"), [[1]]);
-    assert!(of_agent().unwrap().close());
+    assert_eq!(of_agent().unwrap().close(Duration::MAX), Closing::Done);
     assert_eq!(
         other.query_row("SELECT count(*) FROM t", [], |row| row.get(0)),
         Ok(4)

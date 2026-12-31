@@ -26,8 +26,7 @@ import (
 
 func TestIntegration_CreateDatabase(t *testing.T) {
 	db := openAdmin(t)
-	existing := createTestDatabase(t, db, "existing")
-	mustExec(t, db, "ALTER DATABASE "+existing+" SET QUERY_STORE = ON")
+	existing := createQueryStoreDatabase(t, db)
 	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP DATABASE "+existing+" TO DISK = 'NUL' WITH DIFFERENTIAL")
 	created, running := holdCreateDatabase(t, db)
@@ -85,10 +84,7 @@ func TestIntegration_BackupHistory(t *testing.T) {
 	name := createTestDatabase(t, db, "history")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL' WITH DIFFERENTIAL")
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, c.ensureConnection(t.Context()))
 
 	// Model cleanup holding a lock, without modifying any backup history.
@@ -114,6 +110,8 @@ WHERE database_name = @p1 AND type = 'I'`, name).Scan(&lockedID))
 
 func TestIntegration_ClosedDatabase(t *testing.T) {
 	db := openAdmin(t)
+	// With only closed user databases the backup query has no row to look up, and the test proves nothing.
+	open := createTestDatabase(t, db, "open")
 	name := createTestDatabase(t, db, "autoclose")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL' WITH DIFFERENTIAL")
@@ -126,14 +124,30 @@ func TestIntegration_ClosedDatabase(t *testing.T) {
 			name).Scan(&isClosed)
 		return err == nil && isClosed
 	}
+	// A database that was opened closes again soon, so look for the start in the log of the server.
+	starts := func() int {
+		rows, err := db.QueryContext(t.Context(),
+			"EXEC sys.sp_readerrorlog 0, 1, N'Starting up database', @p1", "'"+name+"'")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		count := 0
+		for rows.Next() {
+			count++
+		}
+		require.NoError(t, rows.Err())
+		return count
+	}
 	require.Eventually(t, closed, 15*time.Second, 100*time.Millisecond)
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, c.ensureConnection(t.Context()))
-	assert.NotContains(t, timesWithoutBackup(t, c), name+" full")
-	assert.True(t, closed(), "reading backup ages must not reopen an idle database")
+	before := starts()
+	require.Positive(t, before)
+	got := timesWithoutBackup(t, c)
+	assert.Contains(t, got, open+" full")
+	assert.NotContains(t, got, name+" full")
+	require.NoError(t, collectCycle(t, c, t.Context()))
+	assert.True(t, closed())
+	assert.Equal(t, before, starts(), "a collection cycle must not open a closed database")
 	mustExec(t, db, "ALTER DATABASE "+name+" SET AUTO_CLOSE OFF")
 	assert.Contains(t, timesWithoutBackup(t, c), name+" differential")
 }
@@ -146,38 +160,10 @@ func TestIntegration_RestoringDatabase(t *testing.T) {
 	mustExec(t, db, "BACKUP DATABASE "+name+" TO DISK = 'NUL'")
 	mustExec(t, db, "BACKUP LOG "+name+" TO DISK = 'NUL' WITH NORECOVERY")
 
-	c := New()
-	c.DSN = getDSN(t)
-	require.NoError(t, c.Init(t.Context()))
-	defer c.Cleanup(context.Background())
+	c := newServerCollector(t)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
 	assert.Equal(t, "restoring", activeDatabaseState(c, name))
-}
-
-func openAdmin(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlserver", getDSN(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
-func mustExec(t *testing.T, db *sql.DB, query string) {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), query)
-	require.NoError(t, err, query)
-}
-
-func createTestDatabase(t *testing.T, db *sql.DB, prefix string) string {
-	t.Helper()
-	name := fmt.Sprintf("nd_%s_%d", prefix, time.Now().UnixNano())
-	mustExec(t, db, "CREATE DATABASE "+name)
-	t.Cleanup(func() {
-		_, err := db.Exec("DROP DATABASE " + name)
-		assert.NoError(t, err)
-	})
-	return name
 }
 
 // holdCreateDatabase starts a CREATE DATABASE that waits, for up to 20 seconds, until the session that uses the model

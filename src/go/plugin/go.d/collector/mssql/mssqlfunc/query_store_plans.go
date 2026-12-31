@@ -15,10 +15,11 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// Both readers fetch one extra character so an exact fit is distinguishable from a truncated statement.
+// planQueryText is a text as queryTextSQL returns it, so a text that fits exactly differs from one that was cut.
 // Keep display formatting separate. A cut through a number or an escaped quote can create a different literal.
 type planQueryText string
 
+// display returns the text with its parameter list, for the page of one query.
 func (q planQueryText) display() string {
 	return strmutil.TruncateText(string(q), maxQueryTextLength)
 }
@@ -110,14 +111,6 @@ func queryStoreStatementSQL(db queryStoreDatabase) string {
 // table on every row. Without a value, Query Plan would show its first query, which has nothing to do with the row.
 const noStatementID = "none"
 
-// Columns for row links and row colors. The dashboard does not show them.
-const (
-	statementIDColumn = "statementId"
-	planIDColumn      = "planId"
-	rowOptionsColumn  = "rowOptions"
-	rowIDColumn       = "rowId"
-)
-
 // statementLink opens the query of a row in another Function.
 func statementLink(name, help, function string) funcapi.RowLink {
 	return funcapi.RowLink{
@@ -165,92 +158,6 @@ func (r *router) queryPlanLink(name, help, planColumn string) []funcapi.RowLink 
 	}
 }
 
-// addRowColumns adds the columns for the color and the identity of each row at index and index+1.
-func addRowColumns(columns map[string]any, index int) {
-	columns[rowOptionsColumn] = funcapi.Column{
-		Index:         index,
-		Name:          rowOptionsColumn,
-		Type:          funcapi.FieldTypeNone,
-		Visualization: funcapi.FieldVisualRowOptions,
-		Dummy:         true,
-	}.BuildColumn()
-	columns[rowIDColumn] = funcapi.Column{
-		Index:     index + 1,
-		Name:      "Row ID",
-		Type:      funcapi.FieldTypeString,
-		UniqueKey: true,
-		Filter:    funcapi.FieldFilterNone,
-	}.BuildColumn()
-}
-
-func rowSeverity(severity string) map[string]any {
-	return map[string]any{
-		"severity": severity,
-	}
-}
-
-// linkColumn describes a column that only row links use.
-func linkColumn(index int, name string) map[string]any {
-	return funcapi.Column{
-		Index: index,
-		Name:  name,
-		Type:  funcapi.FieldTypeString,
-		Dummy: true,
-	}.BuildColumn()
-}
-
-// oneLine returns the start of a text without line breaks.
-func oneLine(text string, limit int) string {
-	return strmutil.TruncateText(
-		strings.Join(strings.Fields(strmutil.TruncateText(text, maxQueryTextLength)), " "),
-		limit,
-	)
-}
-
-func formatShare(share float64) string {
-	if share > 0 && share < 0.01 {
-		return "<1%"
-	}
-	return fmt.Sprintf("%.0f%%", 100*share)
-}
-
-func formatMilliseconds(value float64) string {
-	switch {
-	case value >= 1000:
-		return fmt.Sprintf("%.2f s", value/1000)
-	case value >= 100:
-		return fmt.Sprintf("%.0f ms", value)
-	case value >= 1:
-		return fmt.Sprintf("%.2f ms", value)
-	default:
-		return fmt.Sprintf("%.3f ms", value)
-	}
-}
-
-func formatCount(count int64, one, many string) string {
-	if count == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", count, many)
-}
-
-func formatUTC(t time.Time) string {
-	return t.UTC().Format("2006-01-02 15:04 UTC")
-}
-
-// formatPeriod leaves out what the end repeats from the start.
-func formatPeriod(first, last time.Time) string {
-	first, last = first.UTC().Truncate(time.Minute), last.UTC().Truncate(time.Minute)
-	switch {
-	case first.Equal(last):
-		return formatUTC(first)
-	case first.Format(time.DateOnly) == last.Format(time.DateOnly):
-		return first.Format("2006-01-02 15:04") + " to " + last.Format("15:04 UTC")
-	default:
-		return first.Format("2006-01-02 15:04") + " to " + formatUTC(last)
-	}
-}
-
 // A stored plan owns its compilation and forcing state even when another plan has the same operators.
 type storedPlan struct {
 	id, queryID   int64
@@ -289,9 +196,16 @@ func (t *planTotals) add(other planTotals) {
 	t.rows += other.rows
 }
 
-// label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · 2026-12-24 10:00 to
-// 12:30 UTC · plan 14.
-func (s queryPlanShape) label(allDuration float64, plan storedPlan) string {
+// average returns the average per run of one of the totals. There is none without runs.
+func (t planTotals) average(total float64) any {
+	if t.runs == 0 {
+		return nil
+	}
+	return total / float64(t.runs)
+}
+
+// label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · last run 5 min ago · plan 14.
+func (s queryPlanShape) label(allDuration float64, plan storedPlan, now time.Time) string {
 	var parts []string
 	if s.runs == 0 {
 		parts = append(parts, "no recorded runs")
@@ -303,7 +217,7 @@ func (s queryPlanShape) label(allDuration float64, plan storedPlan) string {
 			parts,
 			formatMilliseconds(s.duration/float64(s.runs))+" mean",
 			formatCount(s.runs, "run", "runs"),
-			formatPeriod(s.first, s.last),
+			"last run "+formatAge(now.Sub(s.last)),
 		)
 	}
 	parts = append(parts, fmt.Sprintf("plan %d", plan.id))

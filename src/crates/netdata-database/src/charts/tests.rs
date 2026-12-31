@@ -3,6 +3,7 @@ use super::*;
 use crate::{settings, told::listener::ERRORS};
 use rusqlite::Connection;
 use std::fs;
+use std::time::Duration;
 use tempfile::TempDir;
 
 const HOST: [u8; 16] = [7; 16];
@@ -232,7 +233,7 @@ fn nothing_is_read_after_the_end() {
     let (directory, _writer) = directory();
     let charts = open(&directory);
     assert_eq!(ids(&charts).1.len(), 2);
-    charts.close();
+    charts.close(Duration::MAX);
     assert_eq!(ids(&charts), (Err(Failure::Closed), vec![]));
     assert_eq!(ERRORS.take(), [""; 0]);
 }

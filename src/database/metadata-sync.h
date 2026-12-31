@@ -15,7 +15,7 @@ void metaqueue_ml_load_models(RRDDIM *rd);
 bool metadata_queue_load_host_context();
 void reset_host_context_load_flag();
 
-void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id);
+void sql_update_node_id(RRDHOST *host, nd_uuid_t *node_id);
 void sql_load_node_id(RRDHOST *host);
 
 bool sql_set_host_label(nd_uuid_t *host_id, const char *label_key, const char *label_value);
@@ -36,6 +36,7 @@ void store_host_info_and_metadata(RRDHOST *host);
 
 // UNIT TEST
 int metadata_unittest(void);
+int metadata_final_flush_unittest(void);
 
 #ifdef NETDATA_RUST_AGENT_TESTS
 // Saves what waits now, and returns when that is done.

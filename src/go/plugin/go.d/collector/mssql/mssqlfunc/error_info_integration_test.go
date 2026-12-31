@@ -5,7 +5,6 @@
 package mssqlfunc
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -28,19 +27,11 @@ func TestIntegration_ErrorInfo(t *testing.T) {
 	login := lab.newLogin(t)
 	lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", lab.info.serverStatePermission(), login.name))
 
-	eventSession := "nd_it_" + strings.TrimPrefix(lab.database, "nd_sessions_")
-	lab.exec(t, fmt.Sprintf(`USE master; CREATE EVENT SESSION [%[1]s] ON SERVER
-ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash))
+	eventSession := lab.newEventSession(t, `ADD EVENT sqlserver.error_reported(ACTION(sqlserver.sql_text, sqlserver.query_hash))
 ADD TARGET package0.event_file (SET filename = N'%[1]s'),
 ADD TARGET package0.ring_buffer
-WITH (STARTUP_STATE = ON);
-ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, err := lab.admin.ExecContext(ctx, fmt.Sprintf("USE master; DROP EVENT SESSION [%s] ON SERVER", eventSession))
-		assert.NoError(t, err)
-	})
+WITH (STARTUP_STATE = ON)`)
+	lab.exec(t, fmt.Sprintf("USE master; ALTER EVENT SESSION [%s] ON SERVER STATE = START", eventSession))
 
 	call := func(t *testing.T, cfg ErrorInfoConfig, args ...string) *funcapi.FunctionResponse {
 		t.Helper()
@@ -65,7 +56,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 		return b.String()
 	}
 
-	client, err := sql.Open("sqlserver", lab.sessionDSN("nd-errors", lab.database))
+	client, err := sql.Open("sqlserver", labDSN(t, "nd-errors", lab.database).String())
 	require.NoError(t, err)
 	defer client.Close()
 	client.SetMaxOpenConns(1)
@@ -74,13 +65,13 @@ ALTER EVENT SESSION [%[1]s] ON SERVER STATE = START;`, eventSession))
 	fail := func(t *testing.T, n int) {
 		t.Helper()
 		_, err := client.ExecContext(t.Context(), fmt.Sprintf(
-			"PRINT '%[1]s print'; RAISERROR('%[1]s info', 10, 1); RAISERROR('%[1]s', 16, 3)", mark(n)))
+			"PRINT @text; RAISERROR('%[1]s info', 10, 1); RAISERROR('%[1]s', 16, 3)", mark(n)),
+			sql.Named("text", mark(n)+" print"))
 		require.ErrorContains(t, err, mark(n))
 	}
 	failedLogin := func(t *testing.T, name string) {
 		t.Helper()
-		dsn, err := url.Parse(lab.sessionDSN("nd-login", "master"))
-		require.NoError(t, err)
+		dsn := labDSN(t, "nd-login", "master")
 		dsn.User = url.UserPassword(name, "wrong")
 		db, err := sql.Open("sqlserver", dsn.String())
 		require.NoError(t, err)
@@ -140,7 +131,8 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.error_reported(
 			row := rows[0]
 			assert.Equal(t, []any{50000, 16, mark(2), "nd-errors", lab.login, lab.database, 3}, row[:len(columns)])
 			assert.NotNil(t, row[len(columns)])
-			assert.Contains(t, row[len(columns)+1], "RAISERROR")
+			assert.Contains(t, row[len(columns)+1], "PRINT @text; RAISERROR")
+			assert.NotContains(t, row[len(columns)+1], "nvarchar", "the parameter list")
 		})
 	}
 	t.Run("a timeframe without errors", func(t *testing.T) {
@@ -152,7 +144,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.error_reported(
 	t.Run("system_health selected directly", func(t *testing.T) {
 		for _, ring := range []bool{false, true} {
 			response := call(t, ErrorInfoConfig{
-				SessionName:   healthSessionName + " ", // SQL Server matches this to the built-in session.
+				SessionName:   strings.ToUpper(healthSessionName), // Netdata ignores the case of this name.
 				UseRingBuffer: ring,
 			})
 			text := messages(t, response)

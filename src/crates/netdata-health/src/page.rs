@@ -77,20 +77,6 @@ impl<K: Kind> Answers for ById<K> {
             source: request.source,
             is_saved: request.is_saved,
         };
-        let is_stored = matches!(
-            request.command,
-            Command::Add | Command::Update | Command::Enable | Command::Disable
-        );
-        if is_stored && !request.is_saved {
-            let name = match request.alert {
-                [] => request.added,
-                name => name,
-            };
-            // before it is used: else it is gone after a restart
-            if !page::can_store(&id_of::<K>(name)) {
-                return message(REFUSED, "the name of the alert is too long");
-            }
-        }
         K::configure(&request)
     }
 }
@@ -138,6 +124,19 @@ pub fn list_place<K: Kind>() {
 #[must_use]
 pub fn is_listed<K: Kind>(name: &[u8]) -> bool {
     page::is_listed(&id_of::<K>(name))
+}
+
+/// Whether a person has switched an alert off, or all alerts of this kind. The page may not have the alert yet.
+#[must_use]
+pub fn is_switched_off<K: Kind>(name: &[u8]) -> bool {
+    page::is_switched_off(&id_of::<K>(name))
+}
+
+/// Has an alert with new rules switched as the page says. A person can switch all alerts while the rules are replaced. The page notes
+/// that before it asks for each alert, so a question after the rules are in use cannot miss it. `switch` gets whether the alert has to
+/// be off, and returns whether nothing was left to do. Repeated until the last answer is the one in use.
+pub fn follow<K: Kind>(name: &[u8], mut switch: impl FnMut(bool) -> bool) {
+    while !switch(is_switched_off::<K>(name)) {}
 }
 
 /// Without a name it is the place for new alerts.

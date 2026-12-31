@@ -2,6 +2,7 @@
 use super::*;
 use crate::{settings, told::listener::ERRORS};
 use rusqlite::Connection;
+use std::time::Duration;
 use tempfile::TempDir;
 
 const OWN: [u8; 16] = [1; 16];
@@ -508,7 +509,7 @@ fn an_id_can_be_read_while_somebody_writes() {
 #[test]
 fn nothing_happens_after_the_end() {
     let test = Test::with_nodes();
-    test.meta.close();
+    test.meta.close(Duration::MAX);
     assert_eq!(test.meta.store_node(&NODE), Err(Failure::Closed));
     assert_eq!(test.meta.node_id(&OWN), Err(Failure::Closed));
     let (result, nodes) = test.archived();

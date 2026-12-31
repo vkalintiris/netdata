@@ -59,7 +59,8 @@ static bool play_clock(std::istream &in)
     return true;
 }
 
-// dimension, after, before, min_dist, max_dist, 2 x 6 numbers of the cluster centers
+// dimension, after, before, min_dist, max_dist, 2 x 6 numbers of the cluster centers; the times become those of a model
+// as after a training
 static bool play_add(std::istream &in)
 {
     ml_model_info_t model = {};
@@ -67,7 +68,10 @@ static bool play_add(std::istream &in)
         return false;
 
     ml_kmeans_inlined_t &km = model.inlined_kmeans;
-    in >> km.after >> km.before;
+    int64_t after = 0, before = 0;
+    in >> after >> before;
+    km.after = ml_model_time_clamped(after);
+    km.before = ml_model_time_clamped(before);
     km.min_dist = read_number(in);
     km.max_dist = read_number(in);
     for (DSample &center : km.cluster_centers)
@@ -123,6 +127,16 @@ static bool play_load(std::istream &in)
     return true;
 }
 
+// the end of an Agent whose shutdown is aborted after so many seconds
+static bool play_close_before(std::istream &in)
+{
+    unsigned seconds = 0;
+    in >> seconds;
+    ml_fini_before(now_monotonic_usec() + seconds * USEC_PER_SEC);
+    std::cout << "close open=" << databases_are_left_open() << " waiting=" << ml_pending_models_count() << "\n";
+    return true;
+}
+
 static bool play(const std::string &line)
 {
     std::istringstream in(line);
@@ -135,7 +149,8 @@ static bool play(const std::string &line)
                     call == "add"    ? play_add(in) :
                     call == "flush"  ? play_flush(in) :
                     call == "load"   ? play_load(in) :
-                    call == "close"  ? (ml_fini(), true) : false;
+                    call == "close"  ? (ml_fini(), true) :
+                    call == "close-before" ? play_close_before(in) : false;
     return is_known && !in.fail();
 }
 

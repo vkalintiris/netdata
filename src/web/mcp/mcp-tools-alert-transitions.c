@@ -187,7 +187,12 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
     
     // Extract cardinality limit
     size_t cardinality_limit = mcp_params_extract_size(
-        params, "cardinality_limit", MCP_ALERTS_CARDINALITY_LIMIT, 1, MCP_ALERTS_CARDINALITY_LIMIT_MAX, mcpc->error);
+        params,
+        "cardinality_limit",
+        MCP_ALERTS_CARDINALITY_LIMIT,
+        1,
+        MAX(MCP_ALERTS_CARDINALITY_LIMIT, MCP_ALERTS_CARDINALITY_LIMIT_MAX),
+        mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
         return MCP_RC_BAD_REQUEST;
     }

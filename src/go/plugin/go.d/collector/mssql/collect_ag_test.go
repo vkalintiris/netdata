@@ -14,7 +14,6 @@ import (
 
 func TestCollector_AvailabilityGroups(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -106,8 +105,7 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 	} {
 		t.Run(version, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectHadrEnabled(m, 1)
-			expectRequiredOn(m, version)
+			expectRequiredOn(m, sqlServer{version: version, started: serverStart, hadr: true})
 			expectOptional(m)
 			expectJobInventory(m).WillReturnRows(jobRows())
 			expectReplication(m)
@@ -123,6 +121,7 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 				WillReturnRows(clusterMemberRows().AddRow("A", 1, 1).AddRow("B", 0, nil))
 			m.ExpectQuery(queryAGFailoverReadiness).WillReturnError(errors.New("no quorum"))
 			m.ExpectQuery(queryAGPageRepair).WillReturnRows(pageRepairRows().AddRow("", 1, 0))
+			expectLocks(m)
 
 			// The threads view needs SQL Server 2019, so no version here queries it.
 			require.NoError(t, collectCycle(t, c, t.Context()))
@@ -184,24 +183,36 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 func TestCollector_AvailabilityGroupFailureKeepsOtherMetrics(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	collecttest.CollectPlan(t, c, engine)
 
-	expectRequired(m)
+	expectRequiredOn(m, agReplica)
 	expectOptional(m)
 	expectJobInventory(m).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryReplicationAccess).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 1, 0, -1))
-	m.ExpectQuery(queryAGReplicas).WillReturnError(errors.New("timeout"))
+	m.ExpectQuery(queryAGReplicas).WillReturnError(errors.New("denied"))
+	for name, expect := range availabilityGroupQueries {
+		if name != "availability groups" {
+			expect(m)
+		}
+	}
+	expectLocks(m)
 
 	assert.Empty(t, removedCharts(collecttest.CollectPlan(t, c, engine)))
 	reader := c.MetricStore().Read()
-	_, ok := reader.Value("ag_capture_threads", metrix.Labels{
-		"ag_name": "TestAG",
+	_, ok := reader.Value("ag_db_log_send_queue_size", metrix.Labels{
+		"ag_name":        "TestAG",
+		"replica_server": "Node1",
+		"database":       "AppDB",
 	})
 	assert.False(t, ok)
-	value, ok := reader.Value("user_connections", nil)
+	value, ok := reader.Value("ag_capture_threads", metrix.Labels{
+		"ag_name": "TestAG",
+	})
+	require.True(t, ok)
+	assert.Equal(t, 41.0, value)
+	value, ok = reader.Value("user_connections", nil)
 	require.True(t, ok)
 	assert.Equal(t, 15.0, value)
 }

@@ -2,6 +2,7 @@
 
 #include "databases.h"
 #include "daemon/common.h"
+#include "daemon/daemon-shutdown-watcher.h"
 #include "daemon/rust-bytes.h"
 #include "netdata-database.h"
 
@@ -39,10 +40,59 @@ int databases_start(void)
     return netdata_database_start(&settings) ? 0 : 1;
 }
 
+bool databases_have_time_to_close(usec_t abort_ut)
+{
+    return !abort_ut || now_monotonic_usec() + DATABASES_CLOSE_SECONDS * USEC_PER_SEC < abort_ut;
+}
+
+uint64_t databases_ms_to_close(usec_t abort_ut)
+{
+    if (!abort_ut)
+        return UINT64_MAX;
+
+    usec_t until_ut = now_monotonic_usec() + DATABASES_RESERVE_SECONDS * USEC_PER_SEC;
+    return until_ut < abort_ut ? (abort_ut - until_ut) / USEC_PER_MS : 0;
+}
+
+void databases_file_stays_open(const char *file, bool is_in_use)
+{
+    char reason[128];
+    if (is_in_use)
+        snprintfz(reason, sizeof(reason), "%s was still in use", file);
+    else
+        snprintfz(reason, sizeof(reason), "no time was left to close %s", file);
+    netdata_exit_leaves_database_open(reason);
+}
+
+static bool are_left_open = false;
+
+void databases_leave_open(const char *reason)
+{
+    __atomic_store_n(&are_left_open, true, __ATOMIC_RELAXED);
+    netdata_exit_leaves_database_open(reason);
+}
+
+bool databases_are_left_open(void)
+{
+    return __atomic_load_n(&are_left_open, __ATOMIC_RELAXED);
+}
+
 void databases_close(void)
 {
-    if (!netdata_database_close_contexts())
-        netdata_exit_leaves_database_open("context-meta.db was still in use");
-    if (!netdata_database_close_meta())
-        netdata_exit_leaves_database_open("netdata-meta.db was still in use");
+    if (databases_are_left_open()) {
+        nd_log_daemon(
+            NDLP_WARNING,
+            "SQL: context-meta.db and netdata-meta.db are not closed, because the shutdown is running out of time. "
+            "The next start replays their logs.");
+        return;
+    }
+
+    usec_t abort_ut = watcher_shutdown_deadline_ut();
+    netdata_database_closing_t closing = netdata_database_close_contexts(databases_ms_to_close(abort_ut));
+    if (closing != NETDATA_DATABASE_CLOSING_DONE)
+        databases_file_stays_open("context-meta.db", closing == NETDATA_DATABASE_CLOSING_IN_USE);
+
+    closing = netdata_database_close_meta(databases_ms_to_close(abort_ut));
+    if (closing != NETDATA_DATABASE_CLOSING_DONE)
+        databases_file_stays_open("netdata-meta.db", closing == NETDATA_DATABASE_CLOSING_IN_USE);
 }

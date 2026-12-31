@@ -13,17 +13,23 @@ import uuid
 import scenario
 
 VERSION = re.compile(r"v\d+\.\d+\.\d+-\d+-\w+")
-# The size of a chart in memory, and what only a build with DBengine says.
-OF_THE_BUILD = "rrd_memory_bytes", "multidb-disk-quota", "page-cache-size"
+# The size of a chart in memory, and what only a build with DBengine or ML says.
+OF_THE_BUILD = "rrd_memory_bytes", "multidb-disk-quota", "page-cache-size", "ml-info"
 CURSOR = re.compile(r"(-?\d+\.\d+)\d{6}\.[0-9a-f-]{36}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CONFIG = "/api/v1/config"
 SILENCE = "/api/v1/manage/health"
+EDIT = re.compile(r"action=(\w+)&id=health:alert:prototype:([^&]+)")
 MICROSECONDS = re.compile(r'((?:"(?:created|modified)_ut":|^(?:created|modified)=)\d+)\d{6}\b', re.MULTILINE)
 HASH = re.compile(rf'"hash":"{UUID.pattern}"')
+# Who may see and edit an alert whose file is gone. The reference says that nobody may.
+NOBODY = '"access":{"view":[],"edit":[]}'
+AS_OTHERS = '"access":{"view":["signed-in","same-space","view-config"],"edit":["signed-in","same-space","commercial","edit-config"]}'
 # The lines of the log about alert files, rules and the configuration page.
 LOGGED = re.compile(r' level=(\w+) .*? msg="((?:Health configuration|HEALTH: alert|HEALTH DYNCFG|DYNCFG|CONFIG cannot open|CONFIG: Max|Ignoring unknown alarm option'
                     r'|Alert (?:lookup|data source)|failed to (?:parse|re-generate) expression).*)"$')
+# What the web server adds to the answers of the configuration page and of functions. The reference does not have it, and it is not about alerts.
+FOR_BROWSERS = "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox\r\n"
 TABLES = ["health_log", "health_log_detail", "alert_hash", "alert_hash_cloud", "alert_version", "alert_queue", "aclk_queue"]
 
 # One file for each call, since many run at once. CRITICAL ends with an error, and the log has to say so.
@@ -53,6 +59,8 @@ def steady(value):
     the version of the Agent and what depends on its build. The clock of a scenario can come to a second again. Then the microseconds of two events of it, and their order in
     the history, depend on how often the clock was read; `rows` looks at the order of neighbors."""
     if isinstance(value, dict):
+        if value.get("name") == "ml" and "enabled" in value:
+            value = {**value, "version": None}      # a capability, which only a build with ML has
         return {key: one // 1_000_000 if key in ("gi", "global_id", "created_ut", "modified_ut") else
                 sorted(map(steady, one), key=str) if key == "labels" and isinstance(one, list) else steady(one)
                 for key, one in value.items() if key not in OF_THE_BUILD and (key not in ("version", "v") or not str(one).startswith("v"))}
@@ -79,7 +87,7 @@ def answer(text):
 
 def raw(text):
     """An answer of the configuration, or a file that it saved: as it is, but for the microseconds of its times. The hash of a rule is not random, and stays."""
-    return HASH.sub(lambda m: m[0].replace("-", ""), MICROSECONDS.sub(r"\1", text))
+    return HASH.sub(lambda m: m[0].replace("-", ""), MICROSECONDS.sub(r"\1", text)).replace(NOBODY, AS_OTHERS)
 
 
 def fields(data):
@@ -161,6 +169,8 @@ def traced(trace, kinds):
             elif record["r"] == "cloud_state":
                 record["answer"] = alert_states(record["answer"])
             else:
+                if record.get("header") == FOR_BROWSERS:
+                    del record["header"]
                 record["answer"] = (raw if record["path"].endswith((CONFIG, SILENCE)) else answer)(record["answer"])
             line = json.dumps(record, sort_keys=True) + "\n"
         yield line
@@ -243,10 +253,32 @@ def first_difference(want, got):
     return None
 
 
-def play_on_both(agent, reference, root, runs, alerts, conf="", turns=False):
+def without_rules_for_what_is_off(runs, off=()):
+    """A known difference: in the reference, new rules switch on an alert that somebody has switched off on the configuration page. A reload does so for a moment.
+    So an alert that was off once is not updated any more, and is switched on before a reload. off: those that are off from the start. Their files can be damaged, and then
+    nobody can switch them on: with one of them there is no reload."""
+    from_start, off = off, set(off)
+    for steps in runs:
+        found = []
+        for step in steps:
+            asked = EDIT.search(step.get("query", "")) if step.get("path") == CONFIG else None
+            if asked and asked[1] == "disable":
+                off.add(asked[2])
+            if asked and asked[1] == "update" and asked[2] in off:
+                continue
+            if step["do"] == "reload":
+                if from_start:
+                    continue
+                found += [{"do": "get", "path": CONFIG, "query": f"action=enable&id=health:alert:prototype:{name}"} for name in sorted(off)]
+            found.append(step)
+        yield found
+
+
+def play_on_both(agent, reference, root, runs, alerts, conf="", turns=False, off=()):
     """The runs of a scenario on this Agent and on the reference. Returns the first difference, and the last trace of the reference.
-    turns: every other run is on the reference too, as when somebody goes back to an older Agent and comes again."""
-    for number, steps in enumerate(runs):
+    turns: every other run is on the reference too, as when somebody goes back to an older Agent and comes again. off: the alerts that are switched off
+    in the files that both find."""
+    for number, steps in enumerate(without_rules_for_what_is_off(runs, off)):
         c = play(reference, root / "refc", steps, alerts, conf, engine="c")
         rust = play(*((reference, root / "rust", steps, alerts, conf, "c") if turns and number % 2 == 0 else (agent, root / "rust", steps, alerts, conf)))
         difference = first_difference(everything(c, root / "refc"), everything(rust, root / "rust"))

@@ -77,8 +77,13 @@ pub(crate) enum Command<'a> {
     Change {
         json: &'a str,
         is_new: bool,
+        /// Somebody has switched it off already, with all others.
+        is_off: bool,
     },
-    Remove,
+    Remove {
+        /// All alerts are switched off.
+        are_all_off: bool,
+    },
     Enable,
     Disable,
     /// Whether the alert is on, as the answer to a change says it.
@@ -361,6 +366,10 @@ impl Config {
         }
     }
 
+    pub(crate) fn is_switched_off(&self, name: &str) -> bool {
+        self.off.contains(name)
+    }
+
     fn is_on(&self, name: &str) -> bool {
         let settings = self.settings(name, self.edits.get(name));
         !self.off.contains(name) && settings.is_some_and(|settings| settings.enabled)
@@ -392,7 +401,12 @@ impl Config {
     pub(crate) fn answer(&mut self, name: &str, command: &Command<'_>) -> Answer {
         let edit = self.edits.get(name);
         let own_rule = edit.filter(|edit| edit.rule.is_some());
-        if let Command::Change { json, is_new } = *command {
+        if let Command::Change {
+            json,
+            is_new,
+            is_off,
+        } = *command
+        {
             if !is_new && edit.is_some() {
                 // At a reload the Agent repeats what it stored. A person can have changed it since it was read there.
                 return self.state(name);
@@ -407,6 +421,9 @@ impl Config {
                 Err(problem) => refused(problem),
                 Ok(edit) => {
                     self.edits.insert(name.into(), edit);
+                    if is_off {
+                        self.off.insert(name.into());
+                    }
                     self.unlisted.remove(name);
                     self.done(name)
                 }
@@ -443,13 +460,16 @@ impl Config {
                 fields.insert(form::FILE.into(), form::file_text(&file).into());
                 (OK, Value::Object(fields).to_string())
             }
-            Command::Remove => {
+            Command::Remove { are_all_off } => {
                 self.edits.remove(name);
-                self.off.remove(name);
                 self.version += 1;
                 let is_in_file = self.rules.contains_key(name);
                 if is_in_file {
                     self.unlisted.insert(name.into());
+                }
+                // the page switches one of a file when it is listed again, and a run can come before that
+                if !(is_in_file && *are_all_off) {
+                    self.off.remove(name);
                 }
                 let message = match is_in_file {
                     true => "The alert is as in its file again.",
@@ -469,6 +489,44 @@ impl Config {
             }
             Command::State => self.state(name),
             Command::Change { .. } | Command::ToFile(_) => unreachable!("they are done above"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netdata_alert_rules::file;
+
+    #[test]
+    fn an_alert_of_a_file_stays_off_with_all_others_when_its_change_is_removed() {
+        let text = "groups: [{name: g, rules: [{alert: disk, expr: used, warning: {above: 80}}]}]";
+        let file = file::parse(text, EngineOptions::default()).expect("a correct file");
+        let (group, rule) = (&file.groups[0], file.groups[0].rules[0].clone());
+        let found = Found {
+            path: "a.yaml".into(),
+            every_ms: every_ms(group, &rule),
+            is_stock: false,
+            rule,
+        };
+        let mut config = Config::new();
+        config.options = Some(EngineOptions::default());
+        config.rules.insert("disk".into(), vec![found]);
+        let change = Command::Change {
+            json: r#"{"for": "5m"}"#,
+            is_new: true,
+            is_off: false,
+        };
+
+        for are_all_off in [true, false] {
+            assert_eq!(config.answer("disk", &change).0, OK);
+            assert_eq!(config.answer("disk", &Command::Disable).0, ACCEPTED_BUT_OFF);
+            let remove = Command::Remove { are_all_off };
+            assert_eq!(config.answer("disk", &remove).0, OK);
+            // what a run uses until the page has the alert again
+            assert_eq!(config.changes().off.contains("disk"), are_all_off);
+            assert_eq!(config.answer("disk", &Command::Enable).0, OK);
+            assert!(config.changes().off.is_empty());
         }
     }
 }

@@ -105,7 +105,7 @@ fn a_context_comes_back_as_it_was() {
         assert_eq!(of(contexts, [9; 16]).len(), 0);
     };
     check(&contexts);
-    contexts.close();
+    contexts.close(Duration::MAX);
     let contexts = open(&directory);
     check(&contexts);
     // the bytes find the row again
@@ -208,6 +208,21 @@ fn the_last_flush_ends_it() {
 }
 
 #[test]
+fn the_last_flush_does_not_copy_the_log() {
+    let (directory, contexts) = new();
+    let size = |name: &str| fs::metadata(directory.path().join(name)).unwrap().len();
+    let before = size("context-meta.db");
+    // each is a transaction, so the log has more pages than SQLite lets it have by itself
+    for number in 0..2000 {
+        contexts.queue_store(&HOST, &context(&format!("context {number}")));
+    }
+    contexts.flush_last(|_, _| {});
+    assert_eq!(ids(&contexts).len(), 2000);
+    assert_eq!(size("context-meta.db"), before);
+    assert!(size("context-meta.db-wal") > 2000 * 4096);
+}
+
+#[test]
 fn the_last_flush_has_a_time_limit() {
     let (_directory, contexts) = new();
     for id in ["a", "b", "c"] {
@@ -228,8 +243,13 @@ fn the_last_flush_does_not_wait_forever_for_another() {
         other.queue_delete(&HOST, b"a");
         scope.spawn(move || {
             other.flush(|_, _| {
-                begun.send(()).unwrap();
-                let _ = may_end.recv_timeout(PATIENCE_FOR_ANOTHER * 3);
+                // as while the disk keeps its commit
+                let stuck = other.database.write(|_| {
+                    begun.send(()).unwrap();
+                    let _ = may_end.recv_timeout(PATIENCE_FOR_ANOTHER * 3);
+                    Ok(())
+                });
+                assert_eq!(stuck, Ok(()));
             });
         });
         has_begun.recv().unwrap();
@@ -279,7 +299,7 @@ fn many_threads_load_while_one_writes() {
         }
         contexts.flush(|_, _| wait_for_all());
     });
-    contexts.close();
+    contexts.close(Duration::MAX);
     assert_eq!(WARNINGS.take(), [""; 0]);
 }
 
@@ -314,7 +334,7 @@ fn it_works_without_a_wal_and_without_a_file() {
 fn what_older_agents_left_goes_away() {
     let directory = directory();
     let path = directory.path().join("context-meta.db");
-    open(&directory).close();
+    open(&directory).close(Duration::MAX);
     let old = Connection::open(&path).unwrap();
     old.execute_batch(
         "PRAGMA user_version=0;
@@ -330,7 +350,7 @@ fn what_older_agents_left_goes_away() {
     drop(old);
     let before = fs::metadata(&path).unwrap().len();
     let contexts = open(&directory);
-    contexts.close();
+    contexts.close(Duration::MAX);
     assert!(fs::metadata(&path).unwrap().len() < before / 5);
     let now = Connection::open(&path).unwrap();
     let number = |sql| now.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
@@ -345,7 +365,7 @@ fn a_file_of_another_program_can_be_read() {
     let contexts = open(&directory);
     contexts.queue_store(&HOST, &context("a"));
     flush(&contexts);
-    contexts.close();
+    contexts.close(Duration::MAX);
     let other = Connection::open(directory.path().join("context-meta.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     // it cannot be set up, for which each statement waits a second
@@ -400,6 +420,6 @@ fn the_figures_of_the_cache() {
     flush(&contexts);
     let cache = contexts.cache().unwrap();
     assert!(cache.hits > 0 && cache.writes > 0);
-    contexts.close();
+    contexts.close(Duration::MAX);
     assert!(contexts.cache().is_none());
 }

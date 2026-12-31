@@ -105,9 +105,7 @@ func (f sessionFixture) expect(mock sqlmock.Sqlmock) {
 }
 
 func TestSessionReader_ReadSessions(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	lockWait := func(d time.Duration, resource string) sessionWait {
 		return sessionWait{
@@ -228,7 +226,6 @@ func TestSessionReader_ReadSessions(t *testing.T) {
 		db: db,
 	}.readSessions(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 
 	session := func(app string, user bool, status string, tx int) *sessionInfo {
 		return &sessionInfo{
@@ -458,9 +455,7 @@ func TestNewSessionTextKey(t *testing.T) {
 }
 
 func TestSessionReader_ReadTexts(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	// One text more than a batch takes, a text that two rows share, and a row without text.
 	var rows []*sessionRow
@@ -488,6 +483,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 		{1, false, "  SELECT 1;\n"},
 		{2, false, "\n" + strings.Repeat("x", maxQueryTextLength)},
 		{3, false, strings.Repeat("界", 1500)},
+		{5, false, "(@a int /* first */, @b int)\r\nSELECT @a"},
 	}))
 	mock.ExpectQuery("dm_exec_sql_text").WithArgs(second...).WillReturnRows(rowsOf(3, [][]driver.Value{
 		{0, false, "SELECT 2"},
@@ -496,7 +492,6 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 	require.NoError(t, sessionReader{
 		db: db,
 	}.readTexts(t.Context(), rows))
-	require.NoError(t, mock.ExpectationsWereMet())
 
 	assert.Equal(t, map[string]sessionText{
 		"encrypted": {
@@ -515,6 +510,9 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 			sql: strings.Repeat("界", (maxQueryTextLength-3)/3) + "...",
 		},
 		"dropped by the server": {},
+		"parameters": {
+			sql: "SELECT @a",
+		},
 		"second batch": {
 			sql: "SELECT 2",
 		},
@@ -526,6 +524,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 		"too long":              rows[2].text,
 		"multibyte":             rows[3].text,
 		"dropped by the server": rows[4].text,
+		"parameters":            rows[5].text,
 		"second batch":          rows[sessionTextBatch].text,
 		"no handle":             none.text,
 	})
@@ -533,9 +532,7 @@ func TestSessionReader_ReadTexts(t *testing.T) {
 
 // A locked text fails the statement for all the texts in it. The others must still be read.
 func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	row := func(handle byte, start int) *sessionRow {
 		return &sessionRow{
@@ -559,7 +556,6 @@ func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
 	require.NoError(t, sessionReader{
 		db: db,
 	}.readTexts(t.Context(), []*sessionRow{first, locked, sameModule, last}))
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, map[string]sessionText{
 		"first": {
 			sql: "SELECT 1",
@@ -584,9 +580,7 @@ func TestSessionReader_ReadTexts_LockedModule(t *testing.T) {
 func TestSessionReader_RequestDurationAcrossClockChange(t *testing.T) {
 	for name, shift := range map[string]time.Duration{"spring": time.Hour, "autumn": -time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			const duration = 10 * time.Minute
 			req := fixtureRequest{id: 57, started: duration}.values()
 			req[3] = localAgo(duration + shift)
@@ -602,9 +596,7 @@ func TestSessionReader_RequestDurationAcrossClockChange(t *testing.T) {
 // Both the coordinator and a parallel worker saw a blocker before its ID was reused.
 // The replacement also has a transaction, but the sampled start belongs to the old login.
 func TestSessionReader_ReassignedBlocker(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	replacement := fixtureSession(60, true, "replacement", 1)
 	replacement[6] = localAgo(time.Second)
 	sessionFixture{
@@ -622,16 +614,13 @@ func TestSessionReader_ReassignedBlocker(t *testing.T) {
 
 	rows, err := (sessionReader{db: db}).readSessions(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, rows, 1)
 	assert.Equal(t, 57, rows[0].sessionID)
 	assert.Empty(t, rows[0].blockers)
 }
 
 func TestSessionReader_ConnectionReassignedBeforeLookup(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, [][]driver.Value{
 		{60, "192.0.2.1", []byte{2, 1}, localAgo(time.Second), nil, nil},
 	}))
@@ -640,6 +629,5 @@ func TestSessionReader_ConnectionReassignedBeforeLookup(t *testing.T) {
 		60: {loginLocal: localAgo(time.Hour)},
 	})
 	require.NoError(t, err)
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Empty(t, got)
 }

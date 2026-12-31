@@ -218,7 +218,7 @@ Go to **Space Settings → Configurations → Alerts**. You can change the level
 - **Test** runs the rule on the stored data of up to 7 days. It tells you how many times the alert is raised with your change, and how many times without it. Nothing is changed.
 - **Remove** deletes your change. An alert of a file then has the values of its file again.
 - A change does not write to your files.
-- If the name of an alert is too long for a file name, you can change the alert only in its file. The dashboard tells you this.
+- If the name of an alert is too long for a file name, you can change the alert only in its file. The dashboard then shows that Netdata could not write to the configuration storage, and nothing is changed.
 
 If more than one place sets the same field, the order is:
 

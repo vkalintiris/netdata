@@ -6,7 +6,7 @@
 use crate::{
     database::{Database, turn, turn_until},
     failure::Failure,
-    interface::Cache,
+    interface::{Cache, Closing},
     loose, told,
 };
 use rusqlite::{params, types::ValueRef};
@@ -219,6 +219,13 @@ impl Contexts {
         let changes = std::mem::take(&mut turn(&self.queue).changes);
         let mut changes: Vec<_> = changes.into_iter().collect();
         changes.sort_unstable_by_key(|(_, change)| change.order);
+        // without time, not even this: who has the turn may never end
+        if until.is_some_and(|until| Instant::now() < until) && !changes.is_empty() {
+            // copying the log takes long on a slow disk; without this the changes are stored all the same
+            let _ = self
+                .database
+                .write(|writer| writer.work().run_once("PRAGMA wal_autocheckpoint=0"));
+        }
         for (done, ((host, id), change)) in changes.iter().enumerate() {
             if until.is_some_and(|until| Instant::now() >= until) {
                 let lost = changes.len() - done;
@@ -275,9 +282,9 @@ impl Contexts {
         self.database.cache()
     }
 
-    /// Nothing is stored or loaded from now on. Returns whether the file is closed.
-    pub fn close(&self) -> bool {
-        self.database.close(PATIENCE)
+    /// Nothing is stored or loaded from now on. `most`: for the disk.
+    pub fn close(&self, most: Duration) -> Closing {
+        self.database.close(PATIENCE, most)
     }
 }
 

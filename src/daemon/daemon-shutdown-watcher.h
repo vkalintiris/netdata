@@ -5,6 +5,10 @@
 
 #include "libnetdata/libnetdata.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     WATCHER_STEP_ID_DISABLE_MAINTENANCE_NEW_QUERIES_NEW_WEB_REQUESTS_NEW_STREAMING_CONNECTIONS,
     WATCHER_STEP_ID_STOP_MAINTENANCE_THREAD,
@@ -47,5 +51,12 @@ void watcher_shutdown_begin(void);
 void watcher_shutdown_end(void);
 
 void watcher_step_complete(watcher_step_id_t step_id);
+
+// the monotonic time the watcher aborts the agent, or 0 when the agent is not shutting down
+usec_t watcher_shutdown_deadline_ut(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* DAEMON_WATCHER_H */

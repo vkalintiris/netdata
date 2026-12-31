@@ -33,7 +33,7 @@ use crate::life::Changes;
 use crate::log::NodeLog;
 use crate::others::Which;
 #[cfg(feature = "agent-tests")]
-use crate::{agent_tests, player};
+use crate::{agent_tests, life, player};
 use crate::{answers, cloud, configuration, entry, log, others, round, settings, shown, silencers};
 use netdata_agent::log::Priority;
 pub use netdata_agent::{Bytes, RRDHOST, RRDSET, RRDSET_ACQUIRED};
@@ -669,6 +669,13 @@ pub unsafe extern "C" fn netdata_health_disconnected(host: *mut RRDHOST, has_ale
 pub unsafe extern "C" fn netdata_health_rounds_since(host: *mut RRDHOST) -> u64 {
     // SAFETY: the caller follows the rules above.
     unsafe { of_host(host) }.map_or(0, |of| of.life.rounds_since_seen())
+}
+
+/// Counts so many rounds as if the health thread had made them, for a test in which it does not run.
+#[cfg(feature = "agent-tests")]
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_health_test_rounds(count: u32) {
+    (0..count).for_each(|_| life::begin_round());
 }
 
 /// The settings as they count for a host: without texts and entries until its log is read. Each text ends with a NUL, which its length

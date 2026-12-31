@@ -28,6 +28,7 @@ use std::{
     path::Path,
     ptr, slice,
     sync::{Mutex, OnceLock},
+    time::Duration,
 };
 
 /// How SQLite works with the files: the values of the `PRAGMA` with these names.
@@ -153,6 +154,15 @@ pub unsafe extern "C" fn netdata_database_store_models(
     })
 }
 
+/// The Agent ends, and has only some time to store the last models: from now on [`netdata_database_store_models`] does nothing else that
+/// needs the disk, as giving free pages back to it.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_store_models_only() {
+    if let Some(store) = MODELS.get() {
+        store.store_only();
+    }
+}
+
 /// Gives the newest models of a dimension that begin at `after_s` or later, the oldest of them first. `count` says for how many
 /// `models` has room, and then how many there are.
 ///
@@ -187,11 +197,25 @@ pub unsafe extern "C" fn netdata_database_load_models(
     }
 }
 
-/// Closes `ml.db`. Nothing is stored or loaded from now on. It waits some seconds for the threads that still do. Returns
-/// false when one of them needs longer: the file stays open.
+/// How the closing of a file ended.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// It is closed, or never was open.
+    Done,
+    /// It stays open, because a thread still uses it.
+    InUse,
+    /// It stays open, because the disk needs longer than there is time. The next start replays its log.
+    NoTime,
+}
+
+/// Closes `ml.db`. Nothing is stored or loaded from now on. It waits some seconds for the threads that still do, and `most_ms`
+/// milliseconds for the disk.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_close_models() -> bool {
-    MODELS.get().is_none_or(Models::close)
+pub extern "C" fn netdata_database_close_models(most_ms: u64) -> Closing {
+    MODELS.get().map_or(Closing::Done, |models| {
+        models.close(Duration::from_millis(most_ms))
+    })
 }
 
 static CONTEXTS: OnceLock<contexts::Contexts> = OnceLock::new();
@@ -543,10 +567,12 @@ pub unsafe extern "C" fn netdata_database_labels(
 }
 
 /// Closes what [`netdata_database_open_contexts`] opened. Nothing is stored or loaded from now on. It waits some seconds for the
-/// threads that still do. Returns false when one of them needs longer: the file stays open.
+/// threads that still do, and `most_ms` milliseconds for the disk.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_close_contexts() -> bool {
-    CONTEXTS.get().is_none_or(contexts::Contexts::close)
+pub extern "C" fn netdata_database_close_contexts(most_ms: u64) -> Closing {
+    CONTEXTS.get().map_or(Closing::Done, |contexts| {
+        contexts.close(Duration::from_millis(most_ms))
+    })
 }
 
 /// Why `netdata-meta.db` cannot be used.
@@ -618,10 +644,12 @@ pub unsafe extern "C" fn netdata_database_care_for_meta(directory: Bytes, care: 
 }
 
 /// Closes what [`netdata_database_open_meta`] opened. Nothing is stored or loaded from now on. It waits some seconds for the threads
-/// that still do. Returns false when one of them needs longer: the file stays open.
+/// that still do, and `most_ms` milliseconds for the disk.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_close_meta() -> bool {
-    meta::of_agent().map_or(true, |meta| meta.close())
+pub extern "C" fn netdata_database_close_meta(most_ms: u64) -> Closing {
+    meta::of_agent().map_or(Closing::Done, |meta| {
+        meta.close(Duration::from_millis(most_ms))
+    })
 }
 
 /// What the cache of the connection that writes `netdata-meta.db` did. Returns false when nobody knows it now.
@@ -1053,12 +1081,21 @@ pub extern "C" fn netdata_database_ask_for_checkpoint() {
     }
 }
 
-/// Ends the thread. Whoever writes copies the log again.
+/// Ends the thread. Whoever writes copies the log again, unless [`netdata_database_keep_meta_log`] came before. Returns false when the
+/// disk keeps the thread for more than some seconds: it still runs then.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_database_stop_checkpoints() {
-    if let Ok(meta) = meta::of_agent() {
-        meta.stop_checkpoints();
-    }
+pub extern "C" fn netdata_database_stop_checkpoints() -> bool {
+    meta::of_agent().map_or(true, |meta| meta.stop_checkpoints())
+}
+
+/// The Agent ends, and has only some time to store what waits: until `netdata-meta.db` is closed, nobody copies its log into the file
+/// any more. On a slow disk that takes long. It does not wait for a thread that writes. Returns false when there is no such database.
+#[unsafe(no_mangle)]
+pub extern "C" fn netdata_database_keep_meta_log() -> bool {
+    meta::of_agent().is_ok_and(|meta| {
+        meta.keep_log();
+        true
+    })
 }
 
 /// The charts of one node, while METASYNC stores them.
@@ -1207,7 +1244,8 @@ pub unsafe extern "C" fn netdata_database_store_dimension(
     scan.store_dimension(&dimension).is_ok()
 }
 
-/// Comes between two rows. Lets those write who wait for it, if there are any.
+/// Comes between two rows. Lets those write who wait for it, if there are any. After [`netdata_database_keep_meta_log`] it also
+/// commits from time to time, so that the end of the scan takes only a moment.
 ///
 /// # Safety
 /// `scan` must not have ended.

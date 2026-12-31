@@ -109,7 +109,7 @@ size_t nd_agent_play_users_of_texts(void) {
 // the database
 
 bool nd_agent_play_open_database(void) {
-    netdata_database_close_meta();
+    netdata_database_close_meta(UINT64_MAX);
     netdata_database_trouble_t trouble;
     if(!sql_init_meta_database(false, &trouble))
         return false;

@@ -11,24 +11,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 	// The request reaches a handler only as a cancellation: the only deadline a handler sees is the Function timeout.
-	for _, method := range []string{
-		"top-queries",
-		"query-history",
-		"plan-history",
-		"running-queries",
-		"deadlock-info",
-		"error-info",
-	} {
+	for _, method := range functionIDs() {
 		t.Run(method, func(t *testing.T) {
 			option := strings.ReplaceAll(method, "-", "_")
 			for name, tc := range map[string]struct {
@@ -56,15 +47,14 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 					// The fake clock moves only while the query waits, so on any machine the query starts
 					// and the 1ms timeout comes before the 20ms reply.
 					synctest.Test(t, func(t *testing.T) {
-						db, mock, err := sqlmock.New()
-						require.NoError(t, err)
-						defer db.Close()
+						db, mock := newMockDB(t)
 						c := New()
 						c.functionDB = db
 						c.sessionDB = db
 						c.Timeout = confopt.Duration(time.Millisecond)
 						c.Functions.TopQueries.Timeout = confopt.Duration(tc.functionTimeout)
 						c.Functions.QueryHistory.Timeout = confopt.Duration(tc.functionTimeout)
+						c.Functions.QueryPlan.Timeout = confopt.Duration(tc.functionTimeout)
 						c.Functions.PlanHistory.Timeout = confopt.Duration(tc.functionTimeout)
 						c.Functions.RunningQueries.Timeout = confopt.Duration(tc.functionTimeout)
 						c.Functions.DeadlockInfo.Timeout = confopt.Duration(tc.functionTimeout)
@@ -84,12 +74,19 @@ func TestMSSQLFunctions_TimeoutAndCancellation(t *testing.T) {
 						assert.Equal(t, tc.wantStatus, response.Status, response.Message)
 						assert.Equal(t, strings.ReplaceAll(tc.wantMessage, "<option>", option), response.Message)
 						assert.Zero(t, db.Stats().InUse)
-						require.NoError(t, mock.ExpectationsWereMet())
 					})
 				})
 			}
 		})
 	}
+}
+
+func functionIDs() []string {
+	var ids []string
+	for _, method := range mssqlfunc.Methods() {
+		ids = append(ids, method.ID)
+	}
+	return ids
 }
 
 // callFunction passes a request without parameters to a Function the way the framework does.

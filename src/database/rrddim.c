@@ -567,6 +567,9 @@ RRDDIM *rrddim_add_custom(RRDSET *st
 
             dictionary_acquired_item_release(st->rrddim_root_index, item);
         }
+        else
+            // one that was deleted while somebody held it ends its collection only when it is freed
+            dictionary_garbage_collect(st->rrddim_root_index);
 
         struct rrddim_constructor tmp = {
             .st = st,
@@ -690,6 +693,24 @@ inline void rrddim_isnot_obsolete___safe_from_collector_thread(RRDSET *st __mayb
     rrddim_reinitialize_collection(rd);
     rrdcontext_updated_rrddim_flags(rd);
     rrdset_metadata_updated(st);
+}
+
+// Revive an obsolete dimension that is collected again. The caller must hold a reference to it.
+// A busy destroy_lock does not mean the dimension is being freed: contexts and queries hold it briefly while they
+// read the dimension - wait for them. But when the reaper counted the references before the caller took its own, it
+// may be freeing the dimension: destroy_lock is then released only when the dimension is freed, which the caller's
+// reference prevents. In that case false is returned and the caller must release the dimension.
+bool rrddim_revive_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd) {
+    while(!spinlock_trylock(&rd->destroy_lock)) {
+        if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_DELETE_COMMITTED)))
+            return false;
+
+        tinysleep();
+    }
+
+    rrddim_isnot_obsolete___safe_from_collector_thread(st, rd);
+    spinlock_unlock(&rd->destroy_lock);
+    return true;
 }
 
 // ----------------------------------------------------------------------------

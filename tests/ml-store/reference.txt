@@ -203,8 +203,8 @@ load rc=0 trained models=1
 dimension 24
 load rc=0 trained models=1
   1799992800 1799996400 3fb99999a0000000 0000000000000000 0000000000000000 0000000000000000 0000000000000000 7ff0000000000000 fff0000000000000 0000000000000000 0000000000000000 0000000000000001 800fffffffffffff 000fffffffffffff 0010000000000000 7fefffffffffffff
-== times, 313 lines
-sha256 f8e75a0b70faf3c7bc6dc8112561adb12dd69250cf6d52966c64b5febfc47a1f
+== times, 637 lines
+sha256 acec4db42ba1dc8df1bba2e4fa4bfb0482a43197612e14bef8820df15e74cabe
 == limits, 271 lines
 flush taken=1 transactions=1 to_prune=6
 flush taken=1 transactions=2 to_prune=8
@@ -931,6 +931,35 @@ load rc=0 trained models=1
   1799999990 1800000000 bf4f0dad8272e600 4112d4de979b5603 40b635b0b7e74f0c 3ee98d0ff43e1738 404d80391ffb30d1 c0cbc73014050141 c0e7bc42e82782ac 3fea3e9bfbbf6c43 3ffe8e6022a79eb5 401a2e4fe841f722 c1219a3c59084763 c0f795179bbe709a bfdbd7de8f23cff7 c0b3782f608dcd26
 dimension 3
 load rc=0 untrained models=0
+== late_end, 28 lines
+# 0 seconds are left, a model waits
+close open=1 waiting=1
+file ml.db 100644
+file ml.db-shm 100644
+file ml.db-wal 100644
+# 29 seconds are left, a model waits
+close open=1 waiting=1
+file ml.db 100644
+file ml.db-shm 100644
+file ml.db-wal 100644
+# 600 seconds are left, a model waits
+close open=0 waiting=0
+file ml.db 100644
+# 29 seconds are left, no model waits
+close open=0 waiting=0
+file ml.db 100644
+# 9 seconds are left, no model waits
+close open=0 waiting=0
+file ml.db 100644
+file ml.db-shm 100644
+file ml.db-wal 100644
+dimension 0
+load rc=0 untrained models=0
+dimension 1
+load rc=0 untrained models=0
+dimension 2
+load rc=0 trained models=1
+  1799999990 1800000000 bf4f0dad8272e600 4112d4de979b5603 40b635b0b7e74f0c 3ee98d0ff43e1738 404d80391ffb30d1 c0cbc73014050141 c0e7bc42e82782ac 3fea3e9bfbbf6c43 3ffe8e6022a79eb5 401a2e4fe841f722 c1219a3c59084763 c0f795179bbe709a bfdbd7de8f23cff7 c0b3782f608dcd26
 == sentinel, 38 lines
 # with ml.db, and the log of a killed Agent
 flush taken=1 transactions=1 to_prune=1
@@ -1132,8 +1161,8 @@ table models: CREATE TABLE models(    dim_id BLOB, after INT, before INT,    min
 table sqlite_stat1: CREATE TABLE sqlite_stat1(tbl,idx,stat)
   1 'models' 'sqlite_autoindex_models_1' '3 1 1'
 file ml.db 100644
-== odd_rows, 901 lines
-sha256 43b95aa2e79e324a6ad6ffeb59db4ccd3d0e686a8d0e41ad0513fb17f537d204
+== odd_rows, 897 lines
+sha256 6d457784912e905e142e2f03eb912ff532be367998e55996f3b1ed0e27ee965f
 == crash, 37 lines
 flush taken=1 transactions=1 to_prune=1
 flush taken=1 transactions=2 to_prune=2

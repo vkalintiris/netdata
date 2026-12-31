@@ -27,6 +27,7 @@ use netdata_agent::{clock as agent_clock, play, services};
 use netdata_database::meta::probe;
 use netdata_health_engine::files;
 
+pub use ask::before_change;
 pub(crate) use cloud::{ask_later, is_online as is_cloud_online, pause, send as send_to_cloud};
 
 use self::ask::Askers;
@@ -452,6 +453,7 @@ impl Player {
 
             b"free_when_told" => self.free_when_told = Some(step.clone()),
             b"when_told" => self.when_told = Some(step.clone()),
+            b"when_changed" => ask::ask_when_changed(step),
             b"switch" => switch(step),
             b"silence" => ask::silence(step),
             b"file" => self.change_file(step),

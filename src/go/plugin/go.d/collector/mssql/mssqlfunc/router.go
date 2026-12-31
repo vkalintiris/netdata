@@ -4,46 +4,18 @@ package mssqlfunc
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
-
-// mssqlFunctionTimeout is one Function's query budget together with its `functions.<option>`
-// config key, so a timeout response can name the setting that controls it.
-type mssqlFunctionTimeout struct {
-	option string
-	value  time.Duration
-}
-
-// contextError maps a context failure to the Function response for it, or returns nil
-// when err is not a timeout or cancellation. The request reaches a handler only as a
-// cancellation, so a deadline comes from the Function timeout.
-func (t mssqlFunctionTimeout) contextError(ctx context.Context, err error) *funcapi.FunctionResponse {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return funcapi.ErrorResponse(
-			504,
-			"%s query timed out: the Function timeout is %s (functions.%s.timeout)",
-			t.option,
-			t.value,
-			t.option,
-		)
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		return funcapi.ErrorResponse(499, "query canceled")
-	}
-	return nil
-}
 
 // runFunction bounds a Function request by its own timeout and resolves the SQL engine
 // edition through db, the pool of the Function, before collect runs edition-specific SQL.
 func (r *router) runFunction(
 	ctx context.Context,
 	db Queryer,
-	timeout mssqlFunctionTimeout,
+	timeout functionTimeout,
 	collect func(context.Context) *funcapi.FunctionResponse,
 ) *funcapi.FunctionResponse {
 	if db == nil {
@@ -55,27 +27,6 @@ func (r *router) runFunction(
 		return timeout.serverInfoError(queryCtx, err)
 	}
 	return collect(queryCtx)
-}
-
-func (t mssqlFunctionTimeout) serverInfoError(ctx context.Context, err error) *funcapi.FunctionResponse {
-	if errors.Is(err, ErrNotInitialized) {
-		return funcapi.UnavailableResponse(ErrNotInitialized.Error())
-	}
-	if response := t.contextError(ctx, err); response != nil {
-		return response
-	}
-	return funcapi.ErrorResponse(500, "failed to detect SQL engine edition: %v", err)
-}
-
-// serverStatePermission is the grant that server-wide views and Extended Events targets need.
-func (s ServerInfo) serverStatePermission() string {
-	if s.AzureSQLDatabase {
-		return "VIEW DATABASE PERFORMANCE STATE"
-	}
-	if s.MajorVersion >= 16 {
-		return "VIEW SERVER PERFORMANCE STATE"
-	}
-	return "VIEW SERVER STATE"
 }
 
 // router routes method calls to appropriate function handlers.
@@ -141,6 +92,20 @@ func (r *router) Cleanup(ctx context.Context) {
 		h.Cleanup(ctx)
 	}
 }
+
+// rawFunction has the other methods of a Function with raw requests. HandleRaw answers instead of MethodParams and
+// Handle, and there is nothing to clean up.
+type rawFunction struct{}
+
+func (rawFunction) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
+	return nil, fmt.Errorf("method %s takes raw requests", method)
+}
+
+func (rawFunction) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
+	return funcapi.NotFoundResponse(method)
+}
+
+func (rawFunction) Cleanup(context.Context) {}
 
 func Methods() []funcapi.FunctionConfig {
 	return []funcapi.FunctionConfig{

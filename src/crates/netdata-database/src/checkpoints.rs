@@ -16,6 +16,7 @@ use std::{
         atomic::{AtomicI64, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 /// As SQLite's own default.
@@ -155,15 +156,30 @@ impl Checkpoints {
         true
     }
 
-    /// Ends the thread, also in the middle of a checkpoint. Nobody waits any more.
-    pub(crate) fn stop(&self) {
+    /// Has the thread end, also in the middle of a checkpoint. Nobody waits any more, this one neither.
+    pub(crate) fn end(&self) {
         turn(&self.state).ends = true;
         self.has_changed.notify_all();
         self.interrupt.interrupt();
-        let thread = turn(&self.thread).take();
-        if let Some(thread) = thread {
-            let _ = thread.join();
+    }
+
+    /// Ends the thread. Returns false when it needs longer than `patience`, because the disk keeps it.
+    pub(crate) fn stop(&self, patience: Duration) -> bool {
+        self.end();
+        let Some(thread) = turn(&self.thread).take() else {
+            return true;
+        };
+        let until = Instant::now() + patience;
+        while !thread.is_finished() {
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+            // SQLite forgets one that comes right before a statement begins
+            self.interrupt.interrupt();
         }
+        let _ = thread.join();
+        true
     }
 }
 

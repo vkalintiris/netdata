@@ -45,8 +45,8 @@ pub trait Answers {
     /// Whether an item can be tried.
     const HAS_TEST: bool;
 
-    /// Several threads may ask at once, and also a thread that lists an item, before that returns. A panic ends
-    /// the Agent.
+    /// The page prepares its file before it asks for a change, so one that cannot be stored seldom comes here. Several threads may ask
+    /// at once, and also a thread that lists an item, before that returns. A panic ends the Agent.
     fn answer(request: &Request<'_>) -> Answer;
 }
 
@@ -117,14 +117,15 @@ pub fn is_listed(id: &CStr) -> bool {
     unsafe { sys::dyncfg_exists(id.as_ptr()) }
 }
 
+/// Whether a person has switched an item off, or its place. The page may not have the item yet. It notes a switch of the place before
+/// [`Answers`] hear of it, and one of an item after the answer.
+pub fn is_switched_off(id: &CStr) -> bool {
+    // SAFETY: the id is valid for the call.
+    unsafe { sys::dyncfg_job_is_user_disabled(id.as_ptr()) }
+}
+
 /// Shows an item in another way.
 pub fn show(id: &CStr, status: Status) {
     // SAFETY: the id is valid for the call.
     unsafe { sys::nd_agent_page_show(id.as_ptr(), status) }
-}
-
-/// Whether the page can store a change of the item. If not, the change MUST be refused: else it is gone after a restart.
-pub fn can_store(id: &CStr) -> bool {
-    // SAFETY: the id is valid for the call.
-    unsafe { sys::nd_agent_page_can_store(id.as_ptr()) }
 }

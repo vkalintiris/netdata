@@ -40,6 +40,15 @@ struct dyncfg_registration {
     DYNCFG_CMDS mutation;
 };
 
+// The access a configuration requires when its owner does not declare one
+// (HTTP_ACCESS_NONE at registration), and until its owner registers it when
+// it is loaded from a saved file, which does not store access masks.
+#define DYNCFG_DEFAULT_VIEW_ACCESS \
+    (HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_VIEW_AGENT_CONFIG)
+
+#define DYNCFG_DEFAULT_EDIT_ACCESS \
+    (HTTP_ACCESS_SIGNED_ID | HTTP_ACCESS_SAME_SPACE | HTTP_ACCESS_EDIT_AGENT_CONFIG | HTTP_ACCESS_COMMERCIAL_SPACE)
+
 typedef struct dyncfg {
     ND_UUID host_uuid;
     STRING *function;
@@ -145,7 +154,13 @@ bool dyncfg_waiting_for_template(DYNCFG *df);
 
 void dyncfg_load_all(void);
 bool dyncfg_file_save(const char *id, DYNCFG *df);
-bool dyncfg_file_delete(const char *id);
+struct dyncfg_file_edit;
+struct dyncfg_file_edit *dyncfg_file_prepare_save(const char *id, const DYNCFG *df);
+struct dyncfg_file_edit *dyncfg_file_prepare_delete(const char *id);
+bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df);
+bool dyncfg_file_abort(struct dyncfg_file_edit *edit);
+#define DYNCFG_EDIT_RUNNING_MSG "another change to this configuration is running, retry the command"
+#define DYNCFG_COPY_LEFT_MSG "the configuration was removed, but a copy of its saved file could not be deleted"
 bool dyncfg_file_unsafe(const char *id);
 bool dyncfg_file_present(const char *id);
 void dyncfg_files_shutdown(void);
@@ -172,6 +187,7 @@ void dyncfg_echo(const DICTIONARY_ITEM *item, DYNCFG *df, const char *id, DYNCFG
 const DICTIONARY_ITEM *dyncfg_add_internal(const struct dyncfg_add_spec *spec, bool overwrite_cb);
 
 int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data);
+bool dyncfg_inline_edit_running(const char *id);
 void dyncfg_cleanup(DYNCFG *v);
 
 // the most words a command may have: "config <id> <cmd>", plus "<name>" for the commands that take one

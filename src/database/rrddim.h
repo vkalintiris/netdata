@@ -20,7 +20,7 @@ using std::isnan;
 
 #include "rrdset.h"
 
-// options are permanent configuration options (no atomics to alter/access them)
+// Configuration options and single-threaded collector state (no atomics to alter/access them)
 typedef enum __attribute__ ((__packed__)) rrddim_options {
     RRDDIM_OPTION_NONE                              = 0,
     RRDDIM_OPTION_HIDDEN                            = (1 << 0), // this dimension will not be offered to callers
@@ -28,6 +28,7 @@ typedef enum __attribute__ ((__packed__)) rrddim_options {
     RRDDIM_OPTION_BACKFILLED_HIGH_TIERS             = (1 << 2), // when set, we have backfilled higher tiers
     RRDDIM_OPTION_UPDATED                           = (1 << 3), // single-threaded collector updated flag
     RRDDIM_OPTION_VALUE_FLOAT                       = (1 << 4), // collected_value lane should be treated as float
+    RRDDIM_OPTION_PREVIOUS_COLLECTION_MISSING       = (1 << 5), // last accepted chart update lacked this dimension
 
     // this is 8-bit
 } RRDDIM_OPTIONS;
@@ -50,6 +51,9 @@ typedef enum __attribute__ ((__packed__)) rrddim_flags {
 
     RRDDIM_FLAG_META_HIDDEN                     = (1 << 2),  // Status of hidden option in the metadata database
     RRDDIM_FLAG_ML_MODEL_LOAD                   = (1 << 3),  // Do ML LOAD for this dimension
+
+    RRDDIM_FLAG_DELETE_COMMITTED                = (1 << 4),  // the reaper is freeing this dimension: its
+                                                             // destroy_lock stays held until it is freed
 
     // this is 8 bit
 } RRDDIM_FLAGS;
@@ -118,7 +122,7 @@ struct rrddim {
     // data collection members
 
     struct {
-        RRDDIM_OPTIONS options;                         // permanent configuration options
+        RRDDIM_OPTIONS options;
 
         uint32_t counter;                               // the number of times we added values to this rrddim
 
@@ -305,6 +309,7 @@ int rrddim_unhide(RRDSET *st, const char *id);
 
 void rrddim_is_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd);
 void rrddim_isnot_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd);
+bool rrddim_revive_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd);
 
 collected_number rrddim_timed_set_by_pointer(RRDSET *st, RRDDIM *rd, struct timeval collected_time, collected_number value);
 collected_number rrddim_set_by_pointer(RRDSET *st, RRDDIM *rd, collected_number value);

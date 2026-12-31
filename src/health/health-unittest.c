@@ -70,7 +70,7 @@ int health_cloud_unittest(void) {
     else
         failures++;
 
-    netdata_database_close_meta();
+    netdata_database_close_meta(UINT64_MAX);
 
     netdata_log_info("ALERT QUEUE TEST: %d failure(s)", failures);
     return failures ? 1 : 0;

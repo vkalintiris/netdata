@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Who asks the Agent in a scenario: users, scripts and assistants.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -14,7 +14,7 @@ use super::nodes::Nodes;
 use super::spawn;
 use super::step::Step;
 use crate::entry::clock;
-use crate::trace;
+use crate::{others, trace};
 
 const THREADS: usize = 4;
 /// Each thread begins so many questions after the one before, so that different ones meet.
@@ -120,6 +120,33 @@ pub(super) fn silence(step: &Step) {
         step.fail("the API for silencers refused the query");
     }
     trace::tell("silence", |record| record.text("query", query.to_bytes()));
+}
+
+thread_local! {
+    /// The last step `when_changed`. Not in the player: that is busy with the request that changes the alert.
+    static WHEN_CHANGED: RefCell<Option<Step>> = const { RefCell::new(None) };
+}
+
+pub(super) fn ask_when_changed(step: &Step) {
+    WHEN_CHANGED.set(Some(step.clone()));
+}
+
+/// An alert gets other rules, or one of `alerts.d` is switched, and it is decided already whether it will be on: does what waits for
+/// that.
+pub fn before_change(alert: &[u8]) {
+    let is_for = |step: &mut Step| step.text_or("alert", c"").to_bytes() == alert;
+    let step = WHEN_CHANGED.with_borrow_mut(|step| step.take_if(is_for));
+    for question in step.iter().flat_map(|step| step.steps("questions")) {
+        let answer = ask(&question, &|| true);
+        if answer.code != 200 {
+            question.fail(format_args!("the answer has the code {}", answer.code));
+        }
+    }
+    if step.is_some_and(|step| step.is("run"))
+        && let Some(others) = others::get()
+    {
+        others.tick();
+    }
 }
 
 /// Threads that ask the API while the next steps are played. Nobody looks at the answers.

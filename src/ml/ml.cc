@@ -34,32 +34,6 @@ static void __attribute__((destructor)) destroy_mutex(void) {
     netdata_mutex_destroy(&db_mutex);
 }
 
-namespace {
-
-// Guard against silent truncation when time_t is narrower than int64_t
-// (e.g. 32-bit builds). if constexpr ensures the dead branches are elided at
-// compile time on 64-bit platforms, avoiding constant-expression warnings.
-static inline bool ml_int64_fits_time_t(int64_t value)
-{
-    if constexpr (!std::numeric_limits<time_t>::is_signed ||
-                  std::numeric_limits<time_t>::digits < std::numeric_limits<int64_t>::digits) {
-        // coverity[CONSTANT_EXPRESSION_RESULT] - on 64-bit, Coverity still analyzes
-        // this dead branch; reachable only on 32-bit or unsigned time_t builds.
-        if (value < (int64_t) std::numeric_limits<time_t>::min())
-            return false;
-    }
-    if constexpr (std::numeric_limits<time_t>::digits < std::numeric_limits<int64_t>::digits) {
-        // coverity[CONSTANT_EXPRESSION_RESULT] - dead on same-width 64-bit time_t;
-        // reachable only when time_t is narrower than int64_t, but Coverity
-        // still analyzes this discarded if constexpr branch.
-        if (value > (int64_t) std::numeric_limits<time_t>::max())
-            return false;
-    }
-    return true;
-}
-
-}
-
 static inline size_t ml_dimension_smoothing_window(const ml_dimension_t *dim)
 {
     unsigned chart_update_every = dim->rd->rrdset->update_every;
@@ -207,11 +181,11 @@ static netdata_database_model_t ml_model_to_store(const ml_model_info_t &info)
     return model;
 }
 
-static ml_kmeans_inlined_t ml_model_of_stored(const netdata_database_model_t &model)
+static ml_kmeans_inlined_t ml_model_of_stored(const netdata_database_model_t &model, uint32_t after, uint32_t before)
 {
     ml_kmeans_inlined_t km;
-    km.after = (time_t) model.after;
-    km.before = (time_t) model.before;
+    km.after = after;
+    km.before = before;
     km.min_dist = model.min_dist;
     km.max_dist = model.max_dist;
 
@@ -248,15 +222,15 @@ ml_loading_t ml_dimension_load_models(RRDDIM *rd)
     if (loaded == NETDATA_DATABASE_LOADED_YES) {
         km_contexts.reserve(count);
         for (size_t idx = 0; idx != count; idx++) {
-            // Protect against silent truncation when time_t is narrower than int64_t
-            // (e.g. 32-bit builds, corrupted DB, or far-future timestamps).
-            if (!ml_int64_fits_time_t(stored[idx].after) || !ml_int64_fits_time_t(stored[idx].before)) {
+            uint32_t after, before;
+            if (!ml_model_time_from_int64(stored[idx].after, &after) ||
+                !ml_model_time_from_int64(stored[idx].before, &before)) {
                 error_report("Skipping ML model row with out-of-range timestamps: after=%" PRId64 " before=%" PRId64,
                              stored[idx].after, stored[idx].before);
                 continue;
             }
 
-            km_contexts.push_back(ml_model_of_stored(stored[idx]));
+            km_contexts.push_back(ml_model_of_stored(stored[idx], after, before));
         }
     }
 
@@ -443,7 +417,7 @@ ml_dimension_deserialize_kmeans(RRDHOST *host, const char *json_str)
     }
 
     // ml_host may have been unpublished by ml_host_delete() concurrently;
-    // the acquired RRDHOST keeps RH alive but not RH->ml_host.
+    // the pin keeps RH alive but not RH->ml_host.
     {
         AcquiredMLHost acquired_host = AcqDim.host();
         if (!acquired_host.get()) {

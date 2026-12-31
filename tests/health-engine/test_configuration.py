@@ -558,7 +558,8 @@ def play_random(config, agents, tmp_path, name, part, count, make):
         root = tmp_path / str(number)
         for who in ("refc", "rust"):
             start_with(root / who, files) if name == "older" else put(root / who, files)
-        difference, _ = outside.play_on_both(*agents, root, runs, alerts, conf)
+        off = [re.split("%3A|:", path)[-1].removesuffix(".dyncfg") for path, text in files.items() if isinstance(text, bytes) and b"user_disabled=true" in text]
+        difference, _ = outside.play_on_both(*agents, root, runs, alerts, conf, off=off)
         if difference:
             failed.append(f"{number}, {difference}")
         for path in root.rglob("*.conf"):  # or nobody can delete the directory of the test
@@ -627,9 +628,100 @@ def test_a_name_that_is_too_long(pytestconfig, tmp_path):
     if not (agent := pytestconfig.getoption("--agent")):
         pytest.skip("needs --agent")
     fits, long = "x" * 200, "y" * 240
-    steps = [config("add", fits, json.dumps(form(fits))), config("add", "z" * 240, json.dumps(form("z" * 240))), config("get", long), config("disable", long)]
+    steps = [chart(), config("add", fits, json.dumps(form(fits))), config("add", "z" * 240, json.dumps(form("z" * 240))), config("get", long), config("disable", long),
+             config("update", long, json.dumps(form(long, on="test.none"))), config("get", "z" * 240), config("get", long), values(11, a=100), TREE, ALARMS]
     trace = outside.play(Path(agent).resolve(), tmp_path, [{"do": "start"}, *steps], {"a.conf": alert(long, "calc: $value", "every: 1s", "warn: $this > 5")})
-    answers = [json.loads(line) for line in open(trace) if line.startswith('{"r":"get",')]
-    assert [one["code"] for one in answers] == [202, 400, 200, 400], answers
-    assert "too long" in answers[1]["answer"] and "too long" in answers[3]["answer"]
+    *answers, tree, alarms = scenario.records(trace, "get")
+    assert [one["code"] for one in answers] == [202, 500, 200, 500, 500, 400, 200], answers
+    assert all("nothing was changed" in answers[number]["answer"] for number in (1, 3, 4)) and answers[2]["answer"] == answers[6]["answer"]
+    listed = json.loads(tree["answer"])["tree"]["/health/alerts/prototypes"]
+    assert {id.split(":")[-1]: (one["status"], one["user_disabled"]) for id, one in listed.items()} == {
+        "prototype": ("accepted", False), fits: ("accepted", False), long: ("running", False)}
+    assert set(json.loads(alarms["answer"])["alarms"]) == {f"test.a.{fits}", f"test.a.{long}"}
     assert [path.name.count("x") for path in (tmp_path / "lib/config").iterdir()] == [200]
+
+
+def off_steps():
+    """What a person does -> the code, whether the alert is on, whether the page says that somebody has switched off this alert itself."""
+    on, off = json.dumps(form("one")), json.dumps(form("one")).replace('"enabled": true, "type"', '"enabled": false, "type"')
+    assert on != off
+    return [
+        ("a new alert", config("add", "one", on), 202, True, False),
+        ("all rules off", config("update", "one", off), 298, False, False),
+        ("a rule on again", config("update", "one", on), 202, True, False),
+        ("switched off", config("disable", "one"), 200, False, True),
+        ("new rules", config("update", "one", on), 298, False, True),
+        ("new rules, all off", config("update", "one", off), 298, False, True),
+        ("new rules, on again", config("update", "one", on), 298, False, True),
+        ("after a reload", RELOAD, None, False, True),
+        ("switched on", config("enable", "one"), 202, True, False),
+        ("all alerts off", config("disable"), 200, False, False),
+        ("new rules while all are off", config("update", "one", on), 298, False, False),
+        ("a reload while all are off", RELOAD, None, False, False),
+        ("all alerts on", config("enable"), 200, True, False),
+        ("removed", config("remove", "one"), 200, None, None),
+        ("all off, and no alert", config("disable"), 200, None, None),
+        ("a new alert while all are off", config("add", "one", on), 298, False, False),
+        ("all on again", config("enable"), 200, True, False),
+    ]
+
+
+def is_in_use(answers):
+    """Of the answers to TREE and ALARMS: (whether the page shows the alert as on, whether somebody has switched it off, whether it is on a chart)."""
+    listed = {id: one for paths in json.loads(answers[0]["answer"])["tree"].values() for id, one in paths.items()}.get(f"{PROTOTYPE}:one", {})
+    # one of a file is "running" until it is changed
+    return {"accepted": True, "running": True, "disabled": False}.get(listed.get("status")), listed.get("user_disabled"), "test.a.one" in json.loads(answers[1]["answer"])["alarms"]
+
+
+@pytest.mark.parametrize("of_file", [False, True], ids=["of the page", "of a file"])
+def test_new_rules_do_not_switch_an_alert_on(pytestconfig, tmp_path, of_file):
+    """An alert that somebody has switched off, itself or with all others, stays off when it gets other rules, and never runs meanwhile. The C engine
+    switched it on until the next start (netdata #25904), so there is no reference."""
+    if not (agent := pytestconfig.getoption("--agent")):
+        pytest.skip("needs --agent")
+    steps = off_steps()
+    files = {}
+    if of_file:  # it cannot be removed for good, nor added
+        files = {"a.conf": alert("one", "calc: $value", "every: 1s", "warn: $this > 5")}
+        steps = steps[1:next(i for i, step in enumerate(steps) if step[0] == "removed")]
+    played = [step for _, asked, *_ in steps for step in (asked, values(2, a=100), TREE, ALARMS)]
+    trace = outside.play(Path(agent).resolve(), tmp_path, [{"do": "start"}, chart(), values(11, a=100), ALARMS, *played], files)
+
+    records = iter(scenario.records(trace))
+    next(record for record in records if record["r"] == "get")
+    for what, asked, code, is_on, is_switched_off in steps:
+        answers, others = [], []
+        for record in records:
+            (answers if record["r"] == "get" else others).append(record)
+            if record["r"] == "get" and record["path"] == ALARMS["path"]:
+                break
+        if code:
+            assert (answers[0]["code"], answers[0]["query"]) == (code, asked["query"]), (what, answers[0])
+        assert is_in_use(answers[-2:]) == (is_on, is_switched_off, bool(is_on)), what
+        if not is_on:
+            assert not [one for one in others if one["r"] == "eval" or one.get("to", "REMOVED") != "REMOVED"], what
+
+    # the next start
+    first = [{"do": "start", "at": 1_700_100_000, "restart": True}, chart(), values(11, a=100), TREE, ALARMS]
+    trace = outside.play(Path(agent).resolve(), tmp_path, [*first, config("disable", "one"), config("update", "one", json.dumps(form("one"))), TREE, ALARMS], files)
+    assert is_in_use(list(scenario.records(trace, "get"))[:2]) == (True, False, True)
+    trace = outside.play(Path(agent).resolve(), tmp_path, [{**first[0], "at": 1_700_200_000}, *first[1:]], files)
+    assert is_in_use(list(scenario.records(trace, "get"))) == (False, True, False)
+    assert not list(scenario.records(trace, "entry"))
+
+
+@pytest.mark.parametrize("change", ["update", "add"])
+@pytest.mark.parametrize("before, after", [("enable", "disable"), ("disable", "enable")])
+def test_all_alerts_are_switched_while_one_gets_new_rules(pytestconfig, tmp_path, change, before, after):
+    """What somebody wants of all alerts holds for this one too, although its rules were on or off by what the page said before."""
+    if not (agent := pytestconfig.getoption("--agent")):
+        pytest.skip("needs --agent")
+    on = json.dumps(form("one"))
+    steps = [*([config("add", "one", on)] if change == "update" else []), config(before), {"do": "when_changed", "alert": "one", "questions": [config(after)]}, config(change, "one", on),
+             values(5, a=100), TREE, ALARMS, config("disable" if after == "enable" else "enable"), values(5, a=100), TREE, ALARMS]
+    trace = outside.play(Path(agent).resolve(), tmp_path, [{"do": "start"}, chart(), values(11, a=100), *steps], {})
+    *_, changed, tree, alarms, _, last_tree, last_alarms = scenario.records(trace, "get")
+    is_on = after == "enable"
+    assert changed["code"] == (202 if is_on else 298), changed
+    assert is_in_use([tree, alarms]) == (is_on, False, is_on)
+    assert is_in_use([last_tree, last_alarms]) == (not is_on, False, not is_on)

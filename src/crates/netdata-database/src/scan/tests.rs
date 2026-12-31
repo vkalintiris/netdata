@@ -530,7 +530,38 @@ fn a_scan_waits_for_the_copy_of_a_long_log() {
     let scan = test.scan();
     assert!(is_copied());
     assert!(scan.end());
-    test.meta.stop_checkpoints();
+    assert!(test.meta.stop_checkpoints());
+}
+
+#[test]
+fn a_scan_at_the_end_commits_in_parts() {
+    let test = open();
+    let store = |scan: &mut Scan, first: u32| {
+        for number in first..first + ROWS_AT_THE_END {
+            scan.let_others_write();
+            let mut one = dimension("d");
+            one.uuid[..4].copy_from_slice(&number.to_le_bytes());
+            assert_eq!(scan.store_dimension(&one), Ok(()));
+        }
+        scan.let_others_write();
+    };
+    let most = ROWS_AT_THE_END as usize;
+    let mut scan = test.scan();
+    store(&mut scan, 0);
+    assert_eq!(test.dimensions().len(), 0);
+    assert!(scan.end());
+    assert_eq!(test.dimensions().len(), most);
+
+    test.meta.keep_log();
+    let mut scan = test.scan();
+    store(&mut scan, ROWS_AT_THE_END);
+    assert_eq!(test.dimensions().len(), 2 * most);
+    let result = scan.store_dimension(&dimension("e"));
+    assert_eq!(result, Ok(()));
+    scan.let_others_write();
+    assert_eq!(test.dimensions().len(), 2 * most);
+    assert!(scan.end());
+    assert_eq!(test.dimensions().len(), 2 * most + 1);
 }
 
 #[test]
@@ -547,7 +578,7 @@ fn a_damage_that_a_scan_finds_is_marked() {
 fn nothing_is_stored_after_the_end_of_the_agent() {
     let test = open();
     let mut scan = test.scan();
-    test.meta.close();
+    test.meta.close(Duration::MAX);
     assert_eq!(scan.store_chart(&chart("a")), Err(Failure::Closed));
     assert!(!scan.end());
     assert_eq!(test.meta.scan(&HOST).err(), Some(Failure::Closed));

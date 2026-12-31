@@ -8,7 +8,7 @@ use crate::{
     database::{Database, turn},
     events::Medians,
     failure::Failure,
-    interface::{Cache, Care},
+    interface::{Cache, Care, Closing},
     told,
     turns::{Haste, Turn},
     work::Work,
@@ -97,6 +97,8 @@ pub struct Meta {
     database: Database,
     /// `None`: SQLite copies the log.
     checkpoints: Arc<Mutex<Option<Arc<Checkpoints>>>>,
+    /// Nobody copies the log any more.
+    keeps_log: Arc<AtomicBool>,
     is_marked: AtomicBool,
     medians: Medians,
 }
@@ -111,11 +113,16 @@ impl Meta {
         let meta = Self {
             database: Database::new(path),
             checkpoints: Arc::default(),
+            keeps_log: Arc::default(),
             is_marked: AtomicBool::new(false),
             medians: Medians::default(),
         };
         let checkpoints = Arc::clone(&meta.checkpoints);
+        let keeps_log = Arc::clone(&meta.keeps_log);
         let has_to_copy = move |pages: i32| {
+            if keeps_log.load(Ordering::Relaxed) {
+                return false;
+            }
             let checkpoints = turn(&checkpoints).clone();
             checkpoints.map_or(pages >= PAGES, |thread| thread.committed(pages.into()))
         };
@@ -213,12 +220,22 @@ impl Meta {
         turn(&self.checkpoints).clone()
     }
 
-    /// Ends the thread. SQLite copies the log itself again.
-    pub(crate) fn stop_checkpoints(&self) {
+    /// Ends the thread. SQLite copies the log itself again, unless it is kept. Returns false when the thread needs too long.
+    pub(crate) fn stop_checkpoints(&self) -> bool {
         let thread = turn(&self.checkpoints).take();
-        if let Some(thread) = thread {
-            thread.stop();
+        thread.is_none_or(|thread| thread.stop(PATIENCE))
+    }
+
+    /// From now on nobody copies the log into the file until it is closed. It waits for nobody, also not for who has the turn.
+    pub(crate) fn keep_log(&self) {
+        self.keeps_log.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.checkpoints() {
+            thread.end();
         }
+    }
+
+    pub(crate) fn keeps_log(&self) -> bool {
+        self.keeps_log.load(Ordering::Relaxed)
     }
 
     /// `None` while a thread writes, or when it is closed.
@@ -230,9 +247,9 @@ impl Meta {
         &self.medians
     }
 
-    /// Nothing is stored or read from now on. Returns whether the file is closed.
-    pub(crate) fn close(&self) -> bool {
-        self.database.close(PATIENCE)
+    /// Nothing is stored or read from now on. `most`: for the disk.
+    pub(crate) fn close(&self, most: Duration) -> Closing {
+        self.database.close(PATIENCE, most)
     }
 
     fn noting_damage<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {

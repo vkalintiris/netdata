@@ -264,15 +264,23 @@ fn configure(request: &page::Request<'_>) -> page::Answer {
     let (command, form) = match request.command {
         page::Command::Add | page::Command::Update => {
             let is_new = !request.is_saved;
+            // a run can come before the page has the alert and says so
+            let is_off = matches!(request.command, page::Command::Add)
+                && page::is_switched_off::<AlertsD>(id);
             (
                 Command::Change {
                     json: &json,
                     is_new,
+                    is_off,
                 },
                 Form::Message,
             )
         }
-        page::Command::Remove => (Command::Remove, Form::Message),
+        page::Command::Remove => {
+            // without a name it is the place of all
+            let are_all_off = page::is_switched_off::<AlertsD>(b"");
+            (Command::Remove { are_all_off }, Form::Message)
+        }
         page::Command::Enable => (Command::Enable, Form::Message),
         page::Command::Disable => (Command::Disable, Form::Message),
         page::Command::Schema => (Command::Schema, Form::Json),
@@ -287,6 +295,10 @@ fn configure(request: &page::Request<'_>) -> page::Answer {
             return page::message(REFUSED, "alerts do not have this command");
         }
     };
+    #[cfg(feature = "agent-tests")]
+    if matches!(command, Command::Enable | Command::Disable) {
+        netdata_health::before_change(id);
+    }
     let (mut status, mut text) = answer(&name, &command);
     if !(200..300).contains(&status) {
         return page::message(status, text);
@@ -297,7 +309,7 @@ fn configure(request: &page::Request<'_>) -> page::Answer {
     match request.command {
         page::Command::Add => {
             list_as(id, request.source, page::Origin::Page);
-            // it was switched off meanwhile, when the user wants that for this one or for all
+            follow_page(&name);
             (status, text) = answer(&name, &Command::State);
         }
         page::Command::Enable | page::Command::Disable => {
@@ -307,6 +319,25 @@ fn configure(request: &page::Request<'_>) -> page::Answer {
     }
     let text = text.into();
     page::Answer { status, form, text }
+}
+
+fn follow_page(id: &str) {
+    let name = config::from_id(id);
+    page::follow::<AlertsD>(id.as_bytes(), |is_off| {
+        if config::lock().is_switched_off(&name) == is_off {
+            return true;
+        }
+        let command = if is_off {
+            Command::Disable
+        } else {
+            Command::Enable
+        };
+        let (status, _) = answer(id, &command);
+        SCHEDULE.run_soon();
+        page::show::<AlertsD>(id.as_bytes(), status != ACCEPTED_BUT_OFF);
+        // refused: it is gone
+        !(200..300).contains(&status)
+    });
 }
 
 fn answer(id: &str, command: &Command<'_>) -> Answer {

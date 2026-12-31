@@ -153,15 +153,16 @@ impl Configuration {
         alert.rules.push(rule);
     }
 
-    /// Puts the rules of the dashboard, at least one, in place of all with this name.
-    pub fn replace(&mut self, name: &[u8], rules: Vec<Identified>) {
+    /// Puts the rules of the dashboard, at least one, in place of all with this name. `is_off`: people have switched the alert off,
+    /// and it stays off even when its rules are on.
+    pub fn replace(&mut self, name: &[u8], rules: Vec<Identified>, is_off: bool) {
         let rules: Vec<_> = rules.into_iter().map(|rule| self.complete(rule)).collect();
         let mut alert = Alert {
             rules,
             is_on: false,
             is_in_files: self.get(name).is_some_and(|alert| alert.is_in_files),
         };
-        alert.is_on = alert.has_rule_that_is_on();
+        alert.is_on = alert.has_rule_that_is_on() && !is_off;
         self.alerts.insert(name.to_vec(), alert);
     }
 
@@ -180,5 +181,33 @@ impl Configuration {
 
     pub fn alerts(&self) -> impl Iterator<Item = (&[u8], &Alert)> {
         self.alerts.iter().map(|(name, alert)| (&name[..], alert))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(is_on: bool) -> Identified {
+        Identified::from(Rule {
+            enabled: is_on,
+            ..Rule::default()
+        })
+    }
+
+    #[test]
+    fn new_rules_do_not_switch_an_alert_on() {
+        let mut configuration = Configuration::default();
+        let mut replace = |rules: &[bool], is_off| {
+            let rules = rules.iter().copied().map(rule).collect();
+            configuration.replace(b"one", rules, is_off);
+            let alert = configuration.get(b"one").expect("it has rules");
+            (alert.is_on, alert.has_rule_that_is_on())
+        };
+        assert_eq!(replace(&[false, true], false), (true, true));
+        assert_eq!(replace(&[false], false), (false, false));
+        assert_eq!(replace(&[true], true), (false, true));
+        assert_eq!(replace(&[false], true), (false, false));
+        assert_eq!(replace(&[true], false), (true, true));
     }
 }

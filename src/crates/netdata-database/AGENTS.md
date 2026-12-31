@@ -29,7 +29,11 @@ This crate has the databases of the Agent, and all of its SQL. Which files there
 - Who writes a file has the turn of `turns.rs` for the whole transaction: `Database` takes it, and who writes much lets the
   others go first. A thread that has it MUST NOT ask for it again: that fails.
 - When the Agent ends, `Database::close` waits some seconds for the threads that still use the file. If one needs longer, the
-  file stays open and the next start replays its log. So nothing is freed that a thread still uses.
+  file stays open and the next start replays its log. So nothing is freed that a thread still uses. The closing itself is done by a
+  thread that is left alone when the disk needs longer than the caller has time.
+- What the end of the Agent still stores has only some time, and on a slow disk a checkpoint takes long and cannot be interrupted. So
+  it MUST NOT copy a log or give free pages back: `Meta::keep_log`, `Models::store_only`, `Contexts::flush_last`. A `Scan` commits in parts then, so that its
+  end is short. When no time is left, C does not close the files at all (`databases_leave_open`).
 - Rows go one by one to a closure of the caller. It MUST NOT write to the same database, which would wait for itself.
 - All that belongs together is one `Writer::write`. A change in memory MUST wait until it has returned `Ok`.
 - The one transaction that lasts over several calls of C is a `Scan`, the charts of a node. Its thread has the turn until the end of

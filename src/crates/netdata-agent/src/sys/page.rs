@@ -131,11 +131,12 @@ unsafe extern "C" {
     /// Whether the page has an item with this id. It forgets one that a person removes only after that is answered.
     pub fn dyncfg_exists(id: *const c_char) -> bool;
 
+    /// Whether a person has switched the item with this id off, or the place that it belongs to. The page may not have the item yet.
+    /// It notes a switch of the place before it asks `PageAnswer` for the items, and one of an item after the answer.
+    pub fn dyncfg_job_is_user_disabled(id: *const c_char) -> bool;
+
     /// Shows the item with this id in another way.
     pub fn nd_agent_page_show(id: *const c_char, status: PageStatus);
-
-    /// Whether the page can store a change of the item with this id. Its name in the file system can be too long.
-    pub fn nd_agent_page_can_store(id: *const c_char) -> bool;
 
     /// Writes an answer. `status` is an HTTP status, or one of the page. Returns what `PageAnswer` has to return.
     pub fn nd_agent_page_reply(to: *mut BUFFER, status: u16, form: PageForm, text: Bytes) -> c_int;

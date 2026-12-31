@@ -11,7 +11,7 @@ const serverInfoColumns = `
 const queryServerInfo = "SELECT" + serverInfoColumns + ";"
 
 // queryCheckInstanceViews fails when an instance-level view that collection needs is not
-// readable. It returns no rows.
+// readable. It returns no rows. sys.dm_tran_locks is left out, because collection continues without it.
 const queryCheckInstanceViews = `
 SELECT TOP (0) 1 FROM sys.dm_os_process_memory;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_memory;
@@ -22,7 +22,6 @@ SELECT TOP (0) 1 FROM sys.dm_os_workers;
 SELECT TOP (0) 1 FROM sys.dm_os_sys_info;
 SELECT TOP (0) 1 FROM sys.dm_tran_session_transactions;
 SELECT TOP (0) 1 FROM sys.dm_tran_active_transactions;
-SELECT TOP (0) 1 FROM sys.dm_tran_locks;
 SELECT TOP (0) 1 FROM sys.dm_os_wait_stats;
 SELECT TOP (0) 1 FROM sys.dm_io_virtual_file_stats(NULL, NULL);
 SELECT TOP (0) 1 FROM sys.databases;
@@ -33,7 +32,8 @@ const querySessions = `
 SELECT
   (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
-  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
+  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `,
+  CAST(SERVERPROPERTY('IsHadrEnabled') AS bit) AS hadr_enabled
 FROM sys.dm_exec_sessions;
 `
 
@@ -59,6 +59,7 @@ const querySchedulersWithoutCPU = "SELECT NULL, NULL, " + schedulerColumns
 
 const schedulerColumns = `
   s.runnable_tasks,
+  s.busiest_runnable_tasks,
   s.queued_tasks,
   s.active_workers,
   i.max_workers_count,
@@ -67,6 +68,7 @@ FROM sys.dm_os_sys_info AS i
 CROSS JOIN (
   SELECT
     SUM(CAST(runnable_tasks_count AS bigint)) AS runnable_tasks,
+    MAX(runnable_tasks_count) AS busiest_runnable_tasks,
     SUM(work_queue_count) AS queued_tasks,
     SUM(CAST(active_workers_count AS bigint)) AS active_workers
   FROM sys.dm_os_schedulers
@@ -74,67 +76,30 @@ CROSS JOIN (
 ) AS s;
 `
 
-const queryBatchRequests = `
-SELECT cntr_value
+// queryPerformanceCounters reads the counters of all charts at once. A filter on object_name would be slow: it
+// compares the text of thousands of rows, more with each database. The caller picks the objects instead.
+// Exclude reserved instances under the server collation.
+const queryPerformanceCounters = `
+SELECT
+  RTRIM(object_name) AS object_name,
+  RTRIM(counter_name) AS counter_name,
+  ISNULL(RTRIM(instance_name), '') AS instance_name,
+  cntr_value
 FROM sys.dm_os_performance_counters
-WHERE counter_name = 'Batch Requests/sec'
-  AND object_name LIKE '%SQL Statistics%';
-`
-
-const queryCompilations = `
-SELECT counter_name, cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%SQL Statistics%'
-  AND counter_name IN (
-    'SQL Compilations/sec',
-    'SQL Re-Compilations/sec',
-    'Auto-Param Attempts/sec',
-    'Safe Auto-Params/sec',
-    'Failed Auto-Params/sec'
-  );
-`
-
-const querySQLErrors = `
-SELECT cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%SQL Errors%'
-  AND instance_name = '_Total'
-  AND counter_name = 'Errors/sec';
-`
-
-const queryBufferManager = `
-SELECT counter_name, cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Buffer Manager%'
-  AND counter_name IN (
-    'Page reads/sec',
-    'Page writes/sec',
-    'Buffer cache hit ratio',
-    'Buffer cache hit ratio base',
-    'Checkpoint pages/sec',
-    'Page life expectancy',
-    'Lazy writes/sec',
-    'Page lookups/sec'
-  );
-`
-
-const queryMemoryManager = `
-SELECT counter_name, cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Memory Manager%'
-  AND counter_name IN (
-    'Total Server Memory (KB)',
-    'Connection Memory (KB)',
-    'Memory Grants Pending',
-    'External benefit of memory'
-  );
-`
-
-const queryPageSplits = `
-SELECT cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Access Methods%'
-  AND counter_name = 'Page Splits/sec';
+WHERE counter_name IN (
+  'Batch Requests/sec', 'SQL Compilations/sec', 'SQL Re-Compilations/sec',
+  'Auto-Param Attempts/sec', 'Safe Auto-Params/sec', 'Failed Auto-Params/sec',
+  'Errors/sec',
+  'Page reads/sec', 'Page writes/sec', 'Buffer cache hit ratio', 'Buffer cache hit ratio base',
+  'Checkpoint pages/sec', 'Page life expectancy', 'Lazy writes/sec', 'Page lookups/sec',
+  'Total Server Memory (KB)', 'Connection Memory (KB)', 'Memory Grants Pending', 'External benefit of memory',
+  'Page Splits/sec',
+  'Active Transactions', 'Transactions/sec', 'Write Transactions/sec', 'Backup/Restore Throughput/sec',
+  'Log Bytes Flushed/sec', 'Log Flushes/sec', 'Log Growths', 'Log Truncations', 'Log Shrinks',
+  'Log File(s) Size (KB)', 'Log File(s) Used Size (KB)',
+  'Number of Deadlocks/sec', 'Lock Waits/sec', 'Lock Timeouts/sec', 'Lock Requests/sec'
+)
+AND (instance_name IS NULL OR instance_name NOT IN ('_Total', 'mssqlsystemresource'));
 `
 
 const queryProcessMemory = `
@@ -166,24 +131,6 @@ SELECT
 FROM tempdb.sys.dm_db_file_space_usage;
 `
 
-const queryDatabaseCounters = `
-SELECT
-  RTRIM(instance_name) AS database_name,
-  counter_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Databases%'
-  AND instance_name NOT IN ('_Total', 'mssqlsystemresource')
-  AND counter_name IN (
-    'Active Transactions',
-    'Transactions/sec',
-    'Write Transactions/sec',
-    'Backup/Restore Throughput/sec',
-    'Log Bytes Flushed/sec',
-    'Log Flushes/sec'
-  );
-`
-
 const queryDatabaseSize = `
 SELECT
   DB_NAME(database_id) AS database_name,
@@ -195,10 +142,10 @@ GROUP BY database_id;
 `
 
 // queryDatabaseStatus uses READPAST because CREATE DATABASE locks the row of the new database
-// until it ends. A plain read, or one with NOLOCK, waits for it and fails the whole cycle.
+// until it ends. A plain read, or one with NOLOCK, waits for it and ends the cycle.
 // A database that is being restored is not locked, so it stays visible.
 const queryDatabaseStatus = `
-SELECT name, state, is_read_only
+SELECT database_id, name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 
@@ -221,53 +168,6 @@ SELECT
 FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
 INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
 WHERE io.database_id > 4 OR io.database_id = 2; -- user databases and tempdb
-`
-
-const queryDatabaseLogGrowths = `
-SELECT
-  RTRIM(instance_name) AS database_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Databases%'
-  AND counter_name = 'Log Growths'
-  AND instance_name NOT IN ('_Total', 'mssqlsystemresource');
-`
-
-// queryDatabaseLogCounters uses READPAST for the reason given at queryDatabaseStatus.
-const queryDatabaseLogCounters = `
-SELECT
-  RTRIM(pc.instance_name) AS database_name,
-  RTRIM(pc.counter_name) AS counter_name,
-  pc.cntr_value
-FROM sys.dm_os_performance_counters AS pc
-INNER JOIN sys.databases AS d WITH (READPAST)
-  ON d.database_id = DB_ID(RTRIM(pc.instance_name))
-WHERE pc.object_name LIKE '%Databases%'
-  AND pc.instance_name NOT IN ('_Total', 'mssqlsystemresource')
-  AND d.database_id > 4
-  AND pc.counter_name IN (
-    'Log File(s) Size (KB)',
-    'Log File(s) Used Size (KB)',
-    'Log Truncations',
-    'Log Shrinks'
-  );
-`
-
-// queryLockStats reads counters whose instance is a lock resource type, not a database.
-const queryLockStats = `
-SELECT
-  RTRIM(instance_name) AS resource_type,
-  counter_name,
-  cntr_value
-FROM sys.dm_os_performance_counters
-WHERE object_name LIKE '%Locks%'
-  AND instance_name NOT IN ('_Total')
-  AND counter_name IN (
-    'Number of Deadlocks/sec',
-    'Lock Waits/sec',
-    'Lock Timeouts/sec',
-    'Lock Requests/sec'
-  );
 `
 
 const queryLocksByResource = `
@@ -331,9 +231,10 @@ ORDER BY ws.[wait_time_ms] DESC;
 // creation or rename (backupset drops fractions of a second). A backup can finish
 // earlier on the local clock than creation when the clock goes back.
 //
-// READPAST skips catalog rows locked during CREATE DATABASE. LOOP makes SQL Server
-// check that a database is open before reading its recovery status, which would
-// otherwise start closed AUTO_CLOSE databases. Replicas and mirrors have incomplete
+// READPAST skips catalog rows locked during CREATE DATABASE. Reading the recovery
+// status of a closed AUTO_CLOSE database starts it. A join can read the status of all
+// databases, whatever the filter on sys.databases. APPLY with TOP looks up only the
+// databases that pass the filter. Replicas and mirrors have incomplete
 // histories. Standby copies and snapshots cannot be backed up. HASH keeps the
 // history scan independent of the database count on SQL Server 2017. HASH GROUP
 // halved full-read CPU on SQL Server 2022 with 300,000 backup rows.
@@ -347,8 +248,11 @@ SELECT
   GETDATE() AS local_time, GETUTCDATE() AS utc_time,
   s.last_id, b.full_utc, b.differential_utc, b.log_utc
 FROM sys.databases AS d WITH (READPAST)
-INNER LOOP JOIN sys.database_recovery_status AS r WITH (READPAST)
-  ON r.database_id = d.database_id
+CROSS APPLY (
+  SELECT TOP (1) rs.database_guid
+  FROM sys.database_recovery_status AS rs WITH (READPAST)
+  WHERE rs.database_id = d.database_id
+) AS r
 LEFT JOIN sys.database_mirroring AS m WITH (READPAST) ON m.database_id = d.database_id
 CROSS JOIN (
   SELECT COALESCE(MAX(backup_set_id), 0) AS last_id
@@ -394,7 +298,7 @@ OPTION (HASH GROUP);
 `
 
 // A refused read would leave an error in SQL Server every cycle. Check all referenced columns, including
-// joins and filters, because SQL Server can grant or deny access per column. Build the two queries once
+// joins and filters, because SQL Server can grant or deny access per column. Build the queries once
 // from the fixed identifiers below. A missing database, table or column can give NULL.
 func canSelectColumns(table string, columns ...string) string {
 	checks := make([]string, len(columns))
@@ -403,6 +307,14 @@ func canSelectColumns(table string, columns ...string) string {
 	}
 	return "ISNULL(" + strings.Join(checks, " & ") + ", 0)"
 }
+
+var queryBackupAccess = `
+SELECT
+  ` + canSelectColumns("msdb.dbo.backupset",
+	"backup_set_id", "server_name", "database_name", "database_guid", "database_creation_date", "type",
+	"backup_finish_date", "time_zone") + `
+  & ` + canSelectColumns("msdb.dbo.restorehistory", "backup_set_id") + ` AS history;
+`
 
 var queryJobAccess = `
 SELECT
@@ -585,10 +497,6 @@ LEFT JOIN distribution.dbo.MSsubscriptions s
 GROUP BY p.publisher_db, p.publication;
 `
 
-const queryHadrEnabled = `
-SELECT CAST(SERVERPROPERTY('IsHadrEnabled') AS int);
-`
-
 // ISNULL returns the type of its first argument. The states are tinyint, which cannot hold -1, so they
 // become int first. Otherwise SQL Server rejects the whole query.
 const queryAGHealth = `
@@ -618,29 +526,12 @@ INNER JOIN sys.dm_hadr_availability_replica_states AS ars
   ON ar.replica_id = ars.replica_id;
 `
 
-// queryAGDatabasesPre2016 is queryAGDatabases2016 without secondary_lag_seconds, which
-// SQL Server 2016 added.
-const queryAGDatabasesPre2016 = `
-SELECT
-  ag.name AS ag_name,
-  ar.replica_server_name,
-  DB_NAME(drs.database_id) AS database_name,
-  ISNULL(CAST(drs.synchronization_state AS int), -1) AS synchronization_state,
-  ISNULL(CAST(drs.is_suspended AS int), -1) AS is_suspended,
-  drs.log_send_queue_size * 1024 AS log_send_queue_size,
-  drs.log_send_rate * 1024 AS log_send_rate,
-  drs.redo_queue_size * 1024 AS redo_queue_size,
-  drs.redo_rate * 1024 AS redo_rate,
-  drs.filestream_send_rate * 1024 AS filestream_send_rate,
-  NULL AS secondary_lag_seconds
-FROM sys.dm_hadr_database_replica_states AS drs
-INNER JOIN sys.availability_replicas AS ar
-  ON drs.replica_id = ar.replica_id
-INNER JOIN sys.availability_groups AS ag
-  ON drs.group_id = ag.group_id;
-`
+const (
+	// queryAGDatabasesPre2016 has no secondary_lag_seconds, which SQL Server 2016 added.
+	queryAGDatabasesPre2016 = queryAGDatabasesColumns + "NULL AS secondary_lag_seconds" + queryAGDatabasesTables
+	queryAGDatabases2016    = queryAGDatabasesColumns + "drs.secondary_lag_seconds" + queryAGDatabasesTables
 
-const queryAGDatabases2016 = `
+	queryAGDatabasesColumns = `
 SELECT
   ag.name AS ag_name,
   ar.replica_server_name,
@@ -652,13 +543,15 @@ SELECT
   drs.redo_queue_size * 1024 AS redo_queue_size,
   drs.redo_rate * 1024 AS redo_rate,
   drs.filestream_send_rate * 1024 AS filestream_send_rate,
-  drs.secondary_lag_seconds
+  `
+	queryAGDatabasesTables = `
 FROM sys.dm_hadr_database_replica_states AS drs
 INNER JOIN sys.availability_replicas AS ar
   ON drs.replica_id = ar.replica_id
 INNER JOIN sys.availability_groups AS ag
   ON drs.group_id = ag.group_id;
 `
+)
 
 const queryAGCluster = `
 SELECT

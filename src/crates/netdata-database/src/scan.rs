@@ -8,6 +8,11 @@ use crate::{connection::Writer, failure::Failure, meta::Meta, told, turns::Turn,
 use rusqlite::{params, types::ValueRef};
 use std::sync::Arc;
 
+/// At the end of the Agent a scan commits after so many charts, dimensions and sets of labels. When SQLite writes a page twice in a
+/// transaction, its COMMIT writes to all later pages of the log again. After a minute on a slow disk that takes much of the time that
+/// is left. With fewer rows more pages are written twice.
+const ROWS_AT_THE_END: u32 = 5000;
+
 /// A chart as the Agent has it now. The texts are bytes, since collectors send them.
 #[derive(Clone, Copy, Debug)]
 pub struct Chart<'a> {
@@ -61,6 +66,8 @@ pub struct Scan {
     meta: Arc<Meta>,
     host: [u8; 16],
     turn: Option<Turn>,
+    /// How often something was stored since the last commit.
+    rows: u32,
     /// Rows are gone after it was said that they are stored.
     has_lost_rows: bool,
 }
@@ -75,6 +82,7 @@ impl Meta {
             turn: Some(turn),
             meta: Arc::clone(self),
             host: *host,
+            rows: 0,
             has_lost_rows: false,
         })
     }
@@ -167,6 +175,9 @@ impl Scan {
     /// Lets those write who wait for it, if there are any. What was stored until then is a transaction of its own.
     pub fn let_others_write(&mut self) {
         if !self.meta.turn_is_wanted() {
+            if self.rows >= ROWS_AT_THE_END && self.meta.keeps_log() {
+                self.commit();
+            }
             return;
         }
         self.commit();
@@ -188,6 +199,7 @@ impl Scan {
         rows: impl FnOnce(&Work<'_>) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
         let mut is_ended = false;
+        self.rows += 1;
         let result = self.meta.in_turn(|writer| {
             let work = writer.work();
             if !writer.is_in_transaction() {
@@ -202,6 +214,7 @@ impl Scan {
     }
 
     fn commit(&mut self) {
+        self.rows = 0;
         let result = self.meta.in_turn(|writer| {
             if !writer.is_in_transaction() {
                 return Ok(());

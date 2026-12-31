@@ -11,16 +11,24 @@ import (
 )
 
 const (
-	// Rounding leaves tiny holes between samples, and one failed sample leaves a hole of some seconds.
+	// Rounding leaves tiny holes between samples. One failed sample leaves up to a second, or 5 seconds in rows of
+	// earlier versions.
 	minHole = 10 * time.Second
-	// The next sample can still be on its way.
-	minHoleAtEnd = 25 * time.Second
+	// Two parts with missing blockers become one across such a hole, but not across a complete sample, which stands for
+	// 8 seconds or more.
+	maxJoinedHole = 6 * time.Second
+	// One sample can have failed, up to 12 seconds after the last good one, and the next can still be on its way. It
+	// comes up to 12 seconds later and takes up to 5 seconds.
+	minHoleAtEnd = 29 * time.Second
 )
 
 // Window is what the history of a job says about a time frame.
 type Window struct {
 	// Committed contains the IDs of all sample markers in the selection, including idle samples.
 	Committed map[string]bool
+	// Samples are in order of time, without those that stand for no time in the selection. Their parts of the selection do
+	// not overlap.
+	Samples []SampledPart
 	// Unsampled lists sampling gaps and lost blockers in time order.
 	Unsampled []Unsampled
 
@@ -39,7 +47,9 @@ type Unsampled struct {
 	From, To     time.Time
 	Text         string
 	MissingHeads bool
-	gapPrefix    string
+	// Reported is set by SampledTime when SQL Server reported lock waits for this time.
+	Reported  bool
+	gapPrefix string
 }
 
 type span struct{ from, to time.Time }
@@ -72,6 +82,14 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		covered = append(covered, interval)
 		counted := sample.Time.Sub(later(interval.from, last))
 		last = sample.Time
+		if counted > 0 {
+			w.Samples = append(w.Samples, SampledPart{
+				From:     sample.Time.Add(-counted),
+				To:       sample.Time,
+				Sessions: sample.Sessions,
+				id:       sample.ID,
+			})
+		}
 		// Logs includes the left endpoint and tied timestamps. A marker
 		// with no time to credit still needs its heads verified.
 		if sample.BlockedSessions > 0 {
@@ -181,6 +199,9 @@ func reportPrefix(id string) string {
 
 // CheckHeads visits the selected blockers and checks the number of roots against the same sample markers
 // used for coverage. A file can disappear between scans, leaving only part of a sample behind.
+//
+// The duration is the time of the window that a sample stands for. Samples that stand for none, such as one at the start of
+// the window, are checked but not visited.
 func (w *Window) CheckHeads(
 	ctx context.Context,
 	stream *Stream,
@@ -257,7 +278,7 @@ func (w *Window) addLost(found map[string]int) {
 	slices.SortFunc(lost, compareUnsampled)
 	var previous *Unsampled
 	for _, part := range lost {
-		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < minHole {
+		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < maxJoinedHole {
 			previous.To = later(previous.To, part.To)
 			continue
 		}
@@ -293,6 +314,8 @@ func holesOf(covered []span, from, to time.Time, sampledAfter bool) []span {
 	return holes
 }
 
+const nothingStored = "Nothing is stored for this time"
+
 // reasons returns a function that says why a hole has no samples and no gap. That is mostly the time since the last
 // sample, because a gap is noted only when sampling works again.
 func (s *Stream) reasons(ctx context.Context, from time.Time) (func(span) string, error) {
@@ -321,7 +344,7 @@ func (s *Stream) reasons(ctx context.Context, from time.Time) (func(span) string
 				return failure.message()
 			}
 		}
-		return "Nothing is stored for this time"
+		return nothingStored
 	}, nil
 }
 

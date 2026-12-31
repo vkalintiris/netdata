@@ -2,6 +2,7 @@
 
 #include "ml_private.h"
 
+#include "daemon/daemon-shutdown-watcher.h"
 #include "daemon/rust-bytes.h"
 #include "netdata-database.h"
 
@@ -420,7 +421,7 @@ void ml_dimension_new(RRDDIM *rd)
     spinlock_init(&dim->slock);
 
     // km_contexts is intentionally NOT reserved here. Reserving
-    // num_models_to_use entries at creation costs 2304 bytes (18 x 128) for
+    // num_models_to_use entries at creation costs 2160 bytes (18 x 120) for
     // every dimension, including the ones that never train and never receive a
     // model. The exact reservation is made on the first install instead, in
     // ml_dimension_update_models(); the model-load path reserves its own local
@@ -589,13 +590,45 @@ void ml_db_open()
     netdata_database_open_models(nd_bytes_of_text(netdata_configured_cache_dir), now_realtime_usec());
 }
 
-void ml_fini() {
-    // The models that wait for a full batch. The threads that train have ended.
-    ml_worker_t last = {};
-    ml_flush_pending_models(&last);
+// The models that wait for a full batch. The threads that train have ended.
+static void ml_store_last_models(usec_t abort_ut) {
+    size_t models = ml_pending_models_count();
+    if (!models)
+        return;
 
-    if (!netdata_database_close_models())
-        netdata_exit_leaves_database_open("ml.db was still in use");
+    if (!databases_are_left_open() && databases_have_time_to_close(abort_ut)) {
+        netdata_database_store_models_only();
+        ml_worker_t last = {};
+        ml_flush_pending_models(&last);
+        if (databases_have_time_to_close(abort_ut))
+            return;
+    }
+    else
+        nd_log_daemon(
+            NDLP_WARNING,
+            "ML: the shutdown is running out of time, so the last %zu models are not stored. They are trained again.",
+            models);
+
+    databases_leave_open("no time was left to close the databases after the last models");
+}
+
+void ml_fini_before(usec_t abort_ut) {
+    ml_store_last_models(abort_ut);
+
+    if (databases_are_left_open()) {
+        nd_log_daemon(
+            NDLP_WARNING,
+            "SQL: ml.db is not closed, because the shutdown is running out of time. The next start replays its log.");
+        return;
+    }
+
+    netdata_database_closing_t closing = netdata_database_close_models(databases_ms_to_close(abort_ut));
+    if (closing != NETDATA_DATABASE_CLOSING_DONE)
+        databases_file_stays_open("ml.db", closing == NETDATA_DATABASE_CLOSING_IN_USE);
+}
+
+void ml_fini() {
+    ml_fini_before(watcher_shutdown_deadline_ut());
 }
 
 void ml_start_threads() {

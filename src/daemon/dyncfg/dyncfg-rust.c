@@ -91,11 +91,6 @@ void nd_agent_page_show(const char *id, nd_agent_page_status_t status) {
     dyncfg_status(localhost, id, status_of(status));
 }
 
-bool nd_agent_page_can_store(const char *id) {
-    CLEAN_CHAR_P *file = dyncfg_escape_id_for_filename(id);
-    return strlen(file) + strlen(".dyncfg") <= NAME_MAX;
-}
-
 int nd_agent_page_reply(BUFFER *to, uint16_t status, nd_agent_page_form_t form, nd_agent_bytes_t text) {
     if(form == ND_AGENT_PAGE_FORM_MESSAGE) {
         CLEAN_CHAR_P *message = strndupz((const char *)text.data, text.len);
