@@ -67,41 +67,45 @@ pub(crate) struct Attribute<'a> {
     pub computed: bool,
 }
 
-/// A suffix that is a reading or a limit: scaled like the input, subject to `compute`.
-const fn value(suffix: &'static str, role: Option<Role>) -> Suffix {
-    Suffix {
-        suffix,
-        role,
-        computed: true,
-        divisor: None,
-    }
-}
-
-/// A flag or a setting: a plain number.
-const fn flag(suffix: &'static str, role: Option<Role>) -> Suffix {
-    Suffix {
-        suffix,
-        role,
-        computed: false,
-        divisor: Some(1.0),
-    }
-}
-
-/// A setting that the kernel shows in thousandths.
-const fn milli(suffix: &'static str) -> Suffix {
-    Suffix {
-        suffix,
-        role: None,
-        computed: false,
-        divisor: Some(1000.0),
-    }
+/// How the number in a file is to be taken.
+#[derive(Clone, Copy)]
+enum Form {
+    /// A reading or a limit: scaled like the input of its sensor, subject to `compute`.
+    Value,
+    /// A flag or a setting: a plain number.
+    Flag,
+    /// A setting that the kernel shows in thousandths.
+    Milli,
 }
 
 struct Suffix {
     suffix: &'static str,
     role: Option<Role>,
-    computed: bool,
-    divisor: Option<f64>,
+    form: Form,
+}
+
+const fn value(suffix: &'static str, role: Option<Role>) -> Suffix {
+    Suffix {
+        suffix,
+        role,
+        form: Form::Value,
+    }
+}
+
+const fn flag(suffix: &'static str, role: Option<Role>) -> Suffix {
+    Suffix {
+        suffix,
+        role,
+        form: Form::Flag,
+    }
+}
+
+const fn milli(suffix: &'static str) -> Suffix {
+    Suffix {
+        suffix,
+        role: None,
+        form: Form::Milli,
+    }
 }
 
 const VOLTAGE: &[Suffix] = &[
@@ -246,13 +250,19 @@ pub(crate) fn parse(name: &str) -> Option<Attribute<'_>> {
         .filter(|&channel| channel < 1024)?;
     let known = suffixes.iter().find(|known| known.suffix == suffix)?;
 
+    let (divisor, computed) = match known.form {
+        Form::Value => (scale, true),
+        Form::Flag => (1.0, false),
+        Form::Milli => (1000.0, false),
+    };
+
     Some(Attribute {
         feature,
         kind,
         channel,
         role: known.role,
-        divisor: known.divisor.unwrap_or(scale),
-        computed: known.computed,
+        divisor,
+        computed,
     })
 }
 

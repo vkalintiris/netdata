@@ -58,7 +58,10 @@ impl Selector {
         }
         let address = match rest {
             "*" => None,
-            hex => Some(u32::from_str_radix(hex, 16).ok()?),
+            hex => {
+                let digits = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X"));
+                Some(u32::from_str_radix(digits.unwrap_or(hex), 16).ok()?)
+            }
         };
 
         Some(Selector {

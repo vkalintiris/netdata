@@ -44,9 +44,15 @@ impl Config {
 
         for statement in Lexer::new(text) {
             let line = statement.line;
-            let result = statement
-                .content
-                .and_then(|(keyword, words)| file.statement(keyword, &words, line, &mut current));
+            let result = match statement.content {
+                Ok((keyword, words)) => file.statement(keyword, &words, line, &mut current),
+                Err((keyword, message)) => {
+                    if keyword == Some(Keyword::Chip) {
+                        file.end_block(&mut current);
+                    }
+                    Err(message)
+                }
+            };
             if let Err(message) = result {
                 warn(line, message.to_owned());
             }
@@ -74,6 +80,13 @@ impl Config {
 }
 
 impl File {
+    /// What a `chip` line does first: the block above ends, whatever becomes of the line.
+    fn end_block(&mut self, current: &mut Current) {
+        if let Current::Block(block, line) = std::mem::replace(current, Current::Broken) {
+            self.blocks.push((block, line));
+        }
+    }
+
     fn statement(
         &mut self,
         keyword: Keyword,
@@ -95,9 +108,7 @@ impl File {
                 self.buses.push((number, adapter.clone()));
             }
             Keyword::Chip => {
-                if let Current::Block(block, line) = std::mem::replace(current, Current::Broken) {
-                    self.blocks.push((block, line));
-                }
+                self.end_block(current);
                 let chips = words
                     .iter()
                     .map(|word| match word {
@@ -249,6 +260,34 @@ mod tests {
     }
 
     #[test]
+    fn a_chip_line_that_cannot_be_read_takes_its_block_with_it_too() {
+        for broken in [
+            "chip \"a-*",
+            "chip \"a-*\" $",
+            "chip 10.",
+            "chip \"a-*\" \\ x",
+        ] {
+            let text =
+                format!("chip \"a-*\"\nlabel in0 kept\n{broken}\nlabel in0 lost\nignore in1\n");
+            let (config, warnings) = parse(&text);
+
+            assert_eq!(warnings, [3], "{broken}");
+            assert_eq!(config.label(&chip("a"), "in0"), Some("kept"), "{broken}");
+            assert!(!config.ignores(&chip("a"), "in1"), "{broken}");
+        }
+    }
+
+    #[test]
+    fn addresses_may_be_written_with_0x() {
+        for address in ["290", "0x290", "0X0290"] {
+            let (config, warnings) = parse(&format!("chip \"a-isa-{address}\"\nlabel in0 found\n"));
+
+            assert_eq!(warnings, Vec::<u32>::new(), "{address}");
+            assert_eq!(config.label(&chip("a"), "in0"), Some("found"), "{address}");
+        }
+    }
+
+    #[test]
     fn later_blocks_win_and_lines_continue() {
         let text = "chip \"a-*\" \\\n \"b-*\"\n\
                     label in0 first\n\
@@ -293,10 +332,16 @@ mod tests {
 
     #[test]
     fn the_stock_file_of_netdata_is_understood() {
-        let text = include_str!(
-            "../../../../../collectors/debugfs.plugin/libsensors/vendored/etc/sensors.conf.default"
+        // The file comes with a submodule, which need not be checked out.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../collectors/debugfs.plugin/libsensors/vendored/etc/sensors.conf.default"
         );
-        let (config, warnings) = parse(text);
+        let Ok(text) = std::fs::read_to_string(path) else {
+            eprintln!("skipped: no {path}");
+            return;
+        };
+        let (config, warnings) = parse(&text);
 
         assert_eq!(warnings, Vec::<u32>::new());
         assert_eq!(config.label(&chip("it8718"), "in8"), Some("Vbat"));

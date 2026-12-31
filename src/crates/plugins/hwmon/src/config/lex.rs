@@ -20,10 +20,13 @@ pub(super) enum Token {
     Symbol(u8),
 }
 
+/// Why a line is no statement, with its keyword if that much was understood: a broken `chip` line
+/// still ends the block above it.
+pub(super) type Broken = (Option<Keyword>, &'static str);
+
 pub(super) struct Statement {
     pub line: u32,
-    /// The error tells why the line is no statement.
-    pub content: Result<(Keyword, Vec<Token>), &'static str>,
+    pub content: Result<(Keyword, Vec<Token>), Broken>,
 }
 
 pub(super) struct Lexer<'a> {
@@ -211,9 +214,13 @@ impl Iterator for Lexer<'_> {
         }
 
         let line = self.line;
-        let content = self
-            .keyword()
-            .and_then(|keyword| Ok((keyword, self.words()?)));
+        let content = match self.keyword() {
+            Ok(keyword) => match self.words() {
+                Ok(words) => Ok((keyword, words)),
+                Err(message) => Err((Some(keyword), message)),
+            },
+            Err(message) => Err((None, message)),
+        };
         // After an error the rest of the line is noise. An error never consumes its line end.
         if content.is_err() {
             self.skip_line();
