@@ -27,7 +27,7 @@ mod tests;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use nd_api::endpoints::AgentView;
 use nd_api::endpoints::FunctionCalls;
@@ -115,12 +115,6 @@ pub struct Server {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-fn wall_clock() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 /// For a caller that cannot wait: its thread waits for `future`, which runs on `runtime`, so this is safe to call
 /// also where a runtime must not be blocked on. `None` when the client left, which ends the work.
 fn wait<T: Send + 'static>(
@@ -149,7 +143,7 @@ impl Server {
         Arc::new(Self {
             deps: Arc::new(deps),
             info: Default::default(),
-            clock: Arc::new(wall_clock),
+            clock: Arc::new(nd_base::now_s),
         })
     }
 

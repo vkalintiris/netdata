@@ -9,7 +9,7 @@ use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use nd_files::{Log, Stream};
@@ -81,7 +81,7 @@ pub(crate) fn write_line(
     let regular =
         nix::sys::stat::fstat(fd).is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFREG);
     if regular {
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = nd_base::lock(state);
         if state.cut && write_regular(fd, b"\n") == 1 {
             state.cut = false;
         }

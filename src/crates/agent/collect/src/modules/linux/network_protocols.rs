@@ -9,7 +9,7 @@ use std::{
     io::{self, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -658,7 +658,7 @@ pub fn register(setup: &Arc<Setup>, functions: &HostFunctions) -> bool {
         let started = Instant::now();
         while let Some(tick) = worker.next(&mut clock) {
             let sample = worker.work(tick, |_| reader.sample(|| started.elapsed()));
-            *shared.lock().unwrap_or_else(PoisonError::into_inner) = sample;
+            *nd_base::lock(&shared) = sample;
         }
     });
 
@@ -673,10 +673,7 @@ pub fn register(setup: &Arc<Setup>, functions: &HostFunctions) -> bool {
         access: nd_functions::Access(access),
     };
     let provider = local(move |call| {
-        let sample = latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let sample = nd_base::lock(&latest).clone();
         reply(&sample, asks_for_info(&call.command))
     });
     functions.register(Origin::Daemon, definition, provider)

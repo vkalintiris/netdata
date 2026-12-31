@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+use nd_text::SimplePattern;
+use nd_text::option::boolean;
 
 const GLOBAL: &str = "exporting:global";
 const PROMETHEUS: &str = "prometheus:exporter";
@@ -159,16 +160,6 @@ pub struct Config {
     /// In the order of the file.
     pub instances: Vec<Instance>,
     pub prometheus: PullConfig,
-}
-
-fn pattern(list: &str) -> SimplePattern {
-    SimplePattern::new(list, Separators::Whitespace, PrefixMode::Exact, true)
-}
-
-fn boolean(value: &str) -> bool {
-    ["yes", "true", "on", "auto", "on demand"]
-        .iter()
-        .any(|yes| value.eq_ignore_ascii_case(yes))
 }
 
 /// Decimal or `0x` hex, as in `netdata.conf`, for the values that are never negative here.
@@ -364,7 +355,7 @@ impl Config {
             send_names: pull.flag("send names instead of ids", true),
             labels: pull.labels(),
             update_every: pull.update_every(),
-            charts: pattern(pull.get("send charts matching").unwrap_or("*")),
+            charts: SimplePattern::words(pull.get("send charts matching").unwrap_or("*")),
             prefix: pull.text("prefix", "netdata"),
             label_prefix: pull.text("netdata label prefix", ""),
         };
@@ -442,8 +433,10 @@ impl Config {
                 )
                 .unwrap_or(1),
                 timeout,
-                charts: pattern(options.get("send charts matching").unwrap_or("*")),
-                hosts: pattern(options.get("send hosts matching").unwrap_or("localhost *")),
+                charts: SimplePattern::words(options.get("send charts matching").unwrap_or("*")),
+                hosts: SimplePattern::words(
+                    options.get("send hosts matching").unwrap_or("localhost *"),
+                ),
                 name,
                 connector,
             });

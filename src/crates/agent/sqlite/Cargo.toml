@@ -13,6 +13,7 @@ workspace = true
 # Only for the calls that rusqlite does not wrap, and for the path of the bundled amalgamation (see build.rs).
 # Must be the version that rusqlite uses, so that there is one linked copy.
 libsqlite3-sys = { version = "0.41.0", features = ["bundled"] }
+nd-base = { workspace = true }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache", "functions"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

@@ -42,7 +42,7 @@ use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::settings::{self, Settings};
 use crate::shutdown::Step;
-use crate::status::now_s;
+use nd_base::now_s;
 
 /// How long `ml.db` may be in use by others when it is closed.
 const CLOSE_PATIENCE: Duration = Duration::from_secs(5);

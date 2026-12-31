@@ -47,7 +47,7 @@ pub use handler::{Completed, Handler, Lane, StreamReply};
 pub use listen::{BindKind, Binding, Listener};
 pub use memory::Room;
 pub use pattern::AccessPattern;
-pub use protocol::{ContentType, html_escape, url_decode, uuid_parse_flexi};
+pub use protocol::{ContentType, html_escape, url_decode};
 pub use request::{
     Bearer, Client, MAX_REQUEST_SIZE, Method, ParseRules, Request, RequestReader, Transport,
     Validation,

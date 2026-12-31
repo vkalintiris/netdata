@@ -14,8 +14,7 @@ use nd_sqlite::Location;
 use nd_system_info::{
     BuildInfo, BuildInputs, BuildSlot, Directories, InstallType, Runtime, SystemInfo, SystemMemory,
 };
-use nd_text::pattern::Separators;
-use nd_text::{PatternMatch, PrefixMode, SimplePattern};
+use nd_text::{PatternMatch, SimplePattern};
 
 use crate::cmdline::CommandLine;
 use crate::{built, privileges, settings};
@@ -57,7 +56,7 @@ pub fn cmake_cache() -> u8 {
 }
 
 pub fn simple_pattern(pattern: &str, text: &str) -> u8 {
-    let compiled = SimplePattern::new(pattern, Separators::Whitespace, PrefixMode::Exact, true);
+    let compiled = SimplePattern::words(pattern);
     let mut wildcarded = Vec::new();
     let result = compiled.check_extract(text, &mut wildcarded, text.len() + 1);
     let wildcarded = String::from_utf8_lossy(&wildcarded);

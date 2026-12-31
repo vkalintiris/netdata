@@ -13,7 +13,7 @@ use netdata_health_engine::engine::Rules;
 use netdata_health_engine::pattern::Pattern;
 
 use crate::Health;
-use crate::health::lock;
+use nd_base::lock;
 
 /// What a lookup compares its names with. Queries do not know these two: who asks chooses the dimensions.
 pub(crate) const MATCH_IDS: Options = Options::from_bits_retain(1 << 17);

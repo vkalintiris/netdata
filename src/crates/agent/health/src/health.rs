@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use nd_base::DbMode;
+use nd_base::lock;
 use nd_model::{Chart, Host, HostFlags, Hosts};
 use nd_sqlite::Database;
 
@@ -22,11 +23,6 @@ use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::silencers::Silenced;
 use crate::sql::Refused;
-
-/// Nothing is left half done by a panic: the next one goes on with what is there.
-pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// What the alerts need of the daemon.
 pub struct Parts {

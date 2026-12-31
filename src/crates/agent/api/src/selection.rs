@@ -11,13 +11,13 @@ use nd_model::{Chart, HostTier, Hosts as LiveHosts};
 use nd_query::{
     Alert, AlertStatus, Context, Instance, MetricInput, Node, Role, Smoothing, Tier, Timeframe,
 };
-use nd_text::pattern::{PrefixMode, SimplePattern};
 use uuid::Uuid;
 
 use crate::call::Control;
 use crate::data::{AlertInfo, MetricInfo, Scope, Versions};
 use crate::error::ApiError;
 use crate::host::Hosts;
+use crate::params::pattern;
 use crate::transactions::Transactions;
 
 /// What queries ask of health.
@@ -102,10 +102,6 @@ impl Picked {
         let queried = |m: &&MetricInput| m.role != nd_query::Role::Excluded;
         self.metrics.iter().filter(queried).count() as u64
     }
-}
-
-fn pattern(text: Option<&str>) -> Option<SimplePattern> {
-    SimplePattern::from_config(text?, PrefixMode::Exact, true)
 }
 
 fn labels(text: Option<&str>) -> Option<LabelFilter> {
@@ -197,12 +193,12 @@ impl QueryData {
         wanted.scope_contexts = pattern(what.scope.contexts.as_deref());
         wanted.scope_instances = pattern(what.scope.instances.as_deref());
         wanted.scope_labels = labels(what.scope.labels.as_deref());
-        wanted.labels = labels(what.select.labels.as_deref());
-        wanted.label_keys = pattern(what.label_key);
         wanted.scope_dimensions = pattern(what.scope.dimensions.as_deref());
         wanted.nodes = pattern(what.select.nodes.as_deref());
         wanted.contexts = pattern(what.select.contexts.as_deref());
         wanted.instances = pattern(what.select.instances.as_deref());
+        wanted.labels = labels(what.select.labels.as_deref());
+        wanted.label_keys = pattern(what.label_key);
         wanted.dimensions = pattern(what.select.dimensions.as_deref());
         wanted.match_ids = what.match_ids;
         wanted.match_names = what.match_names;

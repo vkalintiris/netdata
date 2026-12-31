@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nd_base::Seconds;
 use nd_http::route::{self, ApiVersion, McpTransport, Target};
 use nd_http::{Acl, Auth, Lane, Later, Request, Response, access, html_escape};
 
@@ -14,7 +13,7 @@ use crate::host::{Host, Hosts};
 use crate::params::Params;
 use crate::queries::QueryCounter;
 use crate::table::{self, Endpoint, Rule};
-use crate::transactions::{Transactions, now};
+use crate::transactions::Transactions;
 
 /// Whether a client may use an endpoint. Callers that have no path use it with the rule of [`table::of`].
 pub fn authorize(rule: &Rule, acl: Acl, auth: &Auth) -> Result<(), ApiError> {
@@ -105,7 +104,7 @@ impl Router {
         authorize(&route.rule, req.acl, &req.auth)?;
         // it may have waited too long already, and what it changes nobody would learn
         control.check()?;
-        let now = (now() / 1_000_000) as Seconds;
+        let now = nd_base::now_s();
         let params = Params::new(&req.query);
         if let Some(name) = params.too_long() {
             let name = html_escape(name);

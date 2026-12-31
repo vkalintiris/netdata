@@ -10,7 +10,7 @@ use netdata_health_engine::files;
 use netdata_health_engine::silencers::{Answer, Silence, Silencers, Subject};
 
 use crate::Health;
-use crate::health::lock;
+use nd_base::lock;
 
 /// A longer file is not read: it is none that Netdata wrote.
 const LONGEST_FILE: usize = 64 << 20;

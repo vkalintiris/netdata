@@ -3,6 +3,7 @@
 
 use nd_base::Seconds;
 use nd_text::number::{str2l, str2ul};
+use nd_text::{PrefixMode, SimplePattern};
 use uuid::Uuid;
 
 /// Lists that programs make have the names of all charts or nodes. C has no limit but the length of the URL.
@@ -21,7 +22,14 @@ pub(crate) fn more_words_than(pattern: &str, limit: usize) -> bool {
 
 /// A UUID with or without hyphens. The nil one is nobody's.
 pub(crate) fn uuid(text: &str) -> Option<Uuid> {
-    nd_http::uuid_parse_flexi(text.as_bytes()).filter(|id| !id.is_nil())
+    nd_text::uuid::parse(text)
+        .map(Uuid::from_bytes)
+        .filter(|id| !id.is_nil())
+}
+
+/// Nothing for a parameter that is missing, empty or `*`: it leaves everything in.
+pub(crate) fn pattern(text: Option<&str>) -> Option<SimplePattern> {
+    SimplePattern::from_config(text?, PrefixMode::Exact, true)
 }
 
 /// The parameters of a request, in order. Parameters without a value do not count, as in C.

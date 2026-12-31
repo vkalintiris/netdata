@@ -8,8 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, MutexGuard};
 
 use nd_base::Seconds;
 use nd_http::{Auth, AuthMethod, Bearer, Role};
@@ -78,12 +77,6 @@ pub struct BearerTokens {
     state: Mutex<State>,
 }
 
-fn clock() -> Seconds {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as Seconds)
-}
-
 /// Cuts a name to what C keeps of it.
 fn fit(name: &str) -> &str {
     let mut end = name.len().min(NAME_SIZE - 1);
@@ -126,13 +119,13 @@ impl BearerTokens {
         if let Err(e) = files::ensure_dir(&this.dir) {
             tracing::error!("cannot create the directory {}: {e}", this.dir.display());
         }
-        this.load_all(clock());
+        this.load_all(nd_base::now_s());
         this
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         // every change is one insert or remove, so the state is good even after a panic
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.state)
     }
 
     fn load_all(&self, now: Seconds) {
@@ -272,7 +265,7 @@ impl BearerTokens {
 
     /// The identity behind the token of a header, for `nd_http::Handler::bearer`.
     pub fn lookup(&self, header: &str) -> Bearer {
-        self.identity(header, clock())
+        self.identity(header, nd_base::now_s())
             .map_or(Bearer::Unknown, Bearer::Identity)
     }
 
@@ -299,7 +292,7 @@ impl BearerTokens {
 
     /// A token for a user, new or one that the same user already has.
     pub fn issue(&self, user: &Auth) -> Issued {
-        self.issue_at(user, clock())
+        self.issue_at(user, nd_base::now_s())
     }
 
     fn issue_at(&self, user: &Auth, now: Seconds) -> Issued {

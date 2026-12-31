@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::busy::Db;
-use crate::health::lock;
 use crate::log::MOST_REFUSED;
 use crate::messages::{MOST_AT_ONCE as AT_ONCE, for_critical};
 use crate::page::{self, Command, Item, ROOT, Request, id_of};
@@ -30,6 +29,7 @@ use crate::{
     Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Processes, Rounds,
     STOPPED, Scripts, Sums, ToCloud, Which,
 };
+use nd_base::lock;
 
 /// The queue of the messages.
 mod queue;

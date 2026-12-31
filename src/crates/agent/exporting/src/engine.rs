@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use nd_base::Seconds;
 use rustls::ClientConfig;
@@ -73,7 +73,7 @@ impl Queue {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.state)
     }
 
     fn trim(&self, state: &mut State) {
@@ -371,12 +371,6 @@ async fn sender(queue: Arc<Queue>, environment: Environment) {
     }
 }
 
-fn now_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-}
-
 /// Whether an instance sends at this tick.
 fn is_due(now: Seconds, update_every: u32, tick: u32) -> bool {
     let every = Seconds::from(update_every.max(1));
@@ -405,14 +399,14 @@ pub async fn run<S: Source>(instances: Vec<Instance>, source: Arc<S>, environmen
         })
         .collect();
 
-    let started = (now_us() / 1_000_000) as Seconds;
+    let started = nd_base::now_s();
     let mut after = vec![started; queues.len()];
     let step = u64::from(tick) * 1_000_000;
     loop {
         // a little past the boundary, so that the clock has surely reached it
-        let wake = step - now_us() % step + 100_000;
+        let wake = step - nd_base::now_us() % step + 100_000;
         tokio::time::sleep(Duration::from_micros(wake)).await;
-        let now_us = now_us();
+        let now_us = nd_base::now_us();
         let now = (now_us / 1_000_000) as Seconds;
 
         let mut due = Vec::new();

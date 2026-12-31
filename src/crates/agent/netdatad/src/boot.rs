@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 
-use nd_base::Seconds;
+use nd_base::{Seconds, now_s};
 use nd_dyncfg::DynCfg;
 use nd_health::Health;
 use nd_log::{Logger, fatal};
@@ -41,7 +41,7 @@ use crate::parts::{
 use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::start::{Ground, StartupSteps};
-use crate::status::{Guid, StatusFile, now_s};
+use crate::status::{Guid, StatusFile};
 use crate::{memory, status, system};
 
 /// The daemon with all its engines. Parts get it when they start, and keep of it what they use; the engines know each other

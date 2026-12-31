@@ -35,7 +35,7 @@ mod tests;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use nd_base::Seconds;
 use nd_cloud::{Cloud, Restarts};
@@ -262,10 +262,4 @@ impl Nodes {
             self.news.notify_one();
         }
     }
-}
-
-fn wall_clock() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
 }

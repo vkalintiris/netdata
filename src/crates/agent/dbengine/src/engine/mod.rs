@@ -47,7 +47,7 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use nd_base::{STORAGE_TIERS, Seconds};
 use nd_storage::Tier;
@@ -692,15 +692,8 @@ impl Shared {
         if let now @ 1.. = self.config.clock.load(Relaxed) {
             return now;
         }
-        now_s()
+        nd_base::now_s()
     }
-}
-
-/// The time by the clock of the system.
-pub(crate) fn now_s() -> Seconds {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs() as Seconds)
 }
 
 /// A damaged file can fail thousands of reads, so only some of them are logged.

@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use indexmap::IndexMap;
 use nd_base::{Algorithm, ChartType, Seconds};
-use nd_text::{PatternMatch, PrefixMode, SimplePattern, pattern::Separators};
+use nd_text::{PatternMatch, SimplePattern};
 
 use crate::{
     apps::{App, Apps, ChartLines, DimensionLine, Select},
@@ -113,12 +113,7 @@ impl Statsd {
             );
             options.percentile = 95.0;
         }
-        let private_matching = SimplePattern::new(
-            &options.private_charts_matching,
-            Separators::Whitespace,
-            PrefixMode::Exact,
-            true,
-        );
+        let private_matching = SimplePattern::words(&options.private_charts_matching);
         let apps = apps
             .apps
             .into_iter()

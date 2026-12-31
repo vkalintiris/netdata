@@ -7,6 +7,7 @@ use nd_text::pattern::{PrefixMode, SimplePattern};
 use super::What;
 use crate::Params;
 use crate::names::{ContextsOptions, contexts_options};
+use crate::params::pattern;
 
 /// What a request selects, as it was asked: texts are patterns of the daemon.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,10 +59,6 @@ impl DescribeRequest {
         r.limit = limit.and_then(|n| n.try_into().ok()).unwrap_or_default();
         r
     }
-}
-
-fn pattern(text: Option<&str>) -> Option<SimplePattern> {
-    SimplePattern::from_config(text?, PrefixMode::Exact, true)
 }
 
 /// A request with its patterns and its time window made.

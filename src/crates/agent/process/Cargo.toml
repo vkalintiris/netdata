@@ -10,6 +10,7 @@ description = "Child processes: plugins, scripts and helpers of the daemon"
 workspace = true
 
 [dependencies]
+nd-base = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-sys = { workspace = true }
 nix = { workspace = true, features = ["fs", "process", "signal"] }

@@ -4,8 +4,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
-use crate::health::lock;
 use crate::shown::Counts;
+use nd_base::lock;
 
 #[derive(Default)]
 pub(crate) struct Life {

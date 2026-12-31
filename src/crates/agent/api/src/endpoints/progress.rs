@@ -7,7 +7,7 @@ use nd_text::{JsonOptions, JsonWriter};
 use uuid::Uuid;
 
 use crate::params::uuid;
-use crate::transactions::{Transactions, now};
+use crate::transactions::Transactions;
 use crate::{ApiError, Call, Caller, Operation, Reply};
 
 pub struct ProgressEndpoint {
@@ -46,7 +46,7 @@ impl Operation for ProgressEndpoint {
             json.member_add_double("progress", 100.0);
             json.member_add_uint64("age_ut", finished.at.saturating_sub(t.started));
         } else {
-            let now = now();
+            let now = nd_base::now_us();
             json.member_add_uint64("now_ut", now);
             json.member_add_uint64("age_ut", now.saturating_sub(t.started));
             if t.all > 0 {

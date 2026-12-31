@@ -22,7 +22,7 @@ fn files(varlib: &Path) -> Vec<PathBuf> {
 fn a_token_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let tokens = BearerTokens::open(dir.path(), AGENT, false);
-    let now = clock();
+    let now = nd_base::now_s();
     let issued = tokens.issue(&user("José"));
     assert!(issued.expires >= now + LIFETIME);
 

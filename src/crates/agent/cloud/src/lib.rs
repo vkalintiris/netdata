@@ -37,9 +37,10 @@ mod status;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use nd_base::lock;
 use nd_cloud_proto::{Topic, TxMessage};
 use nd_mqtt::proxy::Selection;
 use tokio::sync::{mpsc, watch};
@@ -218,21 +219,6 @@ struct Shared {
     started: i64,
 }
 
-/// The guarded values stay consistent across a panic: they are plain assignments.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-pub(crate) fn epoch_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as u64)
-}
-
-pub(crate) fn epoch_seconds() -> i64 {
-    (epoch_us() / 1_000_000) as i64
-}
-
 impl Shared {
     fn load_conf(&self) -> CloudConf {
         let c = &self.config;
@@ -365,7 +351,7 @@ impl Cloud {
             link: watch::Sender::new(Link::default()),
             proxy: Mutex::new(None),
             session_key: Mutex::new(session_key),
-            started: epoch_seconds(),
+            started: nd_base::now_s(),
             config,
         };
         *lock(&shared.conf) = shared.load_conf();
@@ -378,7 +364,7 @@ impl Cloud {
         let shared = &self.0;
         let mut restarts = Restarts::new(shared.config.timing.restart);
         let mut control = shared.control.subscribe();
-        while restart::unless_panicked(link::run(shared)).await.is_none() {
+        while nd_base::unless_panicked(link::run(shared)).await.is_none() {
             // the panic dropped the connection, without a word to Cloud
             shared.advance(Step::End(Some(AclkStatus::OFFLINE)));
             let pause = restarts.pause();
@@ -501,7 +487,7 @@ impl Cloud {
         let (kind, payload) = message.encode(&messages::SendContext {
             claim_id: &claim_id,
             session_id,
-            now: epoch_us().into(),
+            now: nd_base::now_us().into(),
             agent,
         });
         let topic = self.topic(kind)?;

@@ -8,7 +8,7 @@ use nd_plugin_proto::dyncfg::{Cmds, ConfigType};
 
 use crate::call::{Asked, Forward, Pending, Step};
 use crate::daemon::message;
-use crate::node::{Action, Node, Protocol, now_ut, template_of};
+use crate::node::{Action, Node, Protocol, template_of};
 use crate::registration::{Edit, Revision, Route, Stage};
 use crate::request::{Unrouted, UserCommand};
 use crate::service::{Effect, State};
@@ -387,7 +387,7 @@ impl State {
     fn schema_of(&self, id: &str) -> Option<Reply> {
         self.schema_dirs.find(id).map(|body| {
             let mut reply = Reply::json(status::OK, body);
-            reply.expires = (now_ut() / 1_000_000) as i64;
+            reply.expires = nd_base::now_s();
             reply
         })
     }

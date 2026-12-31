@@ -12,7 +12,6 @@ mod ring;
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use nd_base::{DbMode, Seconds};
@@ -131,11 +130,8 @@ impl Tier for MemTier {
     /// Like C, this engine does not count its metrics and samples, and says that its retention starts one configured
     /// history ago.
     fn statistics(&self) -> TierStatistics {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs() as Seconds);
         TierStatistics {
-            first_time: Some(now - self.history),
+            first_time: Some(nd_base::now_s() - self.history),
             ..TierStatistics::default()
         }
     }

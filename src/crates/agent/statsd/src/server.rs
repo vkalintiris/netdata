@@ -6,10 +6,9 @@ use std::{
     net::{SocketAddr, ToSocketAddrs},
     path::Path,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
-use nd_base::Seconds;
 use nd_http::{BindKind, Binding};
 use parking_lot::Mutex;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -249,12 +248,6 @@ async fn accept_failed(e: io::Error) {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
-fn now() -> Seconds {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as Seconds)
-}
-
 async fn datagrams(socket: UdpSocket, statsd: Arc<Mutex<Statsd>>) {
     let mut buffer = vec![0; BUFFER];
     loop {
@@ -267,7 +260,7 @@ async fn datagrams(socket: UdpSocket, statsd: Arc<Mutex<Statsd>>) {
                 statsd.network.udp_reads += 1;
                 statsd.network.udp_packets += 1;
                 statsd.network.udp_bytes += length as i64;
-                statsd.process(datagram, now());
+                statsd.process(datagram, nd_base::now_s());
             }
             Err(e) => {
                 statsd.lock().network.errors += 1;
@@ -332,7 +325,7 @@ async fn lines(mut stream: impl AsyncRead + Unpin, statsd: &Mutex<Statsd>, idle:
             statsd.network.tcp_reads += 1;
             statsd.network.tcp_packets += 1;
             statsd.network.tcp_bytes += length as i64;
-            statsd.process(data.get(..complete).unwrap_or_default(), now());
+            statsd.process(data.get(..complete).unwrap_or_default(), nd_base::now_s());
         }
         buffer.copy_within(complete..held, 0);
         held -= complete;
@@ -342,7 +335,7 @@ async fn lines(mut stream: impl AsyncRead + Unpin, statsd: &Mutex<Statsd>, idle:
     if held > 0 {
         statsd.network.errors += 1;
         tracing::debug!("STATSD: a client left an unterminated line");
-        statsd.process(buffer.get(..held).unwrap_or_default(), now());
+        statsd.process(buffer.get(..held).unwrap_or_default(), nd_base::now_s());
     }
     statsd.network.tcp_disconnects += 1;
     statsd.network.tcp_connected -= 1;

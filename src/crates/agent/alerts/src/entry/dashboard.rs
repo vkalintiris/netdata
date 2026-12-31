@@ -2,7 +2,7 @@
 // From netdata-alerts/src/entry.rs at 5e09cda807.
 //! What the dynamic configuration of the dashboard asks of the rules, and what it is told of them.
 
-use super::{Alerts, lock, world::World};
+use super::{Alerts, world::World};
 use crate::{
     Daemon,
     config::{self, Answer, Command, Listed},
@@ -11,6 +11,7 @@ use crate::{
     published::refusal,
     trial::Trial,
 };
+use nd_base::lock;
 use netdata_promql_engine::EngineOptions;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},

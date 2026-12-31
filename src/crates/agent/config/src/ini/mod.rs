@@ -6,11 +6,11 @@ mod render;
 mod stream;
 mod values;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use indexmap::IndexMap;
 
-pub use values::{OnDemand, parse_boolean};
+pub use values::OnDemand;
 
 #[derive(Debug, Default)]
 struct Entry {
@@ -106,7 +106,7 @@ impl Config {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         // every change is complete when it is made, so the data of a panicked thread is still sound
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.inner)
     }
 
     /// The core of every read with a default. `respell` gives the official spelling of a value of the file.

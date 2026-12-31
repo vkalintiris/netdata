@@ -4,7 +4,7 @@
 use crate::{bus, systemd, table};
 use nd_plugin::{Answer, Call, Function, Functions};
 use serde_json::Value;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub(crate) const NAME: &str = "systemd-list-units";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -77,13 +77,6 @@ fn answer(call: &Call, bus_address: &str) -> Answer {
     }
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|now| now.as_secs())
-        .unwrap_or_default()
-}
-
 /// The response with the units, which the dashboard may keep for a second. It gives up when
 /// `is_over` says that nobody waits for it: a bus may accept a connection and then stay silent,
 /// and the calls that wait for their turn must get it.
@@ -121,7 +114,10 @@ async fn ask_systemd(bus_address: &str) -> Result<Value, String> {
     let units = systemd::units(&bus, &table::properties())
         .await
         .map_err(|err| format!("cannot get the units of systemd: {err}"))?;
-    Ok(table::response(&units, unix_now() + 1))
+    Ok(table::response(
+        &units,
+        nd_base::now_s().cast_unsigned() + 1,
+    ))
 }
 
 async fn over(is_over: impl Fn() -> bool) {

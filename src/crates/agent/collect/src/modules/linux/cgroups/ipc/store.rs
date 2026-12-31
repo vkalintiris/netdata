@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use crate::modules::linux::cgroups::{Cgroup, Hierarchy, Registry, Snapshot, directory};
@@ -148,7 +148,7 @@ pub(super) struct Stores(Mutex<Option<Arc<Store>>>);
 impl Stores {
     pub fn last(&self, registry: &Registry) -> Arc<Store> {
         let snapshot = registry.snapshot();
-        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = nd_base::lock(&self.0);
         match &*last {
             Some(store) if Arc::ptr_eq(&store.snapshot, &snapshot) => store.clone(),
             _ => {

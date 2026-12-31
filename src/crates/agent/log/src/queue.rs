@@ -82,7 +82,7 @@ pub(crate) struct Queue {
 
 impl Queue {
     fn lock(&self) -> MutexGuard<'_, Waiting> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.waiting)
     }
 
     /// Never waits for an output.

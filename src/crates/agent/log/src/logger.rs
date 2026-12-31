@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::LocalKey;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use nd_files::{Owner, Stream};
 use nd_text::uuid::{Uuid, unparse_lower_compact};
@@ -205,12 +205,6 @@ extern "C" fn flush_at_exit() {
     crate::flush();
 }
 
-fn now_usec() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-}
-
 impl Logger {
     /// A logger that writes everything to stderr until [`Logger::configure`] is called.
     ///
@@ -325,7 +319,7 @@ impl Logger {
     pub fn set_flood_protection_enabled(&self, enabled: bool) {
         self.0.unlimited.store(!enabled, Ordering::Relaxed);
         for window in &self.0.windows {
-            *window.lock().unwrap_or_else(PoisonError::into_inner) = Window::default();
+            *nd_base::lock(window) = Window::default();
         }
     }
 
@@ -450,7 +444,7 @@ impl Logger {
     /// The fields every line starts with.
     fn head(&self, source: Source) -> Record {
         let mut record = Record::default();
-        record.number(Field::Time, now_usec());
+        record.number(Field::Time, nd_base::now_us());
         record.text(Field::Comm, self.0.program.as_str());
         record.text(Field::Source, source.name());
         record
@@ -598,7 +592,7 @@ impl Logger {
             Sink::Syslog(socket) => {
                 let logged = match record.get(Field::Time) {
                     Some(Value::Unsigned(time)) => *time,
-                    _ => now_usec(),
+                    _ => nd_base::now_us(),
                 };
                 let mut message = format!(
                     "<{}>{} {}[{}]: ",
@@ -618,10 +612,9 @@ impl Logger {
     fn flood_verdict(&self, state: &State, source: Source) -> crate::flood::Verdict {
         let limit = state.config.source(source).flood;
         match (limit, self.0.windows.get(source as usize)) {
-            (Some(limit), Some(window)) if !self.0.unlimited.load(Ordering::Relaxed) => window
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .check(limit, &self.0.program, Instant::now()),
+            (Some(limit), Some(window)) if !self.0.unlimited.load(Ordering::Relaxed) => {
+                nd_base::lock(window).check(limit, &self.0.program, Instant::now())
+            }
             _ => crate::flood::Verdict {
                 drop: false,
                 notice: None,

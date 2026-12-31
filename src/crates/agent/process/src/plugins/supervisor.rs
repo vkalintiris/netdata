@@ -5,13 +5,11 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
+use nd_base::unless_panicked;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -329,19 +327,6 @@ async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
             }
         }
     }
-}
-
-/// The output of `future`, or `None` when it panicked.
-async fn unless_panicked<F: Future>(future: F) -> Option<F::Output> {
-    let mut future = pin!(future);
-    std::future::poll_fn(|context| {
-        // the future is not polled again after a panic
-        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(context))) {
-            Ok(poll) => poll.map(Some),
-            Err(_) => Poll::Ready(None),
-        }
-    })
-    .await
 }
 
 /// How one connection to a plugin went.

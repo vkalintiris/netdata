@@ -196,7 +196,7 @@ pub fn host_spec<'a>(guid: &'a str, hostname: &'a str) -> HostSpec<'a> {
 }
 
 pub fn wall() -> Seconds {
-    super::super::host::wall_seconds()
+    nd_base::now_s()
 }
 fn clock(at: Seconds) -> Now {
     Now {

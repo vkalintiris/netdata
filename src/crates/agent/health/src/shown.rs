@@ -10,9 +10,9 @@ use nd_model::Text;
 use netdata_health_engine::engine::{Alert, Engine, Status};
 
 use crate::clock::EngineTime;
-use crate::health::lock;
 use crate::rules::Config;
 use crate::sql::Id;
+use nd_base::lock;
 
 /// How many alerts have each status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

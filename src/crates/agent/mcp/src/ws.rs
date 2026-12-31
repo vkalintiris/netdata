@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use nd_http::{Message, Request, Sender, Session};
 use serde_json::Value;
@@ -33,7 +33,7 @@ struct Shared {
 
 impl Shared {
     fn requests(&self) -> MutexGuard<'_, HashMap<String, bool>> {
-        self.requests.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.requests)
     }
 
     fn cancelled(&self, id: Option<&Value>) -> bool {

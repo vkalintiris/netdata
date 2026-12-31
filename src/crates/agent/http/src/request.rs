@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::acl::{Acl, Auth, AuthMethod, Role, access};
 use crate::memory::Room;
-use crate::protocol::{ContentType, url_decode, uuid_parse_flexi};
+use crate::protocol::{ContentType, url_decode};
 
 /// The request, headers and body together, may not exceed this.
 pub const MAX_REQUEST_SIZE: usize = 1024 * 1024;
@@ -684,12 +684,12 @@ fn apply_header(req: &mut Request, rules: &ParseRules, name: &[u8], v: &[u8]) {
             req.nearest = last.and_then(|address| address.parse().ok());
         }
         "x-transaction-id" => {
-            if let Some(id) = uuid_parse_flexi(truncated(v, 72)).filter(|id| !id.is_nil()) {
+            if let Some(id) = uuid(v).filter(|id| !id.is_nil()) {
                 req.transaction = id;
             }
         }
         "x-netdata-account-id" if cloud => {
-            if let Some(id) = uuid_parse_flexi(truncated(v, 72)) {
+            if let Some(id) = uuid(v) {
                 req.auth.account_id = id;
             }
         }
@@ -723,6 +723,10 @@ fn apply_header(req: &mut Request, rules: &ParseRules, name: &[u8], v: &[u8]) {
         }
         _ => {}
     }
+}
+
+fn uuid(value: &[u8]) -> Option<Uuid> {
+    nd_text::uuid::parse(truncated(value, 72)).map(Uuid::from_bytes)
 }
 
 /// `strtoull` in base 16, as far as it goes. A number that does not fit is 0: it grants nothing.

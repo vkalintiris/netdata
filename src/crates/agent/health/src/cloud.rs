@@ -16,9 +16,9 @@ use prost::Message as _;
 use uuid::Uuid;
 
 use crate::Health;
-use crate::health::lock;
 use crate::host::Pinned;
 use crate::sql::{Id, Value, number, run};
+use nd_base::lock;
 
 /// So many events of a node are sent, or taken as sent, at once.
 macro_rules! most_events {

@@ -14,7 +14,7 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::board::{Farewell, SETTLE, SOON, What};
-use crate::{Nodes, describe, wall_clock};
+use crate::{Nodes, describe};
 
 /// Cloud hears that a node is online when it has data and its replication is over.
 const LOOK_WHILE_NOT_READY: Duration = Duration::from_secs(5);
@@ -311,7 +311,7 @@ impl Nodes {
     }
 
     pub(crate) fn status(&self, host: &Host) -> HostStatus {
-        host.status(wall_clock().as_secs() as Seconds, self.settings.started)
+        host.status(nd_base::now_s(), self.settings.started)
     }
 
     /// Whether the node is live. A node that Cloud does not know is introduced instead; its state follows when it has an id.
@@ -419,7 +419,7 @@ impl Nodes {
         let is_offline = !host.is_online();
         {
             let labels = host.labels().version();
-            let left = wall_clock().as_secs() as Seconds - host.last_disconnected();
+            let left = nd_base::now_s() - host.last_disconnected();
             let mut board = self.board.lock();
             let node = board.node(host.machine_guid);
             let has_news = node.labels_sent.is_some_and(|sent| sent != labels);

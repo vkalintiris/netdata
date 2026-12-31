@@ -6,7 +6,7 @@ use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
 use nd_text::{JsonOptions, JsonWriter};
 use uuid::Uuid;
 
-use crate::node::{Node, now_ut, template_of};
+use crate::node::{Node, template_of};
 use crate::service::State;
 
 const SENSITIVE_DATA: u32 = 1 << 4;
@@ -164,7 +164,7 @@ impl State {
 
 /// The reply of a tree, closed with who this agent is.
 pub(crate) fn reply(mut json: JsonWriter, agent: &Agent) -> Reply {
-    let now = now_ut() / 1_000_000;
+    let now = nd_base::now_us() / 1_000_000;
     json.member_add_object("agent");
     json.member_add_string("mg", &agent.machine_guid);
     json.member_add_uuid("nd", agent.node_id.as_ref().map(Uuid::as_bytes));

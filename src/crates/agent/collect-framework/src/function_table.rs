@@ -5,7 +5,7 @@
 //! `data` with an array for each row, [`columns`] in the same order, `default_sort_column`, [`charts`], `group_by`, and
 //! [`finalize_with_expiry`](nd_text::fields::finalize_with_expiry), which programs leave to `Answer::table`.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use indexmap::IndexMap;
 use nd_text::{
@@ -28,7 +28,7 @@ impl<R> Default for Published<R> {
 
 impl<R> Published<R> {
     fn all(&self) -> MutexGuard<'_, IndexMap<String, Arc<R>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.0)
     }
     pub fn put(&self, key: &str, row: R) {
         let row = Arc::new(row);

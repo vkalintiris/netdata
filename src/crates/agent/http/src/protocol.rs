@@ -1,7 +1,5 @@
 //! Status lines, content types, dates, escaping, URL coding and UUID text forms.
 
-use uuid::Uuid;
-
 /// The reason phrase C puts after a status code.
 #[allow(clippy::match_overlapping_arm)]
 pub(crate) fn status_text(code: u16) -> &'static str {
@@ -213,34 +211,6 @@ impl ContentType {
     }
 }
 
-/// `Thu, 01 Jan 1970 00:00:00 GMT`.
-pub(crate) fn rfc7231_date(epoch: i64) -> String {
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let days = epoch.div_euclid(86_400);
-    let secs = epoch.rem_euclid(86_400);
-    // civil date from the day number, counting years from March
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
-        DAYS[(days + 4).rem_euclid(7) as usize],
-        MONTHS[(month - 1) as usize],
-        secs / 3600,
-        secs / 60 % 60,
-        secs % 60
-    )
-}
-
 pub fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -311,25 +281,4 @@ pub fn url_decode(s: &[u8]) -> Option<String> {
     let out = String::from_utf8(out).ok()?;
     // C also refuses the two non-characters of the basic plane
     (!out.contains(['\u{fffe}', '\u{ffff}'])).then_some(out)
-}
-
-/// 32 hex digits, with no hyphens or exactly four; anything after the sixteenth byte is ignored.
-pub fn uuid_parse_flexi(s: &[u8]) -> Option<Uuid> {
-    let mut bytes = [0u8; 16];
-    let (mut i, mut n, mut hyphens) = (0, 0, 0);
-    while i < s.len() && n < 16 {
-        if s[i] == b'-' {
-            i += 1;
-            hyphens += 1;
-            if hyphens > 4 {
-                return None;
-            }
-        }
-        let high = hex(*s.get(i)?)?;
-        let low = hex(*s.get(i + 1)?)?;
-        bytes[n] = high << 4 | low;
-        n += 1;
-        i += 2;
-    }
-    (n == 16 && (hyphens == 0 || hyphens == 4)).then(|| Uuid::from_bytes(bytes))
 }

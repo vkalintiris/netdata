@@ -4,7 +4,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
+use nd_text::pattern::SimplePattern;
 
 use super::ContainerInterface;
 use super::proc_module;
@@ -597,10 +597,6 @@ struct Collector {
     rows: Vec<Row>,
 }
 
-fn pattern(list: &str) -> SimplePattern {
-    SimplePattern::new(list, PatternSeparators::Whitespace, PrefixMode::Exact, true)
-}
-
 impl Collector {
     fn new(env: &Env, delay: Duration) -> Result<Self, Failure> {
         // with a prefix, `self` is not in the network of the host
@@ -617,8 +613,8 @@ impl Collector {
         Ok(Self {
             net_dev: NetDev {
                 env: env.clone(),
-                disabled: pattern(&disabled),
-                never_moved: pattern("bond* vlan* vmbr* wg* vpn* tun* gre* docker*"),
+                disabled: SimplePattern::words(&disabled),
+                never_moved: SimplePattern::words("bond* vlan* vmbr* wg* vpn* tun* gre* docker*"),
                 delay,
                 host,
                 container: env.table(&CONTAINER_CHARTS),

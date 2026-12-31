@@ -3,12 +3,6 @@
 
 use nd_text::{duration, number};
 
-pub(super) fn boolean(value: &str) -> bool {
-    ["yes", "true", "on", "auto", "on demand"]
-        .iter()
-        .any(|w| value.eq_ignore_ascii_case(w))
-}
-
 /// A duration option in seconds: the sign is dropped, and it must fit an `int`.
 pub(super) fn duration_seconds(value: &str) -> Option<i64> {
     Some(i64::from(duration::parse_seconds(value)?).abs())

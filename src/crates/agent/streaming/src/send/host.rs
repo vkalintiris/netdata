@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One host and its connection to a parent. It exists as long as the host, whether or not it is sent.
 
-use std::{
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicU32, AtomicU64, Ordering},
-    },
-    time::{SystemTime, UNIX_EPOCH},
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
-use nd_base::Seconds;
 use nd_model::{ChartFlags, Host, Replicating, SlotId};
 use nd_plugin_proto::{
     command::JsonKind,
@@ -196,7 +192,7 @@ impl HostStream {
                     host,
                     &environment.agent(),
                     environment.features(host),
-                    wall_seconds(),
+                    nd_base::now_s(),
                 );
                 write::json(out, JsonKind::StreamPath, json.as_bytes());
             });
@@ -255,10 +251,4 @@ impl HostStream {
 /// Charts that a child replicates to us are complete only when it finished.
 pub(crate) fn is_receiving_history(flags: ChartFlags) -> bool {
     flags.contains(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS)
-}
-
-pub(crate) fn wall_seconds() -> Seconds {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs().cast_signed())
 }

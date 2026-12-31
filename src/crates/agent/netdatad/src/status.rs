@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use nd_base::now_us;
 use nd_log::fatal;
 use nd_status_file::trace::{self, Tracer};
 use nd_status_file::{
@@ -23,17 +24,6 @@ use crate::settings::global::{self, Profile as ConfigProfile};
 use crate::{built, report, sys};
 
 const STACK_TRACES: &str = "backtrace (a signal: unwound by its handler, named at the next start)";
-
-pub fn now_ut() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-}
-
-/// The clock of the wall, in seconds.
-pub fn now_s() -> nd_base::Seconds {
-    i64::try_from(now_ut() / 1_000_000).unwrap_or(0)
-}
 
 fn seconds_since_boot() -> i64 {
     i64::try_from(nd_sys::since_boot().as_secs()).unwrap_or(0)
@@ -231,7 +221,7 @@ impl StatusFile {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let fixed = &self.fixed;
-        let now = now_ut();
+        let now = now_us();
         let boottime = seconds_since_boot();
         let due = self.lock().footprint_due(now);
         let runtime = Runtime {
@@ -266,7 +256,7 @@ impl StatusFile {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Session> {
-        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.session)
     }
 
     fn memory(&self) -> Option<nd_sys::Memory> {
@@ -377,13 +367,13 @@ impl StatusFile {
             mode,
             report::under_ci(|name| std::env::var_os(name).is_some()),
             std::process::id(),
-            now_ut(),
+            now_us(),
         ) else {
             return;
         };
         self.startup_step("crash reports curl");
         if report::send(url, &report.body) {
-            self.lock().posted(&report, now_ut());
+            self.lock().posted(&report, now_us());
             tracing::info!("Posted last status to agent-events successfully.");
         } else {
             tracing::info!("Failed to post last status to agent-events.");
@@ -432,16 +422,13 @@ impl StatusFile {
 
     /// Keeps a panic for the fatal error that may follow.
     pub fn panicked(&self, message: String, trace: String) {
-        *self.panic.lock().unwrap_or_else(PoisonError::into_inner) = Some((message, trace));
+        *nd_base::lock(&self.panic) = Some((message, trace));
     }
 
     /// Records a fatal error.
     pub fn record_fatal(&self, fatal: &nd_log::Fatal) {
         self.exit.add(ExitReason::FATAL);
-        let panic = self
-            .panic
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let panic = nd_base::lock(&self.panic)
             .take()
             // others were caught where they happened
             .filter(|_| fatal.message.ends_with("panicked"));

@@ -2,8 +2,8 @@
 //! The API requests that run, and the last ones that finished: what `progress` answers from. C: `progress.c`.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use nd_base::Microseconds;
 use nd_http::{Method, Request, Transport};
@@ -65,12 +65,6 @@ impl Drop for Running {
     }
 }
 
-pub(crate) fn now() -> Microseconds {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as Microseconds)
-}
-
 impl Transactions {
     pub fn new() -> Arc<Self> {
         Arc::default()
@@ -78,7 +72,7 @@ impl Transactions {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         // a panic elsewhere leaves at worst an entry that never finishes
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.0)
     }
 
     pub(crate) fn start(self: &Arc<Self>, req: &Request) -> Running {
@@ -94,7 +88,7 @@ impl Transactions {
             query,
             client: req.client_address().to_string(),
             from_cloud: req.client.transport == Transport::Cloud,
-            started: now(),
+            started: nd_base::now_us(),
             done: 0,
             all: 0,
             finished: None,
@@ -120,7 +114,7 @@ impl Transactions {
             return;
         };
         t.finished = Some(Finished {
-            at: now(),
+            at: nd_base::now_us(),
             duration: t.clock.elapsed(),
             code,
             size,

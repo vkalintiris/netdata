@@ -9,7 +9,6 @@ use nd_health::{Health, HistoryQuestion, Which};
 use nd_model::Host;
 use nd_query::Timeframe;
 use nd_text::number::{str2l, str2ul};
-use nd_text::pattern::{PrefixMode, SimplePattern};
 use nd_text::{JsonOptions, JsonWriter};
 use netdata_health_engine::answers::history::{Cursor, Filter, Filters, Node};
 use netdata_health_engine::answers::list::{Question, Statuses};
@@ -157,10 +156,6 @@ fn pattern(text: Option<&str>) -> Pattern {
     Pattern::of_request(text.unwrap_or_default().as_bytes())
 }
 
-fn nodes_pattern(text: Option<&str>) -> Option<SimplePattern> {
-    SimplePattern::from_config(text?, PrefixMode::Exact, true)
-}
-
 impl Handler for V2 {
     fn handle(&self, call: &Call<'_>) -> Result<Reply, ApiError> {
         let asked = Asked::parse(&call.params, self.command);
@@ -219,11 +214,11 @@ impl V2 {
         let control = caller.control.with_timeout_ms(asked.timeout);
         let frame = asked.times(caller.now);
         let mut selection = Selection {
-            scope_nodes: nodes_pattern(asked.scope_nodes.as_deref()),
-            nodes: nodes_pattern(asked.nodes.as_deref()),
-            scope_contexts: nodes_pattern(asked.scope_contexts.as_deref()),
+            scope_nodes: crate::params::pattern(asked.scope_nodes.as_deref()),
+            nodes: crate::params::pattern(asked.nodes.as_deref()),
+            scope_contexts: crate::params::pattern(asked.scope_contexts.as_deref()),
             scope_contexts_text: asked.scope_contexts.clone(),
-            contexts: nodes_pattern(asked.contexts.as_deref()),
+            contexts: crate::params::pattern(asked.contexts.as_deref()),
             window: frame.map(|frame| nd_contexts::Window {
                 after: frame.after,
                 before: frame.before,
@@ -262,12 +257,12 @@ impl V2 {
                 .and_then(|id| self.health.alert_of_transition(id))
                 .ok_or_else(|| ApiError::not_found(""))?;
             let node = Uuid::from_bytes(of.node).to_string();
-            selection.scope_nodes = nodes_pattern(Some(&node));
+            selection.scope_nodes = crate::params::pattern(Some(&node));
             selection.nodes = None;
             question.number = of.number;
             if !of.context.is_empty() {
                 let context = String::from_utf8_lossy(&of.context);
-                selection.scope_contexts = nodes_pattern(Some(&context));
+                selection.scope_contexts = crate::params::pattern(Some(&context));
                 selection.scope_contexts_text = Some(context.to_string());
                 selection.contexts = None;
                 contexts = [Pattern::of_request(&of.context), Pattern::default()];
@@ -306,11 +301,11 @@ impl V2 {
         let received = Instant::now();
         let control = caller.control.with_timeout_ms(asked.timeout);
         let selection = Selection {
-            scope_nodes: nodes_pattern(asked.scope_nodes.as_deref()),
-            nodes: nodes_pattern(asked.nodes.as_deref()),
-            scope_contexts: nodes_pattern(asked.scope_contexts.as_deref()),
+            scope_nodes: crate::params::pattern(asked.scope_nodes.as_deref()),
+            nodes: crate::params::pattern(asked.nodes.as_deref()),
+            scope_contexts: crate::params::pattern(asked.scope_contexts.as_deref()),
             scope_contexts_text: asked.scope_contexts.clone(),
-            contexts: nodes_pattern(asked.contexts.as_deref()),
+            contexts: crate::params::pattern(asked.contexts.as_deref()),
             window: None,
             now: caller.now,
         };

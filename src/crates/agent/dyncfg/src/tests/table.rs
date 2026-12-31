@@ -17,7 +17,7 @@ use super::daemon;
 use crate::DynCfg;
 use crate::daemon::message;
 use crate::node::Protocol;
-use crate::service::lock;
+use nd_base::lock;
 
 const JOB: &str = "test:tmpl:j";
 const TEMPLATE: &str = "CONFIG test:tmpl create accepted template /collectors/test internal 'src' \

@@ -3,11 +3,10 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use zlib_rs::{Deflate, DeflateConfig, DeflateFlush, Status, Strategy};
 
-use crate::protocol::{ContentType, rfc7231_date, status_text};
+use crate::protocol::{ContentType, status_text};
 use crate::request::{Method, Request, Transport};
 
 /// The pseudo status of the redirect to HTTPS; it goes out as `399` and counts as 301.
@@ -250,12 +249,6 @@ pub struct HeaderSettings {
     pub respect_do_not_track: bool,
 }
 
-pub(crate) fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 /// The bytes of a response as they go on the wire.
 #[derive(Debug, Default)]
 pub(crate) struct Encoded {
@@ -304,7 +297,11 @@ pub(crate) fn encode(
     }
 
     let cacheable = resp.cacheable && resp.code == 200;
-    let date = if resp.date != 0 { resp.date } else { now() };
+    let date = if resp.date != 0 {
+        resp.date
+    } else {
+        nd_base::now_s()
+    };
     // C forgets the expiry date of anything that is not a 200
     let expires = if resp.expires != 0 && resp.code == 200 {
         resp.expires
@@ -341,7 +338,7 @@ pub(crate) fn encode(
             req.origin.as_deref().unwrap_or(b"*"),
         ]);
         line(&[b"Access-Control-Allow-Credentials: true"]);
-        line(&[b"Date: ", rfc7231_date(date).as_bytes()]);
+        line(&[b"Date: ", nd_text::datetime::rfc7231(date).as_bytes()]);
         line(&[
             b"Content-Type: ",
             resp.content_type.header_value().as_bytes(),
@@ -380,7 +377,7 @@ pub(crate) fn encode(
             line(&[b"Cache-Control: no-cache, no-store, must-revalidate"]);
             line(&[b"Pragma: no-cache"]);
         }
-        line(&[b"Expires: ", rfc7231_date(expires).as_bytes()]);
+        line(&[b"Expires: ", nd_text::datetime::rfc7231(expires).as_bytes()]);
     }
     h.extend_from_slice(resp.headers.as_bytes());
     let mut line = |s: &str| {

@@ -20,6 +20,7 @@ use std::{
 };
 
 use crate::Stop;
+use nd_base::lock;
 
 /// The most threads that calls may hold, each of them in one call. Far more than the mounts of a server that is gone.
 pub(in crate::modules) const MAX_HELPERS: usize = 512;
@@ -92,7 +93,7 @@ struct Progress<T> {
 
 impl<T> Job<T> {
     fn progress(&self) -> MutexGuard<'_, Progress<T>> {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.progress)
     }
 
     /// Sleeps until the helper ended, or for `time`, but not so long that a stop goes unnoticed.
@@ -176,10 +177,6 @@ pub(in crate::modules) struct Prober {
     stop: Arc<Stop>,
     limit: usize,
     helpers: Arc<Mutex<Helpers>>,
-}
-
-fn lock(helpers: &Mutex<Helpers>) -> MutexGuard<'_, Helpers> {
-    helpers.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Prober {

@@ -7,12 +7,12 @@ use netdata_health_engine::files::{self, Found};
 use netdata_health_engine::pattern::Pattern;
 
 use crate::Health;
-use crate::health::lock;
 use crate::page::{
     self, ACCEPTED, ACCEPTED_BUT_OFF, Answer, Command, Form, NOT_IMPLEMENTED, OK, Origin, REFUSED,
     ROOT, Request, UNKNOWN, id_of, message,
 };
 use crate::rules::RuleSet;
+use nd_base::lock;
 
 #[derive(Default)]
 pub(crate) struct State {

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
+use nd_text::pattern::SimplePattern;
 
 use super::proc_module;
 use crate::{
@@ -344,12 +344,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         options: options.clone(),
     };
     let only_active = options.toggle("monitor only active ports", Toggle::Auto) != Toggle::No;
-    let disabled = SimplePattern::new(
-        options.text("disable by default interfaces matching", ""),
-        PatternSeparators::Whitespace,
-        PrefixMode::Exact,
-        true,
-    );
+    let disabled = SimplePattern::words(options.text("disable by default interfaces matching", ""));
     let seconds = options.seconds("refresh ports state every", 30);
     fs::read_dir(&path).map_err(Failure::disable)?;
     Ok(Box::new(Infiniband {

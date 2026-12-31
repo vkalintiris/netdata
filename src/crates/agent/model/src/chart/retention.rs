@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use nd_base::Seconds;
 use nd_storage::{Priority, Retention};
@@ -9,7 +8,7 @@ use crate::{Chart, Dimension};
 impl Dimension {
     /// Over all tiers.
     pub fn retention(&self) -> Option<Retention> {
-        self.retention_at(clock())
+        self.retention_at(nd_base::now_s())
     }
 
     fn retention_at(&self, clock: Seconds) -> Option<Retention> {
@@ -59,7 +58,7 @@ impl Chart {
     /// last update, which the engines may not show yet. `now` only limits the answer, and callers give any time there.
     pub fn retention(&self, tier: Option<usize>, now: Seconds) -> Option<Retention> {
         // The engines need the real time. One reading for all metrics: lists of thousands of charts are asked for.
-        let clock = clock();
+        let clock = nd_base::now_s();
         let stored = self
             .dimensions()
             .iter()
@@ -79,13 +78,6 @@ impl Chart {
             .unwrap_or_else(|| last.saturating_sub(self.update_every().into()));
         Some(Retention { first, last })
     }
-}
-
-/// The system's time, in seconds: what a metric is asked with.
-fn clock() -> Seconds {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs() as Seconds)
 }
 
 fn cover(a: Retention, b: Retention) -> Retention {

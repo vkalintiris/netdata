@@ -12,12 +12,12 @@ use netdata_health_engine::engine::{ChartId, Engine, Explained, Node, Pass, Remi
 
 use crate::Health;
 use crate::cloud;
-use crate::health::lock;
 use crate::life::{Changes, Life};
 use crate::log::NodeLog;
 use crate::node::{Agent, Letters, who};
 use crate::shown::{self, Alerts, Counts, Picture};
 use crate::sql::{Id, Refused};
+use nd_base::lock;
 
 type Alarms = Engine<Arc<Picture>>;
 

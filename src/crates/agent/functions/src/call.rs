@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::provider::{Answer, Invocation, Provider, Responder};
 use crate::registry::{HostFunctions, HostHooks, sanitize, sanitize_command};
 use crate::reply::{Reply, status};
-use crate::sync::lock;
 use crate::validate_payload;
+use nd_base::lock;
 
 /// Time given past the deadline, so that a provider that gives up at the deadline can still say so.
 const GRACE: Duration = Duration::from_secs(1);

@@ -10,13 +10,14 @@ description = "The connection to Netdata Cloud: claiming, authentication, the se
 workspace = true
 
 [dependencies]
+nd-base = { workspace = true }
 nd-cloud-proto = { workspace = true }
 nd-files = { workspace = true }
 nd-log = { workspace = true }
 nd-mqtt = { workspace = true }
 nd-text = { workspace = true }
-# RSA key files and the OTP challenge (OAEP with SHA-1), which `ring` does not offer. Already built for
 nd-tls = { workspace = true }
+# RSA key files and the OTP challenge (OAEP with SHA-1), which `ring` does not offer. Already built for
 # tokio-rustls.
 aws-lc-rs = "1"
 base64 = { workspace = true }

@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+use nd_text::pattern::SimplePattern;
 use nix::unistd::{AccessFlags, access};
 
 use crate::{Env, Options, Toggle};
@@ -50,10 +50,6 @@ fn plugins_dir(env: &Env) -> PathBuf {
     first.unwrap_or_default().into()
 }
 
-pub(super) fn pattern(list: &str) -> SimplePattern {
-    SimplePattern::new(list, Separators::Whitespace, PrefixMode::Exact, true)
-}
-
 /// The option in `[plugin:cgroups]` for how long `cgroup-name` may take, and its default in seconds.
 const NAME_TIMEOUT: (&str, i64) = ("cgroup-name timeout", 120);
 /// The variable that tells it to `cgroup-name`. C gives it to all children.
@@ -88,7 +84,7 @@ pub(super) fn read(env: &Env) -> Config {
     let limit = |name, default| usize::try_from(options.number(name, default)).unwrap_or(0);
     let max_cgroups = limit("max cgroups to allow", 1000);
     let max_depth = limit("max cgroups depth to monitor", 0);
-    let matching = |name, default| pattern(&options.text(name, default));
+    let matching = |name, default| SimplePattern::words(options.text(name, default));
     let enable_paths = matching("enable by default cgroups matching", ENABLE_PATHS);
     let enable_names = matching("enable by default cgroups names matching", ENABLE_NAMES);
     let search = matching("search for cgroups in subpaths matching", SEARCH);

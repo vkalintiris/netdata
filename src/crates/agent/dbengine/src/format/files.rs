@@ -483,7 +483,7 @@ pub(crate) mod faults {
     /// Sets or removes the fault of a tier directory.
     pub fn set(dir: &Path, fault: Option<Fault>) {
         let dir = fs::canonicalize(dir).unwrap();
-        let mut faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut faults = nd_base::lock(&FAULTS);
         let map = faults.get_or_insert_default();
         match fault {
             Some(fault) => map.insert(dir, fault),
@@ -495,7 +495,7 @@ pub(crate) mod faults {
     fn wait_while(file: &File, hangs: Fault) -> Option<Fault> {
         let path = nd_sys::path_of(file)?;
         let dir = path.parent()?;
-        let mut faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut faults = nd_base::lock(&FAULTS);
         loop {
             let fault = *faults.as_ref()?.get(dir)?;
             if fault != hangs {
@@ -533,7 +533,7 @@ pub(crate) mod faults {
     pub fn on_publish(dir: &Path) {
         let dir = fs::canonicalize(dir).unwrap();
         let fault = {
-            let faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+            let faults = nd_base::lock(&FAULTS);
             faults.as_ref().and_then(|map| map.get(&dir).copied())
         };
         if fault == Some(Fault::PanicInPublish) {

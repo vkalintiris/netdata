@@ -31,7 +31,7 @@ use super::{
     live::{ChildLink, Live, Received},
     outbox::Outbox,
     outward::ChildOutward,
-    socket, wall_seconds,
+    socket,
 };
 use crate::Link;
 
@@ -87,7 +87,7 @@ impl Drop for Attached {
             .sender
             .stop(&self.host, HandshakeReason::RECEIVER_LEFT);
         self.link.path(|path| path.clear());
-        let now = wall_seconds();
+        let now = nd_base::now_s();
         self.host.detach(self.live.attachment, now);
 
         let received = &self.received;

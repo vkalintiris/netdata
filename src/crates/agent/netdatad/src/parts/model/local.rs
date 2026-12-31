@@ -17,7 +17,7 @@ use crate::protocol::Answer;
 use crate::scripts::Scripts;
 use crate::settings::{Settings, global, host_labels, stream};
 use crate::shutdown::Step;
-use crate::status::now_s;
+use nd_base::now_s;
 
 const SYSTEM_FIRST: Duration = Duration::from_secs(5 * 60);
 const EVERY: Duration = Duration::from_secs(30 * 60);

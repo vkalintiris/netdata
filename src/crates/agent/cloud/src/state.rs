@@ -34,6 +34,7 @@
 
 use std::time::Duration;
 
+use nd_base::lock;
 use nd_cloud_proto::Topic;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -41,7 +42,7 @@ use uuid::Uuid;
 use crate::auth::{Refusal, Topics};
 use crate::link::Target;
 use crate::status::AclkStatus;
-use crate::{Link, Shared, epoch_seconds, lock};
+use crate::{Link, Shared};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -188,7 +189,7 @@ impl State {
         history.pubacks += 1;
         let is_stable = history.pubacks == STABLE_PUBACKS;
         if is_stable {
-            history.last_connect_puback = epoch_seconds();
+            history.last_connect_puback = nd_base::now_s();
         }
         is_stable
     }
@@ -246,7 +247,7 @@ impl Shared {
         let mut link = *self.link.borrow();
         let (has_ended, session_id) = {
             let mut state = lock(&self.state);
-            let has_ended = state.advance(step, epoch_seconds(), &mut link);
+            let has_ended = state.advance(step, nd_base::now_s(), &mut link);
             (has_ended, state.session_id)
         };
         // not under the lock: who looks at the link may ask for the state meanwhile

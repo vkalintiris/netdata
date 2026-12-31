@@ -9,11 +9,12 @@ mod zfs;
 
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use indexmap::IndexMap;
+use nd_base::lock;
 use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
 
 pub use function::MountPointsTable;
@@ -292,10 +293,6 @@ enum Plan {
     /// The slow thread collects it.
     Elsewhere,
     Ask(Shared),
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What both threads use.

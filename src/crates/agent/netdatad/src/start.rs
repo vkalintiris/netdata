@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nd_log::{Logger, fatal};
@@ -32,7 +32,7 @@ use crate::directories::{self, Lock};
 use crate::parts::web;
 use crate::privileges::{self, Account, Owned};
 use crate::settings::Settings;
-use crate::status::{Guid, StatusFile, now_ut};
+use crate::status::{Guid, StatusFile};
 use crate::{commands, daemon, environment, init, protocol, report, sys};
 
 /// Files of this run that nobody may find after it.
@@ -41,12 +41,12 @@ pub struct Leftovers(Arc<Mutex<Vec<PathBuf>>>);
 
 impl Leftovers {
     pub fn add(&self, path: &Path) {
-        let mut paths = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut paths = nd_base::lock(&self.0);
         paths.push(path.to_path_buf());
     }
 
     pub fn remove(&self) {
-        let mut paths = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut paths = nd_base::lock(&self.0);
         for path in paths.drain(..) {
             commands::remove(&path);
         }
@@ -299,7 +299,7 @@ fn prepare(
 
     steps.next("timezone");
     let tz = environment::tz(&settings);
-    let now_s = i64::try_from(now_ut() / 1_000_000).unwrap_or(0);
+    let now_s = nd_base::now_s();
     let timezone = environment::timezone(&settings, &tz, now_s);
     status.tell(|now| now.timezone.clone_from(&timezone.name));
     sys::tune_malloc(settings.malloc.arena_max, settings.malloc.trim_threshold);

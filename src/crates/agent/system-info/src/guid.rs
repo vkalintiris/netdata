@@ -227,11 +227,7 @@ pub fn machine_guid(varlib_dir: &Path, fallback: Option<Uuid>, user: Option<u32>
             ::uuid::Uuid::new_v4().into_bytes()
         }
     };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as u64);
-
-    let guid = MachineGuid::new(uuid, now);
+    let guid = MachineGuid::new(uuid, nd_base::now_us());
     match publish(&directory, &filename, &guid, user) {
         Ok(Some(published)) => return published,
         Ok(None) => tracing::info!("MACHINE_GUID: GUID saved to file '{}'", filename.display()),

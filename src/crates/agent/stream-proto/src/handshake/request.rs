@@ -5,25 +5,7 @@ use crate::capabilities::Capabilities;
 use crate::conf::ConfLookup;
 use nd_system_info::SystemInfo;
 use nd_text::number::{str2i, str2l, str2ul};
-
-/// `url_encode()`.
-fn url_encode(out: &mut String, value: &str) {
-    for byte in value.bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            b' ' => out.push('+'),
-            _ => {
-                // C shifts a signed char; the mask in to_hex() makes that the same as these two nibbles
-                out.push('%');
-                for nibble in [byte >> 4, byte & 15] {
-                    out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-                }
-            }
-        }
-    }
-}
+use nd_text::url::key_value_into;
 
 /// The child's side of the request (`stream_connect`).
 #[derive(Clone, Debug, Default)]
@@ -48,34 +30,26 @@ pub struct ChildRequest<'a> {
 impl ChildRequest<'_> {
     /// The bytes to send.
     pub fn render(&self, system: &SystemInfo) -> String {
-        fn param(out: &mut String, name: &str, value: &str) {
-            out.push_str(name);
-            out.push('=');
-            url_encode(out, value);
-        }
-
-        let mut out = String::from("STREAM ");
-        param(&mut out, "key", self.api_key);
-        param(&mut out, "&hostname", self.hostname);
-        param(&mut out, "&registry_hostname", self.registry_hostname);
-        param(&mut out, "&machine_guid", self.machine_guid);
-        out += &format!("&update_every={}", self.update_every);
-        param(&mut out, "&os", self.os);
-        param(&mut out, "&timezone", self.timezone);
-        param(&mut out, "&abbrev_timezone", self.abbrev_timezone);
-        out += &format!("&utc_offset={}", self.utc_offset);
-        out += &format!("&hops={}", self.hops);
-        out += &format!("&ver={}", self.capabilities.bits());
-        let mut machine = Vec::new();
-        system.to_url_encode_stream(&mut machine);
+        let mut out = b"STREAM ".to_vec();
+        key_value_into(&mut out, "key", self.api_key);
+        key_value_into(&mut out, "&hostname", self.hostname);
+        key_value_into(&mut out, "&registry_hostname", self.registry_hostname);
+        key_value_into(&mut out, "&machine_guid", self.machine_guid);
+        key_value_into(&mut out, "&update_every", self.update_every.to_string());
+        key_value_into(&mut out, "&os", self.os);
+        key_value_into(&mut out, "&timezone", self.timezone);
+        key_value_into(&mut out, "&abbrev_timezone", self.abbrev_timezone);
+        key_value_into(&mut out, "&utc_offset", self.utc_offset.to_string());
+        key_value_into(&mut out, "&hops", self.hops.to_string());
+        key_value_into(&mut out, "&ver", self.capabilities.bits().to_string());
+        system.to_url_encode_stream(&mut out);
+        key_value_into(&mut out, "&NETDATA_PROTOCOL_VERSION", "1.1");
         // percent encoded, so ASCII: nothing is replaced
-        out += &String::from_utf8_lossy(&machine);
-        param(&mut out, "&NETDATA_PROTOCOL_VERSION", "1.1");
-        out += &format!(
-            " HTTP/1.1\r\nUser-Agent: {}/{}\r\nAccept: */*\r\n\r\n",
+        let query = String::from_utf8_lossy(&out);
+        format!(
+            "{query} HTTP/1.1\r\nUser-Agent: {}/{}\r\nAccept: */*\r\n\r\n",
             self.program_name, self.program_version
-        );
-        out
+        )
     }
 }
 

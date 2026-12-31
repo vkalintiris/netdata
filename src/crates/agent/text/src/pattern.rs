@@ -271,6 +271,11 @@ impl SimplePattern {
         }
     }
 
+    /// Words between spaces, each the whole of what it matches unless it has a `*`: how `netdata.conf` lists names.
+    pub fn words(list: impl AsRef<[u8]>) -> Self {
+        Self::new(list, Separators::Whitespace, PrefixMode::Exact, true)
+    }
+
     /// The patterns of configuration values (`string_to_simple_pattern*()`): web separators, and nothing at all
     /// for an empty value or `*`.
     pub fn from_config(

@@ -3,10 +3,7 @@
 
 use crate::column::value_int64;
 use rusqlite::{Connection, functions::FunctionFlags, types::ValueRef};
-use std::{
-    thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{thread, time::Duration};
 use uuid::Uuid;
 
 /// `uuid_parse()` of libuuid: only the 36 character form.
@@ -20,10 +17,7 @@ pub(crate) fn parse_uuid(text: &[u8]) -> Option<Uuid> {
 }
 
 pub(crate) fn now_usec() -> i64 {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(since.as_micros()).unwrap_or(i64::MAX)
+    nd_base::now_us().cast_signed()
 }
 
 /// Registers `u2h(text)`, `now_usec(x)` and `uuid_random()`.

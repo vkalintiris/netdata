@@ -19,7 +19,7 @@ use crate::parts::metadata::Metadata;
 use crate::parts::ml::Ml;
 use crate::parts::model::functions_of;
 use crate::parts::storage;
-use crate::status::now_s;
+use nd_base::now_s;
 
 /// What both sides of streaming ask about.
 pub struct ForStreaming {

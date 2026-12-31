@@ -8,9 +8,8 @@ use std::{
 
 use nd_base::ChartType;
 use nd_text::{
-    PrefixMode, SimplePattern,
+    SimplePattern,
     number::str2l,
-    pattern::Separators,
     split::{Delimiters, split},
 };
 
@@ -126,10 +125,6 @@ struct State {
 
 fn yes(value: &[u8]) -> bool {
     value == b"yes" || value == b"on"
-}
-
-fn pattern(text: &[u8]) -> SimplePattern {
-    SimplePattern::new(text, Separators::Whitespace, PrefixMode::Exact, true)
 }
 
 /// The `.conf` files of a directory and its subdirectories, sorted, each with its path under the directory.
@@ -286,7 +281,7 @@ impl Apps {
             match state.chart.and_then(|i| app.charts.get_mut(i)) {
                 None => match name {
                     b"name" => app.name = chart_id(value),
-                    b"metrics" => app.metrics = Some(pattern(value)),
+                    b"metrics" => app.metrics = Some(SimplePattern::words(value)),
                     b"private charts" => app.private_charts = yes(value),
                     b"gaps when not collected" => app.gaps |= yes(value),
                     b"memory mode" => {}
@@ -366,7 +361,7 @@ fn dimension(value: &[u8], dictionary: &HashMap<Vec<u8>, Vec<u8>>) -> Option<Dim
     Some(DimensionLine {
         name: name.to_vec(),
         metric: metric.to_vec(),
-        pattern: is_pattern.then(|| pattern(metric)),
+        pattern: is_pattern.then(|| SimplePattern::words(metric)),
         select,
         multiplier,
         divisor,

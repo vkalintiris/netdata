@@ -185,7 +185,7 @@ pub struct TierCollection {
     /// How many points of tier 0 make one of this tier.
     pub grouping: u32,
     pub next_end_time: Seconds,
-    /// The point being built.
+    /// The point being built. `UNSET` while it has no sample: an `Option` would make what every sample reads larger.
     pub building: StoragePoint,
     pub(crate) completed: Completed,
     pub flush_modulo: u16,

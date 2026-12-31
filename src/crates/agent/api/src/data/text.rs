@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Rows as text: CSV and its relatives, and one value per row. C: `rrdr2csv()`, `rrdr2ssv()`.
 
+use nd_http::html_escape;
 use nd_text::json::escape_into;
 use nd_text::number::{print_f64, print_i64};
-use nd_text::sanitize::html_escape_into;
 
 use super::result::{AnswerOptions as _, Options, Table};
 use super::rows::{local_date, push_value, row_order};
@@ -80,7 +80,7 @@ pub(super) fn csv(table: &Table, format: Format, wrapped: bool, watch: &Watch<'_
                 out.extend_from_slice(quote);
                 match format {
                     Format::CsvJsonArray => escape_into(&mut out, name),
-                    Format::Html => html_escape_into(&mut out, name),
+                    Format::Html => out.extend_from_slice(html_escape(name).as_bytes()),
                     _ => out.extend_from_slice(name.as_bytes()),
                 }
                 out.extend_from_slice(quote);

@@ -15,7 +15,7 @@ use std::{
     ops::{ControlFlow, RangeInclusive},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -136,7 +136,7 @@ impl Alerts {
 
     /// Writes a line to the log, at most one a minute.
     fn failed(&self, what: &str, error: &rusqlite::Error) -> Failure {
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut told = nd_base::lock(&self.told);
         if told.is_none_or(|told| told.elapsed() >= LOG_EVERY) {
             *told = Some(Instant::now());
             tracing::error!("SQL: alerts.db: {error}, in: {what}");

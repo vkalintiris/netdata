@@ -2,7 +2,7 @@
 //! The service `cgroups-lookup`: what the cgroups of some paths are, for the plugin of applications.
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -98,7 +98,7 @@ fn fill(
         };
         let path = path.as_bytes();
         let found = {
-            let mut resolver = resolver.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut resolver = nd_base::lock(resolver);
             answer(path, &store, registry, &mut resolver, setup)
         };
         scan |= matches!(found, Answer::Later { scan: true });

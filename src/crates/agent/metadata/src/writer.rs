@@ -106,7 +106,7 @@ struct Shared {
 impl Shared {
     fn queue(&self) -> MutexGuard<'_, Queue> {
         // nothing that runs under this lock can panic half way
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.queue)
     }
 }
 
@@ -218,7 +218,7 @@ impl Writer {
         let until = Instant::now() + limit;
         self.shared.queue().deadline.get_or_insert(until);
         self.shared.wake.notify_one();
-        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        let ended = nd_base::lock(&self.ended);
         let mut made = self.made();
         let mut gives_up = Instant::now() + patience;
         let result = loop {

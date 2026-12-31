@@ -3230,6 +3230,7 @@ version = "0.1.3"
 dependencies = [
  "form_urlencoded",
  "go-std",
+ "nd-base",
  "nd-log",
  "nd-process",
  "nd-promql",
@@ -3311,6 +3312,7 @@ version = "0.1.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "nd-base",
  "nd-cloud-proto",
  "nd-files",
  "nd-log",
@@ -3462,6 +3464,7 @@ dependencies = [
 name = "nd-dyncfg"
 version = "0.1.3"
 dependencies = [
+ "nd-base",
  "nd-functions",
  "nd-log",
  "nd-plugin-proto",
@@ -3516,6 +3519,7 @@ dependencies = [
 name = "nd-functions"
 version = "0.1.3"
 dependencies = [
+ "nd-base",
  "nd-plugin-proto",
  "nd-text",
  "serde",
@@ -3558,6 +3562,7 @@ dependencies = [
  "dns-lookup",
  "flate2",
  "libc",
+ "nd-base",
  "nd-files",
  "nd-sys",
  "nd-text",
@@ -3620,6 +3625,7 @@ name = "nd-log"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "nd-base",
  "nd-files",
  "nd-sys",
  "nd-text",
@@ -3786,6 +3792,7 @@ dependencies = [
 name = "nd-process"
 version = "0.1.3"
 dependencies = [
+ "nd-base",
  "nd-plugin-proto",
  "nd-sys",
  "nix",
@@ -3869,6 +3876,7 @@ version = "0.1.3"
 dependencies = [
  "indexmap",
  "libc",
+ "nd-base",
  "nd-text",
  "serde",
  "serde_json",
@@ -3893,6 +3901,7 @@ version = "0.1.3"
 dependencies = [
  "cc",
  "libsqlite3-sys",
+ "nd-base",
  "rusqlite",
  "tempfile",
  "tracing",
@@ -6784,6 +6793,7 @@ name = "systemd-units-plugin"
 version = "0.1.3"
 dependencies = [
  "futures",
+ "nd-base",
  "nd-plugin",
  "serde_json",
  "tempfile",

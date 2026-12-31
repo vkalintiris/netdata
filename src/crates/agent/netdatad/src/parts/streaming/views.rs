@@ -21,7 +21,7 @@ use nd_text::JsonWriter;
 
 use super::Streaming;
 use crate::parts::ml;
-use crate::status::now_s;
+use nd_base::now_s;
 
 fn link(ends: Option<Ends>, tls: bool, capabilities: Capabilities) -> Link {
     let show = |end: Option<SocketAddr>| match end {
@@ -113,7 +113,7 @@ impl StreamFacts for Streaming {
 
     fn write_parents(&self, host: &Arc<Host>, json: &mut JsonWriter) {
         let status = Streaming::sender(self).status(host);
-        let now = microseconds(SystemTime::now());
+        let now = nd_base::now_us();
         for parent in status.iter().flat_map(|status| &status.parents) {
             write_parent(json, parent, now);
         }

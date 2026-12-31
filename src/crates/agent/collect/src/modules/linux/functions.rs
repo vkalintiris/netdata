@@ -2,10 +2,7 @@
 //! The Functions of the collectors, and their registration. What the modules publish for them is in
 //! [`Shared`](crate::Shared).
 
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 use nd_functions::{Access, Definition, HostFunctions, Origin, Reply, local, status};
 
@@ -16,11 +13,6 @@ use crate::{ModuleDef, Setup, register_network_interfaces};
 /// The answer of `systemd-services` when `services`, of `containers-vms` otherwise. `now` is in seconds since the epoch.
 pub fn cgroups_table(setup: &Setup, services: bool, hostname: &str, now: i64) -> Vec<u8> {
     cgroups::table(setup, services, hostname, now)
-}
-
-fn now_seconds() -> i64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn add(
@@ -40,7 +32,7 @@ fn add(
         // anonymous data
         access: Access::ANY,
     };
-    let provider = local(move |_| Reply::json(status::OK, body(now_seconds())));
+    let provider = local(move |_| Reply::json(status::OK, body(nd_base::now_s())));
     host.register(Origin::Daemon, definition, provider);
 }
 

@@ -32,8 +32,8 @@ use tokio_util::sync::CancellationToken;
 use super::daemon;
 use crate::node::Action;
 use crate::registration::Stage;
-use crate::service::lock;
 use crate::{DynCfg, message};
+use nd_base::lock;
 
 const TEMPLATE: &str = "test:tmpl";
 const SINGLE: &str = "test:single";

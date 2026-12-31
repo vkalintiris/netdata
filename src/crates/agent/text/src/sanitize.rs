@@ -307,20 +307,5 @@ pub fn json_string(src: impl AsRef<[u8]>, size: usize) -> Vec<u8> {
     out
 }
 
-/// `buffer_strcat_htmlescape()`.
-pub fn html_escape_into(out: &mut Vec<u8>, src: impl AsRef<[u8]>) {
-    for &c in until_nul(src.as_ref()) {
-        match c {
-            b'&' => out.extend_from_slice(b"&amp;"),
-            b'<' => out.extend_from_slice(b"&lt;"),
-            b'>' => out.extend_from_slice(b"&gt;"),
-            b'"' => out.extend_from_slice(b"&quot;"),
-            b'/' => out.extend_from_slice(b"&#x2F;"),
-            b'\'' => out.extend_from_slice(b"&#x27;"),
-            _ => out.push(c),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;

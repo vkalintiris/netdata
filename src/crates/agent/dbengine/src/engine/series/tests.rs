@@ -29,7 +29,7 @@ fn id(n: u128) -> uuid::Uuid {
 }
 
 fn start() -> Seconds {
-    (super::super::now_s() - 100_000) / 600 * 600
+    (nd_base::now_s() - 100_000) / 600 * 600
 }
 
 fn collect(engine: &Engine, tier: usize, metric: u128, cadence: u32) -> Box<dyn Collector> {

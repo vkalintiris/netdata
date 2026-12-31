@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The options of the module, and what they say for one disk.
 
-use nd_text::{PrefixMode, SimplePattern, pattern::Separators as PatternSeparators};
+use nd_text::SimplePattern;
 
 use crate::{Env, Section, Toggle};
 
@@ -59,10 +59,6 @@ pub(super) struct Config {
     pub remove_charts: bool,
 }
 
-pub(super) fn pattern(list: &str) -> SimplePattern {
-    SimplePattern::new(list, PatternSeparators::Whitespace, PrefixMode::Exact, true)
-}
-
 impl Config {
     pub fn read(env: &Env) -> Self {
         let options = env.options();
@@ -83,7 +79,7 @@ impl Config {
             for_all,
             bcache_priority_every: u32::try_from(every).unwrap_or(0),
             remove_charts: options.boolean("remove charts of removed disks", true),
-            excluded: pattern(&options.text("exclude disks", "loop* ram*")),
+            excluded: SimplePattern::words(options.text("exclude disks", "loop* ram*")),
             options,
         }
     }
