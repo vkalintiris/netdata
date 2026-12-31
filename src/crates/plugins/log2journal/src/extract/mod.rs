@@ -192,7 +192,7 @@ mod tests {
             "A=1\nB=two words\nC=x \"y\"\nF=n\\n t\\t r  q\" zz\nG=2\nH=t\\\nSOME_KEY=v\n"
         );
         assert_eq!(entry("logfmt", "P_", "a=1").unwrap(), "P_A=1\n");
-        assert_eq!(logfmt("=v").unwrap(), "=v\n");
+        assert_eq!(logfmt("=v").unwrap(), "");
     }
 
     #[test]

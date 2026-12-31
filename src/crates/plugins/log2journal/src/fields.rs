@@ -191,7 +191,9 @@ impl Fields {
             let Some(field) = self.fields.get_mut(id) else {
                 continue;
             };
-            if !field.value.is_empty() {
+            // A field without a name is never sent: what reads the entries further on takes its line for the end
+            // of one, so that the value, which the log chooses, would make up the next entry.
+            if !field.value.is_empty() && !field.name.is_empty() {
                 let filters = &mut self.filters;
                 let shown = *field.shown.get_or_insert_with(|| {
                     check_name(&field.name);

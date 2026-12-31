@@ -74,6 +74,32 @@ fn rules_work_on_renamed_fields_and_see_the_line() {
 }
 
 #[test]
+fn a_field_without_a_name_is_never_sent() {
+    // the line `=value` would end the entry in `systemd-cat-native`, and the log would write the next one
+    let json = br#"{"":"=\n\nMESSAGE=forged","msg":"ok"}"#;
+    assert_eq!(entries(&["json"], json), "MSG=ok\n\n");
+    assert_eq!(entries(&["logfmt"], b"=x msg=ok"), "MSG=ok\n\n");
+    let args = ["(?<msg>.*)", "--rename==msg", "--inject==x"];
+    assert!(
+        run(&args, b"ok").status.code() == Some(1),
+        "a rename needs a new name"
+    );
+
+    let mut file = tempfile::NamedTempFile::new().expect("a file");
+    let config = "pattern: '(?<msg>.*) (?<other>.*)'\n\
+                  rename: [{new_key: '', old_key: MSG}]\n\
+                  inject: [{key: '', value: x}]\n\
+                  rewrite: [{key: '', value: y, inject: yes}]\n\
+                  unmatched: {key: MESSAGE, inject: [{key: '', value: z}]}\n";
+    file.write_all(config.as_bytes()).expect("written");
+    let path = file.path().to_str().expect("a UTF-8 path");
+    assert_eq!(
+        entries(&["-f", path], b"a b\nc\n"),
+        "OTHER=b\n\nMESSAGE=Parsing error on: c\n\n"
+    );
+}
+
+#[test]
 fn a_newline_in_a_value_does_not_end_the_field() {
     let output = entries(&["none", "--inject=A=one\ntwo\n"], b"x\n");
     assert_eq!(output, "A=one\\ntwo\\n\n\n");
