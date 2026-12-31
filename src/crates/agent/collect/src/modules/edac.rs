@@ -8,11 +8,11 @@ use std::{
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, Start, Value, dim, number,
-    read_once,
+    proc_module, read_once,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/sys/devices/system/edac/mc", "edac", Start::Module(start));
+    proc_module("/sys/devices/system/edac/mc", "edac", Start::Module(start));
 
 /// The counts of one controller or one module of memory.
 type Counts<const N: usize> = [Option<u64>; N];

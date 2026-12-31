@@ -10,8 +10,9 @@ use std::{
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, TMPFS_MAGIC, statfs};
 
 use crate::{
-    Env, Helper, Line, Stop, file,
+    Env, Helper, Line, Stop,
     mountinfo::{self, Mount},
+    read_once,
 };
 
 use super::record::Hierarchy;
@@ -79,7 +80,7 @@ fn unified(env: &Env) -> bool {
         _ => {}
     }
     tracing::info!("cannot tell the version of cgroups from the filesystem, guessing");
-    let read = |path| file::read_once(&env.host_path(path)).ok();
+    let read = |path| read_once(&env.host_path(path)).ok();
     unified_by_hints(
         read("/proc/filesystems").as_deref(),
         || {

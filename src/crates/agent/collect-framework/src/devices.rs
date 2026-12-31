@@ -17,6 +17,15 @@ impl<S> Device for Charts<S> {
     }
 }
 
+/// A device that is known, but has nothing to show.
+impl<D: Device> Device for Option<D> {
+    fn gone(&mut self) {
+        if let Some(device) = self {
+            device.gone();
+        }
+    }
+}
+
 /// Devices that come and go, in the order they came.
 pub struct Devices<K, D> {
     all: IndexMap<K, (D, bool)>,

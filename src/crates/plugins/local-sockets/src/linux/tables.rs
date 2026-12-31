@@ -85,9 +85,15 @@ impl Request {
     ) -> Vec<Entry> {
         let mut entries = Vec::new();
         for table in &self.tables {
-            if netlink && let Ok(found) = sock_diag::read(*table, self, namespace) {
-                entries.extend(found);
-                continue;
+            if netlink {
+                match sock_diag::read(*table, self, namespace) {
+                    Ok(found) => {
+                        entries.extend(found);
+                        continue;
+                    }
+                    // the same for every table and namespace, so that the report says it once
+                    Err(error) => warn(format!("reading /proc/net instead of netlink: {error}")),
+                }
             }
             let path = format!("{process}/net/{}", table.file_name());
             match proc.read(&path) {

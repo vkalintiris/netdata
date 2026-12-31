@@ -11,10 +11,10 @@ use nd_base::Algorithm;
 
 use crate::{
     Attribute, ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, DynTable,
-    Env, Failure, Instance, Module, ModuleDef, Start, Table, common, dim, number,
+    Env, Failure, Instance, Module, ModuleDef, Start, Table, common, dim, number, proc_module,
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc(
+pub(super) const MODULE: ModuleDef = proc_module(
     "/sys/class/power_supply",
     "power_supply",
     Start::Module(start),
@@ -250,11 +250,9 @@ impl Supply {
     }
 }
 
-impl Device for Option<Supply> {
+impl Device for Supply {
     fn gone(&mut self) {
-        if let Some(supply) = self {
-            supply.obsolete();
-        }
+        self.obsolete();
     }
 }
 

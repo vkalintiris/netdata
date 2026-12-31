@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The layer without any module of the daemon.
+//! The framework with small modules.
 
 use std::{
     fs,
@@ -11,11 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_base::Algorithm;
-use nd_collect::{
-    Attribute, ChartDef, Charts, Cx, DimensionSpec, DynDim, Env, Every, Factor, Failure, Helper,
-    Instance, KeptFile, Key, Keys, Line, MemoryOptions, Module, ModuleDef, Recorder, Separators,
-    Setup, Start, Stop, Switch, Tick, Toggle, Value, Var, dim, start,
+use nd_collect_framework::{
+    Algorithm, Attribute, ChartDef, Charts, Cx, DimensionSpec, DynDim, Env, Every, Factor, Failure,
+    Helper, Instance, KeptFile, Key, Keys, Line, MemoryOptions, Module, ModuleDef, Recorder,
+    Separators, Setup, Start, Stop, Switch, Tick, Toggle, Value, Var, dim, start,
 };
 
 #[derive(Default)]
@@ -37,7 +36,7 @@ static POOL: [ChartDef<Pool>; 2] = [
         priority: 10,
         device_option: "used",
         dims: &[
-            nd_collect::Dim {
+            nd_collect_framework::Dim {
                 multiplier: Factor::Of(|p| p.block),
                 ..dim("used").absolute(|p| p.used.into())
             },
@@ -73,11 +72,17 @@ static CLASSES: ChartDef<()> = ChartDef {
     ..ChartDef::STACKED
 };
 
-const MODULE: ModuleDef = ModuleDef::proc(
-    "test",
-    "test",
-    Start::Module(|_| Err(Failure::disable("not used"))),
-);
+/// A module below a switch that all of them share.
+const fn module(name: &'static str, start: Start) -> ModuleDef {
+    ModuleDef {
+        master_switch: Some(("plugins", "all")),
+        switch_section: "all",
+        own_section: "",
+        ..ModuleDef::new("test.plugin", name, start)
+    }
+}
+
+const MODULE: ModuleDef = module("test", Start::Module(|_| Err(Failure::disable("not used"))));
 
 struct Bench {
     recorder: Arc<Recorder>,
@@ -91,7 +96,7 @@ impl Bench {
         let options = MemoryOptions::new(options.iter().copied());
         Self {
             recorder: Recorder::new(),
-            env: Setup::with_lxc(options.clone(), "".into(), 1, false).env(&MODULE),
+            env: Setup::bare(options.clone(), "".into(), 1).env(&MODULE),
             options,
             tick: Tick::read(1),
         }
@@ -147,7 +152,7 @@ fn charts_appear_when_there_is_something_to_show() {
 
 #[test]
 fn an_explicit_yes_does_not_wait() {
-    let bench = Bench::new(&[("plugin:proc:test", "faults", "yes")]);
+    let bench = Bench::new(&[("all:test", "faults", "yes")]);
     let pool = Pool {
         faults: Some(0),
         ..Pool::default()
@@ -158,7 +163,7 @@ fn an_explicit_yes_does_not_wait() {
 
 #[test]
 fn a_device_overrides_options_and_registers_none() {
-    let bench = Bench::new(&[("plugin:proc:test:x", "used", "no")]);
+    let bench = Bench::new(&[("all:test:x", "used", "no")]);
     let table = bench.env.table(&POOL);
     let device = |name| {
         let options = bench.env.options().device(name).only_if_set();
@@ -167,8 +172,8 @@ fn a_device_overrides_options_and_registers_none() {
     device("x").update(&bench.cx(), &Pool::default());
     device("y").update(&bench.cx(), &Pool::default());
     assert_eq!(bench.recorder.live(), ["pool.y"]);
-    assert!(bench.options.section("plugin:proc:test:y").is_empty());
-    let registered = bench.options.section("plugin:proc:test");
+    assert!(bench.options.section("all:test:y").is_empty());
+    let registered = bench.options.section("all:test");
     assert_eq!(registered, [("faults".into(), "auto".into())]);
 }
 
@@ -371,7 +376,6 @@ fn modules_run_and_stop() {
             panic!("a bug");
         }
     }
-    let module = |name, start| ModuleDef::proc(name, name, start);
     let modules = [
         module("bad", Start::Module(|_| Ok(Box::new(Bad)))),
         module("good", Start::Module(|_| Ok(Box::new(Good)))),
@@ -392,8 +396,8 @@ fn modules_run_and_stop() {
             )
         },
     ];
-    let options = MemoryOptions::new([("plugin:proc", "off", "no")]);
-    let setup = Setup::with_lxc(options, "".into(), 1, false);
+    let options = MemoryOptions::new([("all", "off", "no")]);
+    let setup = Setup::bare(options, "".into(), 1);
     let recorder = Recorder::new();
     let running = start(&modules, &setup, recorder.clone());
     let jobs = |name| {
@@ -421,22 +425,21 @@ fn modules_run_and_stop() {
 }
 
 #[test]
-fn one_switch_for_all_of_proc() {
+fn one_switch_for_all() {
     static STARTED: AtomicUsize = AtomicUsize::new(0);
     let modules = [
-        ModuleDef::proc(
-            "of proc",
-            "of proc",
+        module(
+            "of all",
             Start::Module(|_| {
                 STARTED.fetch_add(1, Relaxed);
                 Err(Failure::Skip("a test".into()))
             }),
         ),
         ModuleDef {
+            master_switch: None,
             switch_section: "plugins",
             thread: "other",
-            ..ModuleDef::proc(
-                "other",
+            ..module(
                 "other",
                 Start::Loop(|_| {
                     Ok(Box::new(|worker| {
@@ -446,8 +449,8 @@ fn one_switch_for_all_of_proc() {
             )
         },
     ];
-    let options = MemoryOptions::new([("plugins", "proc", "no")]);
-    let setup = Setup::with_lxc(options, "".into(), 1, false);
+    let options = MemoryOptions::new([("plugins", "all", "no")]);
+    let setup = Setup::bare(options, "".into(), 1);
     let running = start(&modules, &setup, Recorder::new());
     let until = Instant::now() + Duration::from_secs(20);
     while Instant::now() < until && running.jobs().is_empty() {
@@ -509,40 +512,37 @@ fn helpers() {
     assert!(!is_there());
 }
 
+/// Names come from servers and firmware, and the daemon ends a plugin that sends an empty one.
 #[test]
-fn common_charts_are_well_formed() {
-    let bench = Bench::new(&[]);
-    fn make<S: Default>(bench: &Bench, defs: &'static [ChartDef<S>]) {
-        let mut charts = bench.env.table(defs).charts(Instance::new("x"));
-        charts.update(&bench.cx(), &S::default());
-    }
-    use nd_collect::common;
-    make(&bench, &common::DISK);
-    make(&bench, &common::SYSTEM_IO);
-    make(&bench, &common::MEMORY);
-    make(&bench, &common::SWAP);
-    make(&bench, &common::PAGE_FAULTS);
-    make(&bench, &common::PROCESSES);
-    make(&bench, &common::SEMAPHORES);
-    let charts = bench.recorder.charts();
-    let expected = [
-        "disk.x",
-        "disk_ops.x",
-        "disk_qops.x",
-        "disk_busy.x",
-        "disk_util.x",
-        "disk_iotime.x",
-        // await, avgsz, svctm and mem.available are not there without their values
-        "system.io",
-        "system.ram",
-        "mem.swap",
-        "mem.pgfaults",
-        "system.intr",
-        "system.ctxt",
-        "system.processes",
-        "system.ipc_semaphores",
-    ];
-    assert_eq!(charts.keys().collect::<Vec<_>>(), expected);
-    assert_eq!(charts["disk.x"].plugin, "proc");
-    assert_eq!(charts["system.ram"].plugin, "proc.plugin");
+fn what_has_no_name_is_left_out() {
+    let setup = Setup::bare(MemoryOptions::new([]), "".into(), 1);
+    let env = setup.env(&module("pool", Start::Module(|_| panic!("not used"))));
+    let recorder = Recorder::new();
+    let cx = Cx {
+        sink: &*recorder,
+        tick: Tick::read(1),
+    };
+    let table = env.table(&POOL);
+    table
+        .charts(Instance::new(""))
+        .update(&cx, &Pool::default());
+    assert_eq!(recorder.live(), Vec::<String>::new());
+
+    let mut classes = env.dynamic(&CLASSES).chart(Instance::default());
+    let class = |id| DynDim {
+        spec: DimensionSpec {
+            id,
+            name: "",
+            algorithm: Algorithm::Absolute,
+            multiplier: 1,
+            divisor: 1,
+            hidden: false,
+        },
+        value: 1_i64.into(),
+    };
+    classes.update(&cx, [class("")]);
+    assert_eq!(recorder.live(), Vec::<String>::new());
+    classes.update(&cx, [class(""), class("a")]);
+    let chart = recorder.chart("test.classes").unwrap();
+    assert_eq!(chart.dimensions.len(), 1);
 }

@@ -425,15 +425,16 @@ impl Logger {
     /// The logger's own messages, which do not depend on it being the subscriber.
     fn own(&self, priority: Priority, message: String) {
         let state = self.state();
-        if priority > state.config.source(Source::Daemon).level {
+        let source = state.config.own_source;
+        if priority > state.config.source(source).level {
             return;
         }
-        let mut record = self.head(Source::Daemon);
+        let mut record = self.head(source);
         record.number(Field::Level, priority.number().into());
         self.origin(&mut record);
         record.text(Field::Msg, message);
         let deadline = Instant::now() + sys::STALL;
-        self.submit(&state, Source::Daemon, priority, record, deadline);
+        self.submit(&state, source, priority, record, deadline);
     }
 
     fn report(&self, errors: Vec<String>) {
@@ -720,11 +721,14 @@ impl Logger {
             }
         }
 
-        // a fatal error is always logged, to the daemon log
+        // a fatal error is always logged, to the log of the process
         let source = if route.fatal {
-            Source::Daemon
+            self.state().config.own_source
         } else {
-            route.source.or(span_source).unwrap_or(Source::Daemon)
+            route
+                .source
+                .or(span_source)
+                .unwrap_or_else(|| self.state().config.own_source)
         };
         let priority = if route.fatal {
             Priority::Alert

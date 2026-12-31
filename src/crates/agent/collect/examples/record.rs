@@ -41,7 +41,7 @@ fn main() {
     }
     let seconds: u64 = first.parse().expect("seconds");
     let prefix = std::env::var_os("NETDATA_HOST_PREFIX").map_or_else(PathBuf::new, PathBuf::from);
-    let setup = Setup::new(
+    let setup = nd_collect::setup(
         options.clone(),
         prefix,
         1,
@@ -312,7 +312,7 @@ fn measure(what: &str, per: u32, mut work: impl FnMut()) {
 }
 
 fn cost(options: Arc<MemoryOptions>) {
-    let setup = Setup::new(
+    let setup = nd_collect::setup(
         options,
         PathBuf::new(),
         1,

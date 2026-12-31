@@ -3,11 +3,11 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef,
-    Separators, Start, Switch, Toggle, dim,
+    Separators, Start, Switch, Toggle, dim, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/sctp/snmp", "sctp", Start::Module(start));
+    proc_module("/proc/net/sctp/snmp", "sctp", Start::Module(start));
 
 #[derive(Default)]
 struct Sctp {

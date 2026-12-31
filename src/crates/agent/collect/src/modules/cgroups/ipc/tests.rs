@@ -55,7 +55,7 @@ impl Served {
             (section, "use unified cgroups", "yes"),
             (section, "check for new cgroups every", "3600"),
         ]);
-        let setup = Setup::with_lxc(options, host.path().into(), 1, false);
+        let setup = Setup::bare(options, host.path().into(), 1);
         let run_dir = host.path().join("run");
         let endpoint = Endpoint::new(run_dir.to_str().unwrap().into(), ID).unwrap();
         let running = crate::start(&[MODULE], &setup, Recorder::new());

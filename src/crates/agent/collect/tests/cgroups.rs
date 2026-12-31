@@ -100,7 +100,7 @@ impl Host {
         ];
         let all = given.iter().chain(options);
         let options = MemoryOptions::new(all.map(|(name, value)| (SECTION, *name, *value)));
-        let setup = Setup::with_lxc(options.clone(), self.path().into(), 1, false);
+        let setup = Setup::bare(options.clone(), self.path().into(), 1);
         (setup, options)
     }
     fn discovery(&self, options: &[(&str, &str)]) -> (Discovery, Arc<Setup>) {

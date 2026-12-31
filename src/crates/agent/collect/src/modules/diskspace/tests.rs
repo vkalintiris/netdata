@@ -137,7 +137,7 @@ fn host<'a>(
     for line in lines {
         fake.set(line.2, SIZES);
     }
-    let setup = Setup::with_lxc(MemoryOptions::new(options), dir.path().into(), 1, false);
+    let setup = Setup::bare(MemoryOptions::new(options), dir.path().into(), 1);
     let env = setup.env(&MODULE);
     let patience = PATIENT;
     let (main, slow) = Diskspace::new(&env, fake.clone(), patience).unwrap();
@@ -508,7 +508,7 @@ fn a_mount_point_that_hangs_does_not_keep_the_stop_waiting() {
     host.main.patience = Duration::from_secs(600);
     host.fake.hang("/b", true);
     let fake = host.fake.clone();
-    let stop = host.main.both.setup.threads.stop.clone();
+    let stop = host.main.env.stop().clone();
     let started = Instant::now();
     std::thread::scope(|scope| {
         scope.spawn(move || {

@@ -18,7 +18,7 @@ use crate::{
     Charts, Cx, Device, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Reading,
     Separators, Setup, Start, Table,
     common::{DISK, Disk as Sample, SYSTEM_IO, SystemIo},
-    mountinfo, number,
+    mountinfo, number, proc_module,
 };
 
 use bcache::{ALLOCATIONS, Allocations, Bcache, STATS, Stats};
@@ -26,7 +26,7 @@ use charts::{EXTRA, Extra};
 use config::{Config, Wants, pattern};
 use discover::{Kind, Naming, Paths, Probe};
 
-pub(crate) const MODULE: ModuleDef = ModuleDef::proc(
+pub(crate) const MODULE: ModuleDef = proc_module(
     "/proc/diskstats",
     "diskstats",
     Start::ModuleWithRows(start, |shared| shared.block_devices.clear()),

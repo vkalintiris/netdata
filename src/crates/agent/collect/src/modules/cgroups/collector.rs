@@ -11,7 +11,7 @@ use std::{
 
 use nix::unistd::{SysconfVar, sysconf};
 
-use crate::{Charts, Cx, Env, Instance, ModuleDef, Table, file, sys};
+use crate::{Charts, Cx, Env, Instance, ModuleDef, Separators, Table, number, read_once, sys};
 
 use super::{
     MODULE,
@@ -258,10 +258,10 @@ fn cpus() -> u64 {
 
 fn host_ram(env: &Env) -> u64 {
     let path = env.host_path("/proc/meminfo");
-    let total = file::read_once(&path).ok().and_then(|text| {
-        let [name, value] = file::Separators::new(":").first(text.lines().next()?)?;
+    let total = read_once(&path).ok().and_then(|text| {
+        let [name, value] = Separators::new(":").first(text.lines().next()?)?;
         name.starts_with("MemTotal")
-            .then(|| file::number(value).saturating_mul(1024))
+            .then(|| number(value).saturating_mul(1024))
     });
     total.unwrap_or_else(|| {
         tracing::error!(

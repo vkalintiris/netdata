@@ -9,4 +9,15 @@ description = "Finds the network interfaces of a container, on both sides"
 [lints]
 workspace = true
 
+# installed setuid root: every dependency here runs as root
 [dependencies]
+libc = { workspace = true }
+nd-log = { workspace = true }
+nd-sys = { workspace = true }
+netlink = { workspace = true }
+nix = { workspace = true, features = ["fs", "process", "sched", "signal", "user"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+netlink = { workspace = true, features = ["testing"] }
+tempfile = { workspace = true }

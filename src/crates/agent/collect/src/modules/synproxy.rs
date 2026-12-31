@@ -3,11 +3,11 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Switch, Toggle, dim, hex,
+    Switch, Toggle, dim, hex, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/stat/synproxy", "synproxy", Start::Module(start));
+    proc_module("/proc/net/stat/synproxy", "synproxy", Start::Module(start));
 
 /// The sums over the CPUs.
 #[derive(Default)]

@@ -3,13 +3,13 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Switch, dim, hex,
+    Switch, dim, hex, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
     module: "/proc/net/ip_vs_stats",
     own_section: "plugin:proc:/proc/net/ip_vs_stats",
-    ..ModuleDef::proc("/proc/net/ip_vs/stats", "ipvs", Start::Module(start))
+    ..proc_module("/proc/net/ip_vs/stats", "ipvs", Start::Module(start))
 };
 
 #[derive(Default)]

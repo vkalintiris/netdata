@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The mounts of the host, for the modules of disks, disk space and cgroups.
+//! The mounts of the host.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -82,7 +82,7 @@ const PROTECTED: [&str; 11] = [
 ];
 
 /// Reads them all, each mount point once.
-pub fn read(env: &Env) -> io::Result<Vec<Mount>> {
+pub fn read<X>(env: &Env<X>) -> io::Result<Vec<Mount>> {
     // in a container that has the root of the host under `<prefix>/root`
     if let Ok(text) = read_once(&env.host_path("/root/proc/1/mountinfo")) {
         let root = env.host_path("/root");

@@ -5,10 +5,10 @@ use std::{fs, path::PathBuf, sync::Arc};
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef,
-    Separators, Setup, Start, Value, dim,
+    Separators, Setup, Start, Value, dim, proc_module,
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc(
+pub(super) const MODULE: ModuleDef = proc_module(
     "/proc/spl/kstat/zfs/arcstats",
     "zfs_arcstats",
     Start::Module(start),
@@ -83,15 +83,21 @@ impl Arcstats {
     fn real_misses(&self) -> u64 {
         self.aread().wrapping_sub(self.real_hits())
     }
+    /// The target size of the recently used part. Up to OpenZFS 2.1 the file has it, as `p`. Since 2.2 it has fractions
+    /// of 2^32: the part of the target that is for metadata (`meta`), and the parts of data (`pd`) and of metadata (`pm`)
+    /// that are for what was used recently.
     fn mru_size(&self) -> u64 {
+        const ONE: u128 = 1 << 32;
         if self.p > 0 {
-            self.p
-        } else {
-            self.pd.wrapping_add(self.pm)
+            return self.p;
         }
+        let meta = u128::from(self.meta).min(ONE);
+        let data = u128::from(self.pd).min(ONE) * (ONE - meta);
+        let metadata = u128::from(self.pm).min(ONE) * meta;
+        let target = u128::from(self.c) * (data + metadata);
+        u64::try_from(target >> 64).unwrap_or(u64::MAX)
     }
-    /// What the recently used part leaves of the cache, or of its target when that is larger. It can be negative: since
-    /// OpenZFS 2.2 `pd` and `pm` are not sizes, and charts have always shown what comes out.
+    /// What the recently used part leaves of the cache, or of its target when that is larger.
     fn mfu_size(&self) -> u64 {
         self.size.max(self.c).wrapping_sub(self.mru_size())
     }
@@ -105,7 +111,7 @@ const fn zfs(base: ChartDef<Arcstats>) -> ChartDef<Arcstats> {
 }
 
 arcstats! {
-    hits, misses, demand_data_hits, demand_data_misses, demand_metadata_hits, demand_metadata_misses, prefetch_data_hits, prefetch_data_misses, prefetch_metadata_hits, prefetch_metadata_misses, mru_hits, mru_ghost_hits, mfu_hits, mfu_ghost_hits, deleted, mutex_miss, evict_skip, hash_elements, hash_elements_max, hash_collisions, hash_chains, hash_chain_max, p, pd, pm, c, c_min, c_max, size, l2_hits, l2_misses, l2_read_bytes, l2_write_bytes, l2_size, l2_asize, memory_throttle_count, memory_direct_count, memory_indirect_count,
+    hits, misses, demand_data_hits, demand_data_misses, demand_metadata_hits, demand_metadata_misses, prefetch_data_hits, prefetch_data_misses, prefetch_metadata_hits, prefetch_metadata_misses, mru_hits, mru_ghost_hits, mfu_hits, mfu_ghost_hits, deleted, mutex_miss, evict_skip, hash_elements, hash_elements_max, hash_collisions, hash_chains, hash_chain_max, p, pd, pm, meta, c, c_min, c_max, size, l2_hits, l2_misses, l2_read_bytes, l2_write_bytes, l2_size, l2_asize, memory_throttle_count, memory_direct_count, memory_indirect_count,
 }
 
 static CHARTS: [ChartDef<Arcstats>; 26] = [
@@ -525,5 +531,32 @@ impl Module for Zfs {
         self.setup.shared.zfs_shrinkable.set(shrinkable);
         self.charts.update(cx, &self.stats);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(text: &str) -> [u64; 2] {
+        let mut stats = Arcstats::default();
+        let pairs = text.lines().filter_map(|line| {
+            let [key, _, value] = Separators::SPACE.first(line)?;
+            Some((key, value))
+        });
+        Keys::new(KEYS).read(&mut stats, pairs);
+        [stats.mru_size(), stats.mfu_size()]
+    }
+
+    #[test]
+    fn the_recent_part_of_old_and_new_files() {
+        // OpenZFS 2.1: `p` is a size
+        assert_eq!(parts("p 4 300\nc 4 1000\nsize 4 1200\n"), [300, 900]);
+        // OpenZFS 2.2 at its start: a quarter for metadata, half of each part for what was used recently
+        let new = "meta 4 1073741824\npd 4 2147483648\npm 4 2147483648\nc 4 1000\nsize 4 800\n";
+        assert_eq!(parts(new), [500, 500]);
+        // all of the data recent, none of the metadata
+        let data = "meta 4 1073741824\npd 4 4294967296\npm 4 0\nc 4 1000\nsize 4 1000\n";
+        assert_eq!(parts(data), [750, 250]);
     }
 }

@@ -75,6 +75,7 @@ members = [
     "agent/cloud-proto",
     "agent/config",
     "agent/collect",
+    "agent/collect-framework",
     "agent/contexts",
     "agent/dbengine",
     "agent/dyncfg",
@@ -126,8 +127,11 @@ members = [
     "plugins/local-listeners",
     "plugins/local-sockets",
     "plugins/log2journal",
+    "plugins/nd-plugin",
+    "plugins/nd-plugin-test",
     "plugins/nd-run",
     "plugins/ndsudo",
+    "plugins/netlink",
     "plugins/network-viewer-plugin",
     "plugins/nfacct-plugin",
     "plugins/perf-plugin",
@@ -162,6 +166,9 @@ apps-jvm = { path = "plugins/apps-jvm" }
 exec-helpers = { path = "plugins/exec-helpers" }
 hwmon = { path = "plugins/hwmon" }
 local-sockets = { path = "plugins/local-sockets" }
+nd-plugin = { path = "plugins/nd-plugin" }
+nd-plugin-test = { path = "plugins/nd-plugin-test" }
+netlink = { path = "plugins/netlink" }
 
 # Internal crates: systemd journal files.
 journal = { path = "journal/journal" }
@@ -216,6 +223,7 @@ nd-cloud-nodes = { path = "agent/cloud-nodes" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
 nd-config = { path = "agent/config" }
 nd-collect = { path = "agent/collect" }
+nd-collect-framework = { path = "agent/collect-framework" }
 nd-contexts = { path = "agent/contexts" }
 nd-dbengine = { path = "agent/dbengine" }
 nd-dyncfg = { path = "agent/dyncfg" }

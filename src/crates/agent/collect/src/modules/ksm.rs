@@ -3,11 +3,10 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, dim, number, sys,
+    Value, dim, number, proc_module, sys,
 };
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/sys/kernel/mm/ksm", "ksm", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/sys/kernel/mm/ksm", "ksm", Start::Module(start));
 
 /// In bytes.
 struct Ksm {

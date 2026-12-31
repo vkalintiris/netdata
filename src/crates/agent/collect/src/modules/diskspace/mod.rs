@@ -34,8 +34,10 @@ pub(crate) const MODULE: ModuleDef = ModuleDef {
     job: "diskspace",
     plugin: "diskspace.plugin",
     module: "",
+    master_switch: None,
     switch_section: "plugins",
     enabled: true,
+    patience: 0,
     own_section: "plugin:proc:diskspace",
     thread: "P[diskspace]",
     start: Start::ModuleWithRows(start, |shared| shared.mount_points.clear()),
@@ -193,7 +195,10 @@ impl Config {
                 .max(Duration::from_secs(update_every.into())),
             update_every,
         };
-        (config, Zfs::new(heuristic, zfs_datasets, env.setup.in_lxc))
+        (
+            config,
+            Zfs::new(heuristic, zfs_datasets, env.setup.shared.in_lxc),
+        )
     }
 }
 
@@ -416,7 +421,7 @@ impl Diskspace {
             zfs: Mutex::new(zfs),
             slow: Mutex::default(),
         });
-        let stop = env.setup.threads.stop.clone();
+        let stop = env.stop().clone();
         let prober = Arc::new(Prober::new(filesystems, stop, MAX_HELPERS));
         let slow = Slow {
             both: both.clone(),

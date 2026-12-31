@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use crate::{
-    file,
     modules::cgroups::{Hierarchy, directory},
+    read_once,
 };
 
 /// Those of `cgroup.procs`. Of the hierarchies of version 1 the one that lists most.
@@ -19,7 +19,7 @@ pub(super) fn processes(hierarchy: &Hierarchy, id: &str) -> Vec<u32> {
     let mut most = String::new();
     let mut lines = 0;
     for path in hierarchy.procs_files(id).chain(cpuacct) {
-        let Ok(text) = file::read_once(&path) else {
+        let Ok(text) = read_once(&path) else {
             continue;
         };
         let count = text.lines().count();

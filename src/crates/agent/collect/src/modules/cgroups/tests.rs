@@ -32,7 +32,7 @@ impl Fixture {
             "use unified cgroups",
             if unified { "yes" } else { "no" },
         )]);
-        let setup = Setup::with_lxc(options, root.path().into(), 1, false);
+        let setup = Setup::bare(options, root.path().into(), 1);
         let env = setup.env(&MODULE);
         let mut discovery = Discovery::new(&env, false);
         discovery.scan();
@@ -294,7 +294,7 @@ fn helpers_have_the_environment_of_all_children() {
     let text = "#!/bin/sh\necho \"$NETDATA_USER_CONFIG_DIR $NETDATA_HOST_PREFIX $NETDATA_CGROUP_NAME_TIMEOUT_MS\"\n";
     fs::write(&script, text).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut setup = Setup::with_lxc(MemoryOptions::new([]), "/host".into(), 1, false);
+    let mut setup = Setup::bare(MemoryOptions::new([]), "/host".into(), 1);
     let variables = [("NETDATA_USER_CONFIG_DIR".to_owned(), "/etc/x".into())];
     std::sync::Arc::get_mut(&mut setup)
         .unwrap()

@@ -8,10 +8,10 @@ use nd_base::Algorithm;
 use crate::{
     ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Every, Failure, Instance, KeptFile,
     Module, ModuleDef, Separators, Start, Switch, Toggle, Value, common::SEMAPHORES, dim, number,
-    read_once, sys,
+    proc_module, read_once, sys,
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc("ipc", "ipc", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("ipc", "ipc", Start::Module(start));
 
 static ARRAYS: [ChartDef<u64>; 1] = [ChartDef {
     type_id: "system",

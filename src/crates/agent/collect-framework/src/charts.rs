@@ -95,13 +95,7 @@ struct Texts {
 
 impl Texts {
     fn new<S>(def: &ChartDef<S>, instance: &Instance) -> Self {
-        let fill = |text: &str, with: &str| {
-            debug_assert!(
-                !text.contains("{}") || !with.is_empty(),
-                "the instance does not say what {{}} is in '{text}'"
-            );
-            text.replace("{}", with)
-        };
+        let fill = |text: &str, with: &str| text.replace("{}", with);
         Self {
             type_id: fill(def.type_id, &instance.type_id),
             id: fill(def.id, &instance.id),
@@ -117,6 +111,35 @@ impl Texts {
     }
     fn same_chart(&self, other: &Self) -> bool {
         self.type_id == other.type_id && self.id == other.id
+    }
+}
+
+/// Whether the log heard of a name that is empty. Names come from outside, from servers and firmware, and the daemon ends a
+/// plugin that sends an empty one.
+#[derive(Default)]
+struct Nameless {
+    is_logged: bool,
+}
+
+impl Nameless {
+    fn chart<S>(&mut self, def: &ChartDef<S>, instance: &Instance) -> bool {
+        let lacks = |text: &str, with: &str| with.is_empty() && text.contains("{}");
+        let found = lacks(def.type_id, &instance.type_id) || lacks(def.id, &instance.id);
+        if found {
+            self.log(def.id);
+        }
+        found
+    }
+    fn dimension(&mut self, chart: &str, id: &str) -> bool {
+        if id.is_empty() {
+            self.log(chart);
+        }
+        id.is_empty()
+    }
+    fn log(&mut self, chart: &str) {
+        if !std::mem::replace(&mut self.is_logged, true) {
+            tracing::error!("something without a name is left out of the chart '{chart}'");
+        }
     }
 }
 
@@ -240,6 +263,7 @@ impl<S> Table<S> {
             instance,
             generation: 0,
             restart: false,
+            nameless: Nameless::default(),
         }
     }
 }
@@ -265,6 +289,7 @@ pub struct Charts<S: 'static> {
     generation: u32,
     /// Charts that the next update creates give no rates either: the data may still have the counters of one before.
     restart: bool,
+    nameless: Nameless,
 }
 
 impl<S> Charts<S> {
@@ -287,6 +312,9 @@ impl<S> Charts<S> {
             if live.is_none() {
                 let wanted = *toggle == Toggle::Yes || def.when.is_none_or(|when| when(s));
                 if !wanted || !def.dims.iter().any(|dim| (dim.get)(s).sample().is_some()) {
+                    continue;
+                }
+                if self.nameless.chart(def, &self.instance) {
                     continue;
                 }
                 let update_every = cx.tick.update_every.max(def.min_every);
@@ -464,6 +492,7 @@ impl DynTable {
             known: Vec::new(),
             positions: HashMap::new(),
             values: Vec::new(),
+            nameless: Nameless::default(),
         }
     }
 }
@@ -486,6 +515,7 @@ pub struct DynChart {
     /// The positions by id, made when they come in another order than the last time and there are many.
     positions: HashMap<Box<str>, usize>,
     values: Vec<Option<i64>>,
+    nameless: Nameless,
 }
 
 /// Fewer dimensions than this are searched without an index.
@@ -507,7 +537,10 @@ impl DynChart {
 
         let mut next = 0;
         for DynDim { spec, value } in dims {
-            if value == crate::Value::Absent {
+            if value == crate::Value::Absent
+                || self.nameless.dimension(def.id, spec.id)
+                || (self.chart.is_none() && self.nameless.chart(def, &self.instance))
+            {
                 continue;
             }
             let chart = self.chart.get_or_insert_with(|| {

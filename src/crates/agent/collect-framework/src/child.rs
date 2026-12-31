@@ -43,7 +43,7 @@ pub struct Helper<'s> {
 }
 
 impl<'s> Helper<'s> {
-    /// Its errors go where those of the daemon go.
+    /// Its errors go where those of this program go.
     pub fn spawn(mut command: Command, stop: &'s Stop) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::null())
@@ -156,6 +156,10 @@ impl Drop for Helper<'_> {
         if let Ok(pid) = i32::try_from(self.child.id()) {
             let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
         }
-        let _ = self.child.wait();
+        // One that became another user cannot be killed, and waiting for it could take for ever. It ends when it writes to
+        // the closed pipe.
+        if self.child.kill().is_ok() {
+            let _ = self.child.wait();
+        }
     }
 }

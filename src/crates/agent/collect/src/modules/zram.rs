@@ -5,11 +5,10 @@ use std::fs;
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Table, Value, dim, number, read_once,
+    Table, Value, dim, number, proc_module, read_once,
 };
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/sys/block/zram", "zram", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/sys/block/zram", "zram", Start::Module(start));
 
 /// The first numbers of `mm_stat`, in bytes.
 #[derive(Clone, Copy)]

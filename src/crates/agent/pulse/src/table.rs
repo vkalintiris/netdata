@@ -11,8 +11,10 @@ const fn origin(plugin: &'static str, module: &'static str) -> ModuleDef {
         job: "pulse",
         plugin,
         module,
+        master_switch: None,
         switch_section: "plugins",
         enabled: true,
+        patience: 0,
         own_section: "pulse",
         thread: "PULSE",
         // never started: the daemon calls Pulse::collect
@@ -30,7 +32,7 @@ pub(crate) struct Tables {
 impl Tables {
     pub fn new() -> Self {
         // the tables have no switches, so no option is read
-        let setup: Arc<Setup> = Setup::with_lxc(MemoryOptions::new([]), PathBuf::new(), 1, false);
+        let setup: Arc<Setup> = Setup::bare(MemoryOptions::new([]), PathBuf::new(), 1);
         Self {
             pulse: setup.env(&origin("netdata", "pulse")),
             stats: setup.env(&origin("netdata", "stats")),

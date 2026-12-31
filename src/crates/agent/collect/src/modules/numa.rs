@@ -5,10 +5,10 @@ use std::{fs, path::PathBuf};
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Section, Separators,
-    Start, Toggle, Value, dim, number,
+    Start, Toggle, Value, dim, number, proc_module,
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc(SECTION_NAME, "numa", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module(SECTION_NAME, "numa", Start::Module(start));
 
 const SECTION_NAME: &str = "/sys/devices/system/node";
 

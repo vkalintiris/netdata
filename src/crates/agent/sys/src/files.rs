@@ -21,6 +21,29 @@ pub unsafe fn close_range(first: u32, last: u32) -> io::Result<()> {
     }
 }
 
+/// Closes all descriptors from `first` on, also on kernels without `close_range`.
+///
+/// # Safety
+///
+/// Nothing in this process may own one of them.
+pub unsafe fn close_from(first: u32) {
+    // SAFETY: the caller vouches for all of them.
+    if unsafe { close_range(first, u32::MAX) }.is_ok() {
+        return;
+    }
+    let open: Vec<i32> = std::fs::read_dir("/dev/fd")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    let first = i32::try_from(first).unwrap_or(i32::MAX);
+    for fd in open.into_iter().filter(|fd| *fd >= first) {
+        // SAFETY: the caller vouches for them; the one that listed the directory is closed already, which is an error only.
+        unsafe { libc::close(fd) };
+    }
+}
+
 /// Marks one descriptor to be closed by `exec`. A number that is not open is an error.
 pub fn set_close_on_exec(fd: i32) -> io::Result<()> {
     // SAFETY: it changes a flag of the descriptor and nothing else.

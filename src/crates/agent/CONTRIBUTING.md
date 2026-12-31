@@ -1,7 +1,8 @@
 # How to change the agent
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) first. Three guides are in the code, with examples: a collector in
-`collect/src/lib.rs`, an endpoint in `api/src/lib.rs`, the logs in `log/src/lib.rs`.
+Read [ARCHITECTURE.md](ARCHITECTURE.md) first. Guides are in the code, with examples: a collector in
+`collect-framework/src/lib.rs`, and what is special for one inside of the daemon in `collect/src/lib.rs`; an external plugin in
+`../plugins/nd-plugin/src/lib.rs`; an endpoint in `api/src/lib.rs`; the logs in `log/src/lib.rs`.
 
 ## An option of `netdata.conf`
 
@@ -100,7 +101,7 @@ and `src/health/REFERENCE.md`.
 
 ## Smaller things
 
-- **A collector**: the guide, then `mod` and `ALL` in `collect/src/modules/mod.rs`. A new chart also needs its user documentation
+- **A collector**: the guides, then `mod` and `ALL` in `collect/src/modules/mod.rs`. A new chart also needs its user documentation
   in the `metadata.yaml` of the C plugin whose name it has (`src/collectors/`).
 - **A Function of the daemon**: a closure over `Invocation` with `nd_functions::local`, registered on the `HostFunctions` of the
   local host. Examples: `introspect/src/lib.rs`, `collect/src/functions.rs`.

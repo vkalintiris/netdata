@@ -10,12 +10,12 @@ use crate::{
     Attribute, ChartDef, Charts, ContainerInterface, Cx, Device, Devices, Env, Failure, Instance,
     KeptFile, Module, ModuleDef, Separators, Start, Switch, Table, Toggle, Value, Var, dim,
     network_interfaces::{Row, Traffic},
-    number,
+    number, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
     thread: "P[proc netdev]",
-    ..ModuleDef::proc(
+    ..proc_module(
         "/proc/net/dev",
         "netdev",
         Start::ModuleWithRows(start, |shared| {
@@ -437,7 +437,7 @@ impl Interface {
             .env
             .host_path(&format!("/sys/devices/virtual/net/{name}"))
             .exists()
-            && !(env.env.setup.in_lxc && name.starts_with("eth"));
+            && !(env.env.setup.shared.in_lxc && name.starts_with("eth"));
         // the option decides on the wait and on the total, not on what the interface is
         let is_virtual = options.boolean("virtual", found_virtual);
         let enabled = Toggle::from(!env.disabled.matches(name));
@@ -505,11 +505,13 @@ impl Interface {
         let number = |of: &mut Option<Attribute>| of.as_mut()?.number(now);
         let carrier = number(&mut self.carrier).map(|up| up == 1);
         sample.carrier = carrier;
-        // an interface that is down has a speed of zero, and so has one that does not tell
-        sample.speed = self
-            .speed
-            .as_mut()
-            .map(|speed| carrier.and_then(|_| speed.number(now)).unwrap_or(0));
+        // an interface that is down has a speed of zero, and so has one that does not tell. Linux up to 4.3 says of an
+        // unknown speed 4294967295, later ones -1
+        sample.speed = self.speed.as_mut().map(|speed| {
+            let told = carrier.and_then(|_| speed.number(now));
+            told.filter(|speed| *speed < u64::from(u32::MAX))
+                .unwrap_or(0)
+        });
         sample.duplex = self.duplex.as_mut().map(|duplex| {
             let first = |text: &str| text.bytes().next().unwrap_or_default();
             carrier
@@ -730,4 +732,37 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     // the time that cgroups needs to find the container of a new interface
     let delay = Duration::from_secs(if in_kubernetes { 300 } else { 40 });
     Ok(Box::new(Collector::new(env, delay)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::Rig;
+
+    #[test]
+    fn an_unknown_speed_of_an_old_kernel_is_no_speed() {
+        let host = tempfile::tempdir().unwrap();
+        // what the host sees is in the files of its first process
+        let proc = host.path().join("proc/1/net");
+        fs::create_dir_all(&proc).unwrap();
+        let interface = host.path().join("sys/class/net/eth0");
+        fs::create_dir_all(&interface).unwrap();
+        let head = "Inter-|   Receive\n face |bytes\n";
+        fs::write(
+            proc.join("dev"),
+            format!("{head}  eth0: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n"),
+        )
+        .unwrap();
+        fs::write(interface.join("carrier"), "1\n").unwrap();
+        fs::write(interface.join("speed"), "4294967295\n").unwrap();
+        let mut rig = Rig::start(&MODULE, host.path(), []).unwrap();
+        rig.collect().unwrap();
+        let charts = rig.recorder.charts();
+        let speed = charts
+            .get("net_speed.eth0")
+            .and_then(|chart| chart.value("speed"));
+        assert_eq!(speed, Some(0));
+    }
 }

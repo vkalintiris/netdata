@@ -14,7 +14,7 @@ use nd_text::{
 
 use crate::{
     Charts, ContainerInterface, Reading, Setup,
-    functions::{bar_column, charts, columns, text_column},
+    function_table::{bar_column, charts, columns, text_column},
 };
 
 use super::{

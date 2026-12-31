@@ -8,11 +8,11 @@ use self::charts::{NETSTAT_CHARTS, SNMP_CHARTS, SNMP6_CHARTS};
 use self::counters::{ICMP, ICMP_MSG, IP, IP_EXT, Net, SNMP6, TCP, TCP_EXT, UDP, UDP_LITE};
 use crate::{
     Charts, Cx, Env, Failure, Instance, KeptFile, Keys, Module, ModuleDef, Separators, Start,
-    signed,
+    proc_module, signed,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/netstat", "netstat", Start::Module(start));
+    proc_module("/proc/net/netstat", "netstat", Start::Module(start));
 
 const SNMP_SECTION: &str = "plugin:proc:/proc/net/snmp";
 const SNMP6_SECTION: &str = "plugin:proc:/proc/net/snmp6";

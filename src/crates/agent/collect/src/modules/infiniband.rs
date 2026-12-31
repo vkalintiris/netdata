@@ -12,11 +12,11 @@ use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePatter
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, Dim, DimensionSpec, DynChart, DynDim, DynTable, Env,
     Every, Factor, Failure, Instance, Module, ModuleDef, Section, Start, Switch, Table, Toggle,
-    Value, Var, dim, number, read_once,
+    Value, Var, dim, number, proc_module, read_once,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/sys/class/infiniband", "infiniband", Start::Module(start));
+    proc_module("/sys/class/infiniband", "infiniband", Start::Module(start));
 
 /// A file of a counter, the name of its dimension, and its direction.
 type Counter = (&'static str, &'static str, i32);
@@ -298,7 +298,7 @@ impl Tables {
         if fs::read_dir(&hardware).is_ok() {
             let hw_packets = self.hw_packets.for_device(&options);
             let hw_errors = self.hw_errors.for_device(&options);
-            if device.starts_with("mlx") {
+            if is_mellanox(dir, device) {
                 groups.push(group(&hw_errors, &hardware, &MLX_ERRORS));
                 groups.push(group(&hw_packets, &hardware, &MLX_PACKETS));
             }
@@ -311,6 +311,16 @@ impl Tables {
             groups,
         }
     }
+}
+
+/// udev may rename `mlx5_0` to `ibp59s0` or `rocep59s0`, so the driver of the adapter counts too. `port` is
+/// `DEVICE/ports/NUMBER`.
+fn is_mellanox(port: &Path, device: &str) -> bool {
+    let driver = port.parent().and_then(Path::parent);
+    let driver = driver.and_then(|of| fs::read_link(of.join("device/driver")).ok());
+    let name = driver.as_deref().and_then(Path::file_name);
+    let is_mlx = |name: &str| name.starts_with("mlx");
+    is_mlx(device) || name.and_then(|name| name.to_str()).is_some_and(is_mlx)
 }
 
 struct Infiniband {
@@ -410,5 +420,24 @@ impl Module for Infiniband {
         }
         self.ports.values_mut().for_each(|port| port.update(cx));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_mellanox_port_is_known_by_its_driver() {
+        let host = tempfile::tempdir().unwrap();
+        let device = host.path().join("rocep59s0");
+        let port = device.join("ports/1");
+        fs::create_dir_all(&port).unwrap();
+        fs::create_dir(device.join("device")).unwrap();
+        assert!(!is_mellanox(&port, "rocep59s0"));
+        assert!(is_mellanox(&port, "mlx5_0"));
+        let driver = "../../../bus/pci/drivers/mlx5_core";
+        std::os::unix::fs::symlink(driver, device.join("device/driver")).unwrap();
+        assert!(is_mellanox(&port, "rocep59s0"));
     }
 }

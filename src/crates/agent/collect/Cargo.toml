@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
-description = "The shared layer of the built-in collectors: charts as tables, devices that come and go, files and options"
+description = "The built-in collectors of the daemon"
 
 [lints]
 workspace = true
@@ -13,6 +13,7 @@ workspace = true
 indexmap = { workspace = true }
 libc = { workspace = true }
 nd-base = { workspace = true }
+nd-collect-framework = { workspace = true }
 nd-functions = { workspace = true }
 nd-model = { workspace = true }
 nd-sys = { workspace = true }

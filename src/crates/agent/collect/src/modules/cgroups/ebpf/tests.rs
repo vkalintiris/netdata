@@ -485,7 +485,7 @@ fn charts_begin_with_their_group_and_end_with_their_cgroup() {
     };
     tree.snapshot.cgroups[1] = Arc::new(service);
     let recorder = Recorder::new();
-    let setup = Setup::with_lxc(MemoryOptions::new([]), tree.dir.path().into(), 1, false);
+    let setup = Setup::bare(MemoryOptions::new([]), tree.dir.path().into(), 1);
     let mut charts = Charts::of(&setup.env(&MODULE), Reader::of(plugin.segment()));
     let mut tick = |plugin: &Plugin, flags, rows: &[Process]| {
         plugin.publish(flags, rows);

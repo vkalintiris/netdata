@@ -10,6 +10,7 @@
 )]
 
 mod clock;
+mod environment;
 mod files;
 mod malloc;
 mod process;
@@ -17,7 +18,8 @@ mod sched;
 mod semaphore;
 
 pub use clock::{ClockState, clock_state};
-pub use files::{close_range, close_range_on_exec, duplicate_above, set_close_on_exec};
+pub use environment::{clear_environment, has_rights_of_its_file};
+pub use files::{close_from, close_range, close_range_on_exec, duplicate_above, set_close_on_exec};
 pub use malloc::{Allocator, allocator, trim_malloc, tune_malloc};
 pub use process::{at_exit, exit_now, wait_raw};
 pub use sched::{nice_level, priorities, scheduler, set_nice_level, set_scheduler};

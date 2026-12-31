@@ -13,11 +13,11 @@ use nd_text::sanitize;
 
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Value, number,
+    Module, ModuleDef, Separators, Start, Value, number, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/sys/devices/pci/aer", "pci_aer", Start::Module(start));
+    proc_module("/sys/devices/pci/aer", "pci_aer", Start::Module(start));
 
 /// The section of the two switches, which is not the one of the path.
 const SWITCHES: &str = "plugin:proc:/sys/class/pci/aer";
@@ -206,7 +206,7 @@ fn source(base: &Path, path: PathBuf, kind: &'static Kind, table: &DynTable) -> 
 
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     // only hardware has these errors
-    let bare_metal = env.setup.virtualization == "none";
+    let bare_metal = env.setup.shared.virtualization == "none";
     let switches = env.section(SWITCHES);
     let root_ports = switches.boolean("enable root ports", bare_metal);
     let slots = switches.boolean("enable pci slots", false);

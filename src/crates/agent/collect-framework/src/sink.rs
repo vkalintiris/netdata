@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Where samples go. The daemon implements [`Sink`] over its data model; [`Recorder`](crate::Recorder) is for tests.
+//! Where samples go. The daemon implements [`Sink`] over its data model, external programs over the plugin protocol;
+//! [`Recorder`](crate::Recorder) is for tests.
 //!
 //! A chart is described once and gives a [`ChartSink`]. From then on dimensions are positions, so an update is one call with
 //! one slice: an implementation needs no lookup and no memory for it.
@@ -54,6 +55,8 @@ pub trait Sink: Send + Sync {
     fn chart(&self, spec: &ChartSpec<'_>) -> Box<dyn ChartSink>;
     /// A number of the host that alerts read by name.
     fn host_variable(&self, name: &str, value: f64);
+    /// A thread gave all that it has for this tick. A sink that gathers what it gets sends it now.
+    fn end_of_tick(&self) {}
 }
 
 /// The chart was removed behind the back of its collector, which must create it again.
