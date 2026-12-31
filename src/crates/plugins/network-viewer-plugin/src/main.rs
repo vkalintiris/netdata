@@ -7,15 +7,16 @@
 //! |---|---|---|
 //! | `network-connections` | a table of the sockets | [`connections`] |
 //! | `topology:network-connections` | the same sockets as a graph of processes and their peers | [`topology`] |
-//! | `dns-queries` | the DNS queries of this host | [`dns_queries`] |
+//! | `dns-queries` | the DNS queries of this host; only on Linux | [`dns_queries`] |
+//! | `network-protocols` | what TCP and UDP do; only on FreeBSD | [`network_protocols`] |
 //!
 //! The way of the data, for each call:
 //!
 //! ```text
 //! kernel ──▶ local-sockets ──▶ sockets with processes ─┬─▶ connections ──▶ table
 //! apps.plugin ──▶ lookup ──▶ cgroups ──▶ cgroup ───────┤
-//! ebpf-go.plugin ──▶ ebpf::sockets ──▶ rates ──────────┴─▶ topology ─────▶ graph
-//! ebpf-go.plugin ──▶ ebpf::dns ──────────────────────────▶ dns_queries ──▶ table
+//! ebpf-go.plugin ──▶ ebpf::SocketRates ────────────────┴─▶ topology ─────▶ graph
+//! ebpf-go.plugin ──▶ ebpf::dns_queries ──────────────────▶ dns_queries ──▶ table
 //! ```
 //!
 //! [`functions::Sources`] has all sources. What only Linux has is in [`ebpf`] and [`lookup`]: without them, answers say
@@ -44,6 +45,8 @@ mod host;
 mod limits;
 #[cfg(target_os = "linux")]
 mod lookup;
+#[cfg(target_os = "freebsd")]
+mod network_protocols;
 mod once;
 #[cfg(test)]
 mod samples;
@@ -88,7 +91,7 @@ fn main() {
             if !reason.is_empty() {
                 eprintln!("{reason}");
             }
-            eprintln!("{}", command_line::USAGE);
+            eprintln!("{}", command_line::usage());
             std::process::exit(2);
         }
     };

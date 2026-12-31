@@ -102,7 +102,7 @@ pub fn numbers(name: &CStr) -> io::Result<Vec<u64>> {
     Ok(structures_in(&bytes(name)?).collect())
 }
 
-kernel_structures!(u64, u32, i32, libc::timeval, libc::kinfo_proc);
+kernel_structures!(u64, u32, i32, libc::timeval, libc::rlimit, libc::kinfo_proc);
 
 #[cfg(test)]
 mod tests {

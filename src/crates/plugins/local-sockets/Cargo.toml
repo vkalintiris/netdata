@@ -16,7 +16,12 @@ thiserror = { workspace = true }
 netlink = { workspace = true }
 nix = { workspace = true, features = ["dir", "fs", "sched", "socket"] }
 
+[target.'cfg(target_os = "freebsd")'.dependencies]
+nd-sys = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+netlink = { workspace = true, features = ["testing"] }
+
 [dev-dependencies]
 libc = { workspace = true }
-netlink = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

@@ -10,12 +10,21 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// The most bytes that are read from stdin.
 const PAYLOAD_MAX: u64 = 16 * 1024 * 1024;
 
-pub const USAGE: &str = "\
-usage: network-viewer.plugin --test <network-connections|topology:network-connections> [--timeout <seconds>] < payload.json
-       only topology:network-connections reads a payload, from stdin";
-
 /// The names that can be tested, with words after them if one likes.
-const FUNCTIONS: [&str; 2] = [crate::connections::NAME, crate::topology::NAME];
+const FUNCTIONS: &[&str] = &[
+    crate::connections::NAME,
+    crate::topology::NAME,
+    #[cfg(target_os = "freebsd")]
+    crate::network_protocols::NAME,
+];
+
+pub fn usage() -> String {
+    let functions = FUNCTIONS.join("|");
+    format!(
+        "usage: network-viewer.plugin --test <{functions}> [--timeout <seconds>] < payload.json
+       only topology:network-connections reads a payload, from stdin"
+    )
+}
 
 /// What to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,10 +88,10 @@ pub fn parse(arguments: &[String]) -> Result<Task, String> {
     let function = function.unwrap_or_default();
     let mut words = function.split_whitespace();
     let given = words.next().unwrap_or_default();
-    let name = FUNCTIONS.into_iter().find(|name| *name == given);
-    let [table, topology] = FUNCTIONS;
+    let name = FUNCTIONS.iter().find(|name| **name == given);
     let name = name.ok_or_else(|| {
-        format!("unsupported network-viewer test function '{function}' (expected '{table}', '{topology}')")
+        let known = FUNCTIONS.join("', '");
+        format!("unsupported network-viewer test function '{function}' (expected '{known}')")
     })?;
     let timeout = match timeout {
         None => Some(TIMEOUT),

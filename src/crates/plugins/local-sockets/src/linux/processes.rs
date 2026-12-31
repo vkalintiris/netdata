@@ -6,10 +6,7 @@ use std::io;
 use std::sync::Arc;
 
 use super::proc_fs::ProcFs;
-use crate::{Identity, Process, ProcessDetails, Report};
-
-/// Readers of the list have limits for a line.
-const MAX_COMMAND_LINE: u64 = 8191;
+use crate::{Identity, Process, ProcessDetails, Report, command_line};
 
 /// The processes that hold `wanted`, by inode of the socket.
 pub fn owners(
@@ -64,8 +61,8 @@ pub fn owners(
 fn describe(proc: &ProcFs, pid: u32, details: ProcessDetails) -> Process {
     let identity = || parse_stat(&proc.read(&format!("{pid}/stat")).ok()?);
     let command_line = || {
-        proc.read_at_most(&format!("{pid}/cmdline"), MAX_COMMAND_LINE)
-            .map(|bytes| in_one_line(&bytes))
+        proc.read_at_most(&format!("{pid}/cmdline"), command_line::MAX as u64)
+            .map(|bytes| command_line::in_one_line(&bytes))
             .unwrap_or_default()
     };
     Process {
@@ -87,20 +84,6 @@ fn parse_stat(stat: &[u8]) -> Option<Identity> {
         parent: fields.nth(1)?.parse().ok()?,
         start_time: fields.nth(17)?.parse().ok()?,
     })
-}
-
-/// Arguments end with a zero byte. The line is a field of a list with `|` between the fields.
-fn in_one_line(command_line: &[u8]) -> String {
-    let line: Vec<u8> = command_line
-        .iter()
-        .map(|byte| match byte {
-            0 => b' ',
-            b'|' => b'_',
-            control if control.is_ascii_control() => b'_',
-            other => *other,
-        })
-        .collect();
-    String::from_utf8_lossy(line.trim_ascii()).into_owned()
 }
 
 #[cfg(test)]
@@ -187,18 +170,5 @@ mod tests {
         assert_eq!(report.processes, 1);
         assert_eq!(found[&10].identity, None);
         assert_eq!(found[&10].command_line, "a");
-    }
-
-    #[test]
-    fn a_command_line_fits_into_a_field() {
-        assert_eq!(in_one_line(b"sh\0-c\0a | b\nc\0"), "sh -c a _ b_c");
-        assert_eq!(
-            in_one_line(b"nginx: master process\0\0\0"),
-            "nginx: master process"
-        );
-        assert_eq!(in_one_line(b""), "");
-        assert_eq!(in_one_line(b"\0\0"), "");
-        assert_eq!(in_one_line("ü\0".as_bytes()), "ü");
-        assert_eq!(in_one_line(b"a\xff"), "a\u{fffd}");
     }
 }

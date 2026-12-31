@@ -6,13 +6,15 @@ use std::{
     io,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use local_sockets::{Query, Snapshot, Socket};
 use nd_plugin::{Environment, Function, Functions, HttpAccess};
 use user_names::Names;
 
+#[cfg(target_os = "freebsd")]
+use crate::network_protocols::{self, Sampler};
 use crate::{
     cgroup::{Cgroup, Placement},
     connections,
@@ -28,7 +30,7 @@ use crate::{dns_queries, ebpf, lookup::Lookup};
 
 /// How long an answer waits for the cgroups of processes that were not seen before.
 #[cfg(target_os = "linux")]
-const PATIENCE: Duration = Duration::from_millis(500);
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
 /// Calls that are answered at the same time.
 const WORKERS: usize = 5;
 
@@ -41,6 +43,8 @@ pub struct Sources {
     pub services: Services,
     #[cfg(target_os = "linux")]
     pub lookup: Lookup,
+    #[cfg(target_os = "freebsd")]
+    pub protocols: Sampler,
 }
 
 /// A process as far as its cgroup is concerned. Zero is the PID of sockets without a known process.
@@ -68,7 +72,7 @@ impl Sources {
     pub fn new(
         host_prefix: PathBuf,
         environment: &Environment,
-        kept_lookups: usize,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] kept_lookups: usize,
     ) -> io::Result<Self> {
         Ok(Self {
             machine_guid: environment
@@ -82,6 +86,8 @@ impl Sources {
                 environment.service_token().unwrap_or_default(),
                 kept_lookups,
             )?,
+            #[cfg(target_os = "freebsd")]
+            protocols: Sampler::new(),
             host_prefix,
         })
     }
@@ -120,7 +126,7 @@ impl Sources {
 
     pub fn socket_rates(&self) -> SocketRates {
         #[cfg(target_os = "linux")]
-        return ebpf::sockets::rates();
+        return SocketRates::read();
         #[cfg(not(target_os = "linux"))]
         SocketRates::default()
     }
@@ -146,10 +152,22 @@ impl Sources {
         #[cfg(target_os = "linux")]
         all.push(
             Function::new(dns_queries::NAME, dns_queries::HELP, |call| {
-                dns_queries::answer(ebpf::dns::queries(), &Limits::of(call))
+                dns_queries::answer(ebpf::dns_queries(), &Limits::of(call))
             })
             .timeout(10),
         );
+        #[cfg(target_os = "freebsd")]
+        {
+            let sources = self.clone();
+            let protocols = Function::new(
+                network_protocols::NAME,
+                network_protocols::HELP,
+                move |call| network_protocols::answer(&sources.protocols, &Limits::of(call)),
+            );
+            // totals of the host tell nothing of anybody
+            let access = HttpAccess::SIGNED_ID.union(HttpAccess::SAME_SPACE);
+            all.push(protocols.access(access).timeout(10));
+        }
         Functions {
             all,
             workers: WORKERS,

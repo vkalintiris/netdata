@@ -2854,6 +2854,7 @@ name = "local-sockets"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "nd-sys",
  "netlink",
  "nix",
  "tempfile",
@@ -4399,6 +4400,7 @@ name = "network-viewer-plugin"
 version = "0.1.3"
 dependencies = [
  "cgroup-rules",
+ "ebpf-shm",
  "indexmap",
  "local-sockets",
  "nd-plugin",

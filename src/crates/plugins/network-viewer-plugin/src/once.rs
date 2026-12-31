@@ -18,13 +18,19 @@ const PATIENCE: Duration = Duration::from_secs(600);
 
 /// The answer of one Function, and nothing around it.
 pub fn test(plugin: &Plugin, sources: &Sources, test: &Test) -> Result<(), End> {
-    let answer = match test.name == topology::NAME {
-        true => {
+    let answer = match test.name {
+        topology::NAME => {
             let payload = read_payload(io::stdin().lock()).map_err(End::failed)?;
             let limits = Limits::new(test.timeout);
             topology::answer_within(sources, &test.words, Some(&payload), &limits)
         }
-        false => connections::answer(sources, &test.words, &Limits::new(test.timeout)),
+        #[cfg(target_os = "freebsd")]
+        crate::network_protocols::NAME => {
+            // rates need some time
+            std::thread::sleep(Duration::from_secs(1));
+            crate::network_protocols::answer(&sources.protocols, &Limits::new(test.timeout))
+        }
+        _ => connections::answer(sources, &test.words, &Limits::new(test.timeout)),
     };
     plugin.output.send(&answer.body);
     plugin.output.send(b"\n");

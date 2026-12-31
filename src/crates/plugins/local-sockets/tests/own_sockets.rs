@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Finds the sockets of this very test, in the ways that need no privileges.
-#![cfg(target_os = "linux")]
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 
 use local_sockets::{Direction, Protocol, Query, Queues, Snapshot, Socket, State};
+
+/// Whether the kernel is asked over netlink. Only Linux has two ways.
+const WAYS: &[bool] = if cfg!(target_os = "linux") {
+    &[true, false]
+} else {
+    &[true]
+};
 
 fn find(snapshot: &Snapshot, local: SocketAddr) -> &Socket {
     let mut found = snapshot
@@ -29,7 +35,7 @@ fn finds_a_connection_and_its_listener() {
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     caller.write_all(b"unread").unwrap();
 
-    for netlink in [true, false] {
+    for &netlink in WAYS {
         let query = Query {
             netlink,
             namespaces: false,
@@ -79,7 +85,7 @@ fn finds_a_connection_and_its_listener() {
 fn a_query_for_listeners_gets_no_connections() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    for netlink in [true, false] {
+    for &netlink in WAYS {
         let query = Query {
             netlink,
             namespaces: false,

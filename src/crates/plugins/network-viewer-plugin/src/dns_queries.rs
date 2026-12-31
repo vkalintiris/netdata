@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Function `dns-queries`: the last queries that this host sent, and how they were answered.
 
+use ebpf_shm::DnsQuery;
 use nd_plugin::{Answer, function_table::charts};
 use nd_text::fields::{Field, FieldFilter, FieldOptions, FieldSummary, FieldTransform, FieldType};
 
 use crate::{
     cell::Cell,
-    ebpf::dns::DnsQuery,
     limits::{Limits, Stop},
     table::{self, Column, DESCENDING, HIDDEN, TEXT, VISIBLE},
 };

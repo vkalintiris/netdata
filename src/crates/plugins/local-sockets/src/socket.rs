@@ -48,7 +48,7 @@ pub struct Entry {
     pub inode: u64,
     /// The network namespace that the socket is in. Compare it with [`crate::Snapshot::own_namespace`].
     pub namespace: u64,
-    /// The user who made the socket.
+    /// The user who made the socket. On FreeBSD, the one that the process runs as.
     pub uid: Option<u32>,
     /// Whether a socket of IPv6 refuses IPv4. The kernel tells it only of sockets without another side, and only over netlink.
     pub v6_only: Option<bool>,
@@ -73,7 +73,7 @@ pub enum Protocol {
     Udp,
 }
 
-/// The state of a TCP socket. Of UDP the kernel uses two: `Established` with, `Close` without another side.
+/// The state of a TCP socket, with the numbers of Linux. Of UDP two are used: `Established` with, `Close` without another side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum State {
@@ -90,6 +90,7 @@ pub enum State {
     Closing = 11,
 }
 
+#[cfg(target_os = "linux")]
 impl State {
     pub(crate) const ALL: [Self; 11] = [
         Self::Established,
@@ -109,7 +110,9 @@ impl State {
     pub(crate) fn from_number(number: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|state| *state as u8 == number)
     }
+}
 
+impl State {
     /// The name that the Functions of Netdata show.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -171,9 +174,10 @@ pub struct Process {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    /// The short name, at most 15 bytes on Linux.
+    /// The short name, at most 15 bytes on Linux and 19 on FreeBSD.
     pub name: String,
     pub parent: u32,
-    /// Together with the PID it identifies a process for ever. On Linux in clock ticks since boot.
+    /// Together with the PID it identifies a process for ever. On Linux in clock ticks since boot, on FreeBSD in
+    /// microseconds since the epoch.
     pub start_time: u64,
 }

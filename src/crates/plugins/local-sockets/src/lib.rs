@@ -20,17 +20,22 @@
 //!    every process; it ends early when all owners are found.
 //!
 //! What depends on the operating system is in one module for each system, with the same two functions, `entries` and `owners`.
+//! FreeBSD tells sockets only by process, so there step 3 comes first and is cheap afterwards.
 //!
 //! A socket without an owner is normal: the kernel has sockets of its own, and without privileges only the processes of the
 //! same user can be read.
 
 mod address;
+mod command_line;
 mod direction;
 mod query;
 mod report;
 mod socket;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
+mod system;
+#[cfg(target_os = "freebsd")]
+#[path = "freebsd/mod.rs"]
 mod system;
 
 pub use address::AddressSpace;

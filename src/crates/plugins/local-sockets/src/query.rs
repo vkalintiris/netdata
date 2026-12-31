@@ -66,6 +66,8 @@ pub enum Error {
     NotProc { path: PathBuf },
     #[error("cannot tell the own network namespace: {0}")]
     OwnNamespace(std::io::Error),
+    #[error("cannot list the processes: {0}")]
+    Processes(std::io::Error),
 }
 
 impl Query {
@@ -153,6 +155,7 @@ fn drop_repeats(entries: &mut Vec<Entry>) {
 }
 
 impl Directions {
+    #[cfg(target_os = "linux")]
     pub(crate) fn only_listeners(self) -> bool {
         !(self.inbound || self.outbound || self.local)
     }

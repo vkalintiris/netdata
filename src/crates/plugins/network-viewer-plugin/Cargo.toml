@@ -25,13 +25,18 @@ tracing = { workspace = true }
 user-names = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nd-sys = { workspace = true }
+ebpf-shm = { workspace = true }
 netipc = { workspace = true }
+
+[target.'cfg(target_os = "freebsd")'.dependencies]
+nd-sys = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["hostname", "time"] }
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 nd-plugin-test = { workspace = true }
+
+[dev-dependencies]
 regex = { workspace = true }
 tempfile = { workspace = true }
