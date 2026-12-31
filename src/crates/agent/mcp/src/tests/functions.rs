@@ -238,3 +238,49 @@ fn an_empty_object_of_selections_is_not_sent() {
         );
     }
 }
+
+#[test]
+fn an_answer_too_large_to_take_apart_is_refused() {
+    let world = World::new();
+    let info = json!({"v": 3, "status": 200, "type": "table", "required_params": []});
+    let table = |rows: String| {
+        format!(
+            r#"{{"status":200,"type":"table","columns":{{"A":{{"index":0,"type":"string"}}}},"data":[{rows}]}}"#
+        )
+    };
+    // much text in one value, and many values in little text
+    let long = table(format!(r#"["{}"]"#, "x".repeat(17 << 20)));
+    let many = table(format!("{}[0]", "[0],".repeat(1_100_000)));
+    world.register_large("fx-long", &info, &long);
+    world.register_large("fx-many", &info, &many);
+    for function in ["fx-long", "fx-many"] {
+        let answer = run(
+            &world,
+            &world.anonymous(),
+            json!({"node": "agent", "function": function}),
+        );
+        assert_eq!(answer["result"]["isError"], true, "{function}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "The function '{function}' has run, but its answer of "
+            )) && text.contains("'after' and 'before'"),
+            "{text:.300}"
+        );
+    }
+
+    // nor is what a function says of itself
+    let info = json!({"v": 3, "status": 200, "type": "table", "required_params": [],
+        "help": "x".repeat(17 << 20)});
+    world.register("fx-talkative", &info);
+    let answer = run(
+        &world,
+        &world.anonymous(),
+        json!({"node": "agent", "function": "fx-talkative"}),
+    );
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Failed to get function info: the answer of "),
+        "{text:.300}"
+    );
+}

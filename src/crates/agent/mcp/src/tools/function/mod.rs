@@ -7,6 +7,7 @@ mod info;
 mod requirements;
 mod table;
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -31,6 +32,28 @@ const MAX_TIMEOUT: u64 = 3600;
 const MAX_SELECTED_COLUMNS: usize = 100;
 /// Bytes of memory that a byte of a table takes while it is worked on.
 const TABLE_MEMORY: usize = 4;
+/// The largest answer of a function that is parsed, in bytes and in values. A tree takes some 8 times the memory of
+/// the text of a usual table and some 60 times that of one of short values, so both are looked at first.
+const MAX_ANSWER: usize = 16 << 20;
+const MAX_VALUES: usize = 2_000_000;
+
+/// Why `body` is not taken apart, if it is not. Each value follows a comma or an opening bracket; those in strings
+/// count too.
+fn too_large(body: &[u8]) -> Option<String> {
+    if body.len() > MAX_ANSWER {
+        return Some(format!(
+            "{} MiB is too large to work on (at most {} MiB)",
+            body.len().div_ceil(1 << 20),
+            MAX_ANSWER >> 20
+        ));
+    }
+    let values = body
+        .iter()
+        .filter(|c| matches!(c, b',' | b'[' | b'{'))
+        .count();
+    (values > MAX_VALUES)
+        .then(|| format!("{values} values is too large to work on (at most {MAX_VALUES})"))
+}
 
 /// The arguments of a call, checked.
 struct Call {
@@ -253,6 +276,8 @@ impl Runner {
         let reply = self.call(&command, INFO_TIMEOUT, None, &quiet).await;
         let asked = if reply.status != 200 {
             Err(failed(format!("HTTP {}", reply.status)))
+        } else if let Some(why) = too_large(&reply.body) {
+            Err(failed(format!("the answer of {why}")))
         } else {
             serde_json::from_slice(&reply.body)
                 .map(|answer| Info::parse(&answer))
@@ -454,12 +479,23 @@ async fn answer(
         .call(&command, call.timeout_s, payload, &runner.waiting)
         .await;
     if reply.status != 200 {
+        let body = match too_large(&reply.body) {
+            Some(why) => Cow::Owned(format!("the answer of {why}")),
+            None => String::from_utf8_lossy(&reply.body),
+        };
         return Err(McpError::failed(format!(
-            "Failed to execute function '{command}' on node '{}', http error code {} ({}):\n```json\n{}\n```",
+            "Failed to execute function '{command}' on node '{}', http error code {} ({}):\n```json\n{body}\n```",
             call.node,
             reply.status,
             reason(reply.status),
-            String::from_utf8_lossy(&reply.body)
+        )));
+    }
+    if let Some(why) = too_large(&reply.body) {
+        return Err(McpError::failed(format!(
+            "The function '{}' has run, but its answer of {why}. Ask for less: a shorter time window with 'after' \
+             and 'before', or narrower 'selections'. 'columns' and 'conditions' do not make the function answer \
+             less. Do not repeat a call that changes something.",
+            call.function
         )));
     }
     // The table is parsed and written again, which takes a few times the memory of its text. It is counted, and a
