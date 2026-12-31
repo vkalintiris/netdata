@@ -207,7 +207,7 @@ fn apply_path(stream: &HostStream, json: &[u8]) {
             }
         }
         Ok(_) => {}
-        Err(_) => tracing::error!("the stream path of the parent is not JSON"),
+        Err(error) => tracing::error!("STREAM PATH of the parent: {error}"),
     }
 }
 

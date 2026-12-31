@@ -119,8 +119,8 @@ fn sizes() {
         ("1e3", 1000),
         ("0x2.5M", 2_312_500),
         ("0x10", 16),
-        // 216200929611454880 bytes, cut to 32 bits
-        ("0x300199999999999", 2_576_980_384),
+        // 216200929611454880 bytes, which C cuts to 32 bits
+        ("0x300199999999999", u32::MAX),
         ("off", 0),
         ("-1", 10 << 20),
         ("1Gi", 10 << 20),
@@ -261,4 +261,27 @@ fn update_every_of_a_child() {
     for (value, default, expected) in cases {
         assert_eq!(receive(value, default), expected, "{value:?} {default}");
     }
+}
+
+#[test]
+fn numbers_too_large_for_their_option_do_not_come_round() {
+    let c = conf(&[
+        (STREAM, "buffer size", "4GiB"),
+        (STREAM, "default port", "85535"),
+        (STREAM, "initial clock resync iterations", "65596"),
+        (STREAM, "gzip compression level", "4294967297"),
+        (KEY, "retention", "4294967296"),
+    ]);
+    let stream = StreamConf::load(&c, &StreamDefaults::default());
+    assert_eq!(
+        (
+            stream.buffer_max_size,
+            stream.default_port,
+            stream.initial_clock_resync_iterations,
+            stream.compression_levels.gzip,
+        ),
+        (u32::MAX, u16::MAX, u16::MAX, i32::MAX)
+    );
+    let receiver = stream.receiver(&c, KEY, MACHINE, &defaults());
+    assert_eq!(receiver.history_entries, i32::MAX);
 }

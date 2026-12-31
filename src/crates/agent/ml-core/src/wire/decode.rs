@@ -28,6 +28,8 @@ pub struct ReceivedModel {
 pub enum DecodeError {
     /// Not JSON.
     Parse,
+    /// Longer than a model can be.
+    TooLong(usize),
     Missing(&'static str),
     WrongType(&'static str),
     /// The version is not "1".
@@ -55,6 +57,9 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Parse => write!(f, "json parsing failed"),
+            Self::TooLong(bytes) => {
+                write!(f, "the message of {bytes} bytes is longer than any model")
+            }
             Self::Missing(key) => write!(f, "missing key '{key}'"),
             Self::WrongType(key) => write!(f, "wrong type for '{key}'"),
             Self::Version => write!(f, "expected version 1"),
@@ -166,11 +171,18 @@ fn decode_model(value: &Value) -> Result<Model, DecodeError> {
     Ok(model)
 }
 
+/// The longest message read: a model is some numbers and two ids of at most 1200 bytes, each byte of which may be
+/// escaped. A tree of the values takes many times the memory of its text.
+const MAX_PAYLOAD: usize = 16 * 1024;
+
 /// Decodes the payload between `JSON ML_MODEL` and `JSON_PAYLOAD_END`.
 ///
 /// `host_guid` is the machine guid of the host of the connection, which the payload must
 /// name byte for byte.
 pub fn decode_payload(payload: &[u8], host_guid: &str) -> Result<ReceivedModel, DecodeError> {
+    if payload.len() > MAX_PAYLOAD {
+        return Err(DecodeError::TooLong(payload.len()));
+    }
     let root = match jsonc::parse(payload) {
         None | Some(Value::Null) => return Err(DecodeError::Parse),
         Some(Value::Object(root)) => root,

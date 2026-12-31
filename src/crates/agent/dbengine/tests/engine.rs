@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use nd_base::{Seconds, SnFlags};
-use nd_dbengine::format::FileKind;
+use nd_dbengine::format::journal_v1::Transaction;
+use nd_dbengine::format::{FileKind, TierDir};
 use nd_dbengine::{Engine, EngineConfig, TierConfig};
 use nd_storage::{Priority, Tier};
 
@@ -581,4 +582,42 @@ fn a_coarse_counter_goes_on_over_ordinary_samples() {
         })
         .collect();
     assert_eq!(counters, [Some(120.0), None, Some(360.0)]);
+}
+
+/// Ids are only counted up: one near the end of its range, from a damaged journal, must not stop the writer.
+#[test]
+fn a_transaction_id_at_the_end_of_its_range_does_not_stop_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, tier) = open(config(temp.path(), &[quota(0)]));
+    engine.shutdown();
+    drop((engine, tier));
+
+    let damaged = Transaction {
+        id: u64::MAX - 1,
+        extent_offset: 4096,
+        extent_size: 512,
+        descriptors: Vec::new(),
+    };
+    let journal = TierDir::new(temp.path().join("dbengine"), false).file(FileKind::Journal, 1);
+    let mut bytes = fs::read(&journal).unwrap();
+    bytes.extend(damaged.encode());
+    fs::write(&journal, bytes).unwrap();
+
+    let start = now() - 1000;
+    let (engine, tier) = open(config(temp.path(), &[quota(0)]));
+    let mut collector = collect(&tier, 0, 1);
+    for time in start..start + 100 {
+        collector.store(gauge(time, small(time)));
+    }
+    assert!(collector.finish());
+    engine.shutdown();
+    drop((engine, tier));
+
+    let (_engine, tier) = open(config(temp.path(), &[quota(0)]));
+    let value = |time| small(time);
+    same(
+        &values(&tier, 0, 0, i64::MAX),
+        &expect(start, start + 99, value),
+        "after a restart",
+    );
 }
