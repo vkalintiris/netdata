@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The `systemd-list-units` Function.
 
-use crate::{systemd, table};
-use async_trait::async_trait;
-use netdata_plugin_protocol::{FunctionCall, FunctionDeclaration, FunctionResult, HttpAccess};
-use netdata_plugin_rt::{FunctionCallContext, ResultHandler};
-use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::Semaphore;
+use crate::{bus, systemd, table};
+use nd_plugin::{Answer, Call, Function, Functions};
+use serde_json::Value;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const NAME: &str = "systemd-list-units";
-const TIMEOUT_SECONDS: u32 = 30;
+const TIMEOUT: Duration = Duration::from_secs(30);
 /// Each call asks systemd about every unit; more calls than this wait for their turn.
 const MAX_CONCURRENT: usize = 2;
+/// How soon a call that nobody waits for is given up.
+const LOOK: Duration = Duration::from_millis(100);
 
 const HELP: &str = "systemd-units.plugin / systemd-list-units
 
@@ -28,28 +27,15 @@ The following parameters are supported:
       When `info` is requested, all other parameters are ignored.
 ";
 
-pub(crate) fn declaration() -> FunctionDeclaration {
-    FunctionDeclaration {
-        global: true,
-        name: NAME.to_string(),
-        timeout: TIMEOUT_SECONDS,
-        help: table::DESCRIPTION.to_string(),
-        tags: Some("top".to_string()),
-        access: Some(HttpAccess::SIGNED_ID | HttpAccess::SAME_SPACE | HttpAccess::SENSITIVE_DATA),
-        priority: Some(100),
-        version: None,
-    }
-}
-
-pub(crate) struct ListUnits {
-    turns: Semaphore,
-}
-
-impl Default for ListUnits {
-    fn default() -> Self {
-        Self {
-            turns: Semaphore::new(MAX_CONCURRENT),
-        }
+/// The Function, which asks the bus at `bus_address`.
+pub(crate) fn functions(bus_address: String) -> Functions {
+    let function = Function::new(NAME, table::DESCRIPTION, move |call| {
+        answer(call, &bus_address)
+    });
+    Functions {
+        // in whole seconds, as the daemon counts
+        all: vec![function.timeout(TIMEOUT.as_secs() as u32)],
+        workers: MAX_CONCURRENT,
     }
 }
 
@@ -62,9 +48,9 @@ enum Request {
 
 /// The first `info` or `help` of the arguments wins. A call with a payload, which the dashboard
 /// makes, asks for `info` with a member of that name.
-fn request(call: &FunctionCall) -> Request {
-    for arg in &call.args {
-        match arg.as_str() {
+fn request(call: &Call) -> Request {
+    for argument in &call.arguments {
+        match argument.as_str() {
             "info" => return Request::Info,
             "help" => return Request::Help,
             _ => {}
@@ -80,6 +66,17 @@ fn request(call: &FunctionCall) -> Request {
     }
 }
 
+fn answer(call: &Call, bus_address: &str) -> Answer {
+    match request(call) {
+        Request::Info => Answer::json(table::info().to_string(), 3600),
+        Request::Help => Answer {
+            format: "text/plain",
+            ..Answer::json(HELP, 3600)
+        },
+        Request::Units => units_answer(bus_address, || call.is_over()),
+    }
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -87,144 +84,105 @@ fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
-/// Asks systemd and makes the response. The dashboard may keep it for a second.
-pub(crate) async fn units_response() -> Result<Value, String> {
-    let bus = systemd::connect()
+/// The response with the units, which the dashboard may keep for a second. It gives up when
+/// `is_over` says that nobody waits for it: a bus may accept a connection and then stay silent,
+/// and the calls that wait for their turn must get it.
+fn units_answer(bus_address: &str, is_over: impl Fn() -> bool) -> Answer {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => return failed(500, &format!("cannot start the async runtime: {err}")),
+    };
+    let answer = runtime.block_on(async {
+        tokio::select! {
+            answer = ask_systemd(bus_address) => Some(answer),
+            () = over(is_over) => None,
+        }
+    });
+    match answer {
+        Some(Ok(response)) => Answer::json(response.to_string(), 1),
+        Some(Err(message)) => failed(503, &message),
+        None => failed(504, "systemd did not answer in time"),
+    }
+}
+
+/// The answer of a call that is given up, for `debug-units`, which has no caller to say when.
+pub(crate) fn units_once(bus_address: &str) -> Answer {
+    let give_up = Instant::now() + TIMEOUT;
+    units_answer(bus_address, || Instant::now() >= give_up)
+}
+
+async fn ask_systemd(bus_address: &str) -> Result<Value, String> {
+    let bus = bus::connect(bus_address)
         .await
         .map_err(|err| format!("cannot connect to the system bus: {err}"))?;
-    let units = systemd::units(&bus)
+    let units = systemd::units(&bus, &table::properties())
         .await
         .map_err(|err| format!("cannot get the units of systemd: {err}"))?;
     Ok(table::response(&units, unix_now() + 1))
 }
 
-/// The status, content type, expiry and body of a result.
-struct Response {
-    status: u32,
-    format: &'static str,
-    expires: u64,
-    body: String,
-}
-
-impl Response {
-    fn json(value: &Value, expires: u64) -> Self {
-        Self {
-            status: 200,
-            format: "application/json",
-            expires,
-            body: value.to_string(),
-        }
-    }
-
-    fn error(status: u32, message: &str) -> Self {
-        Self {
-            status,
-            format: "application/json",
-            expires: 0,
-            body: json!({"status": status, "errorMessage": message}).to_string(),
-        }
+async fn over(is_over: impl Fn() -> bool) {
+    while !is_over() {
+        tokio::time::sleep(LOOK).await;
     }
 }
 
-impl ListUnits {
-    async fn answer(&self, request: Request) -> Response {
-        match request {
-            Request::Info => Response::json(&table::info(), unix_now() + 3600),
-            Request::Help => Response {
-                status: 200,
-                format: "text/plain",
-                expires: unix_now() + 3600,
-                body: HELP.to_string(),
-            },
-            Request::Units => {
-                // The semaphore is never closed.
-                let _turn = self.turns.acquire().await;
-                match units_response().await {
-                    Ok(response) => Response::json(&response, unix_now() + 1),
-                    Err(message) => {
-                        tracing::error!("{message}");
-                        Response::error(503, &message)
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[async_trait]
-impl ResultHandler for ListUnits {
-    async fn on_call(&self, ctx: FunctionCallContext, call: &FunctionCall) -> FunctionResult {
-        let response = tokio::select! {
-            response = self.answer(request(call)) => response,
-            () = ctx.cancellation.cancelled() => Response::error(499, "Request cancelled."),
-        };
-        FunctionResult {
-            transaction: call.transaction.clone(),
-            status: response.status,
-            format: response.format.to_string(),
-            expires: response.expires,
-            payload: response.body.into_bytes(),
-        }
-    }
+fn failed(status: u16, message: &str) -> Answer {
+    tracing::error!("{message}");
+    Answer::error(status, message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use netdata_plugin_rt::PluginRuntime;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::os::unix::net::UnixListener;
 
-    fn call(args: &[&str], payload: Option<&str>) -> FunctionCall {
-        FunctionCall {
-            transaction: "t".to_string(),
-            timeout: 30,
-            name: NAME.to_string(),
-            args: args.iter().map(ToString::to_string).collect(),
-            access: None,
-            source: None,
-            payload: payload.map(|payload| payload.as_bytes().to_vec()),
-        }
+    fn asks(arguments: &[&str], payload: Option<&str>) -> Request {
+        request(&Call::of(NAME, arguments, payload.map(str::as_bytes)))
     }
 
     #[test]
     fn requests() {
-        assert_eq!(request(&call(&[], None)), Request::Units);
-        assert_eq!(request(&call(&["info", "after:1"], None)), Request::Info);
-        assert_eq!(request(&call(&["help"], None)), Request::Help);
-        assert_eq!(request(&call(&[], Some("{\"info\":true}"))), Request::Info);
-        assert_eq!(
-            request(&call(&[], Some("{\"selections\":{}}"))),
-            Request::Units
-        );
-        assert_eq!(request(&call(&[], Some("not json"))), Request::Units);
+        assert_eq!(asks(&[], None), Request::Units);
+        assert_eq!(asks(&["info", "after:1"], None), Request::Info);
+        assert_eq!(asks(&["help"], None), Request::Help);
+        assert_eq!(asks(&[], Some("{\"info\":true}")), Request::Info);
+        assert_eq!(asks(&[], Some("{\"selections\":{}}")), Request::Units);
+        assert_eq!(asks(&[], Some("not json")), Request::Units);
     }
 
-    #[tokio::test]
-    async fn the_plugin_declares_the_function_and_answers_info() {
-        let (mut agent_in, plugin_in) = tokio::io::duplex(4096);
-        let (plugin_out, mut agent_out) = tokio::io::duplex(65536);
-        let mut plugin = PluginRuntime::with_streams("test", plugin_in, plugin_out);
-        plugin.register_result_handler(declaration(), ListUnits::default());
-        let input = format!("FUNCTION t1 30 \"{NAME} info\" 0x13 \"\"\nQUIT\n");
-        agent_in.write_all(input.as_bytes()).await.unwrap();
-        let mut output = String::new();
-        let (run, read) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(plugin.run(), agent_out.read_to_string(&mut output))
-        })
-        .await
-        .unwrap();
-        run.unwrap();
-        read.unwrap();
-        assert!(
-            output.contains(
-                "FUNCTION GLOBAL systemd-list-units 30 'View the status of systemd units' top 0x13 100\n"
-            ),
-            "{output}"
-        );
-        assert!(
-            output.contains("FUNCTION_RESULT_BEGIN t1 200 application/json "),
-            "{output}"
-        );
-        assert!(output.contains("\"accepted_params\":[]"), "{output}");
+    #[test]
+    fn info_and_help_need_no_bus() {
+        let info = answer(&Call::of(NAME, &["info"], None), "nowhere");
+        assert_eq!(info.status, 200);
+        let body: Value = serde_json::from_slice(&info.body).unwrap();
+        assert_eq!(body["accepted_params"], serde_json::json!([]));
+        let help = answer(&Call::of(NAME, &["help"], None), "nowhere");
+        assert_eq!((help.status, help.format), (200, "text/plain"));
+    }
+
+    #[test]
+    fn no_bus_is_told() {
+        let answer = units_answer("unix:path=/nonexistent/bus", || false);
+        assert_eq!(answer.status, 503);
+    }
+
+    #[test]
+    fn a_silent_bus_is_given_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("bus");
+        // Connections wait in its queue: it takes them and never says a word.
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let address = format!("unix:path={}", socket.display());
+
+        let started = Instant::now();
+        let limit = Duration::from_millis(300);
+        let answer = units_answer(&address, || started.elapsed() >= limit);
+        assert_eq!(answer.status, 504);
+        assert!(started.elapsed() >= limit);
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

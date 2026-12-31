@@ -2,7 +2,7 @@
 //! The table of the response, as `FUNCTION_UI_SCHEMA.json` describes it.
 
 use crate::severity::{self, Severity};
-use crate::unit::Unit;
+use crate::unit::{FREEZER_STATE, Holders, Kind, Property, Unit};
 use serde_json::{Map, Value, json};
 
 pub(crate) const DESCRIPTION: &str = "View the status of systemd units";
@@ -10,10 +10,27 @@ pub(crate) const DESCRIPTION: &str = "View the status of systemd units";
 /// Seconds between the refreshes of the dashboard.
 const UPDATE_EVERY: u64 = 10;
 
+/// What the value of a column is taken from.
+#[derive(Clone, Copy)]
+struct Row<'a> {
+    unit: &'a Unit,
+    severity: Severity,
+    priority: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    /// What is known of every unit.
+    Known(fn(&Row) -> Value),
+    /// A property that systemd is asked for.
+    Asked(Property),
+}
+
 #[derive(Clone, Copy)]
 struct Column {
     key: &'static str,
     name: &'static str,
+    source: Source,
     kind: &'static str,
     visualization: &'static str,
     filter: &'static str,
@@ -27,10 +44,11 @@ struct Column {
 }
 
 impl Column {
-    const fn text(key: &'static str, name: &'static str) -> Self {
+    const fn new(key: &'static str, name: &'static str, source: Source) -> Self {
         Self {
             key,
             name,
+            source,
             kind: "string",
             visualization: "value",
             filter: "none",
@@ -44,11 +62,19 @@ impl Column {
         }
     }
 
-    const fn integer(key: &'static str, name: &'static str) -> Self {
+    const fn text(key: &'static str, name: &'static str, value: fn(&Row) -> Value) -> Self {
+        Self::new(key, name, Source::Known(value))
+    }
+
+    const fn integer(key: &'static str, name: &'static str, value: fn(&Row) -> Value) -> Self {
         Self {
             kind: "integer",
-            ..Self::text(key, name)
+            ..Self::text(key, name, value)
         }
+    }
+
+    const fn property(key: &'static str, name: &'static str, property: Property) -> Self {
+        Self::new(key, name, Source::Asked(property))
     }
 
     const fn visible(self) -> Self {
@@ -77,10 +103,17 @@ impl Column {
     }
 
     /// A state that the dashboard offers to filter by without being asked.
-    const fn state(key: &'static str, name: &'static str) -> Self {
+    const fn state(key: &'static str, name: &'static str, value: fn(&Row) -> Value) -> Self {
         Self {
             expanded_filter: true,
-            ..Self::text(key, name).visible().multiselect()
+            ..Self::text(key, name, value).visible().multiselect()
+        }
+    }
+
+    fn value(&self, row: &Row) -> Value {
+        match self.source {
+            Source::Known(value) => value(row),
+            Source::Asked(property) => or_dash(row.unit.property(&property).unwrap_or_default()),
         }
     }
 
@@ -109,83 +142,133 @@ impl Column {
     }
 }
 
-/// The columns, in the order of the values of a row.
-const COLUMNS: [Column; 19] = [
+/// What the dashboard shows for a value that systemd did not give.
+fn or_dash(value: &str) -> Value {
+    Value::from(if value.is_empty() { "-" } else { value })
+}
+
+/// The columns, in the order of the values of a row. A new one needs only its entry here: a
+/// property that an entry names is asked of systemd.
+const COLUMNS: &[Column] = &[
     Column {
         unique_key: true,
-        ..Column::text("id", "Unit ID").visible().wrap().full_width()
+        ..Column::text("id", "Unit ID", |row| or_dash(&row.unit.id))
+            .visible()
+            .wrap()
+            .full_width()
     },
     Column {
         kind: "none",
         visualization: "rowOptions",
         sortable: false,
         dummy: true,
-        ..Column::text("rowOptions", "rowOptions")
+        ..Column::text(
+            "rowOptions",
+            "rowOptions",
+            |row| json!({"severity": row.severity.name()}),
+        )
     },
-    Column::state("type", "Unit Type"),
-    Column::text("description", "Unit Description")
-        .visible()
+    Column::state("type", "Unit Type", |row| or_dash(row.unit.suffix())),
+    Column::text("description", "Unit Description", |row| {
+        or_dash(&row.unit.description)
+    })
+    .visible()
+    .wrap()
+    .full_width(),
+    Column::state("loadState", "Unit Load State", |row| {
+        or_dash(&row.unit.load_state)
+    }),
+    Column::state("activeState", "Unit Active State", |row| {
+        or_dash(&row.unit.active_state)
+    }),
+    Column::state("subState", "Unit Sub State", |row| {
+        or_dash(&row.unit.sub_state)
+    }),
+    Column::text("following", "Unit Following", |row| {
+        or_dash(&row.unit.following)
+    })
+    .wrap(),
+    Column::text("path", "Unit Path", |row| or_dash(&row.unit.path))
         .wrap()
         .full_width(),
-    Column::state("loadState", "Unit Load State"),
-    Column::state("activeState", "Unit Active State"),
-    Column::state("subState", "Unit Sub State"),
-    Column::text("following", "Unit Following").wrap(),
-    Column::text("path", "Unit Path").wrap().full_width(),
-    Column::integer("jobId", "Unit Job ID"),
-    Column::text("jobType", "Unit Job Type").multiselect(),
-    Column::text("jobPath", "Unit Job Path").wrap().full_width(),
-    Column::text("ServiceType", "Service Type")
-        .visible()
+    Column::integer("jobId", "Unit Job ID", |row| row.unit.job_id.into()),
+    Column::text("jobType", "Unit Job Type", |row| {
+        or_dash(&row.unit.job_type)
+    })
+    .multiselect(),
+    Column::text("jobPath", "Unit Job Path", |row| {
+        or_dash(&row.unit.job_path)
+    })
+    .wrap()
+    .full_width(),
+    // For a mount it is the type of its file system.
+    Column::property(
+        "ServiceType",
+        "Service Type",
+        Property {
+            name: "Type",
+            of: Holders::Only(&[Kind::Service, Kind::Mount]),
+        },
+    )
+    .visible()
+    .wrap()
+    .multiselect(),
+    Column::property(
+        "Result",
+        "Result",
+        Property {
+            name: "Result",
+            of: Holders::Only(&[
+                Kind::Service,
+                Kind::Mount,
+                Kind::Swap,
+                Kind::Socket,
+                Kind::Automount,
+                Kind::Timer,
+                Kind::Path,
+                Kind::Scope,
+            ]),
+        },
+    )
+    .visible()
+    .wrap()
+    .multiselect(),
+    Column::property(
+        "Enabled",
+        "Unit File State",
+        Property {
+            name: "UnitFileState",
+            of: Holders::EveryUnit,
+        },
+    )
+    .wrap()
+    .multiselect(),
+    Column::property(
+        "Preset",
+        "Unit File Preset",
+        Property {
+            name: "UnitFilePreset",
+            of: Holders::EveryUnit,
+        },
+    )
+    .wrap()
+    .multiselect(),
+    Column::property("FreezerState", "Freezer State", FREEZER_STATE)
         .wrap()
         .multiselect(),
-    Column::text("Result", "Result")
-        .visible()
-        .wrap()
-        .multiselect(),
-    Column::text("Enabled", "Unit File State")
-        .wrap()
-        .multiselect(),
-    Column::text("Preset", "Unit File Preset")
-        .wrap()
-        .multiselect(),
-    Column::text("FreezerState", "Freezer State")
-        .wrap()
-        .multiselect(),
-    Column::integer("priority", "Priority"),
-    Column::integer("count", "Count"),
+    Column::integer("priority", "Priority", |row| row.priority.into()),
+    Column::integer("count", "Count", |_| 1.into()),
 ];
 
-/// What the dashboard shows for a value that systemd did not give.
-fn or_dash(value: &str) -> &str {
-    if value.is_empty() { "-" } else { value }
-}
-
-fn row(unit: &Unit, severity: Severity, priority: u64) -> Value {
-    let properties = &unit.properties;
-    let optional =
-        |value: &Option<String>| or_dash(value.as_deref().unwrap_or_default()).to_string();
-    json!([
-        or_dash(&unit.id),
-        {"severity": severity.name()},
-        or_dash(unit.suffix()),
-        or_dash(&unit.description),
-        or_dash(&unit.load_state),
-        or_dash(&unit.active_state),
-        or_dash(&unit.sub_state),
-        or_dash(&unit.following),
-        or_dash(&unit.path),
-        unit.job_id,
-        or_dash(&unit.job_type),
-        or_dash(&unit.job_path),
-        optional(&properties.service_type),
-        optional(&properties.result),
-        optional(&properties.unit_file_state),
-        optional(&properties.unit_file_preset),
-        optional(&properties.freezer_state),
-        priority,
-        1,
-    ])
+/// The properties that the columns show.
+pub(crate) fn properties() -> Vec<Property> {
+    COLUMNS
+        .iter()
+        .filter_map(|column| match column.source {
+            Source::Asked(property) => Some(property),
+            Source::Known(_) => None,
+        })
+        .collect()
 }
 
 /// The response with the units; `expires` is in Unix seconds.
@@ -196,7 +279,14 @@ pub(crate) fn response(units: &[Unit], expires: u64) -> Value {
         .iter()
         .zip(severities)
         .zip(priorities)
-        .map(|((unit, severity), priority)| row(unit, severity, priority))
+        .map(|((unit, severity), priority)| {
+            let row = Row {
+                unit,
+                severity,
+                priority,
+            };
+            COLUMNS.iter().map(|column| column.value(&row)).collect()
+        })
         .collect();
     let columns: Map<String, Value> = COLUMNS
         .iter()
@@ -247,7 +337,6 @@ pub(crate) fn info() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::Properties;
 
     #[test]
     fn a_row_has_a_value_for_every_column() {
@@ -259,11 +348,9 @@ mod tests {
             sub_state: "running".to_string(),
             path: "/org/freedesktop/systemd1/unit/a_2eservice".to_string(),
             job_path: "/".to_string(),
-            properties: Properties {
-                service_type: Some("simple".to_string()),
-                unit_file_preset: Some(String::new()),
-                ..Properties::default()
-            },
+            properties: [("Type", "simple"), ("UnitFilePreset", "")]
+                .map(|(name, value)| (name, value.to_string()))
+                .into(),
             ..Unit::default()
         };
         let response = response(&[unit], 100);
