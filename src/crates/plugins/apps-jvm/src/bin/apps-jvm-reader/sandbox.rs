@@ -114,7 +114,11 @@ fn filter_system_calls() -> Result<(), ()> {
     )
     .map_err(drop)?;
     let program: BpfProgram = filter.try_into().map_err(drop)?;
-    seccompiler::apply_filter(&program).map_err(drop)
+    seccompiler::apply_filter(&program).map_err(drop)?;
+    // Kept for the life of the process: musl gives freed memory back with munmap, which the filter
+    // kills. From here on nothing may use the heap.
+    std::mem::forget(program);
+    Ok(())
 }
 
 pub fn exit(code: i32) -> ! {
