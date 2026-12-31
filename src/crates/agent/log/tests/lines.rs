@@ -133,7 +133,10 @@ fn logfmt_lines_are_those_of_c() {
     // the text for an unknown error is that of the library of C
     let plain: Vec<String> = daemon[..C_PLAIN.len()]
         .iter()
-        .map(|line| line.replace("error: 9999", "error 9999"))
+        .map(|line| {
+            line.replace("error: 9999", "error 9999")
+                .replace("No error information", "Unknown error 9999")
+        })
         .collect();
     assert_eq!(plain, C_PLAIN);
     assert_eq!(
