@@ -942,9 +942,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let meta = dir.path().metadata().unwrap();
             let id = |id: u32| if id == 0 { 12345 } else { id };
+            // on BSD a new directory has the group of the one that it is in
             let user = Owner {
                 uid: id(meta.uid()),
-                gid: id(meta.gid()),
+                gid: id(nix::unistd::getegid().as_raw()),
             };
             if let Err(e) = lchown(dir.path(), Some(user.uid), Some(user.gid)) {
                 assert_eq!(e.raw_os_error(), Some(libc::EINVAL), "{e}");
@@ -1256,7 +1257,11 @@ mod tests {
     fn a_pipe_with_configuration_is_read_to_its_end() {
         let patience = Duration::from_millis(200);
         let (from, mut to) = io::pipe().unwrap();
-        let path = PathBuf::from(format!("{}/{}", nd_sys::DESCRIPTORS, from.as_raw_fd()));
+        let path = PathBuf::from(format!("/dev/fd/{}", from.as_raw_fd()));
+        if !path.exists() {
+            eprintln!("SKIPPED: no file system here has a name for every descriptor");
+            return;
+        }
         let writer = std::thread::spawn(move || {
             for _ in 0..2 {
                 to.write_all(&[b'x'; 5000]).unwrap();
@@ -1268,7 +1273,7 @@ mod tests {
         assert!(read(&path, 10_000).is_err());
 
         let (from, mut to) = io::pipe().unwrap();
-        let path = PathBuf::from(format!("{}/{}", nd_sys::DESCRIPTORS, from.as_raw_fd()));
+        let path = PathBuf::from(format!("/dev/fd/{}", from.as_raw_fd()));
         let failed = |most| read_named(&path, most, patience).unwrap_err().kind();
         assert_eq!(failed(5), io::ErrorKind::TimedOut);
         to.write_all(b"123456").unwrap();

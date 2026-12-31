@@ -216,6 +216,7 @@ fn installed_plugins_are_in_the_build_information() {
 }
 
 /// The SIGTERM of a machine that goes down, with `systemctl` saying so.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_exit_line_and_the_status_tell_a_system_shutdown() {
     let agent = Agent::new();

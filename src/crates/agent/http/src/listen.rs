@@ -368,7 +368,8 @@ mod tests {
         std::fs::write(dir.path().join("file"), "").unwrap();
         let mode = |name: &str| {
             let of = std::fs::symlink_metadata(dir.path().join(name)).unwrap();
-            of.permissions().mode() & 0o777
+            // systems differ about the right to execute a socket, which means nothing
+            of.permissions().mode() & 0o666
         };
         // the second time there is an old socket
         for _ in 0..2 {

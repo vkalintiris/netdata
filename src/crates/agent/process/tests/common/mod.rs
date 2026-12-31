@@ -40,15 +40,28 @@ pub async fn output(spawner: &Spawner, command: Command) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// The state of a process and its parent. Not every system has `/proc`, nor every container `ps`.
+fn state_and_parent(pid: i32) -> Option<(String, i32)> {
+    let text = if std::path::Path::new("/proc/self/stat").exists() {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit(") ").next()?.to_owned()
+    } else {
+        let mut ps = std::process::Command::new("ps");
+        ps.args(["-o", "state=", "-o", "ppid=", "-p", &pid.to_string()]);
+        String::from_utf8(ps.output().ok()?.stdout).ok()?
+    };
+    let mut words = text.split_whitespace();
+    Some((words.next()?.to_owned(), words.next()?.parse().ok()?))
+}
+
 /// Running, or a zombie that nobody reaped.
 pub fn exists(pid: i32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
 }
 
 /// Running: an orphan that another process has yet to reap does not count.
 pub fn alive(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z'))
+    state_and_parent(pid).is_some_and(|(state, _)| !state.starts_with('Z'))
 }
 
 pub async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {

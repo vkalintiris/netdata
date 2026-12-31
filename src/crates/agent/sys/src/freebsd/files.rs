@@ -96,3 +96,16 @@ pub fn open_socket_to_all(file: impl AsFd) -> io::Result<()> {
         )
     })
 }
+
+/// The numbers of the open descriptors.
+pub fn open_descriptors() -> Vec<c_int> {
+    // no file system lists them, unless `fdescfs` is mounted. The kernel tells how many there are
+    let open = super::open_files().and_then(|open| usize::try_from(open).ok());
+    let limit = crate::open_files_limits().map_or(u64::MAX, |(soft, _)| soft);
+    let limit = c_int::try_from(limit).unwrap_or(c_int::MAX);
+    (0..limit)
+        // SAFETY: it reads a flag; a number that is not open is an error
+        .filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } != -1)
+        .take(open.unwrap_or(0))
+        .collect()
+}

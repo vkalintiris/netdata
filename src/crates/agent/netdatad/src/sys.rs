@@ -100,13 +100,10 @@ pub fn close_inherited_files(kept: Option<c_int>) {
         return;
     }
     // before Linux 5.9
-    let open: Vec<c_int> = std::fs::read_dir(nd_sys::DESCRIPTORS)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|fd| *fd > libc::STDERR_FILENO && kept != libc::c_uint::try_from(*fd).ok())
-        .collect();
-    for fd in open {
+    let open = nd_sys::open_descriptors().into_iter();
+    for fd in
+        open.filter(|fd| *fd > libc::STDERR_FILENO && kept != libc::c_uint::try_from(*fd).ok())
+    {
         // as above; the descriptor of the listing itself is closed already, which gives EBADF
         let _ = nix::unistd::close(fd);
     }
@@ -166,6 +163,13 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
             // SAFETY: the handler only ends the process.
             let _ = unsafe { sigaction(Signal::SIGALRM, &action) };
             alarm::set(WATCHDOG_S);
+            // `abort()` of FreeBSD blocks all signals but its own. What the watchdog and a second crash raise must arrive
+            let mut needed = SigSet::from_iter(DEADLY);
+            needed.add(Signal::SIGALRM);
+            if let Ok(signal) = Signal::try_from(signal) {
+                needed.remove(signal);
+            }
+            let _ = needed.thread_unblock();
         }
         // the record of the first crash crashed: what it saved is all there will be
         Err(first) if first & 0xffff_ffff == tid & 0xffff_ffff => die_now(first_signal()),
@@ -187,7 +191,7 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
         0
     };
     if let Some(on_deadly) = ON_DEADLY.get() {
-        on_deadly(&Deadly {
+        let deadly = Deadly {
             signal,
             code,
             address,
@@ -195,7 +199,9 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
             pc: unsafe { nd_sys::interrupted_at(context) },
             thread_id: tid,
             thread_name,
-        });
+        };
+        // SAFETY: as above, and a panic in it ends the process.
+        unsafe { nd_sys::below_signal(context, || on_deadly(&deadly)) };
     }
     // the lines before a crash are those that explain it
     nd_log::flush();

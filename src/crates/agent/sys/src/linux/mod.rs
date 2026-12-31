@@ -9,7 +9,9 @@ mod process;
 mod semaphore;
 mod signals;
 
-pub use files::{allow_all_to_connect, bind_in, open_socket_to_all, path_of, reopen_terminal};
+pub use files::{
+    allow_all_to_connect, bind_in, open_descriptors, open_socket_to_all, path_of, reopen_terminal,
+};
 pub use hardware::{Hardware, HardwarePaths};
 pub use machine::{
     boot_id, check_host_prefix, cpus, cpuset, is_null_device, machine_id, physical_memory,
@@ -21,7 +23,9 @@ pub use process::{
     open_files, peak_memory, set_oom_score, thread_id, thread_name, thread_stack_size, threads,
 };
 pub use semaphore::{semaphore_limits, semaphores_used};
-pub use signals::{harmless_signals, interrupted_at, is_from_kernel, signal_code_name};
+pub use signals::{
+    below_signal, harmless_signals, interrupted_at, is_from_kernel, signal_code_name,
+};
 
 pub(crate) use files::close_range;
 pub(crate) use libc::adjtimex;
@@ -38,9 +42,6 @@ pub const SHUTDOWN_MARKERS: &[&str] = &["/etc/nologin", "/etc/halt", "/run/nolog
 
 /// Where a daemon makes its directory for sockets and the pid file, the preferred place first.
 pub const RUN_DIRECTORIES: &[&str] = &["/run", "/var/run"];
-
-/// The directory with a name for each open descriptor.
-pub const DESCRIPTORS: &str = "/proc/self/fd";
 
 /// The file with the name of the time zone, where `/etc/localtime` is no link to the zone.
 pub const TIMEZONE_NAME: &str = "/etc/timezone";

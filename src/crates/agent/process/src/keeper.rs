@@ -157,7 +157,7 @@ mod tests {
             let pid = shell.pid;
             assert!(std::thread::Builder::new().spawn(|| ()).is_err());
             shell.retire();
-            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert!(nix::sys::signal::kill(pid, None).is_err());
             return;
         }
         let _turn = crate::SPAWNING.blocking_lock();

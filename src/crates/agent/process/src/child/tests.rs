@@ -7,9 +7,22 @@ use nix::sys::signal::kill;
 use super::*;
 use crate::stderr::TracingLog;
 
+/// The state of a process and its parent. Not every system has `/proc`, nor every container `ps`.
+fn state_and_parent(pid: i32) -> Option<(String, i32)> {
+    let text = if std::path::Path::new("/proc/self/stat").exists() {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit(") ").next()?.to_owned()
+    } else {
+        let mut ps = std::process::Command::new("ps");
+        ps.args(["-o", "state=", "-o", "ppid=", "-p", &pid.to_string()]);
+        String::from_utf8(ps.output().ok()?.stdout).ok()?
+    };
+    let mut words = text.split_whitespace();
+    Some((words.next()?.to_owned(), words.next()?.parse().ok()?))
+}
+
 fn parent_of(pid: Pid) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit(") ").next()?.split(' ').nth(1)?.parse().ok()
+    Some(state_and_parent(pid.as_raw())?.1)
 }
 
 #[tokio::test]

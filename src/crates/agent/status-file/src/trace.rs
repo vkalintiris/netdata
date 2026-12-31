@@ -108,10 +108,11 @@ impl Tracer {
             address != 0
         });
         let frames = frames.get(..count).unwrap_or_default();
-        // what is above the interrupted frame is the handler; when the walk did not get there, `pc` is all there is
+        // what is above the interrupted frame is the handler; when the walk did not get there, `pc` is all there is. On
+        // FreeBSD the walk is told of the byte after it: see `nd_sys::below_signal`
         let below = frames
             .iter()
-            .position(|address| *address == pc)
+            .position(|address| *address == pc || *address == pc.wrapping_add(1))
             .and_then(|at| frames.get(at + 1..))
             .unwrap_or_default();
         self.write_raw(pc, below, out)
