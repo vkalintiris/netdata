@@ -4,9 +4,33 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
-description = "The network connections of this host, and their topology"
+description = "The sockets of this host with their processes, as a table and as a topology"
 
 [lints]
 workspace = true
 
+[[bin]]
+name = "network-viewer-plugin"
+path = "src/main.rs"
+
 [dependencies]
+indexmap = { workspace = true }
+local-sockets = { workspace = true }
+nd-plugin = { workspace = true }
+nd-text = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+tracing = { workspace = true }
+twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nd-sys = { workspace = true }
+netipc = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["hostname", "time", "user"] }
+
+[dev-dependencies]
+nd-plugin-test = { workspace = true }
+regex = { workspace = true }
+tempfile = { workspace = true }
