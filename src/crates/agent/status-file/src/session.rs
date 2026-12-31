@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
+use nd_sys::Hardware;
+
 use crate::classify::{Exit, classify, same_boot};
 use crate::crash::{CrashWriter, INFO_PREFIX, NO_BACKEND, WILL_CAPTURE, trace_is_empty};
 use crate::exit::ExitReason;
-use crate::hardware::{Dmi, HardwarePaths};
+use crate::hardware::Dmi;
 use crate::product::product_name_vendor_type;
 use crate::report::{Report, ReportMode, Reported, build};
 use crate::status::{
@@ -33,7 +35,7 @@ pub struct Identity {
     pub stack_traces: String,
     pub boot_id: [u8; 16],
     pub machine_id: [u8; 16],
-    pub hardware: HardwarePaths,
+    pub hardware: Hardware,
 }
 
 /// The system information of localhost, once it is detected. Empty fields leave the status as it is, and so do
@@ -237,7 +239,7 @@ impl Session {
         }
 
         ds.timestamp = Timestamp(now.now_ut);
-        "linux".clone_into(&mut ds.os.kind);
+        std::env::consts::OS.clone_into(&mut ds.os.kind);
         ds.agent.id = Id(now.host_id.id);
         ds.agent.since = Timestamp(now.host_id.since_ut);
         ds.host.uptime = now.boottime_s;

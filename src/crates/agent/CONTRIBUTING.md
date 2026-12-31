@@ -119,6 +119,8 @@ and `src/health/REFERENCE.md`.
   servers can have any content: they must never cause a panic, nor memory without a limit.
 - `unsafe` only in a small module, with a `SAFETY` comment. A system call that is sound wherever it is made goes to `sys/`
   (`nd-sys`). Every other crate that needs no `unsafe` forbids it at the head of its `lib.rs`.
+- What the system knows (memory, processors, threads, identity, sockets) is asked through `sys/`, which has one module for each
+  system under the same names. No other crate looks into `/proc` or has a `cfg` for a system for such a question.
 - Libraries return typed errors and log with `tracing`. Only `netdatad` may end the process, with `fatal!`.
 - No lock is held over I/O, over a call into another engine, or over an `await`. The order of locks is written where they are.
 - What blocks does not run on a worker of the runtime (`netdatad/src/frame.rs`).

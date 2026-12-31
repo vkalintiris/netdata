@@ -21,7 +21,6 @@ use std::{
 };
 
 use nd_base::{Microseconds, Seconds};
-use nix::time::{ClockId, clock_gettime};
 
 use crate::{
     Chart, ChartCollection, ChartFlags, Dimension, DimensionCollection, DimensionFlags, Hooks,
@@ -67,7 +66,7 @@ impl Now {
             .unwrap_or_default();
         Self {
             wall: u64::try_from(wall.as_micros()).unwrap_or(u64::MAX),
-            since_boot: clock_gettime(ClockId::CLOCK_BOOTTIME).map_or(0, |time| time.tv_sec()),
+            since_boot: Seconds::try_from(nd_sys::since_boot().as_secs()).unwrap_or(0),
         }
     }
     fn wall_seconds(self) -> Seconds {

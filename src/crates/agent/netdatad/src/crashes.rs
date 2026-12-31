@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use nd_status_file::{HardwarePaths, HostId, Identity, Locations, Session, Status};
+use nd_status_file::{HostId, Identity, Locations, Session, Status};
 
 use crate::status::tests::status_in;
 
@@ -204,7 +204,7 @@ fn run(kind: &str) -> (i32, Status, Status) {
             stack_traces: "test".to_owned(),
             boot_id: [1; 16],
             machine_id: [2; 16],
-            hardware: HardwarePaths::new(""),
+            hardware: nd_sys::Hardware::new(""),
         },
         HostId {
             id: [3; 16],

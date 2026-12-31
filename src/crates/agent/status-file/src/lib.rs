@@ -28,7 +28,7 @@ pub mod trace;
 pub use classify::{Exit, Priority};
 pub use crash::{Crash, CrashRecord, CrashWriter, Recorded, SignalCode};
 pub use exit::{ExitReason, ExitTracker};
-pub use hardware::{Dmi, HardwarePaths};
+pub use hardware::Dmi;
 pub use report::{POST_TIMEOUT, POST_URL, Report, ReportMode, default_reports_enabled};
 pub use session::{Fatal, Identity, LastExit, Runtime, Session, SystemInfo};
 pub use status::{

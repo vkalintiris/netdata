@@ -235,7 +235,7 @@ fn warn_of_unverified(config: &Config) {
 
 /// The limits of the web server on sockets come from the limit of open files, raised by then.
 fn quarter_of_open_files() -> i64 {
-    nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE)
+    nd_sys::open_files_limits()
         .ok()
         .and_then(|(soft, _)| i64::try_from(soft / 4).ok())
         .unwrap_or(256)

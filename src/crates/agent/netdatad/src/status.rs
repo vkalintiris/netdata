@@ -9,12 +9,11 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use nd_log::fatal;
-use nd_status_file::exit::SHUTDOWN_MARKERS;
 use nd_status_file::trace::{self, Tracer};
 use nd_status_file::{
-    CloudStatus, Crash, DaemonStatus, DiskSpace, ExitReason, ExitTracker, Fatal, Footprint,
-    HardwarePaths, HostId, Identity, Locations, Memory, Metrics, Priority, Profile, Recorded,
-    ReportMode, Runtime, Session, SignalCode, SystemInfo as StatusSystemInfo,
+    CloudStatus, Crash, DaemonStatus, DiskSpace, ExitReason, ExitTracker, Fatal, Footprint, HostId,
+    Identity, Locations, Memory, Metrics, Priority, Profile, Recorded, ReportMode, Runtime,
+    Session, SignalCode, SystemInfo as StatusSystemInfo,
 };
 use nd_system_info::{SystemField, SystemInfo};
 use nix::sys::signal::Signal;
@@ -36,9 +35,8 @@ pub fn now_s() -> nd_base::Seconds {
     i64::try_from(now_ut() / 1_000_000).unwrap_or(0)
 }
 
-/// The seconds of a line such as `/proc/uptime`.
-fn boottime() -> i64 {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME).map_or(0, |t| t.tv_sec())
+fn seconds_since_boot() -> i64 {
+    i64::try_from(nd_sys::since_boot().as_secs()).unwrap_or(0)
 }
 
 /// The state that the parts of the daemon report. It is copied into every save.
@@ -78,18 +76,9 @@ pub struct StatusFile {
     fixed: Fixed,
 }
 
-/// A file such as `/proc/sys/kernel/random/boot_id` with a UUID.
-fn uuid_in(path: &str) -> [u8; 16] {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| nd_text::uuid::parse(text.trim()))
-        .unwrap_or_default()
-}
-
 fn machine_id() -> [u8; 16] {
-    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
-        .into_iter()
-        .map(uuid_in)
+    nd_sys::machine_id()
+        .filter_map(|text| nd_text::uuid::parse(&text))
         .find(|id| *id != [0; 16])
         .unwrap_or_default()
 }
@@ -104,17 +93,6 @@ fn disk_space(dir: &Path) -> Option<DiskSpace> {
         inodes_free: stat.files_available(),
         read_only: stat.flags().contains(nix::sys::statvfs::FsFlags::ST_RDONLY),
     })
-}
-
-/// The most memory this process ever had.
-fn own_memory() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))
-        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
-        .unwrap_or(0)
-        .saturating_mul(1024)
 }
 
 /// How much the files of the daemon take.
@@ -182,9 +160,9 @@ impl StatusFile {
                 .unwrap_or_default(),
             sentry_available: false,
             stack_traces: STACK_TRACES.to_owned(),
-            boot_id: uuid_in("/proc/sys/kernel/random/boot_id"),
+            boot_id: nd_sys::boot_id().unwrap_or_default(),
             machine_id: machine_id(),
-            hardware: HardwarePaths::new(&settings.host.access_prefix),
+            hardware: nd_sys::Hardware::new(&settings.host.access_prefix),
         };
         // the identity comes with the first save, which is before any other use of the session
         let nobody = HostId {
@@ -211,7 +189,10 @@ impl StatusFile {
                 ..Moment::default()
             }),
             panic: Mutex::default(),
-            exit: Arc::new(ExitTracker::new(binary.as_deref(), &SHUTDOWN_MARKERS)),
+            exit: Arc::new(ExitTracker::new(
+                binary.as_deref(),
+                nd_sys::SHUTDOWN_MARKERS,
+            )),
             fixed: Fixed {
                 invocation,
                 profile: Profile {
@@ -225,7 +206,7 @@ impl StatusFile {
                     id: guid.uuid,
                     since_ut: guid.last_modified_ut,
                 },
-                started_boottime: boottime(),
+                started_boottime: seconds_since_boot(),
                 cache_dir: dirs.cache.clone(),
                 lib_dir: dirs.lib.clone(),
             },
@@ -251,7 +232,7 @@ impl StatusFile {
             .clone();
         let fixed = &self.fixed;
         let now = now_ut();
-        let boottime = boottime();
+        let boottime = seconds_since_boot();
         let due = self.lock().footprint_due(now);
         let runtime = Runtime {
             now_ut: now,
@@ -272,7 +253,7 @@ impl StatusFile {
             memory: self.memory().map(|m| Memory {
                 total: m.total,
                 available: m.available,
-                netdata: own_memory(),
+                netdata: nd_sys::peak_memory(),
                 oom_protection: moment.oom_protection,
             }),
             db_disk: disk_space(&fixed.cache_dir),
@@ -288,8 +269,8 @@ impl StatusFile {
         self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn memory(&self) -> Option<nd_config::Memory> {
-        nd_config::linux::memory()
+    fn memory(&self) -> Option<nd_sys::Memory> {
+        nd_sys::memory()
     }
 
     /// The memory that the machine can still give, in bytes.
@@ -515,7 +496,7 @@ pub(crate) mod tests {
             config.set("directories", name, &path.to_string_lossy());
         }
         let config = Arc::new(config);
-        let facts = nd_config::linux::gather(built::paths());
+        let facts = nd_config::host::gather(built::paths());
         let startup = NetdataConf::load(&config, &facts, None, false);
         StatusFile::open(
             &Settings::load(config, Arc::default(), facts, startup),

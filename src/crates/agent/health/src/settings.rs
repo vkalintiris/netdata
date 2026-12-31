@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nd_config::Config;
-use nd_config::linux::memory;
+use nd_sys::memory;
 use netdata_health_engine::rule::Repeat;
 
 use crate::messages::scripts_at_once;

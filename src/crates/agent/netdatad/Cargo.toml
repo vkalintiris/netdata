@@ -64,7 +64,7 @@ nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 flate2 = { workspace = true }
 libc = { workspace = true }
-nix = { workspace = true, features = ["feature", "fs", "process", "resource", "signal", "user"] }
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 parking_lot = "0.12"
 # The report of the last exit needs what libcurl gives C: proxies from the environment and the certificates of the
 # system.

@@ -2,9 +2,7 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    path::Path,
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
     time::Duration,
 };
 
@@ -13,9 +11,10 @@ use nd_collect::{Cx, Instance, Recorded, Recorder, Tick};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{Host, HostSpec, HostTier, Hosts, Replicating, Settings};
 use nd_stream_proto::handshake::HandshakeReason;
+use nd_sys::{ProcessMemory, Thread};
 use nd_system_info::SystemInfo;
 
-use super::*;
+use super::{process::Source, *};
 
 const T0: i64 = 1_700_000_000;
 const LOCAL: &str = "11111111-1111-1111-1111-111111111111";
@@ -129,20 +128,35 @@ fn cx(recorder: &Recorder, second: u64) -> Cx<'_> {
     }
 }
 
-/// A `/proc/self` with the named threads, each with these ticks of user and system time.
-fn proc_self(root: &Path, threads: &[(u32, &str, u64, u64)]) {
-    let status = "Name:\tnetdata\nVmRSS:\t  1000 kB\nRssAnon:\t 600 kB\nRssFile:\t 400 kB\n\
-                  RssShmem:\t 0 kB\nVmSwap:\t 0 kB\nThreads:\t3\n";
-    fs::write(root.join("status"), status).unwrap();
-    fs::create_dir_all(root.join("fd")).unwrap();
-    fs::write(root.join("fd/0"), "").unwrap();
-    fs::write(root.join("fd/1"), "").unwrap();
-    let _ = fs::remove_dir_all(root.join("task"));
-    for (id, name, user, system) in threads {
-        let task = root.join("task").join(id.to_string());
-        fs::create_dir_all(&task).unwrap();
-        let stat = format!("{id} ({name}) S 1 1 1 0 -1 0 0 0 0 0 {user} {system} 0 0 20 0\n");
-        fs::write(task.join("stat"), stat).unwrap();
+type Threads = Vec<(u32, &'static str, u64, u64)>;
+
+/// A process with the named threads, each with these microseconds of user and system time.
+#[derive(Clone, Default)]
+struct Made(Arc<Mutex<Threads>>);
+
+impl Source for Made {
+    fn memory(&self) -> ProcessMemory {
+        ProcessMemory {
+            resident: Some(1000 * 1024),
+            anonymous: Some(600 * 1024),
+            file: Some(400 * 1024),
+            shared: Some(0),
+            swap: Some(0),
+            threads: Some(3),
+        }
+    }
+    fn open_files(&self) -> Option<u64> {
+        Some(1)
+    }
+    fn threads(&self, visit: &mut dyn FnMut(Thread<'_>)) {
+        for (id, name, user, system) in self.0.lock().unwrap().iter() {
+            visit(Thread {
+                id: *id,
+                name,
+                user: *user,
+                system: *system,
+            });
+        }
     }
 }
 
@@ -201,22 +215,24 @@ fn figures() -> Figures {
 struct Daemon {
     pulse: Pulse,
     recorder: Arc<Recorder>,
-    proc_self: tempfile::TempDir,
+    process: Made,
     hosts: Arc<Hosts>,
     child: Arc<Host>,
 }
 
 fn daemon(extended: bool) -> Daemon {
     let (hosts, _, child) = hosts();
-    let dir = tempfile::tempdir().unwrap();
-    proc_self(
-        dir.path(),
-        &[(1, "netdata", 100, 50), (2, "P[proc]", 10, 0)],
-    );
+    let process = Made::default();
+    *process.0.lock().unwrap() = vec![(1, "netdata", 100, 50), (2, "P[proc]", 10, 0)];
     Daemon {
-        pulse: Pulse::with_proc(hosts.clone(), extended, Arc::default(), dir.path().into()),
+        pulse: Pulse::of(
+            Box::new(process.clone()),
+            hosts.clone(),
+            extended,
+            Arc::default(),
+        ),
         recorder: Recorder::new(),
-        proc_self: dir,
+        process,
         hosts,
         child,
     }
@@ -445,9 +461,8 @@ fn queries_and_network() {
 fn processor_by_kind_of_thread() {
     let mut daemon = daemon(false);
     daemon.collect(0, &Figures::default(), None);
-    let tick = daemon.value("netdata.thread_cpu_collectors", "user") / 10;
-    assert!(tick > 0);
-    assert_eq!(daemon.value("netdata.thread_cpu_main", "system"), 50 * tick);
+    assert_eq!(daemon.value("netdata.thread_cpu_collectors", "user"), 10);
+    assert_eq!(daemon.value("netdata.thread_cpu_main", "system"), 50);
     let label = daemon.chart("netdata.thread_cpu_main");
     assert_eq!(label.label("subsystem"), Some("main"));
     assert_eq!(
@@ -456,16 +471,17 @@ fn processor_by_kind_of_thread() {
     );
 
     // the collector ended, and another thread of its kind started with its number
-    proc_self(
-        daemon.proc_self.path(),
-        &[(1, "netdata", 101, 50), (2, "P[tc]", 3, 0)],
-    );
+    *daemon.process.0.lock().unwrap() = vec![(1, "netdata", 101, 50), (2, "P[tc]", 3, 0)];
     daemon.collect(1, &Figures::default(), None);
-    assert_eq!(
-        daemon.value("netdata.thread_cpu_collectors", "user"),
-        13 * tick
-    );
-    assert_eq!(daemon.value("netdata.thread_cpu_main", "user"), 101 * tick);
+    assert_eq!(daemon.value("netdata.thread_cpu_collectors", "user"), 13);
+    assert_eq!(daemon.value("netdata.thread_cpu_main", "user"), 101);
+
+    // the system does not answer once: nothing is lost, and nothing counts twice
+    let threads = std::mem::take(&mut *daemon.process.0.lock().unwrap());
+    daemon.collect(2, &Figures::default(), None);
+    *daemon.process.0.lock().unwrap() = threads;
+    daemon.collect(3, &Figures::default(), None);
+    assert_eq!(daemon.value("netdata.thread_cpu_main", "user"), 101);
 }
 
 #[test]

@@ -17,6 +17,7 @@ nd-text = { workspace = true }
 nix = { workspace = true, features = ["dir", "fs", "poll", "process", "socket", "term", "uio", "user"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 nix = { workspace = true, features = ["fs", "resource", "signal", "socket", "term", "uio"] }

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use nd_status_file::*;
+use nd_sys::Hardware;
 use serde_json::Value;
 
 const RUNNING: &[u8] = include_bytes!("fixtures/c-running.json");
@@ -21,7 +22,7 @@ fn locations(root: &Path) -> Locations {
 }
 
 /// No DMI, so that the machine of the test does not show.
-fn identity(root: &Path) -> Identity {
+fn identity() -> Identity {
     Identity {
         version: "v2".into(),
         install_type: "custom".into(),
@@ -29,11 +30,7 @@ fn identity(root: &Path) -> Identity {
         stack_traces: "libbacktrace".into(),
         boot_id: [7; 16],
         machine_id: [8; 16],
-        hardware: HardwarePaths {
-            sys: vec![root.join("sys")],
-            dev: root.join("dev"),
-            device_tree_model: root.join("model"),
-        },
+        hardware: Hardware::unknown(),
     }
 }
 
@@ -42,7 +39,7 @@ fn start(root: &Path) -> Session {
         id: [9; 16],
         since_ut: NOW,
     };
-    Session::start(locations(root), identity(root), host)
+    Session::start(locations(root), identity(), host)
 }
 
 fn at(now_ut: u64) -> Runtime<'static> {

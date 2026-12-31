@@ -18,6 +18,7 @@ nd-model = { workspace = true }
 nd-process = { workspace = true }
 nd-query = { workspace = true }
 nd-sqlite = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
 netdata-health-engine = { workspace = true }
 prost = { workspace = true }

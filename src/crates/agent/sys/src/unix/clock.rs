@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `adjtimex()`.
+//! The state of the clock of the kernel: `adjtimex()`, or `ntp_adjtime()`.
 
 use std::io;
 
-/// What `adjtimex` says about the clock.
+/// What the kernel says about the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockState {
     pub synchronized: bool,
@@ -18,7 +18,7 @@ pub fn clock_state() -> io::Result<ClockState> {
     // SAFETY: `timex` is plain numbers, for which zero is valid
     let mut buffer: libc::timex = unsafe { std::mem::zeroed() };
     // SAFETY: the pointer is to a `timex` of ours; no mode bit is set, so the clock is only read
-    let state = unsafe { libc::adjtimex(&raw mut buffer) };
+    let state = unsafe { crate::system::adjtimex(&raw mut buffer) };
     if state < 0 {
         return Err(io::Error::last_os_error());
     }

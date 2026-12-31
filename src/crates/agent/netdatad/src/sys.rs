@@ -3,7 +3,7 @@
 //! inherited, and its signals. The `unsafe` code of the daemon is here, but the call that installs the crash handlers
 //! (`status.rs`). The calls that are sound anywhere are those of `nd-sys`.
 
-use std::ffi::{CStr, CString, OsStr, c_int, c_void};
+use std::ffi::{CString, OsStr, c_int, c_void};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
@@ -14,9 +14,13 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use nix::fcntl::{OFlag, open};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, raise, sigaction};
 use nix::sys::stat::Mode;
-use nix::unistd::{ForkResult, SysconfVar, alarm, sysconf, write};
+use nix::unistd::{ForkResult, alarm, write};
 
-pub use nd_sys::{allocator, nice_level, priorities, scheduler, set_scheduler, trim_malloc};
+use nd_sys::is_single_threaded;
+pub use nd_sys::{
+    allocator, anonymous_memory, nice_level, priorities, scheduler, set_scheduler, thread_id,
+    trim_malloc,
+};
 
 /// What a handler learns about a deadly signal.
 pub struct Deadly<'a> {
@@ -60,10 +64,6 @@ pub fn fork() -> Option<nix::Result<ForkResult>> {
     Some(unsafe { nix::unistd::fork() })
 }
 
-fn is_single_threaded() -> bool {
-    std::fs::read_dir("/proc/self/task").is_ok_and(|threads| threads.count() == 1)
-}
-
 /// Changes the environment of the daemon. `false`, and no change, when other threads run, which may be reading it.
 pub fn set_environment(name: &str, value: &OsStr) -> bool {
     if !is_single_threaded() {
@@ -100,7 +100,7 @@ pub fn close_inherited_files(kept: Option<c_int>) {
         return;
     }
     // before Linux 5.9
-    let open: Vec<c_int> = std::fs::read_dir("/proc/self/fd")
+    let open: Vec<c_int> = std::fs::read_dir(nd_sys::DESCRIPTORS)
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
@@ -122,23 +122,9 @@ pub fn tune_malloc(arenas: usize, trim_threshold: usize) {
     nd_sys::tune_malloc(arenas, trim_threshold, MMAP_THRESHOLD);
 }
 
-/// Bytes in memory that belong to no file.
-pub fn anonymous_memory() -> Option<usize> {
-    let pages = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let mut pages = pages.split_whitespace().skip(1).map(str::parse::<usize>);
-    let (resident, shared) = (pages.next()?.ok()?, pages.next()?.ok()?);
-    let size = usize::try_from(sysconf(SysconfVar::PAGE_SIZE).ok()??).ok()?;
-    Some(resident.saturating_sub(shared) * size)
-}
-
 /// Adds to the nice level of the process.
 pub fn nice(by: c_int) -> io::Result<()> {
     nd_sys::set_nice_level(nice_level().saturating_add(by).clamp(-20, 19))
-}
-
-/// The id of the calling thread.
-pub fn thread_id() -> u64 {
-    nix::unistd::gettid().as_raw().unsigned_abs().into()
 }
 
 /// The first crash: the signal above 32 bits, the thread below. Zero while there is none.
@@ -147,30 +133,6 @@ static FIRST: AtomicU64 = AtomicU64::new(0);
 /// How long the whole record of a crash may take. A walk over a broken stack, or a lock of the loader that the crash
 /// found taken, must not keep the daemon from dying.
 const WATCHDOG_S: libc::c_uint = 10;
-
-/// The instruction pointer of the interrupted thread.
-fn interrupted_at(context: *mut c_void) -> u64 {
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: with SA_SIGINFO the third argument is the `ucontext_t` of the interrupted thread.
-    let context = unsafe { &*context.cast::<libc::ucontext_t>() };
-    #[cfg(target_arch = "x86_64")]
-    let pc = usize::try_from(libc::REG_RIP)
-        .ok()
-        .and_then(|register| context.uc_mcontext.gregs.get(register))
-        .map_or(0, |pc| pc.cast_unsigned());
-    #[cfg(target_arch = "aarch64")]
-    let pc = context.uc_mcontext.pc;
-    #[cfg(target_arch = "arm")]
-    let pc = u64::from(context.uc_mcontext.arm_pc);
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
-    let pc = {
-        let _ = context;
-        0
-    };
-    pc
-}
 
 /// Dies of `signal` now, also when it is blocked, as it is inside its own handler.
 fn die_now(signal: c_int) -> ! {
@@ -210,21 +172,15 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
         // another thread: it waits below until the first is saved
         Err(_) => {}
     }
-    let mut name = [0u8; 17];
-    // SAFETY: PR_GET_NAME writes at most 16 bytes, with the NUL. prctl() only makes a system call.
-    unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
-    let thread_name = CStr::from_bytes_until_nul(&name)
-        .ok()
-        .and_then(|n| n.to_str().ok())
-        .unwrap_or("");
+    let mut name = [0u8; 32];
+    let thread_name = nd_sys::thread_name(&mut name);
     let has_address = matches!(
         signal,
         libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE
     );
     // SAFETY: with SA_SIGINFO the kernel gives a valid siginfo.
     let code = unsafe { (*info).si_code };
-    // only the kernel gives an address: in a signal that a process sent, the same bytes hold its pid and uid
-    let address = if has_address && code > 0 {
+    let address = if has_address && nd_sys::is_from_kernel(code) {
         // SAFETY: as above; `si_addr` is set for these signals when the kernel raises them.
         unsafe { (*info).si_addr() as usize as u64 }
     } else {
@@ -235,7 +191,8 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
             signal,
             code,
             address,
-            pc: interrupted_at(context),
+            // SAFETY: with SA_SIGINFO the third argument is the `ucontext_t` of the interrupted thread.
+            pc: unsafe { nd_sys::interrupted_at(context) },
             thread_id: tid,
             thread_name,
         });
@@ -363,20 +320,7 @@ pub fn survive_signals() -> io::Result<()> {
     for signal in REQUESTS {
         handle(signal, hold)?;
     }
-    let others = [
-        libc::SIGUSR1,
-        libc::SIGALRM,
-        libc::SIGVTALRM,
-        libc::SIGPROF,
-        libc::SIGIO,
-        libc::SIGPWR,
-        libc::SIGSTKFLT,
-        libc::SIGTSTP,
-    ];
-    for signal in others
-        .into_iter()
-        .chain(libc::SIGRTMIN()..=libc::SIGRTMAX())
-    {
+    for signal in nd_sys::harmless_signals() {
         handle(signal, pass)?;
     }
     Ok(())

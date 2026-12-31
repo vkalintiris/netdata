@@ -1,12 +1,10 @@
 //! The `bind to` syntax and the listening sockets, as `listen-sockets.c` sets them up.
 
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::acl::Acl;
 
@@ -155,10 +153,9 @@ fn open_unix(path: &str, backlog: i32, user: Option<u32>) -> std::io::Result<Uni
     socket.set_nonblocking(true)?;
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
     let place = nd_files::make_place_for_socket(Path::new(path), user)?;
-    // the file gets the mode of the socket, less the umask: its path is not used again, which others may have replaced
-    std::fs::File::from(OwnedFd::from(socket.try_clone()?))
-        .set_permissions(std::fs::Permissions::from_mode(0o666))?;
-    socket.bind(&SockAddr::unix(place.path())?)?;
+    // before the file is there: its path is not used again, which others may have replaced
+    nd_sys::allow_all_to_connect(&socket)?;
+    place.bind(&socket)?;
     socket.listen(backlog)?;
     Ok(socket.into())
 }
@@ -236,7 +233,7 @@ pub(crate) fn open(
             }
         };
         let scope = binding.interface.as_deref().map(|i| {
-            let index = crate::sys::interface_index(i);
+            let index = nd_sys::interface_index(i).unwrap_or(0);
             if index == 0 {
                 tracing::error!("no network interface named '{i}'");
             }
@@ -273,6 +270,8 @@ pub(crate) fn open(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     /// The reading of `bind_to_this()` in `listen-sockets.c`.

@@ -4,6 +4,7 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
 fn send(running: &Running<'_>, signal: i32) {
     let sent = Command::new("/bin/sh")
         .args(["-c", &format!("kill -{signal} {}", running.child.id())])
@@ -13,12 +14,15 @@ fn send(running: &Running<'_>, signal: i32) {
 }
 
 /// A mask of `/proc/<pid>/status`, such as `SigIgn`.
+#[cfg(target_os = "linux")]
 fn mask(running: &Running<'_>, name: &str) -> u64 {
     let status = fs::read_to_string(format!("/proc/{}/status", running.child.id())).unwrap();
     let line = status.lines().find(|line| line.starts_with(name)).unwrap();
     u64::from_str_radix(line.split_whitespace().nth(1).unwrap(), 16).unwrap()
 }
 
+// it asks by numbers of Linux
+#[cfg(target_os = "linux")]
 #[test]
 fn signals_that_ask_for_nothing_do_not_end_it() {
     let agent = Agent::new();

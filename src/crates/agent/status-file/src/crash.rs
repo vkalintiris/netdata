@@ -93,80 +93,9 @@ impl fmt::Display for SignalCode {
         }
         f.write_str("/")?;
 
-        let names: &[&str] = match self.signo {
-            nix::libc::SIGILL => &[
-                "ILL_ILLOPC",
-                "ILL_ILLOPN",
-                "ILL_ILLADR",
-                "ILL_ILLTRP",
-                "ILL_PRVOPC",
-                "ILL_PRVREG",
-                "ILL_COPROC",
-                "ILL_BADSTK",
-                "ILL_BADIADDR",
-            ],
-            nix::libc::SIGFPE => &[
-                "FPE_INTDIV",
-                "FPE_INTOVF",
-                "FPE_FLTDIV",
-                "FPE_FLTOVF",
-                "FPE_FLTUND",
-                "FPE_FLTRES",
-                "FPE_FLTINV",
-                "FPE_FLTSUB",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "FPE_FLTUNK",
-                "FPE_CONDTRAP",
-            ],
-            nix::libc::SIGSEGV => &[
-                "SEGV_MAPERR",
-                "SEGV_ACCERR",
-                "SEGV_BNDERR",
-                "SEGV_PKUERR",
-                "SEGV_ACCADI",
-                "SEGV_ADIDERR",
-                "SEGV_ADIPERR",
-                "SEGV_MTEAERR",
-                "SEGV_MTESERR",
-                "SEGV_CPERR",
-            ],
-            nix::libc::SIGBUS => &[
-                "BUS_ADRALN",
-                "BUS_ADRERR",
-                "BUS_OBJERR",
-                "BUS_MCEERR_AR",
-                "BUS_MCEERR_AO",
-            ],
-            nix::libc::SIGTRAP => &[
-                "TRAP_BRKPT",
-                "TRAP_TRACE",
-                "TRAP_BRANCH",
-                "TRAP_HWBKPT",
-                "TRAP_UNK",
-            ],
-            _ => &[],
-        };
-        let specific = usize::try_from(self.code)
-            .ok()
-            .and_then(|c| names.get(c.checked_sub(1)?))
-            .filter(|name| !name.is_empty());
-        match (specific, self.code) {
-            (Some(name), _) => f.write_str(name),
-            (None, 0) => f.write_str("SI_USER"),
-            (None, -1) => f.write_str("SI_QUEUE"),
-            (None, -2) => f.write_str("SI_TIMER"),
-            (None, -3) => f.write_str("SI_MESGQ"),
-            (None, -4) => f.write_str("SI_ASYNCIO"),
-            (None, -5) => f.write_str("SI_SIGIO"),
-            (None, -6) => f.write_str("SI_TKILL"),
-            (None, -7) => f.write_str("SI_DETHREAD"),
-            (None, -60) => f.write_str("SI_ASYNCNL"),
-            (None, 128) => f.write_str("SI_KERNEL"),
-            (None, code) => write!(f, "{code}"),
+        match nd_sys::signal_code_name(self.signo, self.code) {
+            Some(name) => f.write_str(name),
+            None => write!(f, "{}", self.code),
         }
     }
 }

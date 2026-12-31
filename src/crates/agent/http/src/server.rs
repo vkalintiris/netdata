@@ -103,7 +103,7 @@ impl Default for Limits {
     fn default() -> Self {
         const MIB: u64 = 1024 * 1024;
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let memory = (crate::sys::total_memory() / 16).clamp(64 * MIB, 512 * MIB);
+        let memory = (nd_sys::physical_memory() / 16).clamp(64 * MIB, 512 * MIB);
         Self {
             // as C, for an agent that is no parent
             threads: cpus.clamp(6, 256),

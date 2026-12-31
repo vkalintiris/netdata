@@ -394,7 +394,7 @@ mod tests {
                 total: 100 << 30,
                 available: 50 << 30,
             }),
-            ..nd_config::linux::gather(crate::built::paths())
+            ..nd_config::host::gather(crate::built::paths())
         };
         let profile = detect(&config, &facts).defaults();
         let cache = Path::new("/nonexistent");

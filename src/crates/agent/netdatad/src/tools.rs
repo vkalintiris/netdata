@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use flate2::read::MultiGzDecoder;
-use nd_config::linux::LinuxHost;
+use nd_config::host::ThisHost;
 use nd_config::sections::directories::Directories as Dirs;
 use nd_config::sections::{global as host_options, logs};
 use nd_config::{Config, Facts};
@@ -29,7 +29,7 @@ pub fn get(line: CommandLine, file: &str, section: &str, name: &str, default: &s
     logs::load(&config, &facts, &startup.directories.log);
     settings::cloud::license_manager_only(&config);
     let profile = settings::global::detect(&config, &facts);
-    host_options::host(&config, &facts, &LinuxHost);
+    host_options::host(&config, &facts, &ThisHost);
     settings::global::malloc(&config, &facts, profile);
     settings::db::load(&config, &profile.defaults());
     if file == "cloud" {

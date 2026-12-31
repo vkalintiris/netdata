@@ -152,7 +152,10 @@ impl Default for Facility {
 impl Facility {
     /// Anything unknown is `daemon`.
     pub fn from_name(name: &str) -> Self {
-        let name = if name == "security" { "auth" } else { name };
+        let mut of_system = nd_sys::SYSLOG_FACILITIES.iter();
+        if let Some((_, code)) = of_system.find(|(n, _)| *n == name) {
+            return Self(*code);
+        }
         let index = FACILITIES.iter().position(|f| *f == name);
         match index {
             // the codes are consecutive up to authpriv and ftp, then jump to local0
@@ -164,7 +167,15 @@ impl Facility {
 
     pub fn name(self) -> &'static str {
         let code = usize::from(self.0);
-        let index = if code < 12 { code } else { code - 4 };
+        let index = match code {
+            12..16 => {
+                let mut of_system = nd_sys::SYSLOG_FACILITIES.iter();
+                let found = of_system.find(|(_, code)| *code == self.0);
+                return found.map_or("daemon", |(name, _)| name);
+            }
+            16.. => code - 4,
+            _ => code,
+        };
         FACILITIES.get(index).copied().unwrap_or("daemon")
     }
 

@@ -16,8 +16,9 @@ nd-config = { workspace = true }
 nd-files = { workspace = true }
 nd-http = { workspace = true }
 nd-model = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true, features = ["net", "resource"] }
+nix = { workspace = true, features = ["net"] }
 parking_lot = "0.12"
 socket2 = { workspace = true, features = ["all"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }

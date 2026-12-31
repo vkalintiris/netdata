@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The process: processor, memory, uptime, threads, runtimes, queues and failures.
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use nd_collect::{ChartDef, Cx, Dim, Every, Factor, Instance, Table, Value, dim};
-use nix::{
-    sys::resource::{Resource, UsageWho, getrlimit, getrusage},
-    time::{ClockId, clock_gettime},
-};
+use nd_sys::{ProcessMemory, since_boot};
+use nix::sys::resource::{UsageWho, getrusage};
 
 use crate::{
     Counters, Figures, MlCharts, Queue, Runtime,
     counters::Taken,
-    process::{Cpu, Process, Status},
+    process::{Cpu, Process, Source},
     table::{Tables, counter, netdata, number},
 };
 
@@ -98,7 +96,7 @@ static AVAILABLE: [ChartDef<Available>; 1] = [netdata(ChartDef {
     ..ChartDef::AREA
 })];
 
-static PROCESS_MEMORY: [ChartDef<Status>; 2] = [
+static PROCESS_MEMORY: [ChartDef<ProcessMemory>; 2] = [
     netdata(ChartDef {
         id: "process_memory",
         family: "Memory Usage",
@@ -106,10 +104,12 @@ static PROCESS_MEMORY: [ChartDef<Status>; 2] = [
         units: "bytes",
         priority: 130104,
         dims: &[
-            number("anonymous", |s: &Status| Value::or_absent(s.anonymous)),
-            number("file", |s: &Status| Value::or_absent(s.file)),
-            number("shared", |s: &Status| Value::or_absent(s.shared)),
-            number("swap", |s: &Status| Value::or_absent(s.swap)),
+            number("anonymous", |s: &ProcessMemory| {
+                Value::or_absent(s.anonymous)
+            }),
+            number("file", |s: &ProcessMemory| Value::or_absent(s.file)),
+            number("shared", |s: &ProcessMemory| Value::or_absent(s.shared)),
+            number("swap", |s: &ProcessMemory| Value::or_absent(s.swap)),
         ],
         ..ChartDef::STACKED
     }),
@@ -119,7 +119,9 @@ static PROCESS_MEMORY: [ChartDef<Status>; 2] = [
         title: "Netdata threads",
         units: "threads",
         priority: 130105,
-        dims: &[number("threads", |s: &Status| Value::or_absent(s.threads))],
+        dims: &[number("threads", |s: &ProcessMemory| {
+            Value::or_absent(s.threads)
+        })],
         ..ChartDef::LINE
     }),
 ];
@@ -254,10 +256,6 @@ impl<S> Named<S> {
     }
 }
 
-fn boot_time() -> Duration {
-    clock_gettime(ClockId::CLOCK_BOOTTIME).map_or(Duration::ZERO, Into::into)
-}
-
 pub(crate) struct Charts {
     started: Duration,
     /// The clock that never steps, at the last call.
@@ -268,7 +266,7 @@ pub(crate) struct Charts {
     uptime: nd_collect::Charts<Daemon>,
     memory: nd_collect::Charts<Memory>,
     available: nd_collect::Charts<Available>,
-    status: nd_collect::Charts<Status>,
+    status: nd_collect::Charts<ProcessMemory>,
     files: nd_collect::Charts<Files>,
     files_due: Every,
     heartbeat: nd_collect::Charts<Taken>,
@@ -279,12 +277,12 @@ pub(crate) struct Charts {
 }
 
 impl Charts {
-    pub fn new(tables: &Tables, proc_self: PathBuf) -> Self {
+    pub fn new(tables: &Tables, source: Box<dyn Source>) -> Self {
         let once = Instance::default;
         Self {
-            started: boot_time(),
+            started: since_boot(),
             woke: None,
-            process: Process::new(proc_self),
+            process: Process::new(source),
             cpu: tables.pulse(&SERVER_CPU).charts(once()),
             threads: Named::new(tables.pulse(&THREAD_CPU), "subsystem"),
             uptime: tables.pulse(&UPTIME).charts(once()),
@@ -317,10 +315,10 @@ impl Charts {
             self.threads.update(cx, kind, sample);
         }
 
-        let uptime = boot_time().saturating_sub(self.started).as_secs();
+        let uptime = since_boot().saturating_sub(self.started).as_secs();
         self.uptime.update(cx, &Daemon { uptime });
 
-        let status = self.process.status();
+        let status = self.process.memory();
         self.status.update(cx, &status);
         self.memory.update(cx, &memory(figures, status.resident));
         self.available
@@ -329,9 +327,7 @@ impl Charts {
         if self.files_due.due(&cx.tick) {
             let files = Files {
                 open: self.process.open_files(),
-                limit: getrlimit(Resource::RLIMIT_NOFILE)
-                    .ok()
-                    .map(|(soft, _)| soft),
+                limit: nd_sys::open_files_limits().ok().map(|(soft, _)| soft),
             };
             self.files.update(cx, &files);
         }

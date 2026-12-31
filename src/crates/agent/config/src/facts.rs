@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the configuration needs to know about the build and the machine. [`crate::linux`] gathers it; tests make
+//! What the configuration needs to know about the build and the machine. [`crate::host`] gathers it; tests make
 //! it up.
 
 use std::path::PathBuf;
+
+use nd_sys::Memory;
 
 /// The directories compiled into the daemon (`CONFIG_DIR`, `LIBCONFIG_DIR`, … of the C build).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,13 +19,6 @@ pub struct BuildPaths {
     pub plugins: PathBuf,
 }
 
-/// RAM in bytes, as the daemon's cgroup sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Memory {
-    pub total: u64,
-    pub available: u64,
-}
-
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub paths: BuildPaths,
@@ -31,6 +26,7 @@ pub struct Facts {
     pub system_cpus: usize,
     /// Processors of the daemon's cpuset, if it has one.
     pub cpuset_cpus: Option<usize>,
+    /// That of the machine, or of a container that has less of it.
     pub memory: Option<Memory>,
     /// The stack a new thread gets when nothing says otherwise.
     pub default_stack_size: u64,

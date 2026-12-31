@@ -86,10 +86,6 @@ const BUILT_IN: &[BuildSlot] = {
         S::LibTls,
         S::LibCryptography,
         S::LibStackTraces,
-        S::PluginLinuxCgroups,
-        S::PluginLinuxProc,
-        S::PluginLinuxTc,
-        S::PluginLinuxDiskspace,
         S::PluginStatsd,
         S::PluginTimex,
         S::PluginIdlejitter,
@@ -104,6 +100,18 @@ const BUILT_IN: &[BuildSlot] = {
         S::ExportOpentsdbHttp,
         S::ExportAllmetrics,
         S::ExportShell,
+    ]
+};
+
+/// The collectors in the daemon for one system.
+const OF_SYSTEM: [(BuildSlot, &str); 5] = {
+    use BuildSlot as S;
+    [
+        (S::PluginLinuxCgroups, "Linux"),
+        (S::PluginLinuxProc, "Linux"),
+        (S::PluginLinuxTc, "Linux"),
+        (S::PluginLinuxDiskspace, "Linux"),
+        (S::PluginFreebsd, "FreeBSD"),
     ]
 };
 
@@ -280,6 +288,9 @@ impl BuildInfo {
         for &slot in BUILT_IN {
             info.set_enabled(slot, true);
         }
+        for (slot, system) in OF_SYSTEM {
+            info.set_enabled(slot, system == nd_sys::BUILT_FOR);
+        }
         for entry in &TABLE {
             if matches!(
                 entry.category,
@@ -307,7 +318,7 @@ impl BuildInfo {
             (S::DirLog, directories.log),
             (S::DirLock, directories.lock),
             (S::DirHome, directories.home),
-            (S::FeatureBuiltFor, "Linux".into()),
+            (S::FeatureBuiltFor, nd_sys::BUILT_FOR.into()),
             (
                 S::FeatureStreamingCompression,
                 "zstd lz4 gzip brotli".into(),
@@ -365,10 +376,13 @@ impl BuildInfo {
     }
 
     fn entries(&self, category: Category) -> impl Iterator<Item = (&Entry, &Value)> {
+        // unlike C, Linux says nothing of a collector for FreeBSD
+        let is_known =
+            |entry: &Entry, value: &Value| entry.slot != BuildSlot::PluginFreebsd || value.enabled;
         TABLE
             .iter()
             .zip(&self.values)
-            .filter(move |(entry, _)| entry.category == category)
+            .filter(move |(entry, value)| entry.category == category && is_known(entry, value))
     }
 
     /// `print_build_info()`: the text of `-W buildinfo`.

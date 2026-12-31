@@ -177,10 +177,8 @@ impl Destination {
 
 /// The index of a network interface, given by name or number.
 fn interface_index(interface: &str) -> Option<u32> {
-    interface.parse().ok().or_else(|| {
-        let file = format!("/sys/class/net/{interface}/ifindex");
-        std::fs::read_to_string(file).ok()?.trim().parse().ok()
-    })
+    let named = || nd_sys::interface_index(interface);
+    interface.parse().ok().or_else(named)
 }
 
 /// Limits an IPv6 address to the interface. IPv4 addresses take none.

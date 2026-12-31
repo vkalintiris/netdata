@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `sysctl()`: the values of the kernel, by name or by number.
+
+use std::ffi::{CStr, c_int, c_void};
+use std::{io, ptr};
+
+/// How often a value that grows meanwhile is asked for again.
+const TRIES: usize = 8;
+
+/// Asks for the size of a value, then for the value. `call` gets the place for the value, or null, and its size.
+fn read(call: impl Fn(*mut c_void, *mut usize) -> c_int) -> io::Result<Vec<u8>> {
+    let mut error = io::Error::from_raw_os_error(libc::ENOMEM);
+    for _ in 0..TRIES {
+        let mut size = 0;
+        if call(ptr::null_mut(), &mut size) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // lists such as that of threads can grow in between
+        size += size / 8;
+        let mut value = vec![0u8; size];
+        if call(value.as_mut_ptr().cast(), &mut size) == 0 {
+            value.truncate(size);
+            return Ok(value);
+        }
+        error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOMEM) {
+            break;
+        }
+    }
+    Err(error)
+}
+
+/// The bytes of a value.
+pub fn bytes(name: &CStr) -> io::Result<Vec<u8>> {
+    read(|value, size| {
+        // SAFETY: the name ends in zero. `value` is null, or has room for `size` bytes. Nothing is set.
+        unsafe { libc::sysctlbyname(name.as_ptr(), value, size, ptr::null(), 0) }
+    })
+}
+
+/// The bytes of a value that has no name, only numbers.
+pub fn bytes_of(numbers: &[c_int]) -> io::Result<Vec<u8>> {
+    let count = libc::c_uint::try_from(numbers.len()).map_err(io::Error::other)?;
+    read(|value, size| {
+        // SAFETY: there are `count` numbers. `value` is null, or has room for `size` bytes. Nothing is set.
+        unsafe { libc::sysctl(numbers.as_ptr(), count, value, size, ptr::null(), 0) }
+    })
+}
+
+/// A number without a sign, of 32 or 64 bits: both occur, and releases differ.
+pub fn number(name: &CStr) -> Option<u64> {
+    let bytes = bytes(name).ok()?;
+    match bytes.len() {
+        4 => Some(u32::from_ne_bytes(bytes.try_into().ok()?).into()),
+        8 => Some(u64::from_ne_bytes(bytes.try_into().ok()?)),
+        _ => None,
+    }
+}
+
+/// A text, without the zero at its end and spaces around it.
+pub fn text(name: &CStr) -> Option<String> {
+    let bytes = bytes(name).ok()?;
+    let text = bytes.split(|b| *b == 0).next()?;
+    Some(String::from_utf8_lossy(text).trim().to_owned())
+}
+
+/// The structures of type `T` that a value consists of.
+///
+/// # Safety
+///
+/// The value is an array of `T`, and any bytes of the kernel are a valid `T`.
+pub unsafe fn structures<T>(value: &[u8]) -> impl Iterator<Item = T> {
+    value.chunks_exact(size_of::<T>().max(1)).map(|one| {
+        // SAFETY: there are as many bytes as `T` has, which the caller vouches for, and their alignment does not matter.
+        unsafe { ptr::read_unaligned(one.as_ptr().cast::<T>()) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_have_types() {
+        assert_eq!(text(c"kern.ostype").as_deref(), Some("FreeBSD"));
+        assert!(number(c"hw.pagesize").is_some_and(|size| size >= 4096));
+        assert!(number(c"kern.smp.cpus").is_some_and(|cpus| cpus > 0));
+        assert_eq!(number(c"kern.ostype"), None);
+        assert!(bytes(c"no.such.value").is_err());
+    }
+}

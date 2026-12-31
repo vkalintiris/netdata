@@ -126,9 +126,5 @@ pub fn invocation_id(netdata: Option<&str>, systemd: Option<&str>) -> Uuid {
     netdata
         .and_then(parse)
         .or_else(|| systemd.and_then(parse))
-        .or_else(|| {
-            let random = std::fs::read_to_string("/proc/sys/kernel/random/uuid").ok()?;
-            parse(random.trim())
-        })
-        .unwrap_or_default()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().into_bytes())
 }

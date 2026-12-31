@@ -3144,6 +3144,7 @@ version = "0.1.3"
 name = "nd-cli"
 version = "0.1.3"
 dependencies = [
+ "nd-sys",
  "nix",
  "tempfile",
 ]
@@ -3241,6 +3242,7 @@ dependencies = [
  "indexmap",
  "nd-base",
  "nd-files",
+ "nd-sys",
  "nd-text",
  "nix",
  "tracing",
@@ -3274,6 +3276,7 @@ dependencies = [
  "nd-base",
  "nd-model",
  "nd-storage",
+ "nd-sys",
  "nd-system-info",
  "nix",
  "tempfile",
@@ -3310,6 +3313,7 @@ dependencies = [
  "nd-memdb",
  "nd-model",
  "nd-storage",
+ "nd-sys",
  "nd-system-info",
  "nd-text",
  "nix",
@@ -3330,6 +3334,7 @@ name = "nd-files"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "nd-sys",
  "nix",
  "tempfile",
 ]
@@ -3361,6 +3366,7 @@ dependencies = [
  "nd-process",
  "nd-query",
  "nd-sqlite",
+ "nd-sys",
  "nd-text",
  "netdata-health-engine",
  "prost",
@@ -3380,6 +3386,7 @@ dependencies = [
  "flate2",
  "libc",
  "nd-files",
+ "nd-sys",
  "nd-text",
  "rcgen",
  "rustix",
@@ -3447,6 +3454,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -3528,9 +3536,9 @@ dependencies = [
  "nd-base",
  "nd-memdb",
  "nd-storage",
+ "nd-sys",
  "nd-system-info",
  "nd-text",
- "nix",
  "parking_lot",
  "rustc-hash",
  "tracing",
@@ -3604,9 +3612,9 @@ dependencies = [
  "nd-model",
  "nd-promql",
  "nd-storage",
+ "nd-sys",
  "nd-system-info",
  "netdata-promql-engine",
- "nix",
  "serde_json",
  "tempfile",
  "uuid",
@@ -3628,6 +3636,7 @@ dependencies = [
  "nd-sqlite",
  "nd-storage",
  "nd-stream-proto",
+ "nd-sys",
  "nd-system-info",
  "nix",
  "tempfile",
@@ -3688,6 +3697,7 @@ dependencies = [
  "nd-memdb",
  "nd-model",
  "nd-storage",
+ "nd-sys",
  "nd-system-info",
  "nd-text",
  "nix",
@@ -3705,6 +3715,7 @@ version = "0.1.3"
 dependencies = [
  "backtrace",
  "libc",
+ "nd-sys",
  "nd-text",
  "nix",
  "serde",
@@ -3776,6 +3787,7 @@ version = "0.1.3"
 dependencies = [
  "libc",
  "nix",
+ "tempfile",
 ]
 
 [[package]]
@@ -3785,6 +3797,7 @@ dependencies = [
  "jiff",
  "nd-base",
  "nd-files",
+ "nd-sys",
  "nd-text",
  "nix",
  "serde_json",

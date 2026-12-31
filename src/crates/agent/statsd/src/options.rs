@@ -2,7 +2,6 @@
 //! The `[statsd]` section of `netdata.conf`.
 
 use nd_config::Config;
-use nix::sys::resource::{Resource, getrlimit};
 
 /// `gaps on ... (delete...)`: whether the private chart of a silent metric stops being collected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,7 +50,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        let files = getrlimit(Resource::RLIMIT_NOFILE).map_or(1024, |(soft, _)| soft);
+        let files = nd_sys::open_files_limits().map_or(1024, |(soft, _)| soft);
         Self {
             update_every: 1,
             private_charts_matching: "*".into(),
