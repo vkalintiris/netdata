@@ -33,27 +33,33 @@ bitflags::bitflags! {
     /// The numbers are those of the C daemon, for logs and support tools.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct ChartFlags: u32 {
+        /// Nobody collects it. Set by its collector or the cleanup, cleared by the next sample or definition.
         const OBSOLETE = 1 << 3;
-        const EXPORTING_SEND = 1 << 4;
-        const EXPORTING_IGNORE = 1 << 5;
-        const UPSTREAM_SEND = 1 << 6;
-        const UPSTREAM_IGNORE = 1 << 7;
+        /// The first value is stored too, also that of a counter. As its definition says.
         const STORE_FIRST = 1 << 8;
-        const HETEROGENEOUS = 1 << 9;
-        const HOMOGENEOUS_CHECK = 1 << 10;
+        /// As its definition says.
         const HIDDEN = 1 << 11;
+        /// The next update takes its time from the clock, not from the collector, and clears it. Set by definitions.
         const SYNC_CLOCK = 1 << 12;
+        /// At least one dimension is obsolete. Cleared by the cleanup.
         const OBSOLETE_DIMENSIONS = 1 << 13;
+        /// Its rows have to be stored. Set by definitions and changes, cleared when the rows are read.
         const METADATA_UPDATE = 1 << 14;
+        /// Made by machine learning: it goes to a parent only if an option says so. Set by `nd-pulse`, never cleared.
         const ANOMALY_DETECTION = 1 << 15;
+        /// Its alerts have to be made. Set by definitions and by health, which clears it.
         const PENDING_HEALTH_INITIALIZATION = 1 << 18;
+        /// The parent gets the history. Set and cleared by the sender.
         const SENDER_REPLICATION_IN_PROGRESS = 1 << 19;
-        const SENDER_REPLICATION_FINISHED = 1 << 20;
+        /// The child sends the history. Set by `nd-ingest`, cleared by the last answer or the end of the connection.
         const RECEIVER_REPLICATION_IN_PROGRESS = 1 << 21;
-        const RECEIVER_REPLICATION_FINISHED = 1 << 22;
+        /// The higher tiers were asked for, once. Never cleared.
         const BACKFILLED_HIGH_TIERS = 1 << 23;
+        /// Set by a changed variable, cleared by the sender.
         const UPSTREAM_SEND_VARIABLES = 1 << 24;
+        /// Its collection ended for good. Never cleared.
         const COLLECTION_FINISHED = 1 << 25;
+        /// Alerts may select it differently now. Set by changes, cleared by health.
         const PENDING_LABEL_RECHECK = 1 << 27;
         /// It is in no index any more, and nobody may collect into it. Set under the collection lock, never cleared.
         const REMOVED = 1 << 28;

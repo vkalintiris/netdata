@@ -212,9 +212,6 @@ fn replicated_points_do_not_go_to_a_parent() {
     world
         .chart
         .set_flags(ChartFlags::OBSOLETE | ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
-    world
-        .chart
-        .clear_flags(ChartFlags::RECEIVER_REPLICATION_FINISHED);
     let mut replication = world.chart.begin_replication(at(START)).unwrap();
     for end in START - 5..START {
         replication.point(end - 1, end, Some(START)).unwrap();
@@ -229,7 +226,6 @@ fn replicated_points_do_not_go_to_a_parent() {
     assert_eq!(world.chart.last_arrival(), 99);
     let flags = world.chart.flags();
     assert!(!world.chart.is_replicating() && !flags.contains(ChartFlags::SYNC_CLOCK));
-    assert!(flags.contains(ChartFlags::RECEIVER_REPLICATION_FINISHED));
 }
 
 /// A point of the past can start the chart again, when the clock was set back. It is no sample of now all the same.

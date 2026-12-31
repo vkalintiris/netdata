@@ -169,7 +169,7 @@ impl Replication {
         if known == 0 || known < arrival {
             chart.last_arrival.store(arrival, Ordering::Relaxed);
         }
-        chart.end_receiver_replication(ChartFlags::SYNC_CLOCK);
+        chart.clear_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS | ChartFlags::SYNC_CLOCK);
     }
 
     fn change_update_every(&mut self, update_every: Seconds) {

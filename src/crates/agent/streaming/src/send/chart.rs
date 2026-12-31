@@ -207,18 +207,12 @@ impl ChartStream {
             if !from {
                 counter.fetch_add(1, Ordering::AcqRel);
             }
-            chart.update_flags(
-                ChartFlags::SENDER_REPLICATION_IN_PROGRESS,
-                ChartFlags::SENDER_REPLICATION_FINISHED,
-            );
+            chart.set_flags(ChartFlags::SENDER_REPLICATION_IN_PROGRESS);
         } else {
             if from {
                 counter.fetch_sub(1, Ordering::AcqRel);
             }
-            chart.update_flags(
-                ChartFlags::SENDER_REPLICATION_FINISHED,
-                ChartFlags::SENDER_REPLICATION_IN_PROGRESS,
-            );
+            chart.clear_flags(ChartFlags::SENDER_REPLICATION_IN_PROGRESS);
         }
     }
     /// The parent has the history. Call it with the collection of the chart locked.
