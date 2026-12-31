@@ -6,13 +6,13 @@ use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePatter
 
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, sys,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, proc_module, sys,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
     // the file is large, and the kernel holds a lock while it writes it
     enabled: false,
-    ..ModuleDef::proc("/proc/pagetypeinfo", "pagetypeinfo", Start::Module(start))
+    ..proc_module("/proc/pagetypeinfo", "pagetypeinfo", Start::Module(start))
 };
 
 /// A `:` separates words as white space does.

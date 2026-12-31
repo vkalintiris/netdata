@@ -3,13 +3,13 @@
 
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, proc_module,
 };
 
 use super::interrupts::{MAX_NAME, cpu_count, per_core_instance, truncated};
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/softirqs", "softirqs", Start::Module(start));
+    proc_module("/proc/softirqs", "softirqs", Start::Module(start));
 
 static SYSTEM: ChartDef<()> = ChartDef {
     type_id: "system",

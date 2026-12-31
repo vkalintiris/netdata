@@ -5,7 +5,7 @@ use nd_text::{JsonOptions, JsonWriter, fields};
 
 use crate::{
     Reading, Setup,
-    functions::{bar_column, charts, columns, text_column},
+    function_table::{bar_column, charts, columns, text_column},
 };
 
 pub(crate) const HELP: &str = "Displays block device I/O statistics including read/write throughput, operations, latency, and utilization.";

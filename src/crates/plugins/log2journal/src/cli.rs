@@ -3,6 +3,7 @@
 //! not an option is the pattern.
 
 use crate::config::{Config, RewriteSpec, file};
+use crate::report::report;
 use std::ffi::OsString;
 
 pub enum Command {
@@ -171,7 +172,9 @@ fn rewrite(config: &mut Config, param: &str) -> Result<(), String> {
             "no-stop" | "no_stop" | "dont-stop" | "dont_stop" | "continue" => stop = false,
             "inject" => inject = true,
             "existing" => inject = false,
-            _ => eprintln!("Warning: rewrite options '{word}' is not understood."),
+            _ => report(format_args!(
+                "Warning: rewrite options '{word}' is not understood."
+            )),
         }
     }
 

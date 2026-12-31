@@ -5,11 +5,10 @@ use nix::time::{ClockId, clock_gettime};
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, decimal, dim,
+    Value, decimal, dim, proc_module,
 };
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/uptime", "uptime", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/proc/uptime", "uptime", Start::Module(start));
 
 /// Milliseconds.
 type Uptime = i64;

@@ -50,7 +50,7 @@ pub(crate) struct Row {
     pub pid: u32,
     pub start_ticks: u64,
     pub rss_bytes: Option<u64>,
-    /// `None`: not read in time.
+    /// The latest result that is not too old.
     pub outcome: Option<Result<crate::perfdata::Reading, Miss>>,
     pub progress: Progress,
     pub admission: Admission,
@@ -350,15 +350,20 @@ impl Table {
             Some(Ok(reading)) => Some(reading),
             _ => None,
         };
-        let fresh = reading.filter(|_| current && row.progress != Progress::Stalled);
+        let aged = row
+            .last_read
+            .is_some_and(|(at, _)| now.saturating_sub(at) > self.interval * 3 / 2);
+        let fresh = reading.filter(|_| current && !aged && row.progress != Progress::Stalled);
         let read = if !current {
             "Unconfirmed"
         } else if reader != ReaderState::Online {
             reader_name(reader)
         } else {
             match &row.outcome {
+                None if row.last_read.is_some() => "Expired",
                 None => "Waiting",
                 Some(Err(miss)) => miss_name(*miss),
+                Some(Ok(_)) if aged => "Expired",
                 Some(Ok(_)) if fresh.is_none() => "Stalled",
                 Some(Ok(_)) => "Read",
             }

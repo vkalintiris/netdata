@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What goes into a collection, and what comes out of it.
 
+use std::time::SystemTime;
+
 use crate::charts::ChartDef;
 
 /// A process named [`crate::COMMAND`], as apps.plugin saw it in this collection. Other names are
@@ -23,6 +25,11 @@ pub struct Process<'a> {
     pub rss_bytes: Option<u64>,
     /// The parent, if apps.plugin read it in this collection.
     pub parent: Option<Parent<'a>>,
+    /// `/proc/PID/cmdline` as read, with its NUL separators, of the process that started at
+    /// `start_ticks`; empty if unread.
+    pub command_line: &'a [u8],
+    /// The `NSpid` line of `/proc/PID/status`, the host's PID first; empty if unknown.
+    pub namespace_pids: &'a [u32],
     pub container: Option<Container<'a>>,
 }
 
@@ -32,6 +39,7 @@ pub struct Parent<'a> {
     pub start_ticks: u64,
     pub command: &'a str,
     pub cgroup: &'a str,
+    pub namespace_pids: &'a [u32],
 }
 
 /// What is known of the Docker container of a process; empty strings if not yet.
@@ -55,6 +63,9 @@ pub struct Chart {
     pub labels: Vec<(&'static str, String)>,
     /// Dimension and value. A dimension without a measurement is not here: it gets no `SET`.
     pub values: Vec<(&'static str, u64)>,
+    /// When the JVM was read: the time of the values, which is up to a collection ago. `None`
+    /// for charts of the host and for charts without values.
+    pub read_at: Option<SystemTime>,
 }
 
 impl Chart {

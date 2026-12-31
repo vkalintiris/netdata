@@ -3,11 +3,11 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, dim, number,
+    Value, dim, number, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/sys/fs/file-nr", "file-nr", Start::Module(start));
+    proc_module("/proc/sys/fs/file-nr", "file-nr", Start::Module(start));
 
 struct Files {
     used: u64,

@@ -10,6 +10,7 @@ description = "The hardware sensors that Linux shows under /sys/class/hwmon"
 workspace = true
 
 [dependencies]
+nix = { workspace = true, features = ["fs"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -128,6 +128,7 @@ impl Histories {
                             obsolete: true,
                             labels: Vec::new(),
                             values: Vec::new(),
+                            read_at: None,
                         }),
                 );
             }
@@ -279,6 +280,7 @@ impl Histories {
                 obsolete: false,
                 labels: chart_labels(&history.key, &labels),
                 values,
+                read_at: None,
             });
             history.defined |= 1 << bit;
         }

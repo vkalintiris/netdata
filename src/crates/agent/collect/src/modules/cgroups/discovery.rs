@@ -10,7 +10,7 @@ use std::{
 use indexmap::IndexMap;
 use nd_text::sanitize;
 
-use crate::{ContainerInterface, Env, file};
+use crate::{ContainerInterface, Env, read_once};
 
 use super::{
     config::{self, Config},
@@ -99,7 +99,7 @@ enum FirstProcess {
 }
 
 fn first_process(env: &Env, hierarchy: &Hierarchy, id: &str) -> FirstProcess {
-    let read = |path: &std::path::Path| file::read_once(path).ok();
+    let read = |path: &std::path::Path| read_once(path).ok();
     let comm = || {
         if !is_kubernetes_container(id) {
             return None;
@@ -561,7 +561,7 @@ mod tests {
                 network.as_str(),
             ),
         ]);
-        let setup = Setup::with_lxc(options, host.path().into(), 1, false);
+        let setup = Setup::bare(options, host.path().into(), 1);
         let env = setup.env(&MODULE);
         let mut discovery = Discovery::new(&env, false);
         let registry = &setup.shared.cgroups;

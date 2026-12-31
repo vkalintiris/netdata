@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/interrupts`.
 
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 use nd_base::Algorithm;
 
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/interrupts", "interrupts", Start::Module(start));
+    proc_module("/proc/interrupts", "interrupts", Start::Module(start));
 
 /// The longest name of a dimension, in bytes.
 pub(super) const MAX_NAME: usize = 50;
@@ -38,11 +38,11 @@ static PER_CORE: ChartDef<()> = ChartDef {
     ..ChartDef::STACKED
 };
 
-/// The chart of the CPU in this column.
-pub(super) fn per_core_instance(column: usize, what: &str) -> Instance {
-    Instance::new(format!("cpu{column}_{what}"))
-        .priority(i32::try_from(column).unwrap_or(0))
-        .label("cpu", format!("cpu{column}"))
+/// The chart of a CPU.
+pub(super) fn per_core_instance(cpu: usize, what: &str) -> Instance {
+    Instance::new(format!("cpu{cpu}_{what}"))
+        .priority(i32::try_from(cpu).unwrap_or(0))
+        .label("cpu", format!("cpu{cpu}"))
 }
 
 /// The columns of the header.
@@ -209,14 +209,22 @@ fn dimension<'a>(id: &'a str, name: &'a str, value: u64) -> DynDim<'a> {
     }
 }
 
+/// The CPUs of the columns of this file. It has only those that are online now, so their numbers may have holes.
+fn online_cpus(text: &str) -> impl Iterator<Item = usize> {
+    let header = text.lines().next().unwrap_or_default();
+    let words = Separators::SPACE.words(header);
+    words.filter_map(|word| word.strip_prefix("CPU")?.parse().ok())
+}
+
 struct Interrupts {
     file: KeptFile,
-    /// From the header, once.
-    cpus: usize,
+    /// The numbers of the CPUs of the columns, at the last sample.
+    cpus: Vec<usize>,
     parsed: Parsed,
     system: DynChart,
     per_core: DynTable,
-    cores: Vec<DynChart>,
+    /// By the number of the CPU.
+    cores: BTreeMap<usize, DynChart>,
 }
 
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
@@ -224,22 +232,23 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     let path = env.path("filename to monitor", "/proc/interrupts");
     Ok(Box::new(Interrupts {
         file: KeptFile::open(path)?,
-        cpus: 0,
+        cpus: Vec::new(),
         parsed: Parsed::default(),
         system: env.dynamic(&SYSTEM).chart(Instance::default()),
         per_core,
-        cores: Vec::new(),
+        cores: BTreeMap::new(),
     }))
 }
 
 impl Module for Interrupts {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let text = self.file.read()?;
-        if self.cpus == 0 {
-            self.cpus = cpu_count(text)?;
+        self.cpus.clear();
+        self.cpus.extend(online_cpus(text));
+        if self.cpus.is_empty() {
+            return Err(Failure::disable("no CPU in the header"));
         }
-        let cpus = self.cpus;
-        self.parsed.parse(text, cpus);
+        self.parsed.parse(text, self.cpus.len());
         let parsed = &self.parsed;
 
         let totals = parsed.rows().filter_map(|(id, name, values)| {
@@ -252,13 +261,13 @@ impl Module for Interrupts {
         if toggle == Toggle::No {
             return Ok(());
         }
-        while self.cores.len() < cpus {
-            let instance = per_core_instance(self.cores.len(), "interrupts");
-            self.cores.push(self.per_core.chart(instance));
-        }
-        for (cpu, chart) in self.cores.iter_mut().enumerate() {
+        for (column, &cpu) in self.cpus.iter().enumerate() {
+            let chart = self.cores.entry(cpu).or_insert_with(|| {
+                let instance = per_core_instance(cpu, "interrupts");
+                self.per_core.chart(instance)
+            });
             let dims = parsed.rows().filter_map(|(id, name, values)| {
-                let value = values.get(cpu).copied().unwrap_or(0);
+                let value = values.get(column).copied().unwrap_or(0);
                 (toggle == Toggle::Yes || value != 0).then(|| dimension(id, name, value))
             });
             chart.update(cx, dims);
@@ -302,6 +311,28 @@ mod tests {
             ("IPI8", "IPI8", &[21, 22]),
         ];
         assert_eq!(rows, expected);
+    }
+
+    #[test]
+    fn a_cpu_that_is_offline_does_not_move_the_others() {
+        let host = tempfile::tempdir().unwrap();
+        let proc = host.path().join("proc");
+        std::fs::create_dir(&proc).unwrap();
+        let file = proc.join("interrupts");
+        std::fs::write(
+            &file,
+            "  CPU0 CPU1 CPU2\nLOC: 1 2 3  Local timer interrupts\n",
+        )
+        .unwrap();
+        let options = [("plugin:proc:/proc/interrupts", "interrupts per core", "yes")];
+        let mut rig = crate::Rig::start(&MODULE, host.path(), options).unwrap();
+        rig.collect().unwrap();
+        std::fs::write(&file, "  CPU0 CPU2\nLOC: 4 5  Local timer interrupts\n").unwrap();
+        rig.after(1).unwrap();
+        let charts = rig.recorder.charts();
+        let last = |id: &str| charts.get(id).and_then(|chart| chart.value("LOC"));
+        assert_eq!(last("cpu.cpu2_interrupts"), Some(5));
+        assert_eq!(last("cpu.cpu1_interrupts"), Some(2));
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub struct Report {
     pub processes: usize,
     /// Those of them that did not let us look, for want of privileges.
     pub processes_denied: usize,
-    /// What went wrong, for the log. Never more than a few lines.
+    /// What went wrong, for the log. Never more than a few lines, and none twice.
     pub warnings: Vec<String>,
 }
 
@@ -24,7 +24,7 @@ const MAX_WARNINGS: usize = 10;
 
 impl Report {
     pub(crate) fn warn(&mut self, warning: String) {
-        if self.warnings.len() < MAX_WARNINGS {
+        if self.warnings.len() < MAX_WARNINGS && !self.warnings.contains(&warning) {
             self.warnings.push(warning);
         }
     }
@@ -34,5 +34,19 @@ impl Report {
         let result = work(self);
         self.steps.push((step, start.elapsed()));
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_warning_is_told_once() {
+        let mut report = Report::default();
+        for warning in ["one", "one", "two", "one"] {
+            report.warn(warning.to_owned());
+        }
+        assert_eq!(report.warnings, ["one", "two"]);
     }
 }

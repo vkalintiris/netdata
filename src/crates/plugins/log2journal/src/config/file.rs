@@ -3,6 +3,7 @@
 
 use super::yaml::{self, Node};
 use super::{Config, RewriteSpec};
+use crate::report::report;
 use std::path::PathBuf;
 
 /// Where the configurations that come with the program are. The packaging says where when it compiles.
@@ -52,7 +53,9 @@ fn optional<'n>(node: &'n Node, path: &str, key: &str) -> Option<&'n str> {
     match node.get(key)? {
         Node::Scalar(s) => Some(text(s)),
         _ => {
-            eprintln!("WARNING: '{path}.{key}' is not a single value, ignored.");
+            report(format_args!(
+                "WARNING: '{path}.{key}' is not a single value, ignored."
+            ));
             None
         }
     }

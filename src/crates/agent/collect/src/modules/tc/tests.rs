@@ -17,7 +17,7 @@ impl Run {
         let options = options
             .iter()
             .map(|(name, value)| ("plugin:tc", *name, *value));
-        let setup = Setup::with_lxc(MemoryOptions::new(options), PathBuf::new(), 1, false);
+        let setup = Setup::bare(MemoryOptions::new(options), PathBuf::new(), 1);
         Self {
             tc: Tc::new(&setup.env(&MODULE)),
             recorder: Recorder::new(),
@@ -192,7 +192,7 @@ fn the_helper_is_a_program() {
         "script to run to get tc values",
         option.as_str(),
     )]);
-    let setup = Setup::with_lxc(options, PathBuf::new(), 1, false);
+    let setup = Setup::bare(options, PathBuf::new(), 1);
     let recorder = Recorder::new();
     assert!(matches!(MODULE.start, Start::Loop(_)));
     let running = crate::start(&[MODULE], &setup, recorder.clone());
@@ -215,6 +215,6 @@ fn the_helper_is_in_the_plugins_directory() {
         "plugins",
         "\"/opt/x y/plugins.d\" \"/etc/custom-plugins.d\"",
     )]);
-    let setup = Setup::with_lxc(options, PathBuf::new(), 1, false);
+    let setup = Setup::bare(options, PathBuf::new(), 1);
     assert_eq!(plugins_dir(&setup.env(&MODULE)), "/opt/x y/plugins.d");
 }

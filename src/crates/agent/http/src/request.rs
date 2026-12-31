@@ -725,15 +725,17 @@ fn apply_header(req: &mut Request, rules: &ParseRules, name: &[u8], v: &[u8]) {
     }
 }
 
-/// `strtoull` in base 16, as far as it goes.
+/// `strtoull` in base 16, as far as it goes. A number that does not fit is 0: it grants nothing.
 fn hex_prefix(v: &[u8]) -> u32 {
     let v = v
         .strip_prefix(b"0x")
         .or_else(|| v.strip_prefix(b"0X"))
         .unwrap_or(v);
-    v.iter()
+    let n = v
+        .iter()
         .map_while(|&c| (c as char).to_digit(16))
-        .fold(0u64, |n, d| n.saturating_mul(16).saturating_add(d.into())) as u32
+        .fold(0u64, |n, d| n.saturating_mul(16).saturating_add(d.into()));
+    u32::try_from(n).unwrap_or(0)
 }
 
 fn accept(req: &mut Request, v: &[u8]) {
@@ -853,4 +855,16 @@ fn deflate_offer(v: &[u8]) -> Option<Deflate> {
         }
     }
     Some(deflate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_that_do_not_fit_are_none() {
+        assert_eq!(hex_prefix(b"0x7ff"), 0x7ff);
+        assert_eq!(hex_prefix(b"ffffffffffffffffff"), 0);
+        assert_eq!(hex_prefix(b"0x100000001"), 0);
+    }
 }

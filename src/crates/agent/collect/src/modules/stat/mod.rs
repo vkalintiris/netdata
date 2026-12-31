@@ -8,13 +8,13 @@ use crate::{
     ChartDef, Charts, Cx, Dim, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
     Start, Switch, Table, Value,
     common::{PROCESSES, Processes},
-    dim, number,
+    dim, number, proc_module,
 };
 
 use cpuidle::Cpuidle;
 use sensors::Sensors;
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc("/proc/stat", "stat", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/proc/stat", "stat", Start::Module(start));
 
 /// A `:` separates words as white space does.
 const COLON: Separators = Separators::new(":");

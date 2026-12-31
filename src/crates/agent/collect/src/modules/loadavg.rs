@@ -3,11 +3,10 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Switch, Value, Var, decimal, dim, number, read_once,
+    Switch, Value, Var, decimal, dim, number, proc_module, read_once,
 };
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/loadavg", "loadavg", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/proc/loadavg", "loadavg", Start::Module(start));
 
 struct Load {
     averages: [f64; 3],

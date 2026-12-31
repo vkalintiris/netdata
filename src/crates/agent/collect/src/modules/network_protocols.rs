@@ -16,7 +16,7 @@ use std::{
 use nd_functions::{Definition, HostFunctions, Origin, Reply, access_from_name, local, status};
 use nd_text::{JsonOptions, JsonWriter};
 
-use crate::{Clock, ModuleDef, Setup, Start};
+use crate::{Clock, ModuleDef, Setup, Start, proc_module};
 
 const NAME: &str = "network-protocols";
 const HELP: &str =
@@ -642,7 +642,7 @@ fn asks_for_info(command: &str) -> bool {
 /// It has no module of its own in the options: it runs whenever the daemon offers it.
 const MODULE: ModuleDef = ModuleDef {
     thread: "P[protocols]",
-    ..ModuleDef::proc(NAME, NAME, Start::Loop(|_| Ok(Box::new(|_| {}))))
+    ..proc_module(NAME, NAME, Start::Loop(|_| Ok(Box::new(|_| {}))))
 };
 
 /// Offers the Function among those of the host and samples for it at each tick. Call it after the collectors started,

@@ -4,11 +4,11 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use apps_jvm::{Monitor, Options, Process, ReaderProgram, Report, function_access};
+use apps_jvm::{Monitor, Options, Parent, Process, ReaderProgram, Report, function_access};
 use netdata_plugin_types::HttpAccess;
-use rustix::fs::{major, minor};
+use rustix::fs::{CWD, FileType, Mode, major, minor, mknodat};
 use serde_json::Value;
 
 /// A PerfData file with the live thread count, the class counts and the JVM's clock.
@@ -70,26 +70,34 @@ impl Host {
         }
     }
 
-    fn file(&self) -> PathBuf {
-        self.dir.path().join("root/tmp/hsperfdata_app/7")
+    fn task(&self, pid: u32) -> PathBuf {
+        self.dir.path().join(format!("proc/{pid}"))
+    }
+
+    fn file(&self, pid: u32) -> PathBuf {
+        self.dir
+            .path()
+            .join(format!("root{pid}/tmp/hsperfdata_app/7"))
     }
 
     /// Writes the records of one JVM that is PID 7 in its own namespace.
-    fn jvm(&self, content: &[u8]) {
-        let task = self.dir.path().join(format!("proc/{PID}"));
-        let file = self.file();
+    fn jvm_as(&self, pid: u32, content: &[u8]) {
+        let task = self.task(pid);
+        let file = self.file(pid);
         fs::create_dir_all(&task).unwrap();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::set_permissions(file.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(&file, content).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        let _ = symlink(self.dir.path().join("root"), task.join("root"));
-        let stat = format!("{PID} (java) S 1{} 500 0\n", " 0".repeat(17));
+        let _ = symlink(
+            self.dir.path().join(format!("root{pid}")),
+            task.join("root"),
+        );
+        let stat = format!("{pid} (java) S 1{} 500 0\n", " 0".repeat(17));
         fs::write(task.join("stat"), stat).unwrap();
         let uid = self.uid;
-        let status = format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nNSpid:\t{PID}\t7\n");
+        let status = format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nNSpid:\t{pid}\t7\n");
         fs::write(task.join("status"), status).unwrap();
-        fs::write(task.join("cmdline"), "java\0-jar\0orders.jar\0").unwrap();
         let meta = fs::metadata(&file).unwrap();
         let maps = format!(
             "10000-{:x} rw-s 00000000 {:x}:{:x} {} /tmp/hsperfdata_app/7\n",
@@ -101,31 +109,59 @@ impl Host {
         fs::write(task.join("maps"), maps).unwrap();
     }
 
-    fn collect(&mut self, seconds: u64) -> Report {
-        let process = Process {
-            pid: PID,
-            ppid: 1,
-            start_ticks: 500,
-            uid: self.uid,
-            state: 'S',
-            command: "java",
-            cgroup: "/system.slice/orders.service",
-            rss_bytes: Some(4096),
-            parent: Some(apps_jvm::Parent {
-                pid: 1,
-                start_ticks: 1,
-                command: "systemd",
-                cgroup: "/init.scope",
-            }),
-            container: None,
-        };
-        // in a PID namespace of its own it is not the main process of the service: it has the
-        // service's label but is keyed by the process, after three collections
-        self.monitor
-            .collect_at(&[process], true, Duration::from_secs(seconds))
+    fn jvm(&self, content: &[u8]) {
+        self.jvm_as(PID, content);
     }
 
-    fn row(&self, seconds: u64) -> impl Fn(&str) -> Value + use<> {
+    /// A JVM whose map never arrives: whoever opens it waits.
+    fn hanging_jvm(&self, pid: u32) {
+        self.jvm_as(pid, &perfdata(1, 1));
+        let maps = self.task(pid).join("maps");
+        fs::remove_file(&maps).unwrap();
+        mknodat(CWD, &maps, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+    }
+
+    /// One collection of these JVMs.
+    fn collect_all(&mut self, pids: &[u32], seconds: u64) -> Report {
+        let namespaces: Vec<[u32; 2]> = pids.iter().map(|&pid| [pid, 7]).collect();
+        let processes: Vec<Process<'_>> = pids
+            .iter()
+            .zip(&namespaces)
+            .map(|(&pid, namespace_pids)| Process {
+                pid,
+                ppid: 1,
+                start_ticks: 500,
+                uid: self.uid,
+                state: 'S',
+                command: "java",
+                cgroup: "/system.slice/orders.service",
+                rss_bytes: Some(4096),
+                parent: Some(Parent {
+                    pid: 1,
+                    start_ticks: 1,
+                    command: "systemd",
+                    cgroup: "/init.scope",
+                    namespace_pids: &[1],
+                }),
+                command_line: b"java\0-jar\0orders.jar\0",
+                // in a PID namespace of its own it is not the main process of the service: it
+                // has the service's label but is keyed by the process, after three collections
+                namespace_pids,
+                container: None,
+            })
+            .collect();
+        self.monitor
+            .collect_at(&processes, true, Duration::from_secs(seconds))
+    }
+
+    /// One collection, then waits for the reads it asked for: the next one has them.
+    fn collect(&mut self, seconds: u64) -> Report {
+        let report = self.collect_all(&[PID], seconds);
+        assert!(self.monitor.settle(Duration::from_secs(5)));
+        report
+    }
+
+    fn rows(&self, seconds: u64) -> Vec<impl Fn(&str) -> Value + use<>> {
         let reply = self.monitor.table().answer_at(
             "jvm",
             function_access(),
@@ -134,10 +170,20 @@ impl Host {
         );
         assert_eq!(reply.status, 200);
         let body: Value = serde_json::from_str(&reply.body).unwrap();
-        move |column| {
-            let index = body["columns"][column]["index"].as_u64().unwrap() as usize;
-            body["data"][0][index].clone()
-        }
+        let data = body["data"].as_array().unwrap().clone();
+        data.into_iter()
+            .map(|row| {
+                let columns = body["columns"].clone();
+                move |column: &str| {
+                    let index = columns[column]["index"].as_u64().unwrap() as usize;
+                    row[index].clone()
+                }
+            })
+            .collect()
+    }
+
+    fn row(&self, seconds: u64) -> impl Fn(&str) -> Value + use<> {
+        self.rows(seconds).remove(0)
     }
 }
 
@@ -155,13 +201,23 @@ fn a_jvm_is_read_through_the_sandboxed_reader() {
         host.jvm(&perfdata(9, second));
         let report = host.collect(second);
         assert!(report.function);
-        assert_eq!(values(&report, "reader")[1], ("online", 1));
+        // the first collection only asks: no reader has started yet
+        assert_eq!(
+            state(&report),
+            if second == 1 { "offline" } else { "online" }
+        );
         let threads = values(&report, "platform_threads");
         if second < 3 {
             assert_eq!(threads, [], "not seen often enough");
         } else {
             assert_eq!(threads, [("live", 9)]);
             assert_eq!(values(&report, "classes_loaded"), [("loaded", 105)]);
+            let chart = report
+                .charts
+                .iter()
+                .find(|c| c.def.name == "platform_threads");
+            let read_at = chart.unwrap().read_at.unwrap();
+            assert!(read_at.elapsed().unwrap() < Duration::from_secs(5));
             assert_eq!(values(&report, "coverage")[1], ("partial", 1));
         }
     }
@@ -199,18 +255,17 @@ fn a_stopped_clock_and_a_damaged_file_give_no_values() {
     let mut damaged = perfdata(9, 60);
     damaged[28] = 200;
     host.jvm(&damaged);
-    let report = host.collect(5);
+    host.collect(5);
+    let report = host.collect(6);
     assert_eq!(values(&report, "platform_threads"), []);
-    assert_eq!(host.row(5)("Read"), "Malformed");
+    assert_eq!(host.row(6)("Read"), "Malformed");
 
-    fs::remove_file(host.file()).unwrap();
-    host.collect(6);
-    assert_eq!(host.row(6)("Read"), "No file");
-    assert!(
-        values(&host.collect(7), "reader_failures")
-            .iter()
-            .all(|v| v.1 == 0)
-    );
+    fs::remove_file(host.file(PID)).unwrap();
+    host.collect(7);
+    host.collect(8);
+    assert_eq!(host.row(8)("Read"), "No file");
+    let failures = values(&host.collect(9), "reader_failures");
+    assert!(failures.iter().all(|v| v.1 == 0));
 }
 
 #[test]
@@ -220,7 +275,7 @@ fn the_last_jvm_leaves_and_the_host_charts_follow() {
         host.jvm(&perfdata(9, second));
         host.collect(second);
     }
-    let gone = host.monitor.collect_at(&[], true, Duration::from_secs(4));
+    let gone = host.collect_all(&[], 4);
     assert!(gone.function);
     assert!(gone.charts.iter().any(|c| c.obsolete && c.jvm.is_some()));
     let still = host.monitor.collect_at(&[], false, Duration::from_secs(40));
@@ -248,7 +303,8 @@ fn a_reader_that_is_not_ours_is_told_apart() {
     for (program, state) in [("/bin/false", 2), ("/does/not/exist", 2), (other, 3)] {
         let mut host = Host::new(program);
         host.jvm(&perfdata(9, 1));
-        let report = host.collect(1);
+        host.collect(1);
+        let report = host.collect(2);
         assert_eq!(values(&report, "reader")[state].1, 1, "{program}");
         assert!(values(&report, "reader_failures")[3].1 >= 1, "{program}");
     }
@@ -270,4 +326,73 @@ fn the_function_wants_a_user_with_access() {
     let body: Value = serde_json::from_str(&info.body).unwrap();
     assert_eq!(body["type"], "table");
     assert_eq!(body.get("data"), None);
+}
+
+/// The reader state and failures of a report.
+fn state(report: &Report) -> &'static str {
+    let states = values(report, "reader");
+    states.iter().find(|s| s.1 == 1).map_or("", |s| s.0)
+}
+
+#[test]
+fn a_hanging_jvm_delays_nobody() {
+    let mut host = Host::new(READER);
+    let healthy = 5000;
+    host.hanging_jvm(PID);
+    let started = Instant::now();
+    for second in 1..=6 {
+        host.jvm_as(healthy, &perfdata(9, second));
+        let report = host.collect_all(&[PID, healthy], second);
+        if second >= 3 {
+            assert_eq!(
+                values(&report, "platform_threads"),
+                [("live", 9)],
+                "{second}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "a collection waited"
+    );
+
+    // both lanes hang: no reader is left, and the collections still do not wait
+    host.hanging_jvm(PID + 1);
+    let all = [PID, PID + 1, healthy];
+    host.collect_all(&all, 7);
+    std::thread::sleep(Duration::from_millis(1700));
+    let started = Instant::now();
+    let report = host.collect_all(&all, 8);
+    assert!(started.elapsed() < Duration::from_millis(200));
+    assert_eq!(state(&report), "lost");
+    let rows = host.rows(8);
+    assert_eq!(rows[0]("Read"), "Lost");
+    assert_eq!(values(&report, "coverage")[5], ("expired", 2));
+}
+
+#[test]
+fn a_slow_reader_is_replaced_without_waiting_for_it() {
+    // greets as the reader does, then never answers
+    let dir = tempfile::tempdir().unwrap();
+    let slow = dir.path().join("slow-reader");
+    let greeting: String = apps_jvm::wire::hello()
+        .iter()
+        .map(|byte| format!("\\{byte:03o}"))
+        .collect();
+    let script = format!("#!/bin/sh\nprintf '{greeting}' >&0\nexec /bin/sleep 3\n");
+    fs::write(&slow, script).unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut host = Host::new(slow.to_str().unwrap());
+    host.jvm(&perfdata(9, 1));
+    let started = Instant::now();
+    host.collect_all(&[PID], 1);
+    host.collect_all(&[PID], 1);
+    assert!(started.elapsed() < Duration::from_millis(200));
+    assert!(host.monitor.settle(Duration::from_secs(5)));
+    let report = host.collect_all(&[PID], 2);
+    assert_eq!(values(&report, "reader_failures")[0], ("timeouts", 1));
+    assert_eq!(state(&report), "lost");
+    assert_eq!(values(&report, "coverage")[5], ("expired", 1));
 }

@@ -9,11 +9,10 @@ use std::{
 
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, Env, Every, Failure, Instance, Module, ModuleDef, Start,
-    Switch, Table, Toggle, Value, dim, number, read_once, signed,
+    Switch, Table, Toggle, Value, dim, number, proc_module, read_once, signed,
 };
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/sys/fs/btrfs", "btrfs", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/sys/fs/btrfs", "btrfs", Start::Module(start));
 
 const MIB: i32 = 1024 * 1024;
 
@@ -360,14 +359,13 @@ struct Pool {
     devices: Devices<i64, DeviceState>,
 }
 
-impl Device for Option<Pool> {
+impl Device for Pool {
     fn gone(&mut self) {
-        let Some(pool) = self else { return };
-        pool.charts.obsolete();
-        if let Some((_, charts)) = &mut pool.commits {
+        self.charts.obsolete();
+        if let Some((_, charts)) = &mut self.commits {
             charts.obsolete();
         }
-        pool.devices.values_mut().for_each(Device::gone);
+        self.devices.values_mut().for_each(Device::gone);
     }
 }
 

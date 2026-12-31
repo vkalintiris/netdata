@@ -16,6 +16,10 @@ use crate::capabilities::Capabilities;
 /// The most entries a received path may have.
 const MAX_ENTRIES: usize = u16::MAX as usize;
 
+/// The longest text read: [`MAX_ENTRIES`] entries, each with a hostname of 253 bytes and every capability and flag.
+/// A tree of the values takes many times the memory of its text, so this is looked at first.
+const MAX_BYTES: usize = MAX_ENTRIES * 864;
+
 /// `JSON_TOKENER_DEFAULT_DEPTH`: json-c reads no value nested deeper.
 const MAX_DEPTH: usize = 32;
 
@@ -192,10 +196,14 @@ fn write_strings<'a>(out: &mut String, items: impl Iterator<Item = &'a str>) {
     out.push(']');
 }
 
-/// A received text that is not JSON. The stored path stays as it was.
+/// Why a received text is not taken. The stored path stays as it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("cannot parse the stream path JSON")]
-pub struct NotJson;
+pub enum PathError {
+    #[error("cannot parse the stream path JSON")]
+    NotJson,
+    #[error("the stream path JSON of {0} bytes is longer than any path")]
+    TooLong(usize),
+}
 
 /// The result of taking a received path.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -218,14 +226,17 @@ impl StreamPath {
     }
 
     /// Replaces the path with a received one (`stream_path_set_from_json`). Bad entries are left out.
-    pub fn apply(&mut self, json: &str) -> Result<Applied, NotJson> {
+    pub fn apply(&mut self, json: &str) -> Result<Applied, PathError> {
+        if json.len() > MAX_BYTES {
+            return Err(PathError::TooLong(json.len()));
+        }
         // as json-c, take the first value and ignore what follows
         let value: Value = serde_json::Deserializer::from_str(json)
             .into_iter()
             .next()
             .and_then(Result::ok)
             .filter(|v: &Value| !v.is_null() && fits(v, MAX_DEPTH))
-            .ok_or(NotJson)?;
+            .ok_or(PathError::NotJson)?;
 
         let mut applied = Applied::default();
         let mut entries = Vec::new();

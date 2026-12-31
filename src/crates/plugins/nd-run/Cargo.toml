@@ -10,3 +10,9 @@ description = "Runs a command without privileges"
 workspace = true
 
 [dependencies]
+exec-helpers = { workspace = true }
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
+
+[dev-dependencies]
+libc = { workspace = true }
+tempfile = { workspace = true }

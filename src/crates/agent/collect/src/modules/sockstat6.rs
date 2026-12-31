@@ -4,11 +4,11 @@
 use super::sockstat::read_sections;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef, Start,
-    Switch, Toggle, dim,
+    Switch, Toggle, dim, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/sockstat6", "sockstat6", Start::Module(start));
+    proc_module("/proc/net/sockstat6", "sockstat6", Start::Module(start));
 
 #[derive(Default)]
 struct Sockets {

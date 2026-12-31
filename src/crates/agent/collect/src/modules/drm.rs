@@ -9,10 +9,10 @@ use std::{
 
 use crate::{
     ChartDef, Charts, Cx, Dim, Env, Failure, Instance, Module, ModuleDef, Separators, Start, Table,
-    Value, dim, number, read_once, signed,
+    Value, dim, number, proc_module, read_once, signed,
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc("/sys/class/drm", "drm", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/sys/class/drm", "drm", Start::Module(start));
 
 /// Device id, revision and name on each line; `#` starts a comment.
 const PRODUCTS: &str = include_str!("drm_amdgpu_ids.tsv");

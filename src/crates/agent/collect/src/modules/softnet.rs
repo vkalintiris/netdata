@@ -3,11 +3,11 @@
 
 use crate::{
     ChartDef, Charts, Cx, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Table, Value, dim, hex,
+    Start, Table, Value, dim, hex, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/softnet_stat", "softnet", Start::Module(start));
+    proc_module("/proc/net/softnet_stat", "softnet", Start::Module(start));
 
 const MAX_CPUS: usize = 200;
 /// The places of the columns that are shown: processed, dropped, squeezed, received_rps, flow_limit_count.

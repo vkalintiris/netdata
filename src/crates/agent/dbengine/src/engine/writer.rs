@@ -272,7 +272,8 @@ impl Writer {
         let extents = &extents[..count.max(1).min(extents.len())];
         let count = extents.len();
         let first_transaction = self.next_transaction;
-        self.next_transaction += count as u64;
+        // ids are only counted: after a damaged journal they may start near the end of their range
+        self.next_transaction = first_transaction.wrapping_add(count as u64);
         let tier = &self.tier;
         let mut progress = || tier.progress();
         // the journal only after the extents that it names
@@ -280,10 +281,10 @@ impl Writer {
             .data
             .append(extents, &mut progress)
             .and_then(|offsets| {
-                let transactions: Vec<_> = (first_transaction..)
+                let transactions: Vec<_> = (0u64..)
                     .zip(extents.iter().zip(&offsets))
-                    .map(|(id, (extent, &offset))| Transaction {
-                        id,
+                    .map(|(n, (extent, &offset))| Transaction {
+                        id: first_transaction.wrapping_add(n),
                         extent_offset: offset,
                         extent_size: extent.bytes().len() as u32,
                         descriptors: extent.descriptors().to_vec(),

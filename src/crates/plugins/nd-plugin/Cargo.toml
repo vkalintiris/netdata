@@ -1,0 +1,35 @@
+[package]
+name = "nd-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What an external program needs to be a plugin of the daemon: start, output, end, options and Functions"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+nd-base = { workspace = true }
+nd-collect-framework = { workspace = true }
+nd-config = { workspace = true }
+nd-log = { workspace = true }
+nd-plugin-proto = { workspace = true }
+nd-sys = { workspace = true }
+nd-text = { workspace = true }
+netdata-plugin-protocol = { workspace = true }
+netdata-plugin-rt = { workspace = true }
+nix = { workspace = true, features = ["fs", "signal", "user"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
+
+[dev-dependencies]
+nd-plugin-test = { workspace = true }
+tempfile = { workspace = true }
+
+# it runs itself as a plugin
+[[test]]
+name = "program"
+harness = false

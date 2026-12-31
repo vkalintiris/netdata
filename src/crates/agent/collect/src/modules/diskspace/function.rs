@@ -5,7 +5,7 @@ use nd_text::{JsonOptions, JsonWriter, fields};
 
 use crate::{
     Reading, Setup,
-    functions::{bar_column, charts, columns, text_column},
+    function_table::{bar_column, charts, columns, text_column},
 };
 
 pub(crate) const HELP: &str = "Displays filesystem mount points with space utilization, available capacity, and inode usage statistics.";

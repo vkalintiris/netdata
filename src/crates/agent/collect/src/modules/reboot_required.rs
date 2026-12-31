@@ -5,9 +5,11 @@ use std::{fs, os::unix::fs::MetadataExt, path::Path, path::PathBuf};
 
 use nix::unistd::{AccessFlags, access};
 
-use crate::{ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, Start, dim};
+use crate::{
+    ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, Start, dim, proc_module,
+};
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc(
+pub(super) const MODULE: ModuleDef = proc_module(
     "/run/reboot_required",
     "reboot-required",
     Start::Module(start),
@@ -81,7 +83,7 @@ mod tests {
     #[test]
     fn the_flag_comes_and_goes() {
         let host = tempfile::TempDir::new().unwrap();
-        let setup = Setup::with_lxc(MemoryOptions::new([]), host.path().into(), 1, false);
+        let setup = Setup::bare(MemoryOptions::new([]), host.path().into(), 1);
         let mut module = Reboot::new(&setup.env(&MODULE));
         let recorder = Recorder::new();
         let cx = Cx {

@@ -270,7 +270,9 @@ fn conntrack_statistics() {
         let columns: Vec<_> = (first..first + 16).map(|c| format!("{c:08x}")).collect();
         format!("00000123 {}\n", columns.join(" "))
     };
-    let stat = format!("entries ...\n{}{}0001 0002\n", row(1), row(101));
+    let head = "entries  searched found new invalid ignore delete delete_list insert insert_failed drop early_drop \
+                icmp_error  expect_new expect_create expect_delete search_restart";
+    let stat = format!("{head}\n{}{}0001 0002\n", row(1), row(101));
     let host = host(&[
         ("proc/net/stat/nf_conntrack", &stat),
         ("proc/sys/net/netfilter/nf_conntrack_max", "262144\n"),

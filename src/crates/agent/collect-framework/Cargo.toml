@@ -1,0 +1,21 @@
+[package]
+name = "nd-collect-framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "How a collector is written: charts as tables, devices that come and go, files, options, ticks"
+
+[lints]
+workspace = true
+
+[dependencies]
+indexmap = { workspace = true }
+nd-base = { workspace = true }
+nd-config = { workspace = true }
+nd-text = { workspace = true }
+nix = { workspace = true, features = ["feature", "poll", "signal", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

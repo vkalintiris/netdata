@@ -16,13 +16,16 @@ A crate uses only crates of its own layer and of those above it in this table. N
 | Layer | Crates |
 |---|---|
 | Values, machine | `base` value types; `text` formats and patterns; `files` opening files as root; `sys` all that the system is asked, one module for each system (Linux, FreeBSD), and calls without a safe wrapper; `storage` traits of a storage engine; `system-info` machine and build; `cli` the program `netdatacli` and its protocol |
-| Formats, tools | `plugin-proto` lines of plugins and of streaming; `stream-proto` handshake, compression, `stream.conf`; `cloud-proto` protobuf of Cloud; `ml-core` maths and format of the models; `timegroup` averages, percentiles, ...; `config` ini files; `sqlite` opens and migrates the databases; `log` the logs; `status-file` how the last run ended |
+| Formats, tools | `plugin-proto` lines of plugins and of streaming; `stream-proto` handshake, compression, `stream.conf`; `cloud-proto` protobuf of Cloud; `ml-core` maths and format of the models; `timegroup` averages, percentiles, ...; `config` ini files; `collect-framework` how a collector is written, here and in the plugins of `../plugins`; `sqlite` opens and migrates the databases; `log` the logs; `status-file` how the last run ended |
 | Stores | `dbengine` samples on disk; `memdb` samples in memory; `metadata` hosts, charts, dimensions in SQLite; `registry` agents that a browser has seen |
 | Services | `functions` calls of Functions; `process` plugins and scripts; `http` web server; `mqtt` transport to Cloud; `cloud` claim and connection; `ml` training and detection; `query` samples to a table; `weights` correlations; `promql` PromQL and its API |
 | Live data | `model` hosts, charts, dimensions, and how a value becomes a stored sample |
-| Over the live data | `ingest` lines to the model; `streaming` to and from other agents; `contexts` catalogue of all that has samples; `promql-store` what PromQL reads; `health` alerts of `health.d`; `alerts` alerts of `alerts.d`; `exporting` to other databases; `collect` built-in collectors; `statsd`; `dyncfg` configuration from the dashboard |
+| Over the live data | `ingest` lines to the model; `streaming` to and from other agents; `contexts` catalogue of all that has samples; `promql-store` what PromQL reads; `health` alerts of `health.d`; `alerts` alerts of `alerts.d`; `exporting` to other databases; `collect` the built-in collectors, over `collect-framework`; `statsd`; `dyncfg` configuration from the dashboard |
 | Outside view | `api` endpoints; `mcp` Model Context Protocol; `cloud-nodes` what Cloud learns of the nodes; `introspect` Functions about the agent; `pulse` charts about the agent |
 | Program | `netdatad` joins all of them, one module of `src/parts/` for each engine |
+
+The external plugins are in `../plugins`. Those written in Rust collect with `collect-framework` too; `../plugins/nd-plugin` is
+what makes a program of it.
 
 Some engines come from crates outside this directory: `netdata-health-engine` (`../health-engine`), `netdata-alert-rules`
 (`../alert-rules`) and `netdata-promql-engine` (`../promql-engine`).
@@ -30,8 +33,8 @@ Some engines come from crates outside this directory: `netdata-health-engine` (`
 ## The way of a sample
 
 ```text
-plugin                          child                       built-in collector: collect/src/
-  | process/plugins/lines.rs      | http, then                |   schedule.rs, sink.rs (HostSink)
+plugin                          child                       built-in collector: collect/src/modules/
+  | process/plugins/lines.rs      | http, then                |   model.rs (HostSink)
   v                               v streaming/receive/        | statsd: statsd/src/model.rs
 ingest/src/handler.rs           accept.rs, connection.rs      |   (HostCharts)
   |                               |                           |

@@ -10,3 +10,13 @@ description = "Metrics that need root: sensors, power capping, zswap, memory fra
 workspace = true
 
 [dependencies]
+hwmon = { workspace = true }
+nd-plugin = { workspace = true }
+nd-text = { workspace = true }
+nix = { workspace = true, features = ["socket", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+nd-plugin-test = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }

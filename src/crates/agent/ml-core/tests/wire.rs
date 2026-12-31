@@ -291,3 +291,16 @@ fn hostile_nesting_does_not_crash() {
     assert!(decode_payload(payload(&nested).as_bytes(), GUID).is_err());
     assert!(decode_payload(&[b'{', 0xff, b'}'], GUID).is_err());
 }
+
+#[test]
+fn a_text_longer_than_any_model_is_not_parsed() {
+    let guid = ids().machine_guid;
+    let mut payload = format!("{{\"x\":[{}]}}", "0,".repeat(10_000)).into_bytes();
+    let refused = |payload: &[u8]| decode_payload(payload, guid).unwrap_err().to_string();
+    assert_eq!(
+        refused(&payload),
+        "the message of 20008 bytes is longer than any model"
+    );
+    payload = b"{}".to_vec();
+    assert_eq!(refused(&payload), "missing key 'version'");
+}

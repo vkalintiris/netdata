@@ -9,13 +9,12 @@ use crate::{
     Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef, Separators, Setup,
     Start,
     common::{MEMORY, Memory, SWAP, Swap},
-    read_once,
+    proc_module, read_once,
 };
 
 use charts::{CHARTS, SWAPPING};
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/meminfo", "meminfo", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/proc/meminfo", "meminfo", Start::Module(start));
 
 /// The file, in KiB except the numbers of huge pages. None where it matters that the kernel does not say.
 #[derive(Clone, Copy, Debug, Default)]
@@ -200,7 +199,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         setup: env.setup.clone(),
         file: KeptFile::open(path)?,
         keys: Keys::new(KEYS),
-        in_lxc: env.setup.in_lxc,
+        in_lxc: env.setup.shared.in_lxc,
         zswap_enabled: read_once(&zswap).is_ok_and(|text| text.trim() == "Y"),
         ram,
         swap,

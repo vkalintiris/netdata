@@ -3,13 +3,13 @@
 
 use crate::{
     ChartDef, Charts, Cx, DynChart, Env, Failure, Instance, KeptFile, Module, ModuleDef,
-    Separators, Start, Switch, Value, dim, number,
+    Separators, Start, Switch, Value, dim, number, proc_module,
 };
 
 use super::nfs::{counts, section};
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/rpc/nfsd", "nfsd", Start::Module(start));
+    proc_module("/proc/net/rpc/nfsd", "nfsd", Start::Module(start));
 
 const PROC2: [&str; 18] = [
     "null", "getattr", "setattr", "root", "lookup", "readlink", "read", "wrcache", "write",
@@ -39,8 +39,8 @@ const PROC3: [&str; 22] = [
     "pathconf",
     "commit",
 ];
-/// The operations of NFS v4.
-const PROC4OPS: [&str; 71] = [
+/// The operations of NFS v4, by their numbers in the protocol.
+const PROC4OPS: [&str; 76] = [
     "unused_op0",
     "unused_op1",
     "future_op2",
@@ -112,6 +112,11 @@ const PROC4OPS: [&str; 71] = [
     "read_plus",
     "seek",
     "write_same",
+    "clone",
+    "getxattr",
+    "setxattr",
+    "listxattrs",
+    "removexattr",
 ];
 
 #[derive(Default)]
@@ -333,11 +338,11 @@ impl Module for Nfsd {
                 }
                 Some("net") => sample.net = section(words),
                 Some("rpc") => sample.rpc = section(words),
-                Some("proc2") => counts(&mut self.proc2, cx, &PROC2, words),
-                Some("proc3") => counts(&mut self.proc3, cx, &PROC3, words),
+                Some("proc2") => counts(&mut self.proc2, cx, PROC2.into_iter(), words),
+                Some("proc3") => counts(&mut self.proc3, cx, PROC3.into_iter(), words),
                 // how many there are, and then those
                 Some("proc4") => sample.proc4 = section(words.skip(1)),
-                Some("proc4ops") => counts(&mut self.proc4ops, cx, &PROC4OPS, words),
+                Some("proc4ops") => counts(&mut self.proc4ops, cx, PROC4OPS.into_iter(), words),
                 _ => {}
             }
         }

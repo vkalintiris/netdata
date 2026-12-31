@@ -3,9 +3,10 @@
 
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Start, dim, number,
+    proc_module,
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef::proc(
+pub(super) const MODULE: ModuleDef = proc_module(
     "/proc/sys/kernel/random/entropy_avail",
     "entropy",
     Start::Module(start),

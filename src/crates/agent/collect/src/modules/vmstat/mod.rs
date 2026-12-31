@@ -7,15 +7,14 @@ use crate::{
     Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef, Separators, Start,
     Toggle,
     common::{PAGE_FAULTS, PageFaults},
-    read_once, sys,
+    proc_module, read_once, sys,
 };
 
 use charts::CHARTS;
 
 use super::numa;
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/vmstat", "vmstat", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/proc/vmstat", "vmstat", Start::Module(start));
 
 /// The counters of the file that have a chart.
 #[derive(Clone, Copy, Debug, Default)]

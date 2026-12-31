@@ -3,11 +3,11 @@
 
 use crate::{
     ChartDef, Charts, Cx, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Switch, Table, Toggle, Value, decimal, dim, hex, number,
+    Start, Switch, Table, Toggle, Value, decimal, dim, hex, number, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/wireless", "wireless", Start::Module(start));
+    proc_module("/proc/net/wireless", "wireless", Start::Module(start));
 
 struct Link {
     status: u64,

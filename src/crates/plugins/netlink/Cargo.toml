@@ -1,0 +1,18 @@
+[package]
+name = "netlink"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Asks the kernel for a dump over netlink"
+
+[lints]
+workspace = true
+
+[features]
+# builders of netlink bytes, for the tests of the programs that read them
+testing = []
+
+# one of the programs that use this runs as root
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["socket", "time", "uio"] }

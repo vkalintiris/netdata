@@ -6,11 +6,11 @@ use nix::unistd::{SysconfVar, sysconf};
 
 use crate::{
     ChartDef, Charts, Cx, Dim, Env, Every, Factor, Failure, Instance, KeptFile, Key, Keys, Module,
-    ModuleDef, Separators, Start, Switch, Toggle, dim, number, read_once,
+    ModuleDef, Separators, Start, Switch, Toggle, dim, number, proc_module, read_once,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/net/sockstat", "sockstat", Start::Module(start));
+    proc_module("/proc/net/sockstat", "sockstat", Start::Module(start));
 
 const WORDS: Separators = Separators::new(":");
 

@@ -1,0 +1,19 @@
+[package]
+name = "nd-plugin-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The daemon's reader of plugins, for the tests of plugins"
+
+[lints]
+workspace = true
+
+[dependencies]
+nd-base = { workspace = true }
+nd-functions = { workspace = true }
+nd-ingest = { workspace = true }
+nd-memdb = { workspace = true }
+nd-model = { workspace = true }
+nd-plugin-proto = { workspace = true }
+nd-system-info = { workspace = true }

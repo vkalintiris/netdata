@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One collection: which processes are read, what became of each, and the charts and table rows
-//! that follow.
+//! One collection: what was read since the last one, which JVMs are asked for next, and the charts
+//! and table rows that follow.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::charts::{COVERAGE, ChartDef, DISCOVERY, FAILURES, OMISSIONS, READER};
 use crate::history::{Admission, Candidate, Histories, MAX_HISTORIES, SIGHTINGS};
-use crate::identity::{Namespace, role};
+use crate::identity::role;
 use crate::launch::{LaunchName, launch_name};
 use crate::perfdata::{Policy, Reading, Signal};
-use crate::pool::{Miss, Pool, ReaderState};
+use crate::pool::{Failures, Finished, Miss, Pool, ReaderState};
 use crate::procfs;
 use crate::program::ReaderProgram;
 use crate::report::{Chart, Process, Report};
@@ -42,6 +42,8 @@ pub enum StartError {
     Root,
     /// The kernel cannot filter system calls the way the reader needs.
     Kernel,
+    /// There is no system call filter for this processor.
+    Processor,
 }
 
 impl std::fmt::Display for StartError {
@@ -49,6 +51,7 @@ impl std::fmt::Display for StartError {
         f.write_str(match self {
             StartError::Root => "the real user or group is root",
             StartError::Kernel => "the kernel has no seccomp action to kill a process",
+            StartError::Processor => "no system call filter for this processor",
         })
     }
 }
@@ -65,23 +68,93 @@ fn since_boot() -> Duration {
 }
 
 pub(crate) fn wall_ms() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    epoch_ms(SystemTime::now())
+}
+
+/// The latest result of one JVM.
+struct Latest {
+    outcome: Result<Reading, Miss>,
+    /// Time since boot and wall clock of the reading.
+    at: Duration,
+    wall: SystemTime,
+    progress: Progress,
+    /// Not yet sent to its charts.
+    unsent: bool,
 }
 
 /// What is remembered of one JVM between collections.
 #[derive(Default)]
 struct Memory {
     sightings: u32,
-    /// Outer `None`: the command line was not read yet.
+    /// Outer `None`: the command line was not known yet.
     launch: Option<Option<LaunchName>>,
     /// The JVM's clock, when its value was first seen, and whether it had moved.
     timer: Option<(u64, Duration, bool)>,
-    /// Time since boot and wall clock in milliseconds of the last reading.
-    last_read: Option<(Duration, u64)>,
+    latest: Option<Latest>,
+    /// Whether the counters sent last had no rate yet; `None` if there were none.
+    baseline: Option<bool>,
+}
+
+/// Where a detected JVM counts in the coverage chart; the order of its dimensions.
+#[derive(Clone, Copy)]
+enum Coverage {
+    Complete,
+    Partial,
+    Unavailable,
+    Waiting,
+    Excluded,
+    Expired,
+}
+
+#[derive(Default)]
+struct Tally([u64; 6]);
+
+impl Tally {
+    fn add(&mut self, coverage: Coverage, count: u64) {
+        if let Some(sum) = self.0.get_mut(coverage as usize) {
+            *sum += count;
+        }
+    }
+}
+
+/// The collection that rows are made for.
+#[derive(Clone, Copy)]
+struct Cycle<'a> {
+    candidates: &'a [Candidate],
+    complete: bool,
+    now: Duration,
+}
+
+/// What the rows of one collection come to.
+#[derive(Default)]
+struct Totals {
+    coverage: Tally,
+    /// JVMs without charts because of the limits.
+    limited: u64,
+    /// JVMs beyond those that are read.
+    deferred: u64,
 }
 
 impl Memory {
+    /// Takes a finished job in, read at `at` since boot.
+    fn accept(&mut self, finished: &Finished, at: Duration, lifetime: Duration) {
+        let mut outcome = finished.outcome;
+        let mut progress = Progress::Unknown;
+        if let Ok(reading) = &outcome {
+            match self.progress(reading.ticks, at, lifetime) {
+                Some(judged) => progress = judged,
+                None => outcome = Err(Miss::BadReply),
+            }
+        }
+        self.latest = Some(Latest {
+            outcome,
+            at,
+            wall: finished.wall,
+            progress,
+            unsent: true,
+        });
+    }
+
     /// Judges the JVM's clock: one that stands still for a whole lifetime is a stopped JVM.
     fn progress(&mut self, ticks: Signal, now: Duration, lifetime: Duration) -> Option<Progress> {
         let Some(ticks) = ticks.value() else {
@@ -130,6 +203,9 @@ impl Monitor {
             return Err(StartError::Root);
         }
         let actions = procfs::record("/proc/sys/kernel/seccomp/actions_avail".as_ref());
+        if seccompiler::TargetArch::try_from(std::env::consts::ARCH).is_err() {
+            return Err(StartError::Processor);
+        }
         if !actions.is_some_and(|a| String::from_utf8_lossy(&a).contains("kill_process")) {
             return Err(StartError::Kernel);
         }
@@ -164,7 +240,7 @@ impl Monitor {
     /// One collection. `processes` holds what apps.plugin saw; `complete` is false when it could
     /// not read all of them, so that nothing may be concluded from a missing one.
     ///
-    /// Returns within half the interval.
+    /// Never waits for a JVM: the values are those read since the last call.
     pub fn collect(&mut self, processes: &[Process<'_>], complete: bool) -> Report {
         self.collect_at(processes, complete, since_boot())
     }
@@ -176,25 +252,11 @@ impl Monitor {
         complete: bool,
         now: Duration,
     ) -> Report {
-        let lifetime = self.options.interval * 3 / 2;
-        let mut excluded = 0;
-        let mut jvms: Vec<&Process<'_>> = Vec::new();
-        for process in processes {
-            // an exited process stays in /proc until its parent waits for it
-            if process.command != crate::COMMAND || matches!(process.state, 'Z' | 'X') {
-                continue;
-            }
-            if process.uid == 0 {
-                excluded += 1;
-            } else if process.pid != 0 && process.start_ticks != 0 && process.uid != u32::MAX {
-                jvms.push(process);
-            }
-        }
-        jvms.sort_by_key(|p| p.pid);
-
+        let (jvms, excluded) = monitored(processes);
         let candidates: Vec<Candidate> = jvms.iter().map(|p| self.observe(p)).collect();
         let owners: HashSet<Owner> = candidates.iter().map(|c| c.owner).collect();
         self.memory.retain(|owner, _| owners.contains(owner));
+        self.absorb(now);
 
         let mut charts = Vec::new();
         if complete {
@@ -214,128 +276,36 @@ impl Monitor {
         }
 
         let selected = self.select(&candidates, complete);
-        let deferred = candidates.len() - selected.len();
-        let to_read: Vec<Owner> = selected
+        let asked: Vec<Owner> = selected
             .iter()
             .filter_map(|&i| Some(candidates.get(i)?.owner))
             .collect();
-        let mut outcomes = self.pool.read(&to_read, self.options.interval / 2);
-        let (reader, failures) = self.pool.state();
+        self.pool.submit(&asked);
 
-        let mut rows = Vec::new();
-        let mut coverage = [0u64; 6];
-        coverage[4] = excluded;
-        let mut limited = 0;
-        for &index in &selected {
-            let (Some(candidate), Some(&process)) = (candidates.get(index), jvms.get(index)) else {
-                continue;
-            };
-            let memory = self.memory.entry(candidate.owner).or_default();
-            let mut outcome = outcomes.remove(&candidate.owner);
-            let mut progress = Progress::Unknown;
-            if let Some(Ok(reading)) = &outcome {
-                match memory.progress(reading.ticks, now, lifetime) {
-                    Some(judged) => {
-                        progress = judged;
-                        memory.last_read = Some((now, wall_ms()));
-                    }
-                    None => outcome = Some(Err(Miss::BadReply)),
-                }
-            }
-            let last_read = memory.last_read;
-            let reading = match &outcome {
-                Some(Ok(reading)) => Some(*reading),
-                _ => None,
-            };
-            let fresh = reading.filter(|_| progress != Progress::Stalled);
-            let selection =
-                self.histories
-                    .select(&candidates, index, complete, fresh.is_some(), now);
-            let labels = candidate.role.labels(reading.map_or(0, |r| r.java_major));
-            let mut baseline = None;
-            if let Some(reading) = &fresh {
-                if selection.admission == Admission::Admitted {
-                    let published = self.histories.publish(&selection, reading, labels.clone());
-                    let counted = reading.young_collections.value().is_some()
-                        || reading.full_collections.value().is_some()
-                        || reading.g1_concurrent_phases.value().is_some();
-                    baseline = counted.then_some(published.baseline);
-                    charts.extend(published.charts);
-                }
-            }
-            limited += u64::from(selection.admission == Admission::Limited);
-
-            let timed_out = matches!(outcome, Some(Err(Miss::TimedOut)));
-            let slot = if timed_out || progress == Progress::Stalled {
-                5
-            } else if outcome.is_none() || selection.admission == Admission::Observing {
-                3
-            } else {
-                match (&fresh, selection.admission) {
-                    (Some(reading), Admission::Admitted) => usize::from(!complete_signals(reading)),
-                    _ => 2,
-                }
-            };
-            if let Some(count) = coverage.get_mut(slot) {
-                *count += 1;
-            }
-
-            let contexts = selection.key.as_deref().map(|k| self.histories.contexts(k));
-            rows.push(Row {
-                labels,
-                pid: process.pid,
-                start_ticks: process.start_ticks,
-                rss_bytes: process.rss_bytes,
-                outcome,
-                progress,
-                admission: selection.admission,
-                key: selection.key,
-                last_read,
-                baseline,
-                contexts: contexts.unwrap_or_default(),
-            });
-        }
-
-        let discovery_partial = !complete;
-        self.host_chart(
-            &mut charts,
-            &DISCOVERY,
-            &[
-                u64::from(complete && deferred == 0),
-                u64::from(discovery_partial),
-                0,
-                u64::from(deferred > 0),
-            ],
-        );
-        let mut states = [0; 5];
-        let state = match reader {
-            ReaderState::Offline => 0,
-            ReaderState::Online => 1,
-            ReaderState::Lost => 2,
-            ReaderState::Incompatible => 3,
+        let mut totals = Totals {
+            deferred: (candidates.len() - selected.len()) as u64,
+            ..Totals::default()
         };
-        if let Some(slot) = states.get_mut(state) {
-            *slot = 1;
+        totals.coverage.add(Coverage::Excluded, excluded);
+        let cycle = Cycle {
+            candidates: &candidates,
+            complete,
+            now,
+        };
+        let mut rows = Vec::new();
+        for &index in &selected {
+            if let Some(&process) = jvms.get(index) {
+                let row = self.row(cycle, index, process, &mut totals, &mut charts);
+                rows.extend(row);
+            }
         }
-        self.host_chart(&mut charts, &READER, &states);
-        self.host_chart(&mut charts, &OMISSIONS, &[deferred as u64, limited, 0]);
-        self.host_chart(&mut charts, &COVERAGE, &coverage);
-        self.host_chart(
-            &mut charts,
-            &FAILURES,
-            &[
-                failures.timeouts,
-                failures.exits,
-                failures.invalid_replies,
-                failures.startup,
-                failures.transport,
-            ],
-        );
 
+        let (reader, failures) = self.pool.state();
+        self.host_charts(&mut charts, complete, &totals, reader, failures);
         self.table.set(Snapshot {
             taken: Some(now),
-            partial: discovery_partial,
-            deferred: deferred as u64,
+            partial: !complete,
+            deferred: totals.deferred,
             excluded,
             reader,
             rows,
@@ -346,6 +316,148 @@ impl Monitor {
         }
     }
 
+    /// Waits until every JVM asked for was read, or `limit` has passed. For tests.
+    #[doc(hidden)]
+    pub fn settle(&self, limit: Duration) -> bool {
+        self.pool.settle(limit)
+    }
+
+    /// Takes in what the pool finished.
+    fn absorb(&mut self, now: Duration) {
+        let lifetime = self.options.interval * 3 / 2;
+        let instant = Instant::now();
+        for finished in self.pool.take() {
+            if let Some(memory) = self.memory.get_mut(&finished.owner) {
+                let age = instant.saturating_duration_since(finished.read);
+                memory.accept(&finished, now.saturating_sub(age), lifetime);
+            }
+        }
+    }
+
+    /// The table row of one JVM; its charts are added if it has a new reading.
+    fn row(
+        &mut self,
+        cycle: Cycle<'_>,
+        index: usize,
+        process: &Process<'_>,
+        totals: &mut Totals,
+        charts: &mut Vec<Chart>,
+    ) -> Option<Row> {
+        let Cycle {
+            candidates,
+            complete,
+            now,
+        } = cycle;
+        let candidate = candidates.get(index)?;
+        let lifetime = self.options.interval * 3 / 2;
+        let hangs = self.pool.hangs(candidate.owner);
+        let memory = self.memory.get_mut(&candidate.owner)?;
+
+        let latest = memory.latest.as_mut();
+        let last_read = latest.as_ref().map(|l| (l.at, epoch_ms(l.wall)));
+        let usable = latest.filter(|l| now.saturating_sub(l.at) <= lifetime);
+        let mut outcome = None;
+        let mut progress = Progress::Unknown;
+        let mut unsent = None;
+        if let Some(latest) = usable {
+            outcome = Some(latest.outcome);
+            progress = latest.progress;
+            unsent = std::mem::take(&mut latest.unsent).then_some(latest.wall);
+        } else if hangs {
+            outcome = Some(Err(Miss::TimedOut));
+        }
+        let reading = match outcome {
+            Some(Ok(reading)) => Some(reading),
+            _ => None,
+        };
+        let fresh = reading.filter(|_| progress != Progress::Stalled);
+
+        let selection = self
+            .histories
+            .select(candidates, index, complete, fresh.is_some(), now);
+        let labels = candidate.role.labels(reading.map_or(0, |r| r.java_major));
+        let admitted = selection.admission == Admission::Admitted;
+        if let (Some(reading), Some(wall), true) = (fresh, unsent, admitted) {
+            let published = self.histories.publish(&selection, &reading, labels.clone());
+            memory.baseline = counters(&reading).then_some(published.baseline);
+            charts.extend(published.charts.into_iter().map(|mut chart| {
+                chart.read_at = (!chart.values.is_empty()).then_some(wall);
+                chart
+            }));
+        }
+        totals.limited += u64::from(selection.admission == Admission::Limited);
+
+        let expired = outcome.is_none() && last_read.is_some();
+        let timed_out = matches!(outcome, Some(Err(Miss::TimedOut)));
+        let coverage = if expired || timed_out || progress == Progress::Stalled {
+            Coverage::Expired
+        } else if outcome.is_none() || selection.admission == Admission::Observing {
+            Coverage::Waiting
+        } else {
+            match fresh {
+                Some(reading) if admitted && complete_signals(&reading) => Coverage::Complete,
+                Some(_) if admitted => Coverage::Partial,
+                _ => Coverage::Unavailable,
+            }
+        };
+        totals.coverage.add(coverage, 1);
+
+        let contexts = selection.key.as_deref().map(|k| self.histories.contexts(k));
+        Some(Row {
+            labels,
+            pid: process.pid,
+            start_ticks: process.start_ticks,
+            rss_bytes: process.rss_bytes,
+            outcome,
+            progress,
+            admission: selection.admission,
+            key: selection.key,
+            last_read,
+            baseline: fresh.and(memory.baseline),
+            contexts: contexts.unwrap_or_default(),
+        })
+    }
+
+    fn host_charts(
+        &mut self,
+        charts: &mut Vec<Chart>,
+        complete: bool,
+        totals: &Totals,
+        reader: ReaderState,
+        failures: Failures,
+    ) {
+        let deferred = totals.deferred;
+        let discovery = [
+            u64::from(complete && deferred == 0),
+            u64::from(!complete),
+            // apps.plugin does not collect at all when it cannot list processes
+            0,
+            u64::from(deferred > 0),
+        ];
+        self.host_chart(charts, &DISCOVERY, &discovery);
+        let states = [
+            ReaderState::Offline,
+            ReaderState::Online,
+            ReaderState::Lost,
+            ReaderState::Incompatible,
+        ];
+        let mut online = [0; 5];
+        for (slot, state) in online.iter_mut().zip(states) {
+            *slot = u64::from(state == reader);
+        }
+        self.host_chart(charts, &READER, &online);
+        self.host_chart(charts, &OMISSIONS, &[deferred, totals.limited, 0]);
+        self.host_chart(charts, &COVERAGE, &totals.coverage.0);
+        let failures = [
+            failures.timeouts,
+            failures.exits,
+            failures.invalid_replies,
+            failures.startup,
+            failures.transport,
+        ];
+        self.host_chart(charts, &FAILURES, &failures);
+    }
+
     /// Updates what is known of one JVM and says what it is part of.
     fn observe(&mut self, process: &Process<'_>) -> Candidate {
         let owner = Owner {
@@ -353,38 +465,14 @@ impl Monitor {
             start_ticks: process.start_ticks,
             uid: process.uid,
         };
-        let proc = &self.options.proc_root;
-        let namespace = |pid: u32| {
-            let status = procfs::record(&proc.join(format!("{pid}/status")));
-            let pids = status.as_deref().and_then(procfs::namespace_pids);
-            pids.map_or_else(Namespace::default, |pids| Namespace {
-                depth: pids.len(),
-                inner_pid: pids.last().copied().unwrap_or(0),
-            })
-        };
-        let own = namespace(process.pid);
-        let parent = process
-            .parent
-            .as_ref()
-            .map(|p| namespace(p.pid))
-            .unwrap_or_default();
-
         let memory = self.memory.entry(owner).or_default();
         memory.sightings = (memory.sightings + 1).min(SIGHTINGS);
-        if memory.launch.is_none() {
-            let command_line = procfs::record(&proc.join(format!("{}/cmdline", process.pid)));
-            // the PID may belong to another process by now
-            let stat = procfs::record(&proc.join(format!("{}/stat", process.pid)));
-            let identity = Some((process.pid, crate::COMMAND.as_bytes(), process.start_ticks));
-            if stat.as_deref().and_then(procfs::stat_identity) == identity {
-                memory.launch = command_line
-                    .filter(|line| !line.is_empty())
-                    .map(|line| launch_name(&line));
-            }
+        if memory.launch.is_none() && !process.command_line.is_empty() {
+            memory.launch = Some(launch_name(process.command_line));
         }
         Candidate {
             owner,
-            role: role(process, own, parent, memory.launch.clone().flatten()),
+            role: role(process, memory.launch.clone().flatten()),
             sightings: memory.sightings,
         }
     }
@@ -439,6 +527,7 @@ impl Monitor {
                 .map(|d| d.name)
                 .zip(values.iter().copied())
                 .collect(),
+            read_at: None,
         });
     }
 
@@ -452,10 +541,43 @@ impl Monitor {
                     obsolete: true,
                     labels: Vec::new(),
                     values: Vec::new(),
+                    read_at: None,
                 });
             }
         }
     }
+}
+
+/// The JVMs to monitor among the processes, in the order of their PIDs, and the number of those
+/// of root.
+fn monitored<'a, 'p>(processes: &'a [Process<'p>]) -> (Vec<&'a Process<'p>>, u64) {
+    let mut excluded = 0;
+    let mut jvms = Vec::new();
+    for process in processes {
+        // an exited process stays in /proc until its parent waits for it
+        if process.command != crate::COMMAND || matches!(process.state, 'Z' | 'X') {
+            continue;
+        }
+        if process.uid == 0 {
+            excluded += 1;
+        } else if process.pid != 0 && process.start_ticks != 0 && process.uid != u32::MAX {
+            jvms.push(process);
+        }
+    }
+    jvms.sort_by_key(|p| p.pid);
+    (jvms, excluded)
+}
+
+fn epoch_ms(time: SystemTime) -> u64 {
+    let since = time.duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Whether the reading has any counter.
+fn counters(reading: &Reading) -> bool {
+    reading.young_collections.value().is_some()
+        || reading.full_collections.value().is_some()
+        || reading.g1_concurrent_phases.value().is_some()
 }
 
 /// Everything that this kind of JVM can report was read.

@@ -101,6 +101,19 @@ fn number(value: Option<&str>, default: i64) -> i64 {
     value.map_or(default, |v| str2ll_encoded(v.as_bytes()))
 }
 
+/// `value` as the type of the option `name`: the nearest it can hold, where C cuts off the upper bits.
+fn fit<T>(name: &str, value: impl Into<i128>, min: T, max: T) -> T
+where
+    T: TryFrom<i128> + Copy + std::fmt::Display,
+{
+    let value = value.into();
+    T::try_from(value).unwrap_or_else(|_| {
+        let used = if value < 0 { min } else { max };
+        tracing::warn!("stream.conf: '{name} = {value}' is out of range, using {used}");
+        used
+    })
+}
+
 fn flag(conf: &impl ConfLookup, section: &str, name: &str, default: bool) -> bool {
     option(conf, section, name).map_or(default, boolean)
 }
@@ -116,7 +129,9 @@ fn duration(conf: &impl ConfLookup, section: &str, name: &str, default: Seconds)
 fn update_every(conf: &impl ConfLookup, machine_guid: &str, default: i32) -> i32 {
     let value = match option(conf, machine_guid, "update every") {
         None => default.wrapping_abs(),
-        Some(value) => duration_seconds(value).map_or(default, |v| v as i32),
+        Some(value) => {
+            duration_seconds(value).map_or(default, |v| fit("update every", v, i32::MIN, i32::MAX))
+        }
     };
     if value < 0 { 1 } else { value }
 }
@@ -223,21 +238,24 @@ impl StreamConf {
         enabled &= !incomplete;
 
         let default_buffer = 10 * 1024 * 1024;
-        let mut buffer_max_size = get("buffer size")
+        let size = get("buffer size")
             .and_then(|v| size::parse(v, "B"))
-            .map(|parsed| parsed.value)
-            .unwrap_or(default_buffer) as u32;
+            .map_or(default_buffer, |parsed| parsed.value);
+        let mut buffer_max_size = fit("buffer size", size, 0, u32::MAX);
         // the old name is read again as a plain number when both are written
         if conf.get(STREAM, "buffer size").is_some() {
             let again = number(
                 conf.get(STREAM, "buffer size bytes"),
                 i64::from(buffer_max_size),
             );
-            buffer_max_size = again as u32;
+            buffer_max_size = fit("buffer size bytes", again, 0, u32::MAX);
         }
 
         let levels = defaults.compression_levels;
-        let level = |name, default: i32| number(get(name), i64::from(default)) as i32;
+        let level = |name, default: i32| {
+            let value = number(get(name), i64::from(default));
+            fit(name, value, i32::MIN, i32::MAX)
+        };
 
         Self {
             enabled,
@@ -249,9 +267,18 @@ impl StreamConf {
             reconnect_delay_s: Seconds::from(duration(conf, STREAM, "reconnect delay", 15) as u32)
                 .max(5),
             timeout_s: Seconds::from(duration(conf, STREAM, "timeout", 300) as i32),
-            default_port: number(get("default port"), 19999) as u16,
-            initial_clock_resync_iterations: number(get("initial clock resync iterations"), 60)
-                as u16,
+            default_port: fit(
+                "default port",
+                number(get("default port"), 19999),
+                0,
+                u16::MAX,
+            ),
+            initial_clock_resync_iterations: fit(
+                "initial clock resync iterations",
+                number(get("initial clock resync iterations"), 60),
+                0,
+                u16::MAX,
+            ),
             compression_enabled: flag(conf, STREAM, "enable compression", true),
             compression_levels: CompressionLevels {
                 zstd: level("zstd compression level", levels.zstd),
@@ -306,7 +333,8 @@ impl StreamConf {
             option(conf, api_key, "retention"),
             i64::from(defaults.history_entries),
         );
-        let history = number(option(conf, machine_guid, "retention"), history) as i32;
+        let history = number(option(conf, machine_guid, "retention"), history);
+        let history = fit("retention", history, i32::MIN, i32::MAX);
 
         let health = |section, default| {
             option(conf, section, "health enabled")

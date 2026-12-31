@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::io::Write as _;
 use std::time::Duration;
 
 use common::*;
@@ -30,6 +31,13 @@ async fn daemon_role() {
     // one that ended: its group must be forgotten
     let mut gone = spawner.spawn(&Command::shell("exit 0")).unwrap();
     gone.wait().await;
+    // The keeper knows the groups from here on. The scripts may write their numbers before that.
+    let mut file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    writeln!(file, "{}", std::process::id()).unwrap();
     tokio::time::sleep(Duration::from_secs(60)).await;
 }
 
@@ -44,10 +52,11 @@ async fn killing_the_daemon_ends_the_groups() {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let children = pids(&file, 4).await;
-        assert!(children.iter().all(|&p| alive(p)));
+        // four of the scripts and the daemon itself
+        let started = pids(&file, 5).await;
+        assert!(started.iter().all(|&p| alive(p)));
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(daemon.id() as i32), signal).unwrap();
         daemon.wait().unwrap();
-        wait_until("the children", || children.iter().all(|&p| !alive(p))).await;
+        wait_until("the children", || started.iter().all(|&p| !alive(p))).await;
     }
 }

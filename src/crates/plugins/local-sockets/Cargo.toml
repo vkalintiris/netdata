@@ -13,8 +13,10 @@ workspace = true
 thiserror = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { workspace = true, features = ["dir", "fs", "sched", "socket", "time", "uio"] }
+netlink = { workspace = true }
+nix = { workspace = true, features = ["dir", "fs", "sched", "socket"] }
 
 [dev-dependencies]
 libc = { workspace = true }
+netlink = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

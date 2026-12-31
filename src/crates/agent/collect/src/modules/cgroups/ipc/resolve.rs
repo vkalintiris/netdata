@@ -10,8 +10,8 @@ use std::{
 
 use super::store::{Store, bases, identity};
 use crate::{
-    file,
     modules::cgroups::{Cgroup, directory},
+    read_once,
 };
 
 /// It goes up: after the slashes comes `..`.
@@ -103,7 +103,7 @@ fn base_of_own<'a>(store: &'a Store, host_prefix: &Path) -> Option<&'a [u8]> {
     } else {
         PathBuf::from("/proc/self/cgroup")
     };
-    let content = file::read_once(&proc).ok()?;
+    let content = read_once(&proc).ok()?;
     let own = own_path(&content).filter(|own| *own != "/")?;
     // the own path is that of the mounts which the daemon sees without the prefix of the host
     let directory_of = bases(&store.snapshot.hierarchy)

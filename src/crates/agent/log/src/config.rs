@@ -36,6 +36,8 @@ pub struct Settings {
     pub syslog_socket: PathBuf,
     /// Sends the stderr of the process to the collector log, when that is a file.
     pub redirect_stderr: bool,
+    /// The process is a plugin: what says nothing else has the source `collector`, not `daemon`.
+    pub is_plugin: bool,
 }
 
 impl Settings {
@@ -65,6 +67,38 @@ impl Settings {
             journal_socket: None,
             syslog_socket: PathBuf::from(nd_sys::SYSLOG_SOCKET),
             redirect_stderr: false,
+            is_plugin: false,
+        }
+    }
+
+    /// Those of a plugin, from the variables that [`Logger::child_env`](crate::Logger::child_env) gave it. Plugins log to
+    /// the journal, syslog or stderr.
+    pub fn of_plugin(variable: impl Fn(&str) -> Option<String>, stderr_is_journal: bool) -> Self {
+        let number =
+            |name: &str| variable(name).map(|text| nd_text::number::str2u(text.as_bytes()));
+        let method = match variable("NETDATA_LOG_METHOD").as_deref() {
+            Some(known @ ("journal" | "syslog" | "stderr")) => known.to_owned(),
+            _ if stderr_is_journal => "journal".to_owned(),
+            _ => "stderr".to_owned(),
+        };
+        let output = match variable("NETDATA_LOG_FORMAT").as_deref() {
+            Some(format @ ("json" | "journal" | "logfmt")) => format!("{format}@{method}"),
+            _ => method,
+        };
+        let limit = FloodLimit::default();
+        Self {
+            facility: variable("NETDATA_SYSLOG_FACILITY").unwrap_or_else(|| "daemon".to_owned()),
+            flood_period: number("NETDATA_ERRORS_THROTTLE_PERIOD").unwrap_or(limit.period),
+            flood_logs: number("NETDATA_ERRORS_PER_PERIOD").unwrap_or(limit.logs),
+            daemon: output.clone(),
+            collector: output.clone(),
+            access: output.clone(),
+            health: output.clone(),
+            aclk: output,
+            host_prefix: variable("NETDATA_HOST_PREFIX").unwrap_or_default(),
+            journal_socket: variable("NETDATA_SYSTEMD_JOURNAL_PATH").map(PathBuf::from),
+            is_plugin: true,
+            ..Self::defaults("", false, variable("NETDATA_LOG_LEVEL").as_deref())
         }
     }
 }
@@ -108,6 +142,8 @@ pub(crate) struct Config {
     pub(crate) journal_socket: Option<PathBuf>,
     pub(crate) syslog_socket: PathBuf,
     pub(crate) redirect_stderr: bool,
+    /// Of what says nothing else, and of the logger itself.
+    pub(crate) own_source: Source,
 }
 
 impl Config {
@@ -130,6 +166,7 @@ impl Config {
             journal_socket: None,
             syslog_socket: PathBuf::from(nd_sys::SYSLOG_SOCKET),
             redirect_stderr: false,
+            own_source: Source::Daemon,
         }
     }
 
@@ -177,6 +214,11 @@ impl Config {
             journal_socket: settings.journal_socket.clone(),
             syslog_socket: settings.syslog_socket.clone(),
             redirect_stderr: settings.redirect_stderr,
+            own_source: if settings.is_plugin {
+                Source::Collector
+            } else {
+                Source::Daemon
+            },
         };
         (config, errors)
     }

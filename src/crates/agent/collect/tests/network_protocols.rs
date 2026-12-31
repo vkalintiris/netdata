@@ -295,7 +295,7 @@ fn registered_and_sampled() {
     host.write(SNMP, INITIAL);
     host.write(SNMP6, INITIAL6);
     let options = MemoryOptions::new([]);
-    let setup = Setup::with_lxc(options.clone(), host.dir.path().into(), 1, false);
+    let setup = Setup::bare(options.clone(), host.dir.path().into(), 1);
     let running = start(&[], &setup, Recorder::new());
     let functions = Functions::new(Limits::default());
     let ours = functions.host(());

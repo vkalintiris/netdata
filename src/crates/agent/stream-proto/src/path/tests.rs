@@ -128,8 +128,8 @@ fn replacing() {
     assert!(!path.is_before_us(Uuid::nil(), Uuid::nil(), 1));
     assert_eq!(path.reboot_time_ms(id(PARENT)), 12);
 
-    assert_eq!(path.apply("{"), Err(NotJson));
-    assert_eq!(path.apply("null"), Err(NotJson));
+    assert_eq!(path.apply("{"), Err(PathError::NotJson));
+    assert_eq!(path.apply("null"), Err(PathError::NotJson));
     assert_eq!(path.entries().len(), 2);
     assert!(path.apply("{}").unwrap().changed);
     assert!(path.entries().is_empty());
@@ -207,4 +207,41 @@ fn nesting_depth() {
     };
     assert!(nested(32, "") && nested(31, "1"));
     assert!(!nested(32, "1") && !nested(32, "{}") && !nested(33, ""));
+}
+
+/// The longest entry an agent writes: a hostname as long as DNS has them, every capability and flag.
+fn longest_entry(n: u32) -> String {
+    let id = Uuid::from_u128(u128::from(n) + 1);
+    let own = PathEntry {
+        hostname: "h".repeat(253),
+        host_id: id,
+        node_id: id,
+        claim_id: id,
+        hops: i16::MAX,
+        since: i64::MAX,
+        first_time: i64::MAX,
+        start_time_ms: u32::MAX,
+        shutdown_time_ms: u32::MAX,
+        capabilities: Capabilities::all(),
+        flags: PathFlags::all(),
+    };
+    let json = StreamPath::default().to_json(&own);
+    let from = json.find("[{").unwrap() + 1;
+    json[from..json.len() - 2].to_string()
+}
+
+#[test]
+fn the_longest_honest_path_is_taken_and_a_longer_text_is_not_parsed() {
+    let entries: Vec<String> = (0..u32::from(u16::MAX)).map(longest_entry).collect();
+    let json = format!(
+        "{{\"version\":1,\"streaming_path\":[{}]}}",
+        entries.join(",")
+    );
+    let mut path = StreamPath::default();
+    assert!(path.apply(&json).unwrap().rejected.is_empty());
+    assert_eq!(path.entries().len(), usize::from(u16::MAX));
+
+    let longer = json + &" ".repeat(1 << 20);
+    assert!(path.apply(&longer).is_err());
+    assert_eq!(path.entries().len(), usize::from(u16::MAX));
 }

@@ -591,7 +591,7 @@ mod tests {
         let Some(start) = def.start.module() else {
             panic!("{name} has a loop of its own");
         };
-        let setup = Setup::with_lxc(MemoryOptions::new([]), host.into(), 1, false);
+        let setup = Setup::bare(MemoryOptions::new([]), host.into(), 1);
         step(0);
         let mut module = start(&setup.env(def)).unwrap();
         for at in 0..seconds {

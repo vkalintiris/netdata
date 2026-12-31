@@ -3,11 +3,11 @@
 
 use crate::{
     ChartDef, Charts, Cx, Dim, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Value, dim, number,
+    Start, Value, dim, number, proc_module,
 };
 
 pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/pressure", "pressure", Start::Module(start));
+    proc_module("/proc/pressure", "pressure", Start::Module(start));
 
 /// The kernel calculates the averages every 2 seconds.
 const EVERY: u32 = 2;

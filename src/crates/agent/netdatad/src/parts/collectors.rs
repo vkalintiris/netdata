@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nd_collect::{HostSink, Options, Setup, Toggle, modules};
-use nd_config::{Config, OnDemand};
+use nd_collect::{HostSink, IniOptions, modules};
+use nd_config::Config;
 use nd_dyncfg::DynCfg;
 use nd_functions::{Definition, Origin, Provider, Remote, Remover, Reply};
 use nd_ingest::{Connect, Outward, PluginHandler, StdinLink};
@@ -31,53 +31,8 @@ use crate::shutdown::Step;
 /// A module that hangs in a system call is given up before the limit of the step, so that its name is known.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// netdata.conf, as the collectors see it.
+/// netdata.conf, as the external plugins see it.
 struct Conf(Arc<Config>);
-
-fn on_demand(toggle: Toggle) -> OnDemand {
-    match toggle {
-        Toggle::No => OnDemand::No,
-        Toggle::Yes => OnDemand::Yes,
-        Toggle::Auto => OnDemand::Auto,
-    }
-}
-
-impl Options for Conf {
-    fn text(&self, section: &str, name: &str, default: &str) -> String {
-        self.0.get(section, name, default)
-    }
-    fn boolean(&self, section: &str, name: &str, default: bool) -> bool {
-        self.0.get_bool(section, name, default)
-    }
-    fn toggle(&self, section: &str, name: &str, default: Toggle) -> Toggle {
-        match self.0.get_on_demand(section, name, on_demand(default)) {
-            OnDemand::No => Toggle::No,
-            OnDemand::Yes => Toggle::Yes,
-            OnDemand::Auto => Toggle::Auto,
-        }
-    }
-    fn number(&self, section: &str, name: &str, default: i64) -> i64 {
-        self.0.get_number(section, name, default)
-    }
-    fn seconds(&self, section: &str, name: &str, default: i64) -> i64 {
-        self.0.get_duration_seconds(section, name, default)
-    }
-    fn milliseconds(&self, section: &str, name: &str, default: i64) -> i64 {
-        self.0.get_duration_ms(section, name, default)
-    }
-    fn exists(&self, section: &str, name: &str) -> bool {
-        self.0.exists(section, name)
-    }
-    fn set_seconds(&self, section: &str, name: &str, value: i64) {
-        self.0.set_duration_seconds(section, name, value);
-    }
-    fn set_milliseconds(&self, section: &str, name: &str, value: i64) {
-        self.0.set_duration_ms(section, name, value);
-    }
-    fn move_option(&self, from: (&str, &str), to: (&str, &str)) {
-        self.0.move_option(from, to);
-    }
-}
 
 impl PluginConfig for Conf {
     fn exists(&self, section: &str, name: &str) -> bool {
@@ -157,8 +112,8 @@ fn modules_of_this_host(parts: &mut Parts, agent: &Agent) {
     let every = localhost.info().update_every;
     let labels = localhost.labels();
     let virtualization = labels.get("_virtualization").map(|kind| kind.to_string());
-    let setup = Setup::new(
-        Arc::new(Conf(config.clone())),
+    let setup = nd_collect::setup(
+        Arc::new(IniOptions(config.clone())),
         prefix,
         every,
         virtualization.unwrap_or_default(),
@@ -212,26 +167,4 @@ fn plugins(parts: &mut Parts, agent: &Agent) {
 pub fn start(parts: &mut Parts, agent: &Agent) {
     modules_of_this_host(parts, agent);
     plugins(parts, agent);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_toggle_is_read_and_shown_as_in_netdata_conf() {
-        let config = Arc::new(Config::new());
-        let options = Conf(config.clone());
-        for (default, shown) in [
-            (Toggle::No, "no"),
-            (Toggle::Yes, "yes"),
-            (Toggle::Auto, "auto"),
-        ] {
-            assert_eq!(options.toggle("plugin:test", shown, default), default);
-            assert_eq!(config.get("plugin:test", shown, "?"), shown);
-        }
-        config.set("plugin:test", "set", "on demand");
-        let read = options.toggle("plugin:test", "set", Toggle::No);
-        assert_eq!(read, Toggle::Auto);
-    }
 }

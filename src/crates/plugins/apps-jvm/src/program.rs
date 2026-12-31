@@ -18,7 +18,8 @@ use rustix::io::Errno;
 pub enum ReaderProgram {
     /// An installed program, checked before every start.
     Installed(PathBuf),
-    /// A program of a build tree, for tests and development.
+    /// A program of a build tree, for tests and development. Refused to a process with rights
+    /// that its user does not have.
     Unchecked(PathBuf),
 }
 
@@ -42,13 +43,34 @@ impl ReaderProgram {
                 command.arg0(crate::READER_NAME);
                 (command, Some(file))
             }
-            ReaderProgram::Unchecked(path) => (Command::new(path), None),
+            ReaderProgram::Unchecked(path) => {
+                if has_extra_rights()? {
+                    return Err(refused(
+                        "a privileged process runs only an installed reader",
+                    ));
+                }
+                (Command::new(path), None)
+            }
         })
     }
 }
 
 fn refused(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why)
+}
+
+/// Whether this process may do more than the user who started it.
+fn has_extra_rights() -> io::Result<bool> {
+    let sets = rustix::thread::capabilities(None)?;
+    Ok(extra_rights(
+        rustix::process::getuid() != rustix::process::geteuid(),
+        rustix::process::getgid() != rustix::process::getegid(),
+        !sets.permitted.is_empty() || !sets.effective.is_empty(),
+    ))
+}
+
+fn extra_rights(other_user: bool, other_group: bool, capabilities: bool) -> bool {
+    other_user || other_group || capabilities
 }
 
 fn open_trusted(path: &Path) -> io::Result<OwnedFd> {
@@ -91,6 +113,14 @@ fn open_trusted(path: &Path) -> io::Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_extra_right_counts() {
+        assert!(!extra_rights(false, false, false));
+        assert!(extra_rights(true, false, false));
+        assert!(extra_rights(false, true, false));
+        assert!(extra_rights(false, false, true));
+    }
 
     #[test]
     fn the_checked_file_is_what_runs() {

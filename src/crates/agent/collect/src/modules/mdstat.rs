@@ -6,11 +6,10 @@ use std::path::PathBuf;
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, Env, Failure, Instance,
     KeptFile, Module, ModuleDef, Separators, Start, Table, Toggle, Value, decimal, dim, number,
-    read_once,
+    proc_module, read_once,
 };
 
-pub(super) const MODULE: ModuleDef =
-    ModuleDef::proc("/proc/mdstat", "mdstat", Start::Module(start));
+pub(super) const MODULE: ModuleDef = proc_module("/proc/mdstat", "mdstat", Start::Module(start));
 
 /// What a check, resync, recovery or reshape says. All zero when there is none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

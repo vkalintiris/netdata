@@ -10,3 +10,5 @@ description = "What nd-run and ndsudo share: signals, supervision of process tre
 workspace = true
 
 [dependencies]
+libc = { workspace = true }
+nix = { workspace = true, features = ["fs", "poll", "process", "resource", "signal", "user"] }
