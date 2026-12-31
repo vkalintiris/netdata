@@ -8,7 +8,7 @@ use nix::unistd::Pid;
 /// Marks every descriptor above stderr to be closed by `exec`. What the daemon opens itself is marked already; this
 /// covers what it inherited and what C libraries open. It runs in the daemon, so nothing may be closed here.
 pub(crate) fn close_others_on_exec() {
-    // fails on kernels older than 5.11
+    // fails on Linux older than 5.11, and on FreeBSD 14
     if nd_sys::close_range_on_exec(3, u32::MAX).is_err() {
         mark_open_on_exec();
     }
@@ -16,12 +16,7 @@ pub(crate) fn close_others_on_exec() {
 
 /// The same, one by one, for the descriptors that are open now.
 fn mark_open_on_exec() {
-    let open = std::fs::read_dir(nd_sys::DESCRIPTORS)
-        .into_iter()
-        .flatten()
-        .flatten();
-    let numbers = open.filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok());
-    for fd in numbers.filter(|fd| *fd > 2) {
+    for fd in nd_sys::open_descriptors().into_iter().filter(|fd| *fd > 2) {
         // the one of the listing may be gone already
         let _ = nd_sys::set_close_on_exec(fd);
     }

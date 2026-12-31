@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(text(c"kern.ostype").as_deref(), Some("FreeBSD"));
         assert!(number(c"hw.pagesize").is_some_and(|size| size >= 4096));
         assert!(number(c"kern.smp.cpus").is_some_and(|cpus| cpus > 0));
-        assert_eq!(number(c"kern.ostype"), None);
+        assert_eq!(number(c"kern.osrelease"), None);
         assert!(bytes(c"no.such.value").is_err());
         assert_eq!(numbers(c"kern.cp_time").map(|n| n.len()).ok(), Some(5));
         assert!(structure::<libc::kinfo_proc>(c"hw.pagesize").is_err());

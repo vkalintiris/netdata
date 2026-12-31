@@ -22,13 +22,13 @@ use std::{
 use crate::Stop;
 
 /// The most threads that calls may hold, each of them in one call. Far more than the mounts of a server that is gone.
-pub(super) const MAX_HELPERS: usize = 512;
+pub(in crate::modules) const MAX_HELPERS: usize = 512;
 /// How long a stop of the collectors may go unnoticed by who waits.
 const LOOK: Duration = Duration::from_millis(100);
 
 /// What `statvfs` says, in blocks of `block_size`.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Sizes {
+pub(in crate::modules) struct Sizes {
     pub block_size: u64,
     pub blocks: u64,
     pub free: u64,
@@ -39,12 +39,12 @@ pub(super) struct Sizes {
     pub files_available: u64,
 }
 
-pub(super) trait Filesystems: Send + Sync + 'static {
+pub(in crate::modules) trait Filesystems: Send + Sync + 'static {
     fn is_dir(&self, path: &Path) -> io::Result<bool>;
     fn sizes(&self, path: &Path) -> io::Result<Sizes>;
 }
 
-pub(super) struct Kernel;
+pub(in crate::modules) struct Kernel;
 
 impl Filesystems for Kernel {
     fn is_dir(&self, path: &Path) -> io::Result<bool> {
@@ -70,7 +70,7 @@ impl Filesystems for Kernel {
 }
 
 /// What is asked of a path.
-pub(super) type Ask<T> = fn(&dyn Filesystems, &Path) -> io::Result<T>;
+pub(in crate::modules) type Ask<T> = fn(&dyn Filesystems, &Path) -> io::Result<T>;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -127,12 +127,12 @@ impl<T> Job<T> {
 }
 
 /// A call that was not answered in time.
-pub(super) struct Call<T> {
+pub(in crate::modules) struct Call<T> {
     job: Arc<Job<T>>,
     index: usize,
 }
 
-pub(super) enum Wait<T> {
+pub(in crate::modules) enum Wait<T> {
     /// The answer, and how long the call took.
     Done(io::Result<T>, Duration),
     /// Not yet; ask again later.
@@ -171,7 +171,7 @@ struct Helpers {
 }
 
 /// The helper threads.
-pub(super) struct Prober {
+pub(in crate::modules) struct Prober {
     filesystems: Arc<dyn Filesystems>,
     stop: Arc<Stop>,
     limit: usize,

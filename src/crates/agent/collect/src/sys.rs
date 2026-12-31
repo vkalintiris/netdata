@@ -2,4 +2,4 @@
 //! What the modules ask the system.
 
 pub(crate) use nd_collect_framework::page_size;
-pub(crate) use nd_sys::{ClockState, clock_state, semaphore_limits, semaphores_used};
+pub(crate) use nd_sys::{ClockState, clock_state, semaphores_used};

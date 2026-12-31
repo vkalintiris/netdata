@@ -413,7 +413,7 @@ mod tests {
     use crate::stderr::{StderrLimits, TracingLog};
 
     fn exists(pid: u32) -> bool {
-        Path::new(&format!("/proc/{pid}")).exists()
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.cast_signed()), None).is_ok()
     }
 
     #[tokio::test(flavor = "multi_thread")]

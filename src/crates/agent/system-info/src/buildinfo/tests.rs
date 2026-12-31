@@ -74,10 +74,14 @@ fn categories_and_keys_are_those_of_c() {
     assert_eq!(object.len(), expected.len());
     for (category, keys) in expected {
         let found = object[category].as_object().unwrap();
-        for key in keys.split(' ') {
-            assert!(found.contains_key(key), "{category}.{key}");
+        let mut keys: Vec<&str> = keys.split(' ').collect();
+        if category == "plugins" && cfg!(target_os = "freebsd") {
+            keys.push("freebsd");
         }
-        assert_eq!(found.len(), keys.split(' ').count(), "{category}");
+        for key in &keys {
+            assert!(found.contains_key(*key), "{category}.{key}");
+        }
+        assert_eq!(found.len(), keys.len(), "{category}");
     }
 }
 

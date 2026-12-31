@@ -7,8 +7,8 @@ mod sensors;
 use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Dim, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Switch, Table, Value,
-    common::{PROCESSES, Processes},
+    Start, Switch, Table,
+    common::{FORKS, PROCESSES, Processes},
     dim, number,
 };
 
@@ -111,18 +111,6 @@ static PER_CORE: [ChartDef<Cpu>; 1] = [ChartDef {
     switch: Switch::YesNo("per cpu core utilization", false),
     dims: DIMS,
     ..ChartDef::STACKED
-}];
-
-static FORKS: [ChartDef<u64>; 1] = [ChartDef {
-    type_id: "system",
-    id: "forks",
-    family: "processes",
-    title: "Started Processes",
-    units: "processes/s",
-    priority: 700,
-    switch: Switch::YesNo("processes started", true),
-    dims: &[dim("started").incremental(|n| Value::from(*n))],
-    ..ChartDef::LINE
 }];
 
 struct Stat {

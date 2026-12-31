@@ -111,6 +111,25 @@ fn the_options_that_packages_and_tools_give_are_taken() {
     assert!(!run(&["-W", "cmakecache"]).is_empty());
 }
 
+/// Whether a process has `file` open under a number.
+fn has_open(pid: u32, number: i32, file: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        let link = fs::read_link(format!("/proc/{pid}/fd/{number}"));
+        return link.is_ok_and(|target| target == Path::new(file));
+    }
+    let mut list = std::process::Command::new("procstat");
+    let output = list
+        .args(["-h", "files", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.get(2) == Some(&number.to_string().as_str()) && words.last() == Some(&file)
+    })
+}
+
 #[test]
 fn open_files_of_the_caller_are_closed_unless_it_keeps_them() {
     let agent = Agent::new();
@@ -132,14 +151,14 @@ fn open_files_of_the_caller_are_closed_unless_it_keeps_them() {
         wait_for("the daemon to be ready", || {
             (agent.cli(&["ping"]).status.code() == Some(0)).then_some(())
         });
-        let inherited = format!("/proc/{}/fd/7", running.child.id());
-        let kept = fs::read_link(inherited).is_ok_and(|target| target == Path::new("/dev/null"));
+        let kept = has_open(running.child.id(), 7, "/dev/null");
         assert_eq!(kept, open);
         assert!(running.stop(Signal::SIGTERM).success());
     }
 }
 
-/// Without room for its threads the daemon ends, and says why.
+/// Without room for its threads the daemon ends, and says why. FreeBSD counts of a stack only what was used.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_daemon_that_cannot_start_its_threads_ends() {
     let agent = Agent::new();

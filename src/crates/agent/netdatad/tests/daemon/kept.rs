@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a change of the structure must not change: the netdata.conf that the daemon tells, and the order of its stop.
 //!
-//! The stored netdata.conf is `kept-netdata.txt`. After a change that is meant, store it anew, read the diff, and
+//! The stored netdata.conf is `kept-netdata.txt`, and `kept-netdata.freebsd.txt` for FreeBSD. After a change that is meant, store it anew, read the diff, and
 //! commit it:
 //!
 //! ```sh
@@ -22,7 +22,15 @@
 
 use super::*;
 
-const STORED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/daemon/kept-netdata.txt");
+// the collectors differ, and so their options
+const STORED: &str = if cfg!(target_os = "freebsd") {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/daemon/kept-netdata.freebsd.txt"
+    )
+} else {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/daemon/kept-netdata.txt")
+};
 const STORE: &str = "NETDATA_STORE_CONF";
 
 /// The options whose default the machine gives, each with what it follows from.
@@ -44,14 +52,23 @@ const OF_THE_MACHINE: &[(&str, &str)] = &[
 
 /// The configuration of both tests: the defaults, but for what would make the machine show.
 fn profile(agent: &Agent) {
-    let mut lines = String::from(
-        "[global]\n profile = standalone\n cpu cores = 2\n\
-         [plugins]\n idlejitter = no\n diskspace = no\n cgroups = no\n tc = no\n\
-         [plugin:proc]\n",
-    );
+    let all = nd_collect::modules::ALL;
+    let mut lines = String::from("[global]\n profile = standalone\n cpu cores = 2\n[plugins]\n");
+    for plugin in ["idlejitter", "diskspace", "cgroups", "tc"] {
+        if all
+            .iter()
+            .any(|m| m.switch_section == "plugins" && m.name == plugin)
+        {
+            lines += &format!(" {plugin} = no\n");
+        }
+    }
     // `timex` stays: it reads nothing of the machine, and shows that options read on a thread are waited for
-    for module in nd_collect::modules::ALL {
-        if module.switch_section == "plugin:proc" {
+    for section in ["plugin:proc", "plugin:freebsd"] {
+        let modules = || all.iter().filter(|m| m.switch_section == section);
+        if modules().next().is_some() {
+            lines += &format!("[{section}]\n");
+        }
+        for module in modules() {
             lines += &format!(" {} = no\n", module.name);
         }
     }

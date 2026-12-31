@@ -51,12 +51,14 @@ pub use unix::process::{ProcessMemory, Thread, at_exit, exit_now, wait_raw};
 pub use unix::sched::{nice_level, priorities, scheduler, set_nice_level, set_scheduler};
 
 // signals
-pub use system::{harmless_signals, interrupted_at, is_from_kernel, signal_code_name};
+pub use system::{
+    below_signal, harmless_signals, interrupted_at, is_from_kernel, signal_code_name,
+};
 
 // files, descriptors and sockets
 pub use system::{
-    DESCRIPTORS, RUN_DIRECTORIES, SYSLOG_FACILITIES, SYSLOG_SOCKET, TIMEZONE_NAME,
-    allow_all_to_connect, bind_in, open_socket_to_all, path_of, reopen_terminal,
+    RUN_DIRECTORIES, SYSLOG_FACILITIES, SYSLOG_SOCKET, TIMEZONE_NAME, allow_all_to_connect,
+    bind_in, open_descriptors, open_socket_to_all, path_of, reopen_terminal,
 };
 pub use unix::files::{
     close_from, close_range, close_range_on_exec, duplicate_above, set_close_on_exec,

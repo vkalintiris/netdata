@@ -20,6 +20,8 @@ fn quick() -> Grace {
     }
 }
 
+/// What `procstat` tells of a process is not the same as the files below.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_child_starts_clean() {
     let spawner = spawner();
@@ -50,6 +52,35 @@ async fn a_child_starts_clean() {
     list.arg("/proc/self/fd");
     // 3 is the directory that ls reads
     assert_eq!(output(&spawner, list).await, "0\n1\n2\n3\n");
+}
+
+#[cfg(target_os = "freebsd")]
+#[tokio::test]
+async fn a_child_starts_clean() {
+    let spawner = spawner();
+    let leak = std::fs::File::open("/etc/passwd").unwrap();
+    let inherited = nix::fcntl::fcntl(&leak, nix::fcntl::FcntlArg::F_DUPFD(100)).unwrap();
+    assert!(inherited >= 100 && leak.as_raw_fd() < 100);
+    let mut mask = nix::sys::signal::SigSet::empty();
+    mask.add(Signal::SIGTERM);
+    mask.add(Signal::SIGUSR1);
+    mask.thread_block().unwrap();
+    // the blocked and the ignored signals, the process and its group, and the descriptors; the shell adds nothing
+    let script = "exec ps -o sigmask= -o sigignore= -o pid= -o pgid= -p $$";
+    let text = output(&spawner, Command::shell(script)).await;
+    let files = output(&spawner, Command::shell("exec procstat -h files $$")).await;
+    mask.thread_unblock().unwrap();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(words[0], "0", "{text}");
+    // the signals that nobody gets without asking for them: URG, CHLD, IO, WINCH and INFO
+    let ignored = u64::from_str_radix(words[1], 16).unwrap();
+    assert_eq!(ignored & !0x1848_8000, 0, "{text}");
+    assert_eq!(words[2], words[3], "the child leads its process group");
+    let numbers = files
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(2)?.parse().ok());
+    assert!(numbers.clone().any(|fd: i32| fd == 0), "{files}");
+    assert!(!numbers.clone().any(|fd| fd >= 100), "{files}");
 }
 
 #[tokio::test]
@@ -224,10 +255,16 @@ async fn run_once_limits() {
         "killed and reaped before returning"
     );
 
+    // releases of FreeBSD before 15 have no `setsid`
+    const NEW_SESSION: &str = if cfg!(target_os = "freebsd") {
+        "daemon"
+    } else {
+        "setsid"
+    };
     // a process outside the group keeps the pipe open: the time limit still holds
     let other = dir.path().join("o");
     let script = format!(
-        "setsid sh -c 'echo $$ >{}; exec sleep 5' & sleep 0.2",
+        "{NEW_SESSION} sh -c 'echo $$ >{}; exec sleep 5' & sleep 0.2",
         other.display()
     );
     let result = spawner.run(Command::shell(script), small).await;

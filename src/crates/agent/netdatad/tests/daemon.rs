@@ -27,6 +27,9 @@ mod extras;
 mod gaps;
 #[path = "daemon/kept.rs"]
 mod kept;
+#[cfg(target_os = "linux")]
+#[path = "daemon/linux.rs"]
+mod linux;
 #[path = "daemon/mcp.rs"]
 mod mcp;
 #[path = "daemon/signals.rs"]
@@ -400,10 +403,9 @@ fn the_next_start_knows_how_the_last_run_ended() {
     assert!(said.contains("killed hard"), "{said}");
 
     let running = agent.start();
-    let of = fs::metadata(format!("/proc/{}", running.child.id())).unwrap();
     // root does not open the log by its path where others can replace it, as in this directory. It tells it on stderr,
     // which goes to the log of the collectors
-    let log = if of.uid() == 0 {
+    let log = if nix::unistd::geteuid().is_root() {
         "log/collector.log"
     } else {
         "log/daemon.log"
@@ -631,7 +633,7 @@ fn it_goes_to_the_background() {
     let pid = agent.text("run/netdata.pid").trim().parse().unwrap();
     kill(Pid::from_raw(pid), Signal::SIGTERM).unwrap();
     wait_for("the daemon to end", || {
-        (!Path::new(&format!("/proc/{pid}")).exists()).then_some(())
+        kill(Pid::from_raw(pid), None).is_err().then_some(())
     });
     assert_eq!(agent.status()["agent"]["status"], "exited");
 }

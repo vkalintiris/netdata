@@ -53,6 +53,16 @@ pub unsafe fn interrupted_at(context: *mut c_void) -> u64 {
     pc
 }
 
+/// Runs `walk`, from which an unwinder has to find the way to the code that a signal interrupted. The unwinders here know
+/// the frame of a signal.
+///
+/// # Safety
+///
+/// `context` is the third argument of a signal handler with `SA_SIGINFO` that still runs. `walk` does not unwind.
+pub unsafe fn below_signal(_context: *mut c_void, walk: impl FnOnce()) {
+    walk();
+}
+
 /// The name of the `si_code` of a signal. Async-signal-safe.
 pub fn signal_code_name(signal: c_int, code: c_int) -> Option<&'static str> {
     let names: &[&str] = match signal {

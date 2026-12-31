@@ -31,14 +31,11 @@ pub unsafe fn close_from(first: u32) {
     if unsafe { close_range(first, u32::MAX) }.is_ok() {
         return;
     }
-    let open: Vec<i32> = std::fs::read_dir(crate::system::DESCRIPTORS)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .collect();
     let first = i32::try_from(first).unwrap_or(i32::MAX);
-    for fd in open.into_iter().filter(|fd| *fd >= first) {
+    for fd in crate::system::open_descriptors()
+        .into_iter()
+        .filter(|fd| *fd >= first)
+    {
         // SAFETY: the caller vouches for them; the one that listed the directory is closed already, which is an error only.
         unsafe { libc::close(fd) };
     }

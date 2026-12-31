@@ -116,7 +116,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed={VARIABLE}");
     println!("cargo:rerun-if-changed=build.rs");
     // stack traces of signals are named only by the same build, and not every linker writes its id
-    println!("cargo:rustc-link-arg-bins=-Wl,--build-id=sha1");
+    println!("cargo:rustc-link-arg=-Wl,--build-id=sha1");
     let own = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
     if let Some(workspace) = own.as_deref().and_then(|own| own.ancestors().nth(2)) {
         libraries(workspace);
