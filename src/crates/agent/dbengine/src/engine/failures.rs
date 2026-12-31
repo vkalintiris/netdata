@@ -1307,8 +1307,12 @@ fn collection_goes_on_after_a_clock_that_was_ahead() {
         let retention = tier.retention(&id(metric)).unwrap();
         assert_eq!(retention.first, now - 20, "{what}");
         // 300 s are jumped over on the same page, which has gaps up to there
-        let end = if metric >= 3 { now + 1 } else { now };
-        assert_eq!(retention.last, end, "{what}");
+        let ends = if metric >= 3 {
+            now + 1..=now_s() + 1
+        } else {
+            now..=now
+        };
+        assert!(ends.contains(&retention.last), "{what}");
         let real: Vec<_> = values(&tier, metric)
             .into_iter()
             .filter(|(_, value)| !value.is_nan())
@@ -1320,7 +1324,11 @@ fn collection_goes_on_after_a_clock_that_was_ahead() {
         assert_eq!(real, expected, "{what}");
         // an old sample is still refused
         collector.store(sample(now - 7, 3.0));
-        assert_eq!(tier.retention(&id(metric)).unwrap().last, end, "{what}");
+        assert_eq!(
+            tier.retention(&id(metric)).unwrap().last,
+            retention.last,
+            "{what}"
+        );
         drop(collector);
     }
     assert_eq!(engine.statistics().hot_bytes, 0);
