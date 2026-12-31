@@ -17,9 +17,9 @@ fn publish(env: &Env) {
     let shared = &env.setup.shared;
     shared.network_interfaces.publish(&mut vec![Row {
         name: "eth0".into(),
-        is_virtual: false,
+        kind: "physical",
         in_container: false,
-        carrier_up: true,
+        carrier: "up",
         operstate: "up",
         duplex: "full",
         speed: None,

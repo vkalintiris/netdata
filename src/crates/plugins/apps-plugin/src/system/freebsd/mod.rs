@@ -88,10 +88,9 @@ impl FreeBsd {
 
     fn process(&self, record: &kinfo_proc, booted: u64) -> Process {
         let own = &record.ki_rusage;
-        let command = record.ki_comm.map(|c| c.cast_unsigned());
         Process {
             stat: Stat {
-                command: Command::new(command.split(|byte| *byte == 0).next().unwrap_or(&[])),
+                command: Command::new(&sysctl::text_in(&record.ki_comm)),
                 state: state(record),
                 parent: u32::try_from(record.ki_ppid).unwrap_or(0),
                 kernel: has(record.ki_flag, libc::P_KPROC),

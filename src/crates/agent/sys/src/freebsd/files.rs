@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use nix::sys::socket::{SockaddrLike, UnixAddr};
 
+use super::sysctl;
+
 // `libc` has neither of them for FreeBSD
 unsafe extern "C" {
     #[link_name = "close_range"]
@@ -48,12 +50,7 @@ pub fn path_of(fd: impl AsFd) -> Option<PathBuf> {
     // SAFETY: F_KINFO fills the structure of ours that the pointer leads to
     let result = unsafe { libc::fcntl(fd.as_fd().as_raw_fd(), libc::F_KINFO, &raw mut info) };
     check(result).ok()?;
-    let path: Vec<u8> = info
-        .kf_path
-        .iter()
-        .map(|c| c.cast_unsigned())
-        .take_while(|c| *c != 0)
-        .collect();
+    let path = sysctl::text_in(&info.kf_path);
     (!path.is_empty()).then(|| std::ffi::OsString::from_vec(path).into())
 }
 

@@ -27,6 +27,6 @@ pub fn is_fuse(filesystem: &Statfs) -> bool {
 /// write that `access()` denies now. A list that only repeats the mode gives no such right.
 ///
 /// Asked by name: the caller of this function has checked before that nobody else can change the directories above.
-pub fn may_have_hidden_rights(directory: &Path) -> bool {
-    has_nfs4_acl(directory).unwrap_or(true)
+pub fn may_have_hidden_rights(path: &Path) -> bool {
+    has_nfs4_acl(path).unwrap_or(true)
 }

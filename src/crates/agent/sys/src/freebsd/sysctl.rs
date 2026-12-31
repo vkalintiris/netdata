@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `sysctl()`: the values of the kernel, by name or by number.
 
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{io, ptr};
 
 /// How often a value that grows meanwhile is asked for again.
@@ -90,11 +90,35 @@ pub fn structures_in<T: KernelStructure>(value: &[u8]) -> impl Iterator<Item = T
     })
 }
 
-/// A value that is one structure. Newer kernels may add fields at its end; a shorter one is an error.
+/// A value that is one structure. Another size is an error: then the kernel has another structure, whose fields can be at
+/// other places.
 pub fn structure<T: KernelStructure>(name: &CStr) -> io::Result<T> {
     let value = bytes(name)?;
-    let first = structures_in(&value).next();
-    first.ok_or_else(|| io::Error::other(format!("{name:?} has only {} bytes", value.len())))
+    let one = Some(&value).filter(|value| value.len() == size_of::<T>());
+    let one = one.and_then(|value| structures_in(value).next());
+    one.ok_or_else(|| other_size::<T>(name, value.len()))
+}
+
+/// The bytes of a value that is a table of structures. An error when it does not consist of whole ones.
+pub fn table_of<T: KernelStructure>(name: &CStr) -> io::Result<Vec<u8>> {
+    let value = bytes(name)?;
+    if !value.len().is_multiple_of(size_of::<T>()) {
+        return Err(other_size::<T>(name, value.len()));
+    }
+    Ok(value)
+}
+
+fn other_size<T>(name: &CStr, size: usize) -> io::Error {
+    let known = size_of::<T>();
+    io::Error::other(format!(
+        "{name:?} has {size} bytes, and the structure that is known {known}"
+    ))
+}
+
+/// A text in an array of the kernel, up to the zero at its end. The sign of `c_char` differs between architectures.
+pub fn text_in(array: &[c_char]) -> Vec<u8> {
+    let bytes = array.iter().map(|c| u8::from_ne_bytes(c.to_ne_bytes()));
+    bytes.take_while(|byte| *byte != 0).collect()
 }
 
 /// A value that is an array of numbers of 64 bits, as `u_long` and `uint64_t`.
@@ -117,5 +141,12 @@ mod tests {
         assert!(bytes(c"no.such.value").is_err());
         assert_eq!(numbers(c"kern.cp_time").map(|n| n.len()).ok(), Some(5));
         assert!(structure::<libc::kinfo_proc>(c"hw.pagesize").is_err());
+        // longer than what is known
+        assert!(structure::<u32>(c"kern.boottime").is_err());
+        assert!(table_of::<libc::kinfo_proc>(c"kern.boottime").is_err());
+        assert_eq!(
+            table_of::<u64>(c"kern.cp_time").map(|t| t.len()).ok(),
+            Some(40)
+        );
     }
 }

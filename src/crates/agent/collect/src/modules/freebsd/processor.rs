@@ -162,13 +162,15 @@ fn start_temperature(env: &Env) -> Result<Box<dyn Module>, Failure> {
 
 impl Module for Temperature {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        let values: Vec<_> = self
-            .sensors
-            .iter()
-            .map(|sensor| sensor.read())
-            .collect::<io::Result<_>>()?;
-        let dims = self.sensors.iter().zip(values).map(|(sensor, value)| {
-            dyn_dim(&sensor.dimension).absolute(value.map_or(Value::Absent, celsius))
+        let dims = self.sensors.iter().map(|sensor| {
+            let value = match sensor.read() {
+                Ok(value) => value.map_or(Value::Absent, celsius),
+                Err(error) => {
+                    tracing::debug!("cannot read {:?}: {error}", sensor.name);
+                    Value::Gap
+                }
+            };
+            dyn_dim(&sensor.dimension).absolute(value)
         });
         self.chart.update(cx, dims);
         Ok(())

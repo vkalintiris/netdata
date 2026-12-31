@@ -137,7 +137,7 @@ impl AboutLookups {
 }
 
 fn start(env: &Env<Arc<Sources>>) -> Result<Box<dyn Module>, Failure> {
-    let lookup = env.setup.shared.lookup.shared.clone();
+    let lookup = env.setup.shared.own.lookup.shared.clone();
     Ok(Box::new(AboutLookups::new(env, lookup)))
 }
 
@@ -152,8 +152,8 @@ impl Module for AboutLookups {
 mod tests {
     use nd_plugin_test::TestDaemon;
 
+    use super::super::Lookup;
     use super::*;
-    use crate::lookup::Lookup;
 
     #[test]
     fn the_daemon_takes_the_charts() {

@@ -31,6 +31,6 @@ pub fn is_fuse(filesystem: &Statfs) -> bool {
 }
 
 /// Never: POSIX access control lists are part of the answer of `access()`, and only the owner can change them.
-pub fn may_have_hidden_rights(_directory: &Path) -> bool {
+pub fn may_have_hidden_rights(_path: &Path) -> bool {
     false
 }

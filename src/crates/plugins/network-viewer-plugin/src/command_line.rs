@@ -6,20 +6,19 @@ use std::{
     time::Duration,
 };
 
+use crate::{connections, system, topology};
+
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// The most bytes that are read from stdin.
 const PAYLOAD_MAX: u64 = 16 * 1024 * 1024;
 
 /// The names that can be tested, with words after them if one likes.
-const FUNCTIONS: &[&str] = &[
-    crate::connections::NAME,
-    crate::topology::NAME,
-    #[cfg(target_os = "freebsd")]
-    crate::network_protocols::NAME,
-];
+fn functions() -> Vec<&'static str> {
+    [&[connections::NAME, topology::NAME], system::TESTED].concat()
+}
 
 pub fn usage() -> String {
-    let functions = FUNCTIONS.join("|");
+    let functions = functions().join("|");
     format!(
         "usage: network-viewer.plugin --test <{functions}> [--timeout <seconds>] < payload.json
        only topology:network-connections reads a payload, from stdin"
@@ -88,9 +87,9 @@ pub fn parse(arguments: &[String]) -> Result<Task, String> {
     let function = function.unwrap_or_default();
     let mut words = function.split_whitespace();
     let given = words.next().unwrap_or_default();
-    let name = FUNCTIONS.iter().find(|name| **name == given);
+    let name = functions().into_iter().find(|name| *name == given);
     let name = name.ok_or_else(|| {
-        let known = FUNCTIONS.join("', '");
+        let known = functions().join("', '");
         format!("unsupported network-viewer test function '{function}' (expected '{known}')")
     })?;
     let timeout = match timeout {

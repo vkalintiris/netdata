@@ -48,9 +48,7 @@ pub fn arguments(pid: i32) -> io::Result<Vec<u8>> {
 }
 
 fn text(name: &[c_char]) -> String {
-    let bytes = name.iter().map(|c| c.cast_unsigned());
-    let bytes: Vec<u8> = bytes.take_while(|c| *c != 0).collect();
-    String::from_utf8_lossy(&bytes).into_owned()
+    String::from_utf8_lossy(&sysctl::text_in(name)).into_owned()
 }
 
 fn microseconds(time: libc::timeval) -> u64 {

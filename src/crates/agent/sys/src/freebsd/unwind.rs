@@ -7,9 +7,11 @@
 //! interrupted code.
 
 use std::ffi::c_void;
+#[cfg(target_arch = "x86_64")]
 use std::mem::offset_of;
 
 /// Where the context of a signal has a register.
+#[cfg(target_arch = "x86_64")]
 macro_rules! at {
     ($register:ident) => {
         offset_of!(libc::ucontext_t, uc_mcontext) + offset_of!(libc::mcontext_t, $register)
@@ -21,6 +23,7 @@ macro_rules! at {
 /// instruction and one byte more. As for a call, the unwinder then uses what holds before that byte. With the mark of a
 /// signal frame and the exact address, it misses a change of the stack pointer by the instruction before. An offset has always two bytes here, so that
 /// the lengths are fixed.
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 unsafe extern "C" fn call_below(
     context: *mut c_void,
@@ -59,19 +62,23 @@ unsafe extern "C" fn call_below(
 }
 
 /// Runs `walk` so that an unwinder that it calls finds the interrupted code of a signal behind the frames of `walk`.
-/// Async-signal-safe when `walk` is.
+/// Async-signal-safe when `walk` is. On other architectures than AMD64 the walk begins without that help, and may end at
+/// the frame of the signal.
 ///
 /// # Safety
 ///
 /// `context` is the third argument of a signal handler with `SA_SIGINFO` that still runs. `walk` does not unwind.
 pub unsafe fn below_signal<F: FnMut()>(context: *mut c_void, mut walk: F) {
-    unsafe extern "C" fn call<F: FnMut()>(walk: *mut c_void) {
-        // SAFETY: it is the closure below, which nobody else uses meanwhile
-        unsafe { (*walk.cast::<F>())() };
+    #[cfg(target_arch = "x86_64")]
+    if !context.is_null() {
+        unsafe extern "C" fn call<F: FnMut()>(walk: *mut c_void) {
+            // SAFETY: it is the closure below, which nobody else uses meanwhile
+            unsafe { (*walk.cast::<F>())() };
+        }
+        // SAFETY: `call` gets the closure of its type. The context is only read, and only by an unwinder.
+        unsafe { call_below(context, call::<F>, (&raw mut walk).cast()) };
+        return;
     }
-    if context.is_null() {
-        return walk();
-    }
-    // SAFETY: `call` gets the closure of its type. The context is only read, and only by an unwinder.
-    unsafe { call_below(context, call::<F>, (&raw mut walk).cast()) };
+    let _ = context;
+    walk();
 }

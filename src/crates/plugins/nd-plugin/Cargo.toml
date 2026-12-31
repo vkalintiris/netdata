@@ -25,6 +25,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
 
+[target.'cfg(target_os = "freebsd")'.dependencies]
+exec-helpers = { workspace = true }
+
 [dev-dependencies]
 nd-plugin-test = { workspace = true }
 tempfile = { workspace = true }

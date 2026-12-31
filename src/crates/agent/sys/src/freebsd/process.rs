@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! This process, from `kern.proc`.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_int};
 use std::io;
 
 use nix::sys::resource::{UsageWho, getrusage};
@@ -117,12 +117,8 @@ pub fn threads(mut visit: impl FnMut(Thread<'_>)) {
     };
     for thread in records(libc::KERN_PROC_INC_THREAD) {
         // the kernel has a name in two parts, for programs that know only the first
-        let part = |part: &[c_char]| -> Vec<u8> {
-            let bytes = part.iter().map(|c| c.cast_unsigned());
-            bytes.take_while(|c| *c != 0).collect()
-        };
-        let mut name = part(&thread.ki_tdname);
-        name.extend(part(&thread.ki_moretdname));
+        let mut name = sysctl::text_in(&thread.ki_tdname);
+        name.extend(sysctl::text_in(&thread.ki_moretdname));
         visit(Thread {
             id: thread.ki_tid.unsigned_abs(),
             name: std::str::from_utf8(&name).unwrap_or(""),

@@ -3743,6 +3743,7 @@ name = "nd-plugin"
 version = "0.1.3"
 dependencies = [
  "async-trait",
+ "exec-helpers",
  "nd-base",
  "nd-collect-framework",
  "nd-config",
