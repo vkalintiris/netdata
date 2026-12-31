@@ -142,23 +142,12 @@ impl<L: LiveChart> Loading<'_, L> {
     }
 }
 
-fn remember<L: LiveChart>(host: &Host<L>, row: &DimensionRow<'_>) {
-    let mut identities = host.identities.lock();
+pub(crate) fn remember<L: LiveChart>(host: &Host<L>, row: &DimensionRow<'_>) {
+    let mut identities = host.stored.known.lock();
     identities.add_dimension(row.chart_uuid, row.id, row.rowid, row.uuid);
 }
 
 impl<L: LiveChart> Host<L> {
-    /// Reads only the identities of what is stored.
-    pub(crate) fn remember_identities(&self) -> Result<(), Unreadable> {
-        let backend = self.backend();
-        let charts = backend.read_charts(&self.guid, &mut |row| {
-            self.identities.lock().add_chart(row.id, row.uuid);
-        });
-        let dimensions = backend.read_dimensions(&self.guid, &mut |row| remember(self, &row));
-        self.identities_read.store(self.now(), Relaxed);
-        charts.and(dimensions)
-    }
-
     /// Fills the contexts from the database. The caller made sure that nobody else has instances to add.
     pub(crate) fn load(self: &Arc<Self>) -> Result<(), Unreadable> {
         let backend: &dyn Backend = self.backend();
@@ -190,9 +179,9 @@ impl<L: LiveChart> Host<L> {
         let dimensions = backend.read_dimensions(&self.guid, &mut |row| loading.dimension(&row));
         let complete = contexts.and(charts).and(dimensions);
         // what could not be read is read again before an identity is made
-        *self.retry.lock() = complete.is_err().then(Instant::now);
+        *self.stored.retry.lock() = complete.is_err().then(Instant::now);
         self.partly_loaded.store(complete.is_err(), Relaxed);
-        self.identities_read.store(self.now(), Relaxed);
+        self.stored.read_at.store(self.now(), Relaxed);
 
         loading.current = None;
         for loaded in loading.contexts.into_values() {
@@ -200,7 +189,7 @@ impl<L: LiveChart> Host<L> {
             instances.retain(|instance| {
                 if instance.metrics.is_empty() {
                     let uuid = instance.info().uuid;
-                    self.identities.lock().add_chart(&instance.id, uuid);
+                    self.stored.known.lock().add_chart(&instance.id, uuid);
                 }
                 !instance.metrics.is_empty()
             });

@@ -9,7 +9,7 @@ use std::{
             fence,
         },
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use arc_swap::{ArcSwap, Guard};
@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
-use crate::identities::Identities;
+use crate::identities::{Identities, StoredIdentities};
 use crate::{
     Backend, CardinalityLimit, ChartDescription, Context, Counts, Instance, LiveChart, Settings,
     Span, Unreadable, Window,
@@ -36,14 +36,8 @@ pub struct Identity {
     pub node_id: Option<Uuid>,
 }
 
-/// Identities are kept so long. The clean-up of the database, which removes the rows of metrics without samples, looks
-/// at the dimensions for the first time half an hour after the start.
-const KEEP_IDENTITIES: Seconds = 3600;
 /// Every metric that stops can end at the clock, so a large host must not be read again soon for it.
 const LOOK_AGAIN_AFTER: Seconds = 3600;
-/// How often a database that cannot be read is tried again for an identity.
-const RETRY: Duration = Duration::from_secs(60);
-
 /// What all hosts of a catalogue share.
 pub(crate) struct Shared {
     pub backend: Box<dyn Backend>,
@@ -82,16 +76,11 @@ pub struct Host<L: LiveChart> {
     checks: Mutex<Checks>,
     /// The hidden charts that were dropped from memory. The database does not know which are.
     pub(crate) hidden: Mutex<FxHashSet<Uuid>>,
-    /// Of what is stored and not listed. Dropped with the instances, and read again with them.
-    pub(crate) identities: Mutex<Identities>,
-    /// When the identities were read.
-    pub(crate) identities_read: AtomicI64,
+    pub(crate) stored: StoredIdentities,
     /// Since when metrics are known that end at the clock, 0 without any.
     ends_at_clock: AtomicI64,
     /// The load could not read everything: the identities are all that is known of the rest.
     pub(crate) partly_loaded: AtomicBool,
-    /// Set while not all could be read: when to try again.
-    pub(crate) retry: Mutex<Option<Instant>>,
     pub(crate) subscription: Mutex<Subscription>,
     span: Mutex<Option<Span>>,
     structure: AtomicU64,
@@ -103,11 +92,19 @@ pub struct Host<L: LiveChart> {
 struct Gate {
     /// The identities of a host that is not stored were read.
     remembered: bool,
-    loaded: bool,
+    loaded: Loaded,
     users: usize,
     last_used: Seconds,
-    /// Loaded only to look at it once.
-    in_passing: bool,
+}
+
+/// Whether the instances are in memory.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Loaded {
+    #[default]
+    No,
+    /// Only to look at them once.
+    InPassing,
+    Yes,
 }
 
 /// The metrics whose retention must be read again.
@@ -357,7 +354,7 @@ impl<L: LiveChart> Host<L> {
             marked: Mutex::default(),
             unpublished: Mutex::default(),
             gate: Mutex::new(Gate {
-                loaded: !is_stored,
+                loaded: if is_stored { Loaded::No } else { Loaded::Yes },
                 ..Gate::default()
             }),
             placing: Mutex::default(),
@@ -366,42 +363,14 @@ impl<L: LiveChart> Host<L> {
             survey_claimed: AtomicBool::new(!is_stored),
             checks: Mutex::default(),
             hidden: Mutex::default(),
-            identities: Mutex::default(),
-            identities_read: AtomicI64::new(0),
+            stored: StoredIdentities::default(),
             ends_at_clock: AtomicI64::new(0),
             partly_loaded: AtomicBool::new(false),
-            retry: Mutex::default(),
             subscription: Mutex::default(),
             span: Mutex::default(),
             structure: AtomicU64::new(0),
             published: AtomicU64::new(0),
         })
-    }
-
-    /// Reads again first when something could not be read, but not for each chart while the database stays broken.
-    fn stored_identity(&self, look: impl Fn(&Identities) -> Option<Uuid>) -> Option<Uuid> {
-        if let Some(found) = look(&self.identities.lock()) {
-            return Some(found);
-        }
-        let mut retry = self.retry.lock();
-        let now = Instant::now();
-        if retry.is_some_and(|at| now >= at) {
-            *retry = self.remember_identities().err().map(|_| now + RETRY);
-        }
-        drop(retry);
-        look(&self.identities.lock())
-    }
-
-    /// Frees the identities once the clean-up of the database has had its time: what has no samples has no row then,
-    /// unless rows are kept.
-    pub(crate) fn forget_identities(&self, now: Seconds) {
-        if now.saturating_sub(self.identities_read.load(Relaxed)) >= KEEP_IDENTITIES
-            && !self.backend().keeps_identities()
-            && self.retry.lock().is_none()
-            && !self.partly_loaded.load(Relaxed)
-        {
-            *self.identities.lock() = Identities::default();
-        }
     }
 
     pub(crate) fn backend(&self) -> &dyn Backend {
@@ -514,7 +483,7 @@ impl<L: LiveChart> Host<L> {
         let host = self.arc();
         let mut is_first = false;
         let mut gate = self.gate.lock();
-        if !gate.loaded {
+        if gate.loaded == Loaded::No {
             if let Err(Unreadable) = host.load() {
                 tracing::error!(
                     node = &*self.identity().hostname,
@@ -523,15 +492,14 @@ impl<L: LiveChart> Host<L> {
                     self.identity().hostname
                 );
             }
-            gate.loaded = true;
-            gate.in_passing = in_passing;
+            gate.loaded = Loaded::InPassing;
             is_first = !self.surveyed.swap(true, Release);
             self.refresh_span();
         }
         // A host in memory has no instances to load, and may have rows of a time when it had.
         if !self.is_stored && !gate.remembered {
             if host.remember_identities().is_err() {
-                *self.retry.lock() = Some(Instant::now());
+                *self.stored.retry.lock() = Some(Instant::now());
                 tracing::error!(
                     "Not all charts of node '{}' could be read from the metadata database. History of some may not be \
                      found.",
@@ -540,8 +508,8 @@ impl<L: LiveChart> Host<L> {
             }
             gate.remembered = true;
         }
-        gate.in_passing &= in_passing;
         if !in_passing {
+            gate.loaded = Loaded::Yes;
             gate.last_used = self.now();
         }
         gate.users += 1;
@@ -554,7 +522,7 @@ impl<L: LiveChart> Host<L> {
     /// None also while somebody loads it.
     fn open_if_loaded(&self) -> Option<OpenHost<L>> {
         let mut gate = self.gate.try_lock()?;
-        if !gate.loaded {
+        if gate.loaded == Loaded::No {
             return None;
         }
         gate.users += 1;
@@ -573,8 +541,8 @@ impl<L: LiveChart> Host<L> {
             return;
         };
         let idle = self.now().saturating_sub(gate.last_used);
-        let is_idle = gate.in_passing || idle >= self.shared.settings.unload_after;
-        if !gate.loaded
+        let is_idle = gate.loaded == Loaded::InPassing || idle >= self.shared.settings.unload_after;
+        if gate.loaded == Loaded::No
             || !self.is_stored
             || gate.users > 0
             || !is_idle
@@ -583,8 +551,8 @@ impl<L: LiveChart> Host<L> {
         {
             return;
         }
-        gate.loaded = false;
-        *self.identities.lock() = Identities::default();
+        gate.loaded = Loaded::No;
+        *self.stored.known.lock() = Identities::default();
         let mut hidden = self.hidden.lock();
         for context in self.contexts.snapshot().iter() {
             for instance in context.instances.snapshot().iter() {
@@ -671,7 +639,7 @@ impl<L: LiveChart> Host<L> {
         if concerned.is_empty() {
             return;
         }
-        let was_loaded = self.gate.lock().loaded;
+        let was_loaded = self.gate.lock().loaded != Loaded::No;
         // Loading reads all of it anyway.
         let open = self.open_in_passing();
         if was_loaded {
