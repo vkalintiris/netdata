@@ -1205,15 +1205,15 @@ version_covers() {
   return 0
 }
 
-# Whether CMake options ask for the Rust daemon. As for CMake, the last definition counts, and any value but its
-# false constants is on. Quotes are not looked at.
-cmake_options_want_rust_daemon() {
-  printf '%s\n' "${1}" | tr -d "\"'" | awk '
+# Whether CMake options (2nd argument) switch on an option (1st). As for CMake, the last definition counts, and any
+# value but its false constants is on. Quotes are not looked at.
+cmake_options_want() {
+  printf '%s\n' "${2}" | tr -d "\"'" | awk -v option="${1}" '
     {
       for (i = 1; i <= NF; i++) {
         word = $i
         if (word == "-D") word = "-D" $(++i)
-        if (word ~ /^-DENABLE_RUST_DAEMON(:[A-Za-z]+)?=/) {
+        if (word ~ ("^-D" option "(:[A-Za-z]+)?=")) {
           sub(/^[^=]*=/, "", word)
           value = toupper(word)
           seen = 1
@@ -2171,12 +2171,13 @@ if [ "${tree}" = "macos" ] && [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INS
   fi
 fi
 
-# The Rust daemon is a build option; its toolchain comes from rustup, as distributions are often too old.
-if cmake_options_want_rust_daemon "${NETDATA_CMAKE_OPTIONS:-}" &&
+# The Rust daemon and plugins are build options; their toolchain comes from rustup, as distributions are often too old.
+if { cmake_options_want ENABLE_RUST_DAEMON "${NETDATA_CMAKE_OPTIONS:-}" ||
+  cmake_options_want ENABLE_RUST_PLUGINS "${NETDATA_CMAKE_OPTIONS:-}"; } &&
   [ "${PACKAGES_NETDATA}" -ne 0 ] && [ "${IGNORE_INSTALLED}" -eq 0 ]; then
   if ! ensure_rustup_toolchain || ! rust_toolchain_ok; then
     echo >&2
-    echo >&2 "ENABLE_RUST_DAEMON needs a Rust toolchain covering version ${NETDATA_RUST_MSRV}."
+    echo >&2 "ENABLE_RUST_DAEMON and ENABLE_RUST_PLUGINS need a Rust toolchain covering version ${NETDATA_RUST_MSRV}."
     echo >&2 "Install one with rustup (https://rustup.rs) and run this script again."
     remote_log "FAILED" "rust-toolchain"
     exit 1

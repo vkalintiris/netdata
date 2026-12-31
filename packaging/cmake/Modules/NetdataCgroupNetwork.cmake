@@ -10,12 +10,16 @@
 include_guard()
 
 if(ENABLE_PLUGIN_CGROUP_NETWORK)
-    set(CGROUP_NETWORK_FILES src/collectors/cgroups.plugin/cgroup-network.c)
+    if(cgroup-network IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(cgroup-network COMPONENT netdata DESTINATION ${PLUGINS_DEST})
+    else()
+        set(CGROUP_NETWORK_FILES src/collectors/cgroups.plugin/cgroup-network.c)
 
-    add_executable(cgroup-network ${CGROUP_NETWORK_FILES})
-    target_link_libraries(cgroup-network libnetdata)
+        add_executable(cgroup-network ${CGROUP_NETWORK_FILES})
+        target_link_libraries(cgroup-network libnetdata)
 
-    install(TARGETS cgroup-network
-            COMPONENT netdata
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS cgroup-network
+                COMPONENT netdata
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 endif()

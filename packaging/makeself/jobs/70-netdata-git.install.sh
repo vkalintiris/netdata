@@ -37,6 +37,12 @@ case "${NETDATA_RUST_DAEMON:-}" in
         NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS} -DENABLE_RUST_DAEMON=On"
         ;;
 esac
+# The same for the Rust plugins and helper programs.
+case "${NETDATA_RUST_PLUGINS:-}" in
+    1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | [Oo][Nn])
+        NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS} -DENABLE_RUST_PLUGINS=On"
+        ;;
+esac
 
 case "${BUILDARCH}" in
     armv6l)

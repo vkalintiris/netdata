@@ -28,23 +28,27 @@ set(DEBUGFS_PLUGIN_FILES
 )
 
 if(ENABLE_PLUGIN_DEBUGFS)
-    add_executable(debugfs.plugin ${DEBUGFS_PLUGIN_FILES})
+    if(debugfs-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(debugfs-plugin COMPONENT plugin-debugfs DESTINATION ${PLUGINS_DEST})
+    else()
+        add_executable(debugfs.plugin ${DEBUGFS_PLUGIN_FILES})
 
-    add_subdirectory(src/collectors/debugfs.plugin/libsensors)
+        add_subdirectory(src/collectors/debugfs.plugin/libsensors)
 
-    target_link_libraries(debugfs.plugin PRIVATE vendored_libsensors)
+        target_link_libraries(debugfs.plugin PRIVATE vendored_libsensors)
 
-    target_include_directories(debugfs.plugin PRIVATE
-            src/collectors/debugfs.plugin/libsensors/vendored/lib
-            ${CMAKE_CURRENT_BINARY_DIR}/src/collectors/debugfs.plugin/libsensors # For generated headers
-    )
+        target_include_directories(debugfs.plugin PRIVATE
+                src/collectors/debugfs.plugin/libsensors/vendored/lib
+                ${CMAKE_CURRENT_BINARY_DIR}/src/collectors/debugfs.plugin/libsensors # For generated headers
+        )
 
-    target_link_libraries(debugfs.plugin PRIVATE libnetdata
-            "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
+        target_link_libraries(debugfs.plugin PRIVATE libnetdata
+                "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
 
-    install(TARGETS debugfs.plugin
-            COMPONENT plugin-debugfs
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS debugfs.plugin
+                COMPONENT plugin-debugfs
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 
     install(FILES
             src/collectors/debugfs.plugin/libsensors/vendored/etc/sensors.conf.default

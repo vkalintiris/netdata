@@ -185,7 +185,7 @@ include(NetdataGo)
 include(NetdataDependencies)
 include(NetdataProtobuf)
 
-if(ENABLE_BUNDLED_PROTOBUF)
+if(NETDATA_BUILD_C AND ENABLE_BUNDLED_PROTOBUF)
         netdata_bundle_protobuf()
 endif()
 
@@ -219,14 +219,16 @@ if(ENABLE_SENTRY)
         include(NetdataSentry)
 endif()
 
-netdata_detect_jsonc()
-netdata_detect_libyaml()
-netdata_detect_lz4()
-netdata_detect_zstd()
-netdata_detect_brotli()
-netdata_detect_libuv()
-netdata_detect_snappy()
-netdata_detect_openssl()
+if(NETDATA_BUILD_C)
+        netdata_detect_jsonc()
+        netdata_detect_libyaml()
+        netdata_detect_lz4()
+        netdata_detect_zstd()
+        netdata_detect_brotli()
+        netdata_detect_libuv()
+        netdata_detect_snappy()
+        netdata_detect_openssl()
+endif()
 
 if(ENABLE_LEGACY_EBPF_PROGRAMS)
         netdata_fetch_legacy_ebpf_code()
@@ -240,13 +242,15 @@ endif()
 # between these calls - making their order load-bearing - moved up to right
 # after the platform probes, so every bundled target below is instrumented and
 # the calls are free to move.
-if(ENABLE_LIBBACKTRACE)
-    netdata_bundle_libbacktrace()
+if(NETDATA_BUILD_C)
+    if(ENABLE_LIBBACKTRACE)
+        netdata_bundle_libbacktrace()
+    endif()
+
+    netdata_detect_sqlite3()
+
+    netdata_detect_protobuf()
 endif()
-
-netdata_detect_sqlite3()
-
-netdata_detect_protobuf()
 
 if(OS_LINUX)
         include(NetdataDetectSystemd)
@@ -261,7 +265,9 @@ endif()
 # its own build definition; the call sits where the definitions used to, so
 # nothing changes order.
 #
-add_subdirectory(src/libnetdata)
+if(NETDATA_BUILD_C)
+    add_subdirectory(src/libnetdata)
+endif()
 
 # mnl. The probe itself is skipped on macOS, so MNL_FOUND carries the platform
 # exclusion already.
@@ -297,7 +303,9 @@ if(NOT ENABLE_RUST_DAEMON) # else NetdataRust imports netdatacli
 endif()
 
 # Test executables, built on demand and never installed.
-include(NetdataTests)
+if(NETDATA_BUILD_C)
+    include(NetdataTests)
+endif()
 
 # The daemon itself, and the Windows artifacts that ship beside it.
 if(NOT ENABLE_RUST_DAEMON) # else NetdataRust imports netdata
@@ -326,6 +334,10 @@ include(NetdataIBMPlugin)
 include(NetdataPluginOTel)
 include(NetdataPluginNetflow)
 include(NetdataTopologyIPIntel)
+
+if(ENABLE_RUST_PLUGINS)
+    netdata_build_rust_programs() # after the modules above, which say what is installed
+endif()
 
 #
 # Generated config header, system files, and packaging.

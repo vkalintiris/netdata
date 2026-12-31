@@ -738,9 +738,18 @@ set(CPACK_DEBIAN_PLUGIN-FREEIPMI_PACKAGE_CONTROL_EXTRA
 
 set(CPACK_DEBIAN_PLUGIN-FREEIPMI_DEBUGINFO_PACKAGE On)
 
+# The Rust plugin loads the library when it starts, so the scans of the package tools do not see it.
+if(ENABLE_RUST_PLUGINS)
+  set(CPACK_DEBIAN_PLUGIN-FREEIPMI_PACKAGE_DEPENDS "libipmimonitoring6")
+endif()
+
 set(CPACK_RPM_PLUGIN-FREEIPMI_PACKAGE_NAME "netdata-plugin-freeipmi")
 set(CPACK_RPM_PLUGIN-FREEIPMI_PACKAGE_SUMMARY "The FreeIPMI metrics collection plugin for the Netdata Agent")
 set(CPACK_RPM_PLUGIN-FREEIPMI_PACKAGE_REQUIRES "freeipmi, netdata = ${CPACK_PACKAGE_VERSION}")
+if(ENABLE_RUST_PLUGINS)
+  # By soname, as rpmbuild writes it: openSUSE has the library in a package of its own.
+  string(APPEND CPACK_RPM_PLUGIN-FREEIPMI_PACKAGE_REQUIRES ", libipmimonitoring.so.6()(64bit)")
+endif()
 if(NETDATA_RPM_USER_PREDEP)
   set(CPACK_RPM_PLUGIN-FREEIPMI_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
 endif()
@@ -1443,12 +1452,22 @@ set(CPACK_DEBIAN_PLUGIN-XENSTAT_PACKAGE_CONTROL_EXTRA
 
 set(CPACK_DEBIAN_PLUGIN-XENSTAT_DEBUGINFO_PACKAGE On)
 
+# The Rust plugin loads its libraries when it starts. libxenstat is in a package named after the release of Xen
+# (libxenmisc4.N), and must be the one of the running hypervisor. The tools of Xen on such a host (xen-utils-4.N)
+# depend on it, so naming one release here could only be wrong.
+if(ENABLE_RUST_PLUGINS)
+  set(CPACK_DEBIAN_PLUGIN-XENSTAT_PACKAGE_DEPENDS "libxenstore4")
+endif()
+
 # RPM builds disable ENABLE_PLUGIN_XENSTAT unconditionally
 # (packaging/build-package.sh), so no RPM ships this package today. The
 # configuration exists for the day that changes.
 set(CPACK_RPM_PLUGIN-XENSTAT_PACKAGE_NAME "netdata-plugin-xenstat")
 set(CPACK_RPM_PLUGIN-XENSTAT_PACKAGE_SUMMARY "The xenstat plugin for the Netdata Agent")
 set(CPACK_RPM_PLUGIN-XENSTAT_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(ENABLE_RUST_PLUGINS)
+  string(APPEND CPACK_RPM_PLUGIN-XENSTAT_PACKAGE_REQUIRES ", xen-libs")
+endif()
 set(CPACK_RPM_PLUGIN-XENSTAT_PACKAGE_CONFLICTS "netdata < ${CPACK_PACKAGE_VERSION}")
 if(NETDATA_RPM_USER_PREDEP)
   set(CPACK_RPM_PLUGIN-XENSTAT_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")

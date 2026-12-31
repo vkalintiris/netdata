@@ -1221,15 +1221,15 @@ restore_preview_channel() {
   fi
 }
 
-# Whether CMake options ask for the Rust daemon. As for CMake, the last definition counts, and any value but its
-# false constants is on. Quotes are not looked at.
-cmake_options_want_rust_daemon() {
-  printf '%s\n' "${1}" | tr -d "\"'" | awk '
+# Whether CMake options (2nd argument) switch on an option (1st). As for CMake, the last definition counts, and any
+# value but its false constants is on. Quotes are not looked at.
+cmake_options_want() {
+  printf '%s\n' "${2}" | tr -d "\"'" | awk -v option="${1}" '
     {
       for (i = 1; i <= NF; i++) {
         word = $i
         if (word == "-D") word = "-D" $(++i)
-        if (word ~ /^-DENABLE_RUST_DAEMON(:[A-Za-z]+)?=/) {
+        if (word ~ ("^-D" option "(:[A-Za-z]+)?=")) {
           sub(/^[^=]*=/, "", word)
           value = toupper(word)
           seen = 1
@@ -1253,7 +1253,7 @@ rust_daemon_installed() {
   if [ -f "${installed_agent}" ] && [ -r "${installed_agent}" ]; then
     daemon_file_is_rust "${installed_agent}"
   else
-    cmake_options_want_rust_daemon "${NETDATA_CMAKE_OPTIONS}"
+    cmake_options_want ENABLE_RUST_DAEMON "${NETDATA_CMAKE_OPTIONS}"
   fi
 }
 
@@ -1377,6 +1377,9 @@ update_build() {
       fi
       # The saved options are not exported to the installer otherwise.
       NETDATA_CMAKE_OPTIONS="$(rust_daemon_cmake_options "${NETDATA_CMAKE_OPTIONS}")"
+      export NETDATA_CMAKE_OPTIONS
+    elif cmake_options_want ENABLE_RUST_PLUGINS "${NETDATA_CMAKE_OPTIONS}"; then
+      NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_PLUGINS=On"
       export NETDATA_CMAKE_OPTIONS
     fi
 

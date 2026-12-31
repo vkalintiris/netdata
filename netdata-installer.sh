@@ -719,10 +719,12 @@ rust_covers_required_version() {
   export PATH="${cargo_cmd%/*}:${PATH}"
 }
 
-# Fail here, not after the dependencies are built, when the Rust daemon is asked for without a toolchain.
-if cmake_options_want_rust_daemon "${NETDATA_CMAKE_OPTIONS}" && ! rust_covers_required_version; then
-  fatal "ENABLE_RUST_DAEMON needs a Rust toolchain covering version $(required_rust_version). Install one (e.g. via rustup) and re-run the installer." I0022
-fi
+# Fail here, not after the dependencies are built, when the Rust daemon or plugins are asked for without a toolchain.
+for rust_option in ENABLE_RUST_DAEMON ENABLE_RUST_PLUGINS; do
+  if cmake_options_want "${rust_option}" "${NETDATA_CMAKE_OPTIONS}" && ! rust_covers_required_version; then
+    fatal "${rust_option} needs a Rust toolchain covering version $(required_rust_version). Install one (e.g. via rustup) and re-run the installer." I0022
+  fi
+done
 
 if [ "$(uname -s)" = "Darwin" ]; then
   if [ -z "${ENABLE_OTEL}" ]; then

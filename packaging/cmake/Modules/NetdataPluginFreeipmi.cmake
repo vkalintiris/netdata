@@ -10,16 +10,20 @@
 include_guard()
 
 if(ENABLE_PLUGIN_FREEIPMI)
-    set(FREEIPMI_PLUGIN_FILES src/collectors/freeipmi.plugin/freeipmi_plugin.c)
+    if(freeipmi-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(freeipmi-plugin COMPONENT plugin-freeipmi DESTINATION ${PLUGINS_DEST})
+    else()
+        set(FREEIPMI_PLUGIN_FILES src/collectors/freeipmi.plugin/freeipmi_plugin.c)
 
-    add_executable(freeipmi.plugin ${FREEIPMI_PLUGIN_FILES})
-    target_link_libraries (freeipmi.plugin libnetdata ${IPMI_LIBRARIES})
-    target_include_directories(freeipmi.plugin PRIVATE ${IPMI_INCLUDE_DIRS})
-    target_compile_options(freeipmi.plugin PRIVATE ${IPMI_CFLAGS_OTHER})
+        add_executable(freeipmi.plugin ${FREEIPMI_PLUGIN_FILES})
+        target_link_libraries (freeipmi.plugin libnetdata ${IPMI_LIBRARIES})
+        target_include_directories(freeipmi.plugin PRIVATE ${IPMI_INCLUDE_DIRS})
+        target_compile_options(freeipmi.plugin PRIVATE ${IPMI_CFLAGS_OTHER})
 
-    install(TARGETS freeipmi.plugin
-            COMPONENT plugin-freeipmi
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS freeipmi.plugin
+                COMPONENT plugin-freeipmi
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 
     netdata_add_deb_copyright(plugin-freeipmi netdata-plugin-freeipmi)
 endif()

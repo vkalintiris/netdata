@@ -29,7 +29,7 @@ def run(shell, script, *arguments):
 
 class OptionTests(unittest.TestCase):
     def test_the_copies_are_the_same(self):
-        for name, scripts in (('cmake_options_want_rust_daemon', COPIES), ('cargo_bin_dir', COPIES[:2])):
+        for name, scripts in (('cmake_options_want', COPIES), ('cargo_bin_dir', COPIES[:2])):
             self.assertEqual(len({function(script, name) for script in scripts}), 1, name)
 
     def test_what_asks_for_the_rust_daemon(self):
@@ -37,9 +37,9 @@ class OptionTests(unittest.TestCase):
               '-D ENABLE_RUST_DAEMON:BOOL=true', '-DENABLE_RUST_DAEMON="On"', "'-DENABLE_RUST_DAEMON=1'",
               '-DENABLE_RUST_DAEMON=Off -DX=1 -DENABLE_RUST_DAEMON=On')
         off = ('', '-DENABLE_RUST_DAEMON=Off', '-DENABLE_RUST_DAEMON=0', '-DENABLE_RUST_DAEMON=',
-               '-DENABLE_RUST_DAEMON=x-NOTFOUND', '-DENABLE_RUST_DAEMONX=On', '-DFOO=On',
+               '-DENABLE_RUST_DAEMON=x-NOTFOUND', '-DENABLE_RUST_DAEMONX=On', '-DENABLE_RUST_PLUGINS=On',
                '-DENABLE_RUST_DAEMON=On -D ENABLE_RUST_DAEMON=false')
-        script = function(COPIES[0], 'cmake_options_want_rust_daemon') + 'cmake_options_want_rust_daemon "$1"'
+        script = function(COPIES[0], 'cmake_options_want') + 'cmake_options_want ENABLE_RUST_DAEMON "$1"'
         for shell in SHELLS:
             for options in on + off:
                 with self.subTest(shell=shell, options=options):
@@ -56,7 +56,7 @@ class OptionTests(unittest.TestCase):
 
     def test_the_installed_daemon_is_read_and_never_run(self):
         functions = ''.join(function(COPIES[2], name) for name in
-                            ('cmake_options_want_rust_daemon', 'rust_daemon_installed', 'daemon_file_is_rust'))
+                            ('cmake_options_want', 'rust_daemon_installed', 'daemon_file_is_rust'))
         script = functions + 'NETDATA_PREFIX="$1" NETDATA_CMAKE_OPTIONS="$2"; rust_daemon_installed'
         asked = '-DENABLE_RUST_DAEMON=On'
         with tempfile.TemporaryDirectory() as prefix:

@@ -189,7 +189,7 @@ set(NETDATA_SENTRY_DIST "" CACHE STRING "Sentry distribution channel reported wi
 set(NETDATA_SENTRY_DSN "" CACHE STRING "Sentry DSN crash events are submitted to")
 mark_as_advanced(NETDATA_SENTRY_ENVIRONMENT NETDATA_SENTRY_DIST NETDATA_SENTRY_DSN)
 
-# The C plugins and helpers are built either way; only netdata and netdatacli change.
+# Only netdata and netdatacli change; ENABLE_RUST_PLUGINS is for the plugins and helpers.
 option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux x86_64)" OFF)
 if(ENABLE_RUST_DAEMON)
   if(NOT OS_LINUX OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -209,6 +209,34 @@ if(ENABLE_RUST_DAEMON)
   if(ENABLE_SENTRY)
     message(STATUS "ENABLE_SENTRY is ignored: the Rust daemon does not use Sentry")
     set(ENABLE_SENTRY False) # shadows the cache entry, so it is not fetched and built for nothing
+  endif()
+endif()
+
+option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux x86_64)" OFF)
+# The packages of src/crates/plugins that are built. The module of each program asks this list which one to install.
+set(NETDATA_RUST_PROGRAMS "")
+# False when no enabled component is in C, so that libnetdata and the libraries it needs are left out.
+set(NETDATA_BUILD_C TRUE)
+if(ENABLE_RUST_PLUGINS)
+  if(NOT OS_LINUX OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux x86_64. Pass -DENABLE_RUST_PLUGINS=Off.")
+  endif()
+  if(STATIC_BUILD AND (ENABLE_PLUGIN_FREEIPMI OR ENABLE_PLUGIN_XENSTAT))
+    message(FATAL_ERROR "The Rust freeipmi and xenstat plugins load their libraries when they start, which a static program cannot. Pass -DENABLE_PLUGIN_FREEIPMI=Off -DENABLE_PLUGIN_XENSTAT=Off.")
+  endif()
+
+  set(NETDATA_RUST_PROGRAMS apps-plugin cgroup-network cups-plugin debugfs-plugin ebpf-plugin freeipmi-plugin
+      local-listeners log2journal nd-run ndsudo network-viewer-plugin nfacct-plugin perf-plugin slabinfo-plugin
+      systemd-cat-native systemd-units-plugin xenstat-plugin)
+  if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
+    set(NETDATA_BUILD_C FALSE)
+  endif()
+
+  # The Rust one is not written yet. Remove this block when it is.
+  list(REMOVE_ITEM NETDATA_RUST_PROGRAMS ebpf-plugin)
+  if(ENABLE_PLUGIN_EBPF)
+    message(STATUS "ebpf.plugin is not written in Rust yet, the C one is built")
+    set(NETDATA_BUILD_C TRUE)
   endif()
 endif()
 

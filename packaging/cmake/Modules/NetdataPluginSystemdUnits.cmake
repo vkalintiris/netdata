@@ -15,12 +15,16 @@ set(SYSTEMD_UNITS_PLUGIN_FILES
 )
 
 if(ENABLE_PLUGIN_SYSTEMD_UNITS)
-        add_executable(systemd-units.plugin ${SYSTEMD_UNITS_PLUGIN_FILES})
-        target_link_libraries(systemd-units.plugin libnetdata)
+        if(systemd-units-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+                netdata_install_rust_program(systemd-units-plugin COMPONENT plugin-systemd-units DESTINATION ${PLUGINS_DEST})
+        else()
+                add_executable(systemd-units.plugin ${SYSTEMD_UNITS_PLUGIN_FILES})
+                target_link_libraries(systemd-units.plugin libnetdata)
 
-        install(TARGETS systemd-units.plugin
-                COMPONENT plugin-systemd-units
-                DESTINATION ${PLUGINS_DEST})
+                install(TARGETS systemd-units.plugin
+                        COMPONENT plugin-systemd-units
+                        DESTINATION ${PLUGINS_DEST})
+        endif()
 
         netdata_add_deb_copyright(plugin-systemd-units netdata-plugin-systemd-units)
 endif()

@@ -10,14 +10,18 @@
 include_guard()
 
 if(ENABLE_PLUGIN_SLABINFO)
-    set(SLABINFO_PLUGIN_FILES src/collectors/slabinfo.plugin/slabinfo.c)
+    if(slabinfo-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(slabinfo-plugin COMPONENT plugin-slabinfo DESTINATION ${PLUGINS_DEST})
+    else()
+        set(SLABINFO_PLUGIN_FILES src/collectors/slabinfo.plugin/slabinfo.c)
 
-    add_executable(slabinfo.plugin ${SLABINFO_PLUGIN_FILES})
-    target_link_libraries(slabinfo.plugin libnetdata)
+        add_executable(slabinfo.plugin ${SLABINFO_PLUGIN_FILES})
+        target_link_libraries(slabinfo.plugin libnetdata)
 
-    install(TARGETS slabinfo.plugin
-            COMPONENT plugin-slabinfo
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS slabinfo.plugin
+                COMPONENT plugin-slabinfo
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 
     netdata_add_deb_copyright(plugin-slabinfo netdata-plugin-slabinfo)
 endif()

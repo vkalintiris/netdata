@@ -10,16 +10,20 @@
 include_guard()
 
 if(ENABLE_PLUGIN_XENSTAT)
-    set(XENSTAT_PLUGIN_FILES src/collectors/xenstat.plugin/xenstat_plugin.c)
+    if(xenstat-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(xenstat-plugin COMPONENT plugin-xenstat DESTINATION ${PLUGINS_DEST})
+    else()
+        set(XENSTAT_PLUGIN_FILES src/collectors/xenstat.plugin/xenstat_plugin.c)
 
-    add_executable(xenstat.plugin ${XENSTAT_PLUGIN_FILES})
-    target_link_libraries (xenstat.plugin libnetdata ${XENLIGHT_LIBRARIES} ${XENSTAT_LIBRARIES})
-    target_include_directories(xenstat.plugin PRIVATE ${XENLIGHT_INCLUDE_DIRS} ${XENSTAT_INCLUDE_DIRS})
-    target_compile_options(xenstat.plugin PRIVATE ${XENLIGHT_CFLAGS_OTHER} ${XENSTAT_CFLAGS_OTHER})
+        add_executable(xenstat.plugin ${XENSTAT_PLUGIN_FILES})
+        target_link_libraries (xenstat.plugin libnetdata ${XENLIGHT_LIBRARIES} ${XENSTAT_LIBRARIES})
+        target_include_directories(xenstat.plugin PRIVATE ${XENLIGHT_INCLUDE_DIRS} ${XENSTAT_INCLUDE_DIRS})
+        target_compile_options(xenstat.plugin PRIVATE ${XENLIGHT_CFLAGS_OTHER} ${XENSTAT_CFLAGS_OTHER})
 
-    install(TARGETS xenstat.plugin
-            COMPONENT plugin-xenstat
-            DESTINATION ${PLUGINS_DEST})
+        install(TARGETS xenstat.plugin
+                COMPONENT plugin-xenstat
+                DESTINATION ${PLUGINS_DEST})
+    endif()
 
     netdata_add_deb_copyright(plugin-xenstat netdata-plugin-xenstat)
 endif()
