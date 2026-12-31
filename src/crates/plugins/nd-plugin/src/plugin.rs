@@ -74,7 +74,7 @@ pub enum End {
     Disable(String),
     /// Status 1.
     Failed(String),
-    /// The arguments are wrong: the reason, or nothing when somebody asked for the usage. Status 1.
+    /// The arguments are wrong: the reason. Status 1. Without a reason somebody asked for the usage: status 0.
     Usage(String),
     /// A failure with a status of its own.
     Status(u8, String),
@@ -233,11 +233,13 @@ fn finish(about: &About, end: Result<(), End>, output: Option<&Output>) -> i32 {
             0
         }
         End::Usage(reason) => {
-            if !reason.is_empty() {
+            // without a reason, somebody asked for it
+            let is_error = !reason.is_empty();
+            if is_error {
                 tracing::error!("{reason}");
             }
             eprintln!("{}", arguments::usage(about));
-            1
+            is_error.into()
         }
         End::Failed(reason) => {
             tracing::error!("{reason}");

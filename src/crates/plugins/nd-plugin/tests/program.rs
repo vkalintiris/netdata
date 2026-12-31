@@ -284,9 +284,11 @@ fn arguments() {
     assert_eq!((code, lines.len()), (Some(0), 1));
     assert!(lines[0].starts_with("test.plugin v"));
 
-    let (code, lines, errors) = spawn(&["--help"]).end();
-    assert_eq!((code, lines.len()), (Some(1), 0));
-    assert!(errors.contains("COLLECTION_FREQUENCY") && errors.contains("as NAME"));
+    for word in ["-h", "--help", "help"] {
+        let (code, lines, errors) = spawn(&[word]).end();
+        assert_eq!((code, lines.len()), (Some(0), 0));
+        assert!(errors.contains("COLLECTION_FREQUENCY") && errors.contains("as NAME"));
+    }
 
     let (code, _, errors) = spawn(&["nonsense"]).end();
     assert_eq!(code, Some(1));

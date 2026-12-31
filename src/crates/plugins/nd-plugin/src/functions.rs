@@ -300,14 +300,15 @@ impl Answering {
             work.await.unwrap_or_else(failed)
         };
         let early = tokio::select! {
+            // First whether the call is over: a function that saw it may have returned with half of its work.
             biased;
-            answer = work => return answer,
             () = cancelled.cancelled() => Answer::error(499, "the call was cancelled"),
             () = over(deadline) => {
                 // the function that answers sees it at its next look
                 cancelled.cancel();
                 Answer::error(504, "the Function took too long")
             }
+            answer = work => return answer,
         };
         tokio::spawn(self.shop.clone().look_after(call.name.clone(), place));
         early
