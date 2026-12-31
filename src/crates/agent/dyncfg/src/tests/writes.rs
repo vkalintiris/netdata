@@ -141,7 +141,11 @@ impl Rig {
 
     /// The writer waits here until it is let go.
     fn hang(&self) -> std::sync::mpsc::Sender<()> {
-        lock(&self.dyncfg.state).writer.hang()
+        let (release, still) = lock(&self.dyncfg.state).writer.hang();
+        // a change that is just done still counts for a moment, and `send` would then not see that the next one waits.
+        // The second hang of a test does not get there before the first is let go
+        let _ = still.recv_timeout(Duration::from_millis(200));
+        release
     }
 
     fn config_dir(&self) -> PathBuf {

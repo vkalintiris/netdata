@@ -184,6 +184,12 @@ fn the_environment_of_plugins() {
     let dir = tempfile::tempdir().unwrap();
     let logger = logger();
     let file = format!("level=error@{}/c.log", dir.path().display());
+    // elsewhere it is another name of `auth`, FreeBSD has it as a facility of its own
+    let facility = if cfg!(target_os = "freebsd") {
+        "security"
+    } else {
+        "auth"
+    };
     for (setting, method, format, level) in [
         ("syslog", "syslog", "logfmt", "warning"),
         ("stderr", "stderr", "logfmt", "warning"),
@@ -206,7 +212,7 @@ fn the_environment_of_plugins() {
             ("NETDATA_LOG_METHOD", method),
             ("NETDATA_LOG_FORMAT", format),
             ("NETDATA_LOG_LEVEL", level),
-            ("NETDATA_SYSLOG_FACILITY", "auth"),
+            ("NETDATA_SYSLOG_FACILITY", facility),
             ("NETDATA_ERRORS_THROTTLE_PERIOD", "90"),
             ("NETDATA_ERRORS_PER_PERIOD", "7"),
         ];
@@ -363,6 +369,8 @@ fn a_slow_reader_does_not_add_up_the_waits() {
     assert!(longest < Duration::from_millis(1600), "{longest:?}");
 }
 
+// FreeBSD has no program `setsid`
+#[cfg(target_os = "linux")]
 #[test]
 fn a_terminal_that_cannot_be_opened_by_name() {
     const CASE: &str = "ND_LOG_TEST_TERMINAL";

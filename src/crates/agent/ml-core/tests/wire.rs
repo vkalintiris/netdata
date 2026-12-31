@@ -88,6 +88,8 @@ fn models_encode_as_in_c() {
     }
 }
 
+// the last digit follows from pow() of the C library, and the stored numbers are those of glibc
+#[cfg(target_os = "linux")]
 #[test]
 fn numbers_print_as_in_c() {
     for line in include_str!("golden/numbers.txt").lines() {

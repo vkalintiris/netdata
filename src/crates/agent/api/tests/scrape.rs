@@ -247,12 +247,14 @@ fn all_metrics_end_when_the_client_leaves() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn resident_bytes() -> usize {
     let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
     let pages: usize = statm.split(' ').nth(1).unwrap().parse().unwrap();
     pages * 4096
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_names_of_servers_are_not_kept() {
     let site = all_metrics(ONE);

@@ -119,16 +119,19 @@ impl Writer {
         self.push(Job { op, done });
     }
 
-    /// Holds the writer as a disk that hangs does, until the sender is used or dropped.
+    /// Holds the writer as a disk that hangs does, until the first sender is used or dropped. The receiver hears when
+    /// all before is done and the writer stands still.
     #[cfg(test)]
-    pub(crate) fn hang(&self) -> std::sync::mpsc::Sender<()> {
+    pub(crate) fn hang(&self) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
         let (release, held) = std::sync::mpsc::channel::<()>();
+        let (stands, still) = std::sync::mpsc::channel();
         let done = Box::new(move |_| {
+            let _ = stands.send(());
             let _ = held.recv();
         });
         let op = FileOp::Absent(Default::default());
         self.push(Job { op, done });
-        release
+        (release, still)
     }
 
     /// How many changes are not done.
