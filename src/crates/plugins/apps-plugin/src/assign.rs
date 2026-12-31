@@ -11,6 +11,9 @@
 //! A process keeps its target until it, or an ancestor that it may have it from, becomes another program. So the children
 //! of a program that ends stay with it.
 
+use app_groups::AppGroups;
+use user_names::KeptNames;
+
 use crate::{
     files::OpenFiles,
     names::TargetNames,
@@ -19,7 +22,6 @@ use crate::{
     targets::{Family, Limits, Target, TargetId, Targets},
     usage::sum_up,
 };
-use app_groups::AppGroups;
 
 /// The process that all others come from.
 const FIRST: u32 = 1;
@@ -67,26 +69,17 @@ impl Families {
         sum_up(&mut self.apps.targets, table, files.as_mut(), |p| {
             p.member.app
         });
-        for id in names.users.begin_round() {
-            // its target has the number for a name
-            self.users.forget(&id);
-        }
-        let mut name = |id: &u32| names.users.name(*id);
-        for process in table.iter_mut() {
-            process.member.user = Some(self.users.find(process.user, now, &mut name));
-        }
+        assign_ids(&mut self.users, &mut names.users, table, now, |process| {
+            (process.user, &mut process.member.user)
+        });
         let targets = &mut self.users.targets;
         sum_up(targets, table, files.as_mut(), |p| p.member.user);
 
-        for id in names.user_groups.begin_round() {
-            self.user_groups.forget(&id);
-        }
-        let mut name = |id: &u32| names.user_groups.name(*id);
-        for process in table.iter_mut() {
-            process.member.user_group =
-                Some(self.user_groups.find(process.user_group, now, &mut name));
-        }
-        let targets = &mut self.user_groups.targets;
+        let family = &mut self.user_groups;
+        assign_ids(family, &mut names.user_groups, table, now, |process| {
+            (process.user_group, &mut process.member.user_group)
+        });
+        let targets = &mut family.targets;
         sum_up(targets, table, files.as_mut(), |p| p.member.user_group);
     }
 
@@ -145,6 +138,24 @@ impl Families {
                 process.member.configured = configured.is_some();
             }
         }
+    }
+}
+
+/// Finds the targets of users, or of their groups. `parts` gives the number that a process has, and the place for its target.
+fn assign_ids(
+    family: &mut Family<u32>,
+    names: &mut KeptNames,
+    table: &mut Table,
+    now: u64,
+    parts: impl Fn(&mut Process) -> (u32, &mut Option<TargetId>),
+) {
+    for id in names.begin_round() {
+        // its target has the number for a name
+        family.forget(&id);
+    }
+    for process in table.iter_mut() {
+        let (id, target) = parts(process);
+        *target = Some(family.find(id, now, |id| names.name(*id)));
     }
 }
 

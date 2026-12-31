@@ -7,6 +7,7 @@
 
 use std::{
     collections::HashMap,
+    io,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::Builder,
     time::{Duration, Instant},
@@ -14,20 +15,24 @@ use std::{
 
 use indexmap::IndexSet;
 
-/// Names are asked again after this time, for they may change.
+/// Names are asked again after this time, for they may change. The old one counts until there is an answer.
 const KEPT: Duration = Duration::from_secs(600);
+
+/// None when there is no such number. An error when nobody can tell.
+pub type Ask = fn(u32) -> io::Result<Option<String>>;
 
 pub struct System {
     state: Mutex<State>,
     answered: Condvar,
-    ask: fn(u32) -> Option<String>,
+    ask: Ask,
     /// How long anybody waits for the same answer.
     patience: Duration,
+    kept: Duration,
 }
 
 struct Answer {
-    /// The number when there is no name.
-    name: Arc<str>,
+    /// None when it has no name, or when nobody could tell.
+    name: Option<Arc<str>>,
     since: Instant,
 }
 
@@ -41,12 +46,13 @@ struct State {
 }
 
 impl System {
-    pub fn new(ask: fn(u32) -> Option<String>, patience: Duration) -> Self {
+    pub fn new(ask: Ask, patience: Duration) -> Self {
         Self {
             state: Mutex::default(),
             answered: Condvar::new(),
             ask,
             patience,
+            kept: KEPT,
         }
     }
 
@@ -61,41 +67,52 @@ impl System {
             state.asking = Some(Instant::now());
             // nobody waits for the lock while the system looks
             drop(state);
-            let name = (self.ask)(id).filter(|name| !name.is_empty());
-            let answer = Answer {
-                name: name.unwrap_or_else(|| id.to_string()).into(),
-                since: Instant::now(),
-            };
+            let found = (self.ask)(id);
             state = self.state();
-            state.answers.insert(id, answer);
+            let name = match found {
+                Ok(name) => name.filter(|name| !name.is_empty()).map(Arc::from),
+                Err(error) => {
+                    tracing::debug!("cannot ask for the name of {id}: {error}");
+                    state.answers.remove(&id).and_then(|known| known.name)
+                }
+            };
+            let since = Instant::now();
+            state.answers.insert(id, Answer { name, since });
             state.open.shift_remove(&id);
             self.answered.notify_all();
         }
         state.asking = None;
     }
 
-    /// None when the answer is not there at `end`, or when the thread waits for one for too long already.
+    /// The number when it has no name. None when the answer is not there at `end`, or when the thread waits for one for too
+    /// long already.
     pub fn name(self: &Arc<Self>, id: u32, end: Instant) -> Option<Arc<str>> {
         let mut state = self.state();
         loop {
-            if let Some(answer) = state.answers.get(&id)
-                && answer.since.elapsed() < KEPT
-            {
-                return Some(answer.name.clone());
+            let known = state.answers.get(&id).map(|answer| {
+                let name = answer.name.clone();
+                (
+                    name.unwrap_or_else(|| id.to_string().into()),
+                    answer.since.elapsed() < self.kept,
+                )
+            });
+            if let Some((name, true)) = known {
+                return Some(name);
             }
             state.open.insert(id);
             let now = Instant::now();
-            let since = if let Some(since) = state.asking {
-                since
-            } else {
+            if state.asking.is_none() {
                 let system = self.clone();
                 let thread = Builder::new().name("USERNAMES".into());
-                thread
-                    .spawn(move || system.answer())
-                    .inspect_err(|error| tracing::debug!("cannot ask for names: {error}"))
-                    .ok()?;
-                *state.asking.insert(now)
-            };
+                match thread.spawn(move || system.answer()) {
+                    Ok(_) => state.asking = Some(now),
+                    Err(error) => tracing::debug!("cannot ask for names: {error}"),
+                }
+            }
+            if let Some((name, _)) = known {
+                return Some(name);
+            }
+            let since = state.asking?;
             let end = end.min(since + self.patience);
             if now >= end {
                 return None;
@@ -105,14 +122,20 @@ impl System {
         }
     }
 
-    /// Takes out of `late` those that have an answer.
+    /// Takes out of `late` those that have an answer, and returns those of them that have a name.
     pub fn take_answered(&self, late: &mut Vec<u32>) -> Vec<u32> {
         if late.is_empty() {
             return Vec::new();
         }
         let state = self.state();
-        late.extract_if(.., |id| state.answers.contains_key(id))
-            .collect()
+        let answered = late.extract_if(.., |id| state.answers.contains_key(id));
+        let has_name = |id: &u32| {
+            let answer = state.answers.get(id);
+            answer.is_some_and(|answer| answer.name.is_some())
+        };
+        // all of them are taken out
+        let (named, _): (Vec<_>, Vec<_>) = answered.partition(has_name);
+        named
     }
 
     /// The next one who wants this name gets it from the system.
@@ -127,13 +150,13 @@ mod tests {
 
     #[test]
     fn a_system_that_hangs_holds_up_nobody_for_long() {
-        fn ask(id: u32) -> Option<String> {
+        fn ask(id: u32) -> io::Result<Option<String>> {
             if id == 1 {
                 loop {
                     std::thread::park();
                 }
             }
-            Some(format!("user{id}"))
+            Ok(Some(format!("user{id}")))
         }
         let patience = Duration::from_millis(300);
         let system = Arc::new(System::new(ask, patience));
@@ -154,7 +177,7 @@ mod tests {
     #[test]
     fn many_calls_get_all_names() {
         let minute = Duration::from_secs(60);
-        let system = Arc::new(System::new(|id| Some(format!("user{id}")), minute));
+        let system = Arc::new(System::new(|id| Ok(Some(format!("user{id}"))), minute));
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
@@ -165,5 +188,44 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn an_old_name_counts_until_there_is_a_new_one() {
+        static ANSWER: Mutex<Result<Option<&str>, ()>> = Mutex::new(Ok(Some("old")));
+        fn ask(_: u32) -> io::Result<Option<String>> {
+            let answer = *ANSWER.lock().unwrap();
+            let answer = answer.map(|name| name.map(String::from));
+            answer.map_err(|()| io::ErrorKind::TimedOut.into())
+        }
+        let mut system = System::new(ask, Duration::from_secs(60));
+        system.kept = Duration::ZERO;
+        let system = Arc::new(system);
+        let name = || {
+            let name = system.name(1, Instant::now() + Duration::from_secs(60));
+            while system.state().asking.is_some() {
+                std::thread::yield_now();
+            }
+            name.unwrap()
+        };
+        assert_eq!(&*name(), "old");
+
+        // the database hangs: nobody waits
+        let mut answer = ANSWER.lock().unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        for _ in 0..3 {
+            assert_eq!(system.name(1, end).as_deref(), Some("old"));
+        }
+        // it is gone, and cannot be asked
+        *answer = Err(());
+        drop(answer);
+        assert_eq!(&*name(), "old");
+        assert_eq!(&*name(), "old");
+        *ANSWER.lock().unwrap() = Ok(Some("new"));
+        name();
+        assert_eq!(&*name(), "new");
+        *ANSWER.lock().unwrap() = Ok(None);
+        name();
+        assert_eq!(&*name(), "1");
     }
 }

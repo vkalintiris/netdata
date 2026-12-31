@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::{
-    counters::{Counters, Effort, Io, Memory, Rate},
+    counters::{Counters, DETAIL, Effort, Io, Memory, Rate},
     ebpf::Seen,
     files::Descriptors,
     system::State,
@@ -32,8 +32,6 @@ pub struct Proportion {
     pub ratio: Option<f64>,
     /// The shared memory that the process had then.
     pub shared: u64,
-    /// Who asked waits, as in [`Process::io_silent`].
-    pub silent: bool,
 }
 
 impl Proportion {
@@ -99,60 +97,73 @@ pub struct Logged {
     pub command_line: bool,
 }
 
+/// So many scans in a row the disk usage is a guess when no answer comes. Who is silent for longer is stuck and does nothing.
+const GUESSES: u32 = 5;
+
 #[derive(Debug, Default)]
 pub struct Process {
+    // which one it is
     pub id: u32,
+    /// Ticks since the system started.
+    pub started: u64,
+    pub kernel: bool,
+    /// The scan that saw it first, and the one that saw it last.
+    pub first_scan: u64,
+    pub scan: u64,
+
+    // where it is in the tree
     pub parent_id: u32,
     /// Where the parent is in the table, which is before this process.
     pub parent: Option<usize>,
     /// How many ancestors it has.
     pub depth: u32,
 
+    // its name, and what follows from it
     pub identity: Arc<Identity>,
     /// It only starts others. See `managers` in [`app_groups`].
     pub manager: bool,
     /// Its name or arguments are new since this scan, so that it may belong elsewhere.
     pub renamed: bool,
-    /// Who asks for its arguments waits for ever, so nobody asks again.
-    pub mute: bool,
-    /// There was no time to ask for its arguments.
-    pub unasked: bool,
-    /// Who asked for its [`Io`] waits. It is asked again when nobody waits because of its user any more.
-    pub io_silent: bool,
-    pub kernel: bool,
+    /// What the kernel calls it since this scan. It has no name for that before its arguments were asked for.
+    pub new_command: Option<Box<[u8]>>,
+    /// Its arguments are to be read, and did not come yet.
+    pub arguments_wanted: bool,
+    pub member: Membership,
+
+    // what it is now
     pub state: State,
     pub threads: u64,
-    pub started: u64,
     /// In seconds.
     pub uptime: u64,
     pub user: u32,
     pub user_group: u32,
+    pub cgroup: Option<Arc<str>>,
     pub memory: Memory,
     pub proportion: Proportion,
 
-    /// The scan that saw it last, and the one that saw it first.
-    pub scan: u64,
-    pub first_scan: u64,
+    // its counters, and the rates made of them
     /// Microseconds of the monotonic clock.
     pub read_at: u64,
     elapsed: u64,
-    /// The same two for [`Counters::io`], which can fail while the rest does not.
-    io_read_at: u64,
-    io_elapsed: u64,
+    /// The counters of its disk usage were read before.
+    io_known: bool,
+    /// Scans in a row without an answer about it.
+    io_missed: u32,
     counted: Counters,
     /// What was counted since the scan before, as far as it is not shown yet.
     grown: Counters,
     pub settlement: Settlement,
     /// See [`crate::counters`] for the units.
     pub rates: Counters,
+    /// What the eBPF plugin counted.
+    pub ebpf: Seen,
 
+    // its open files
     pub descriptors: Descriptors,
     pub files_limit: FilesLimit,
     /// Microseconds. Before this its files are not looked at, since there were too many.
     pub files_from: u64,
-    pub cgroup: Option<Arc<str>>,
-    pub ebpf: Seen,
-    pub member: Membership,
+
     pub logged: Logged,
 }
 
@@ -164,8 +175,8 @@ impl Process {
         }
     }
 
-    /// Takes the counters of this scan, but not those of [`Counters::io`]: see [`Self::count_io`]. `now` in microseconds; `interval` is the time between scans, which stands for the
-    /// time before the first one of this process.
+    /// Takes the counters of this scan, but not those of [`Counters::io`]: see [`Self::count_io`]. `now` in microseconds;
+    /// `interval` is the time between scans, which stands for the time before the first one of this process.
     pub fn count(&mut self, counted: Counters, now: u64, interval: u64) {
         self.elapsed = if self.read_at == 0 {
             interval
@@ -181,16 +192,30 @@ impl Process {
         self.counted = counted;
     }
 
-    /// The same for what is read after the rest. What was missed in a scan is spread over the time that it took.
-    pub fn count_io(&mut self, counted: Io, now: u64, interval: u64) {
-        self.io_elapsed = if self.io_read_at == 0 {
-            interval.max(self.uptime.saturating_mul(1_000_000))
-        } else {
-            now.saturating_sub(self.io_read_at)
-        };
-        self.io_read_at = now;
-        self.grown.io = counted.minus(self.counted.io);
-        self.counted.io = counted;
+    /// The same for what is read after the rest.
+    pub fn count_io(&mut self, counted: Io) {
+        // what those that are older than this program did before the first answer is of no interval
+        if self.io_known || self.first_scan > 1 {
+            self.grown.io = counted.minus(self.counted.io);
+        }
+        self.io_known = true;
+        self.io_missed = 0;
+        // more is counted already when `guess_io` said too much: the next rates are less by that
+        self.counted.io = counted.zip(self.counted.io, Ord::max);
+    }
+
+    /// In place of [`Self::count_io`] when no answer came: it goes on as before, and that counts as read. So the next answer
+    /// shows only what differs from this, and the sum of all that was shown is right in the end.
+    pub fn guess_io(&mut self) {
+        self.io_missed += 1;
+        if self.io_missed > GUESSES {
+            return;
+        }
+        let seconds = self.elapsed as f64 / 1e6;
+        let rates = self.rates.io;
+        let guess = |rate: u64, _| (rate as f64 / DETAIL as f64 * seconds).round() as u64;
+        self.grown.io = rates.zip(rates, guess);
+        self.counted.io = self.counted.io.plus(self.grown.io);
     }
 
     /// All processor time and page faults of it and its descendants that charts have shown.
@@ -205,7 +230,6 @@ impl Process {
     pub fn rate(&mut self, ticks: u64) {
         self.grown.children = self.settlement.settle(self.grown.children);
         self.rates = Rate::over(self.elapsed, ticks).counters(&self.grown);
-        self.rates.io = Rate::over(self.io_elapsed, ticks).io(self.grown.io);
     }
 
     #[cfg(test)]
@@ -278,5 +302,38 @@ mod tests {
         process.count(counted, 7_000_000, 1_000_000);
         process.rate(100);
         assert_eq!(process.rates, Counters::default());
+    }
+
+    #[test]
+    fn a_guess_keeps_the_sum_right() {
+        const SECOND: u64 = 1_000_000;
+        let read = |physical_read| Io {
+            physical_read,
+            ..Io::default()
+        };
+        let mut process = Process::new(1);
+        process.first_scan = 2;
+        // what is read in each second, or None when there is no answer
+        let mut shown = |second: u64, total: Option<u64>| {
+            process.count(Counters::default(), second * SECOND, SECOND);
+            match total {
+                Some(total) => process.count_io(read(total)),
+                None => process.guess_io(),
+            }
+            process.rate(100);
+            process.rates.io.physical_read / DETAIL
+        };
+        assert_eq!(shown(1, Some(1000)), 1000);
+        assert_eq!((shown(2, None), shown(3, None)), (1000, 1000));
+        // it did more, then less than the guess
+        assert_eq!(shown(4, Some(4500)), 1500);
+        assert_eq!((shown(5, None), shown(6, None)), (1500, 1500));
+        assert_eq!(shown(7, Some(7000)), 0);
+        assert_eq!(shown(8, Some(8000)), 500);
+
+        // one that is stuck does nothing, and then shows what is left
+        let stuck: Vec<_> = (9..16).map(|second| shown(second, None)).collect();
+        assert_eq!(stuck, [500, 500, 500, 500, 500, 0, 0]);
+        assert_eq!(shown(16, Some(8000 + 5 * 500 + 300)), 300);
     }
 }

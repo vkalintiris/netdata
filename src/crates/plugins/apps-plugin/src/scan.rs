@@ -6,7 +6,8 @@
 //! 2. The system is asked for all processes, and the new ones are read.
 //! 3. What was shown for those that ended is noted at the next ancestor that lives (see [`Settlement`]), and they are
 //!    forgotten.
-//! 4. What the kernel may be slow to tell is read on other threads: arguments, and what was done with disks.
+//! 4. What the kernel may be slow to tell is read on other threads (see [`aside`](crate::aside)): arguments, and what was
+//!    done with disks. What does not come in time comes in a later scan.
 //! 5. The counters become rates.
 //!
 //! [`Settlement`]: crate::process::Settlement
@@ -17,7 +18,7 @@ use app_groups::{AppGroups, Identity, line};
 use nix::time::{ClockId, clock_gettime};
 
 use crate::{
-    aside::{Aside, Reply},
+    aside::Aside,
     cgroups::Cgroups,
     counters::{Counters, Effort, Io},
     files::OpenFiles,
@@ -117,7 +118,6 @@ impl Scanner {
             files: self.files.as_mut(),
             cgroups: &mut self.cgroups,
             paths: &mut self.paths,
-            due: Vec::new(),
             number: self.number,
             interval: self.interval,
             begun,
@@ -130,10 +130,8 @@ impl Scanner {
         system.processes(&mut self.ids)?;
         self.started += reader.read_new(system, &mut self.table, &self.ids);
 
-        let Reader {
-            tree_changed, due, ..
-        } = reader;
-        self.identify(system, due, app_groups);
+        let tree_changed = reader.tree_changed;
+        self.read_arguments(system, app_groups);
         self.read_io(system);
         self.remove_ended(tree_changed);
         self.make_rates(system.ticks());
@@ -141,92 +139,71 @@ impl Scanner {
         Ok(())
     }
 
-    /// Finds the names of processes that may have a new one.
-    fn identify(&mut self, system: &impl System, due: Vec<Due>, app_groups: &AppGroups) {
+    /// Reads the arguments of those that need it, which may give them another name.
+    fn read_arguments(&mut self, system: &impl System, app_groups: &AppGroups) {
         let reader = &mut self.arguments;
         let reader = reader.get_or_insert_with(|| arguments_of(system));
-        reader.begin_round();
-        self.paths.begin_round();
-        let replies = reader.ask(due.iter().map(|due| (due.user, due.id)).collect());
-        for (due, reply) in due.into_iter().zip(replies) {
-            let Some(process) = self.table.get_mut(due.id) else {
-                continue;
-            };
-            process.unasked = false;
-            let command_line = match reply {
-                Reply::Answer(Ok(arguments)) => Some(line(arguments)),
-                Reply::Answer(Err(error)) => {
-                    let logged = &mut process.logged.command_line;
-                    log_once(logged, &error, "the arguments", due.id, &due.command);
-                    None
-                }
-                Reply::Silent => {
-                    tracing::debug!("no answer about the arguments of the process {}", due.id);
-                    process.mute = true;
-                    None
-                }
-                Reply::Unasked => {
-                    process.unasked = true;
-                    None
-                }
-            };
-            let command_line = match command_line {
-                Some(command_line) => command_line,
-                // the old ones are those of another program
-                None if due.renamed => Box::default(),
-                None => continue,
-            };
-            if due.renamed || process.identity.command_line != command_line {
-                name(
-                    process,
-                    &due.command,
-                    &command_line,
-                    app_groups,
-                    &mut self.paths,
-                );
-            }
-        }
-    }
-
-    /// Reads what the processes did with files and disks. All are asked at once, since each hand-over to the thread costs.
-    fn read_io(&mut self, system: &impl System) {
-        let new = || {
-            Aside::new(
-                "P[appsio]",
-                "the disk usage of processes",
-                system.io_reader(),
-            )
-        };
-        let reader = self.io.get_or_insert_with(new);
-        reader.begin_round();
-        let mut places = Vec::with_capacity(self.table.len());
-        let mut questions = Vec::with_capacity(self.table.len());
-        for (place, process) in self.table.iter_mut().enumerate() {
-            process.io_silent = process.io_silent && reader.is_held_by(process.user);
-            if process.scan == self.number && !process.io_silent {
-                places.push(place);
-                questions.push((process.user, process.id));
-            }
-        }
-        let read_at = now();
-        for (place, reply) in places.into_iter().zip(reader.ask(questions)) {
+        let here = |process: &Process| process.scan == self.number;
+        let wanted = |(_, process): &(usize, &Process)| process.arguments_wanted && here(process);
+        let wanted = self.table.iter().enumerate().filter(wanted);
+        let (places, ids): (Vec<_>, _) = wanted.map(|(place, process)| (place, process.id)).unzip();
+        for (place, answer) in places.into_iter().zip(reader.ask(ids)) {
             let Some(process) = self.table.at_mut(place) else {
                 continue;
             };
-            match reply {
-                Reply::Answer(Ok(io)) => process.count_io(io, read_at, self.interval),
-                Reply::Answer(Err(error)) => {
+            process.arguments_wanted = answer.is_none();
+            let command_line = answer.and_then(|answer| {
+                let failed = |error: &io::Error| {
+                    let (logged, identity) = (&mut process.logged.command_line, &process.identity);
+                    log_once(
+                        logged,
+                        error,
+                        "the arguments",
+                        process.id,
+                        &identity.command,
+                    );
+                };
+                answer.inspect_err(failed).map(line).ok()
+            });
+            let (command, command_line) = match (process.new_command.take(), command_line) {
+                // the old arguments are those of another program
+                (Some(command), line) => (command, line.unwrap_or_default()),
+                (None, Some(line)) if process.identity.command_line != line => {
+                    (process.identity.command.clone(), line)
+                }
+                _ => continue,
+            };
+            name(
+                process,
+                &command,
+                &command_line,
+                app_groups,
+                &mut self.paths,
+            );
+        }
+    }
+
+    /// Reads what the processes did with files and disks. All are asked at once, since each call starts a thread.
+    fn read_io(&mut self, system: &impl System) {
+        let new = || {
+            let read = system.io_reader();
+            Aside::new("P[appsio]", "the disk usage of processes", read)
+        };
+        let reader = self.io.get_or_insert_with(new);
+        let here = |(_, process): &(usize, &Process)| process.scan == self.number;
+        let here = self.table.iter().enumerate().filter(here);
+        let (places, ids): (Vec<_>, _) = here.map(|(place, process)| (place, process.id)).unzip();
+        for (place, answer) in places.into_iter().zip(reader.ask(ids)) {
+            let Some(process) = self.table.at_mut(place) else {
+                continue;
+            };
+            match answer {
+                None => process.guess_io(),
+                Some(Ok(io)) => process.count_io(io),
+                Some(Err(error)) => {
                     let (logged, command) = (&mut process.logged.io, &process.identity.command);
                     log_once(logged, &error, "the disk usage", process.id, command);
                 }
-                Reply::Silent => {
-                    tracing::debug!(
-                        "no answer about the disk usage of the process {}",
-                        process.id
-                    );
-                    process.io_silent = true;
-                }
-                Reply::Unasked => {}
             }
         }
     }
@@ -271,15 +248,6 @@ impl Scanner {
     }
 }
 
-/// A process whose arguments are to be read.
-struct Due {
-    id: u32,
-    user: u32,
-    command: Box<[u8]>,
-    /// Its old name is of no use, if it has one at all.
-    renamed: bool,
-}
-
 fn name(
     process: &mut Process,
     command: &[u8],
@@ -287,15 +255,14 @@ fn name(
     app_groups: &AppGroups,
     paths: &mut Paths,
 ) {
-    let user = process.user;
-    let exists = |path: &[u8]| paths.exists(user, path);
+    let exists = |path: &[u8]| paths.exists(path);
     let identity = Identity::new(command, command_line, &app_groups.interpreters, exists);
     process.manager = app_groups.is_manager(&identity);
     process.identity = Arc::new(identity);
     process.renamed = true;
 }
 
-/// Asks for the arguments of processes, by their ids.
+/// Asks for the arguments of processes.
 pub type Arguments = Aside<u32, io::Result<Box<[u8]>>>;
 
 pub fn arguments_of(system: &impl System) -> Arguments {
@@ -309,7 +276,6 @@ struct Reader<'a> {
     files: Option<&'a mut OpenFiles>,
     cgroups: &'a mut Cgroups,
     paths: &'a mut Paths,
-    due: Vec<Due>,
     number: u64,
     interval: u64,
     /// When this scan began, in microseconds.
@@ -398,7 +364,7 @@ impl Reader<'_> {
         process.user_group = status.user_group;
         process.memory = status.memory;
 
-        self.identify(process, command);
+        self.look_at_name(process, command);
         self.find_cgroup(system, process);
         // the kernel has none open
         if !stat.kernel {
@@ -408,31 +374,24 @@ impl Reader<'_> {
         ended
     }
 
-    /// Names what the kernel made, which has no arguments, and notes all others whose name may be another one now.
-    fn identify(&mut self, process: &mut Process, command: &[u8]) {
+    /// Notes that the arguments are to be read, of a new process, of one that is another program now, and from time to time
+    /// of all. They can tell more of the name than the kernel does.
+    fn look_at_name(&mut self, process: &mut Process, command: &[u8]) {
         let new = process.first_scan == self.number;
         let renamed = new || *process.identity.command != *command;
         process.renamed = false;
         if process.kernel {
-            // its threads change their names all the time
+            // it has no arguments, and its threads change their names all the time
             if renamed {
                 name(process, command, &[], self.app_groups, self.paths);
             }
             return;
         }
-        let turn = self.number % COMMAND_LINE_EVERY == u64::from(process.id) % COMMAND_LINE_EVERY;
-        if renamed || ((turn || process.unasked) && !process.mute) {
-            if process.mute {
-                name(process, command, &[], self.app_groups, self.paths);
-                return;
-            }
-            self.due.push(Due {
-                id: process.id,
-                user: process.user,
-                command: command.into(),
-                renamed,
-            });
+        if renamed {
+            process.new_command = Some(command.into());
         }
+        let turn = self.number % COMMAND_LINE_EVERY == u64::from(process.id) % COMMAND_LINE_EVERY;
+        process.arguments_wanted |= renamed || turn;
     }
 
     fn find_cgroup(&mut self, system: &mut impl System, process: &mut Process) {

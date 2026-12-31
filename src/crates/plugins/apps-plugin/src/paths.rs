@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::aside::{Aside, Reply};
+use crate::aside::Aside;
 
 pub struct Paths(Aside<PathBuf, bool>);
 
@@ -22,15 +22,10 @@ impl Default for Paths {
 }
 
 impl Paths {
-    /// To be called for each scan.
-    pub fn begin_round(&mut self) {
-        self.0.begin_round();
-    }
-
-    /// Whether an argument of a process of `user` is the path of a file. False also when nobody can tell in time.
-    pub fn exists(&mut self, user: u32, path: &[u8]) -> bool {
+    /// Whether an argument is the path of a file. False also when nobody can tell in time.
+    pub fn exists(&mut self, path: &[u8]) -> bool {
         let path = Path::new(OsStr::from_bytes(path)).to_owned();
-        self.0.ask(vec![(user, path)]) == [Reply::Answer(true)]
+        self.0.ask(vec![path]) == [Some(true)]
     }
 }
 
@@ -41,8 +36,8 @@ mod tests {
     #[test]
     fn paths_are_there_or_not() {
         let mut paths = Paths::default();
-        assert!(paths.exists(0, b"/"));
-        assert!(!paths.exists(0, b"/no/such/script"));
-        assert!(paths.exists(0, b"/"));
+        assert!(paths.exists(b"/"));
+        assert!(!paths.exists(b"/no/such/script"));
+        assert!(paths.exists(b"/"));
     }
 }

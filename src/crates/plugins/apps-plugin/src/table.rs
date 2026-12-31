@@ -43,6 +43,7 @@ impl Table {
         self.at(*self.places.get(&id)?)
     }
 
+    #[cfg(test)]
     pub fn get_mut(&mut self, id: u32) -> Option<&mut Process> {
         self.at_mut(*self.places.get(&id)?)
     }

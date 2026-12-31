@@ -3,6 +3,11 @@
 //!
 //! The same structures hold the counters as they were read and the rates made of them. A rate is a whole number of a
 //! small unit, which the charts divide again: billionths of a processor for time, [`DETAIL`] of one for all else.
+//!
+//! To add a counter: write its field below in `counters!`, read it in `system/linux/parse.rs`, make its rate in
+//! [`Rate::counters`], and show it in `charts/mod.rs` and `function/columns.rs`. A new structure needs a field in
+//! [`Counters`] too, with its line in `plus` and `minus`; it is filled in `Reader::read` of `scan.rs`. All else, as the
+//! sums of targets and what a scan adds, goes over all fields by itself.
 
 /// The part of a rate of one that is not lost.
 pub const DETAIL: u64 = 10_000;
@@ -161,14 +166,13 @@ impl Rate {
         }
     }
 
-    pub fn io(self, io: Io) -> Io {
+    fn io(self, io: Io) -> Io {
         if io == Io::default() {
             return io;
         }
         io.zip(io, |count, _| self.event(count))
     }
 
-    /// Without those of [`Counters::io`], which have their own time.
     pub fn counters(self, counted: &Counters) -> Counters {
         Counters {
             own: self.work(counted.own),
@@ -177,7 +181,7 @@ impl Rate {
                 voluntary: self.event(counted.switches.voluntary),
                 involuntary: self.event(counted.switches.involuntary),
             },
-            io: Io::default(),
+            io: self.io(counted.io),
         }
     }
 }

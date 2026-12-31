@@ -11,7 +11,6 @@ use nd_plugin::{
 use rustc_hash::FxHashMap;
 
 use crate::{
-    aside::Reply,
     cgroups::{Cgroups, describe::describe},
     process::Process,
     scan::{Arguments, Scanner, arguments_of},
@@ -118,15 +117,11 @@ impl AllDetails {
             return;
         }
 
-        let (mute, asked): (Vec<_>, Vec<_>) = new.into_iter().partition(|process| process.mute);
         let arguments = &mut self.arguments;
         let arguments = arguments.get_or_insert_with(|| arguments_of(system));
-        arguments.begin_round();
-        let questions = asked.iter().map(|process| (process.user, process.id));
-        let replies = arguments.ask(questions.collect());
-        let silent = mute.into_iter().map(|process| (process, Reply::Silent));
-        for (process, reply) in asked.into_iter().zip(replies).chain(silent) {
-            let details = Details::new(system, process, reply);
+        let answers = arguments.ask(new.iter().map(|process| process.id).collect());
+        for (process, answer) in new.into_iter().zip(answers) {
+            let details = Details::new(system, process, answer.and_then(Result::ok));
             self.by_process.insert(process.id, details);
         }
     }
@@ -168,25 +163,17 @@ impl AllDetails {
 }
 
 impl Details {
-    fn new(
-        system: &mut impl System,
-        process: &Process,
-        arguments: Reply<io::Result<Box<[u8]>>>,
-    ) -> Self {
+    fn new(system: &mut impl System, process: &Process, arguments: Option<Box<[u8]>>) -> Self {
         let namespace_ids = system.namespace_ids(process.id);
         // another process can have the id by now; then these are read again in the next scan
         let same = system
             .stat(process.id)
             .is_ok_and(|stat| stat.started == process.started);
-        let silent = matches!(arguments, Reply::Silent);
-        let arguments = match arguments {
-            Reply::Answer(Ok(arguments)) if same => arguments,
-            _ => Box::default(),
-        };
+        let arguments = arguments.filter(|_| same).unwrap_or_default();
         Self {
             started: if same { process.started } else { 0 },
             command: String::from_utf8_lossy(&process.identity.command).into_owned(),
-            complete: silent || !arguments.is_empty(),
+            complete: !arguments.is_empty(),
             arguments,
             namespace_ids: namespace_ids.ok().filter(|_| same).unwrap_or_default(),
         }
@@ -338,18 +325,11 @@ mod tests {
         assert_eq!(view.namespace_pids, [5, 1]);
         assert_eq!(view.parent.map(|parent| parent.command), Some("init"));
 
-        // one that does not answer is not asked again
-        system.start(7, 1, "java").silent = true;
-        for _ in 0..3 {
-            scanner.scan(&mut system, &groups).unwrap();
-            details.update(&mut system, &scanner);
-        }
-        assert_eq!(system.asked_ids, [1, 5, 7]);
-
         // another process with the same id
+        system.asked_ids.clear();
         system.at(5).started = 9;
         scanner.scan(&mut system, &groups).unwrap();
         details.update(&mut system, &scanner);
-        assert_eq!(system.asked_ids, [1, 5, 7, 5]);
+        assert_eq!(system.asked_ids, [5]);
     }
 }

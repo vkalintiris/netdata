@@ -168,26 +168,33 @@ fn who_waited_in_other_gets_the_next_free_target() {
 #[test]
 fn a_user_whose_name_comes_late_gets_a_new_target() {
     static HANGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    fn slow(id: u32) -> Option<String> {
+    fn slow(id: u32) -> std::io::Result<Option<String>> {
         drop(HANGS.lock());
-        Some(format!("user{id}"))
+        Ok((id != 7).then(|| format!("user{id}")))
     }
     let guard = HANGS.lock().unwrap();
     let mut rig = Rig::new("", 100);
     rig.names.users = user_names::Names::asking(slow).into();
+    // the user 7 has no name
+    rig.system.start(9, 1, "a").status.user = 7;
     let users = |rig: &Rig| {
-        let names = rig
-            .families
-            .users
-            .targets
-            .iter()
-            .map(|user| user.name.to_string());
+        let targets = &rig.families.users.targets;
+        let names = targets.iter().map(|user| user.chart_name.to_string());
         names.collect::<Vec<_>>()
     };
     rig.scan();
-    assert_eq!(users(&rig), ["0"]);
+    let mut first = users(&rig);
+    first.sort();
+    assert_eq!(first, ["0", "7"]);
     drop(guard);
-    while users(&rig) != ["user0"] {
+    while !users(&rig).contains(&"user0".into()) {
         rig.scan();
     }
+    for _ in 0..50 {
+        rig.scan();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut last = users(&rig);
+    last.sort();
+    assert_eq!(last, ["7", "user0"]);
 }

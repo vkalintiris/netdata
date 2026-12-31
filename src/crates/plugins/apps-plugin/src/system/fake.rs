@@ -17,8 +17,8 @@ use crate::{
 pub struct FakeProcess {
     pub command: String,
     pub command_line: String,
-    /// Who asks for the arguments waits for ever.
-    pub silent: bool,
+    /// While this is locked, who asks for the arguments waits.
+    pub arguments_held: Option<Arc<Mutex<()>>>,
     /// While this is locked, it starts another program, and who asks for its `io` or its memory waits.
     pub starting: Option<Arc<Mutex<()>>>,
     pub cgroup: String,
@@ -117,10 +117,8 @@ impl System for Fake {
         move |id| {
             let process = seen.lock().unwrap().get(id).cloned();
             let process = process.ok_or(io::ErrorKind::NotFound)?;
-            if process.silent {
-                loop {
-                    std::thread::park();
-                }
+            if let Some(held) = process.arguments_held {
+                drop(held.lock());
             }
             Ok(process.command_line.into_bytes().into())
         }

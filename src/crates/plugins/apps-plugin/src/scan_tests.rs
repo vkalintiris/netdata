@@ -178,12 +178,13 @@ fn a_new_process_that_moves_to_a_cgroup_is_followed() {
 #[test]
 fn a_disk_usage_that_cannot_be_read_is_none() {
     let mut rig = Rig::new();
-    let io = Io {
-        physical_read: 500,
-        ..Io::default()
-    };
-    rig.system.at(10).io = Some(io);
-    rig.scan();
+    for physical_read in [500, 1000] {
+        rig.system.at(10).io = Some(Io {
+            physical_read,
+            ..Io::default()
+        });
+        rig.scan();
+    }
     assert_ne!(rig.scanner.table.get(10).unwrap().rates.io.physical_read, 0);
     rig.system.at(10).io = None;
     rig.scan();
@@ -194,40 +195,42 @@ fn a_disk_usage_that_cannot_be_read_is_none() {
 #[test]
 fn a_process_that_starts_a_program_for_ever_holds_up_nobody() {
     let mut rig = Rig::new();
-    let io = |physical_read| {
-        Some(Io {
-            physical_read,
-            ..Io::default()
-        })
-    };
     let read = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().rates.io.physical_read;
-    rig.system.at(10).io = io(100);
-    let process = rig.system.start(20, 1, "starter");
-    process.io = io(100);
-    process.status.user = 7;
-    rig.scan();
+    rig.system.start(20, 1, "starter");
+    let scan = |rig: &mut Rig, count: u64| {
+        for id in [10, 20] {
+            rig.system.at(id).io = Some(Io {
+                physical_read: count * 1_000_000,
+                ..Io::default()
+            });
+        }
+        rig.scan();
+    };
+    scan(&mut rig, 1);
+    scan(&mut rig, 2);
 
     let starting = std::sync::Arc::new(std::sync::Mutex::new(()));
     let guard = starting.lock().unwrap();
     rig.system.at(20).starting = Some(starting.clone());
     let start = std::time::Instant::now();
-    for scan in 2..50 {
-        rig.system.at(10).io = io(scan * 100);
-        rig.system.at(20).io = io(scan * 100);
-        rig.scan();
+    for count in 3..50 {
+        scan(&mut rig, count);
         assert_ne!(read(&rig, 10), 0);
-        assert_eq!(read(&rig, 20), 0);
+        // only for some scans it is shown as before
+        assert_eq!(read(&rig, 20) != 0, count < 8);
     }
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
 
-    // it has its program: what was missed is spread over the time that it took
     drop(guard);
-    while read(&rig, 20) == 0 {
-        rig.scan();
+    // much more than any guess, until it is seen
+    let mut counts = (1000..).step_by(1000);
+    let grown = |rig: &Rig| {
+        let process = rig.scanner.table.get(20).unwrap();
+        process.grown().io.physical_read
+    };
+    while grown(&rig) < 900_000_000 {
+        scan(&mut rig, counts.next().unwrap());
     }
-    assert!(!rig.scanner.table.get(20).unwrap().io_silent);
-    let most = 4900.0 * crate::counters::DETAIL as f64 / 0.2;
-    assert!((read(&rig, 20) as f64) < most);
 }
 
 #[test]
@@ -302,48 +305,24 @@ fn descriptors_of_one_file_have_a_limit_too() {
 }
 
 #[test]
-fn a_process_that_gives_no_arguments_is_asked_once() {
+fn arguments_that_come_late_are_read_again() {
     let mut rig = Rig::new();
-    let process = rig.system.start(20, 1, "strange");
-    process.silent = true;
-    process.status.user = 7;
-    rig.system.start(21, 1, "usual").command_line = "usual -x".into();
-    rig.scan();
-    let line = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().identity.clone();
-    assert_eq!(&*line(&rig, 20).name, "strange");
-    assert_eq!(&*line(&rig, 21).command_line, b"usual -x");
-
-    // later nobody waits for it, whatever it is called
+    let held = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let guard = held.lock().unwrap();
+    rig.system
+        .start(20, 1, "a-server-with-a-name")
+        .arguments_held = Some(held.clone());
+    rig.system.start(21, 1, "another-with-a-long-name");
+    let name = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().name().to_string();
     let start = std::time::Instant::now();
-    for scan in 0..COMMAND_LINE_EVERY {
-        rig.system.at(20).command = format!("strange{scan}");
+    for _ in 0..50 {
         rig.scan();
-        assert_eq!(*line(&rig, 20).name, *format!("strange{scan}"));
+        assert_eq!(name(&rig, 20), "a-server-with-a");
+        assert_eq!(name(&rig, 21), "another-with-a-long-name");
     }
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
-
-    // another process has the id now
-    let process = rig.system.start(20, 1, "good");
-    process.started = 9;
-    process.command_line = "good -y".into();
-    rig.scan();
-    assert_eq!(&*line(&rig, 20).command_line, b"good -y");
-}
-
-#[test]
-fn arguments_for_which_there_was_no_time_are_read_later() {
-    let mut rig = Rig::new();
-    for id in 20..25 {
-        let process = rig.system.start(id, 1, "strange");
-        process.silent = true;
-        process.status.user = id;
-    }
-    rig.system.start(30, 1, "a-server-with-a-name").parent = 1;
-    let name = |rig: &Rig| rig.scanner.table.get(30).unwrap().name().to_string();
-    rig.scan();
-    assert_eq!(name(&rig), "a-server-with-a");
-    for _ in 0..3 {
+    drop(guard);
+    while name(&rig, 20) != "a-server-with-a-name" {
         rig.scan();
     }
-    assert_eq!(name(&rig), "a-server-with-a-name");
 }

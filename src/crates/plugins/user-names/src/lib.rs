@@ -8,17 +8,22 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    io,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use nix::unistd::{Gid, Group, Uid, User};
+use nix::{
+    errno::Errno,
+    unistd::{Gid, Group, Uid, User},
+};
 
 mod host;
 mod system;
 
 use host::HostFile;
+pub use system::Ask;
 use system::System;
 
 /// How long a call waits for a name, and a round of calls for all of its names. A system that hangs costs it only once.
@@ -30,14 +35,22 @@ pub struct Names {
     system: Arc<System>,
 }
 
-fn user(id: u32) -> Option<String> {
-    let user = User::from_uid(Uid::from_raw(id)).ok().flatten();
-    user.map(|user| user.name)
+fn user(id: u32) -> io::Result<Option<String>> {
+    let user = known(User::from_uid(Uid::from_raw(id)))?;
+    Ok(user.map(|user| user.name))
 }
 
-fn group(id: u32) -> Option<String> {
-    let group = Group::from_gid(Gid::from_raw(id)).ok().flatten();
-    group.map(|group| group.name)
+fn group(id: u32) -> io::Result<Option<String>> {
+    let group = known(Group::from_gid(Gid::from_raw(id)))?;
+    Ok(group.map(|group| group.name))
+}
+
+/// Some systems say by one of these errors that there is no such number.
+fn known<T>(found: nix::Result<Option<T>>) -> io::Result<Option<T>> {
+    match found {
+        Err(Errno::ENOENT | Errno::ESRCH | Errno::EBADF | Errno::EPERM) => Ok(None),
+        found => Ok(found?),
+    }
 }
 
 impl Names {
@@ -50,7 +63,7 @@ impl Names {
         Self::new(HostFile::new(host_prefix, "etc/group"), group)
     }
 
-    fn new(host: HostFile, ask: fn(u32) -> Option<String>) -> Self {
+    fn new(host: HostFile, ask: Ask) -> Self {
         Self {
             host,
             system: Arc::new(System::new(ask, PATIENCE)),
@@ -58,13 +71,13 @@ impl Names {
     }
 
     /// For tests: `ask` stands for the system.
-    pub fn asking(ask: fn(u32) -> Option<String>) -> Self {
+    pub fn asking(ask: Ask) -> Self {
         Self::new(HostFile::default(), ask)
     }
 
     /// For tests: only these.
     pub fn with<'a>(names: impl IntoIterator<Item = (u32, &'a str)>) -> Self {
-        Self::new(HostFile::with(names), |_| None)
+        Self::new(HostFile::with(names), |_| Ok(None))
     }
 
     /// The name. The number when it has none, or when the name does not come soon.
@@ -99,8 +112,8 @@ impl From<Names> for KeptNames {
 }
 
 impl KeptNames {
-    /// Begins a round of questions, which has its own time. Returns those that were given by their number and have a name
-    /// now.
+    /// Begins a round of questions, which has its own time. Returns those that were given by their number and turned out
+    /// to have a name.
     pub fn begin_round(&mut self) -> Vec<u32> {
         self.end = Instant::now() + PATIENCE;
         self.names.system.take_answered(&mut self.late)
@@ -144,11 +157,11 @@ mod tests {
     #[test]
     fn who_keeps_names_hears_of_late_ones() {
         static LOCK: Mutex<()> = Mutex::new(());
-        fn slow(id: u32) -> Option<String> {
+        fn slow(id: u32) -> io::Result<Option<String>> {
             if id == 1 {
                 drop(LOCK.lock());
             }
-            Some(format!("user{id}"))
+            Ok((id != 50).then(|| format!("user{id}")))
         }
         let guard = LOCK.lock().unwrap();
         let mut names = KeptNames::from(Names::asking(slow));
@@ -165,10 +178,12 @@ mod tests {
 
         drop(guard);
         let mut named = Vec::new();
-        while named.len() < 98 {
+        while !names.late.is_empty() {
             named.extend(names.begin_round());
         }
         named.sort_unstable();
+        // the number was right for this one
+        assert!(named.len() == 97 && !named.contains(&50));
         assert_eq!(named[..3], [1, 3, 4]);
         assert_eq!(&*names.name(1), "user1");
     }
@@ -176,10 +191,10 @@ mod tests {
     #[test]
     fn who_keeps_names_gets_new_ones() {
         static COUNT: Mutex<u32> = Mutex::new(0);
-        fn renamed(_: u32) -> Option<String> {
+        fn renamed(_: u32) -> io::Result<Option<String>> {
             let mut count = COUNT.lock().unwrap();
             *count += 1;
-            Some(format!("name{count}"))
+            Ok(Some(format!("name{count}")))
         }
         let mut kept = KeptNames::from(Names::asking(renamed));
         kept.begin_round();
