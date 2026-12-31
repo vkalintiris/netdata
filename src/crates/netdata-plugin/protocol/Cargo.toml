@@ -21,6 +21,7 @@ bytes = { workspace = true }
 itoa = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util"] }
+tracing = { workspace = true }
 
 [build-dependencies]
 phf_codegen = { workspace = true }

@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The charts of a target. All three families have the same ones, under another type and with another label.
 
-use nd_plugin::{ChartDef, Charts, Cx, Env, Instance, Table, Value, dim};
+use nd_plugin::{ChartDef, Charts, Cx, Dim, Env, Instance, Table, Value, dim};
 
 use crate::{
     counters::{Cpu, Faults},
     ebpf::Available,
+    files::{FileKind, KINDS},
     normalize::{Share, Shares},
     options::{Files, Settings},
     targets::{Target, Targets},
     usage::Usage,
 };
 
-mod kernel;
+mod ebpf;
 pub mod own;
 #[cfg(test)]
 mod tests;
@@ -29,7 +30,7 @@ struct Sample {
     usage: Usage,
     shares: Shares,
     with: With,
-    kernel: Available,
+    ebpf: Available,
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +296,24 @@ static USAGE: [ChartDef<Sample>; 15] = [
     },
 ];
 
+const fn open_files<const KIND: usize>() -> Dim<Sample> {
+    #[expect(clippy::indexing_slicing, reason = "it is done by the compiler")]
+    let name = KINDS[KIND].dimension;
+    dim(name).absolute(|s| s.when_used(s.usage.files.of(KIND)))
+}
+
+static OPEN_FILES: [Dim<Sample>; KINDS.len()] = [
+    open_files::<{ FileKind::File as usize }>(),
+    open_files::<{ FileKind::Socket as usize }>(),
+    open_files::<{ FileKind::Pipe as usize }>(),
+    open_files::<{ FileKind::Inotify as usize }>(),
+    open_files::<{ FileKind::Event as usize }>(),
+    open_files::<{ FileKind::Timer as usize }>(),
+    open_files::<{ FileKind::Signal as usize }>(),
+    open_files::<{ FileKind::EventPoll as usize }>(),
+    open_files::<{ FileKind::Other as usize }>(),
+];
+
 static FILES: [ChartDef<Sample>; 2] = [
     ChartDef {
         type_id: "{}",
@@ -317,17 +336,7 @@ static FILES: [ChartDef<Sample>; 2] = [
         title: "{} open files descriptors",
         units: "fds",
         priority: 20210,
-        dims: &[
-            dim("files").absolute(|s| s.when_used(s.usage.files.files)),
-            dim("sockets").absolute(|s| s.when_used(s.usage.files.sockets)),
-            dim("pipes").absolute(|s| s.when_used(s.usage.files.pipes)),
-            dim("inotifies").absolute(|s| s.when_used(s.usage.files.inotifies)),
-            dim("event").absolute(|s| s.when_used(s.usage.files.events)),
-            dim("timer").absolute(|s| s.when_used(s.usage.files.timers)),
-            dim("signal").absolute(|s| s.when_used(s.usage.files.signals)),
-            dim("eventpolls").absolute(|s| s.when_used(s.usage.files.event_polls)),
-            dim("other").absolute(|s| s.when_used(s.usage.files.other)),
-        ],
+        dims: &OPEN_FILES,
         ..ChartDef::STACKED
     },
 ];
@@ -338,7 +347,7 @@ pub struct TargetCharts {
     /// None when nobody looks at open files.
     files: Option<Charts<Sample>>,
     /// Only applications have what the eBPF plugin counts.
-    kernel: Option<kernel::KernelCharts>,
+    ebpf: Option<ebpf::EbpfCharts>,
 }
 
 impl TargetCharts {
@@ -348,8 +357,8 @@ impl TargetCharts {
         if let Some(files) = &mut self.files {
             files.obsolete();
         }
-        if let Some(kernel) = &mut self.kernel {
-            kernel.obsolete();
+        if let Some(ebpf) = &mut self.ebpf {
+            ebpf.obsolete();
         }
     }
 }
@@ -359,7 +368,7 @@ pub struct ChartMaker {
     usage: Table<Sample>,
     /// None when nobody looks at open files.
     files: Option<Table<Sample>>,
-    kernel: kernel::KernelTables,
+    ebpf: ebpf::EbpfTables,
     with: With,
 }
 
@@ -367,7 +376,7 @@ pub struct ChartMaker {
 #[derive(Clone, Copy)]
 pub struct Moment {
     pub shares: Shares,
-    pub kernel: Available,
+    pub ebpf: Available,
 }
 
 /// The title and the label of a family.
@@ -384,7 +393,7 @@ impl ChartMaker {
         Self {
             usage: env.table(&USAGE),
             files: (settings.files != Files::No).then(|| env.table(&FILES)),
-            kernel: kernel::KernelTables::new(env),
+            ebpf: ebpf::EbpfTables::new(env),
             with: With {
                 children: settings.children,
                 guests: settings.guests,
@@ -408,7 +417,7 @@ impl ChartMaker {
                 usage: target.usage.clone(),
                 shares: moment.shares,
                 with: self.with,
-                kernel: moment.kernel,
+                ebpf: moment.ebpf,
             };
             if target.charts.is_none() {
                 target.charts = Some(self.charts_of(kind, target));
@@ -420,8 +429,8 @@ impl ChartMaker {
             if let Some(files) = &mut charts.files {
                 files.update(cx, &sample);
             }
-            if let Some(kernel) = &mut charts.kernel {
-                kernel.update(cx, &sample);
+            if let Some(ebpf) = &mut charts.ebpf {
+                ebpf.update(cx, &sample);
             }
         }
     }
@@ -434,7 +443,7 @@ impl ChartMaker {
             .title(title)
             .label(label, &*target.name);
         TargetCharts {
-            kernel: (kind == "app").then(|| self.kernel.charts(&instance)),
+            ebpf: (kind == "app").then(|| self.ebpf.charts(&instance)),
             files: self
                 .files
                 .as_ref()

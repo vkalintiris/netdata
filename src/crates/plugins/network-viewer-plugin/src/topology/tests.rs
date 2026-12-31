@@ -4,6 +4,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use serde_json::Value;
+use user_names::Names;
 
 use super::*;
 use crate::{
@@ -53,7 +54,7 @@ fn answer_to(sockets: &[Socket], words: &[&str]) -> Value {
     let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
     let options = Options::parse(&words, None).unwrap();
     let cgroups = HashMap::from([(10, Arc::new(container()))]);
-    let users = Users::of(&[(1000, "someone")]);
+    let users = Names::with([(1000, "someone")]);
     let found = Found {
         sockets,
         own_namespace: OWN_NAMESPACE,
@@ -214,7 +215,7 @@ fn a_late_answer_is_an_error() {
         placements: HashMap::new(),
         cgroups: HashMap::new(),
         host: &host(),
-        users: &Users::of(&[]),
+        users: &Names::with([]),
         at: 0,
     };
     let options = Options::parse(&[], None).unwrap();

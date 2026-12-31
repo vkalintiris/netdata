@@ -18,12 +18,12 @@ use std::{
 
 use indexmap::IndexMap;
 use local_sockets::{AddressSpace, Direction, Protocol, Socket, State};
+use user_names::Names;
 
 use super::{options::Directions, owners::Owners};
 use crate::{
     functions::ProcessKey,
     limits::{Limits, Stop},
-    names::Users,
     words::{UNKNOWN, is_called, namespace_type, process_name, state_name},
 };
 
@@ -120,7 +120,7 @@ impl Activity {
         sockets: &[Socket],
         own_namespace: u64,
         selected: Directions,
-        users: &Users,
+        users: &Names,
         limits: &Limits<'_>,
     ) -> Result<Self, Stop> {
         let mut sockets: Vec<&Socket> = sockets.iter().collect();
@@ -244,7 +244,7 @@ impl Activity {
 }
 
 impl Instance {
-    fn new(socket: &Socket, own_namespace: u64, users: &Users) -> Self {
+    fn new(socket: &Socket, own_namespace: u64, users: &Names) -> Self {
         let process = ProcessKey::of(socket);
         let namespace = socket.entry.namespace;
         Self {

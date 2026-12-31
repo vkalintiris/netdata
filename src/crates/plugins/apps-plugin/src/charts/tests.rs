@@ -5,13 +5,14 @@ use std::{
     time::Duration,
 };
 
+use app_groups::AppGroups;
 use nd_plugin::{
     Failure, MemoryOptions, Module, ModuleDef, Recorded, Recorder, Setup, Start, Tick,
 };
 
 use super::{own::OwnCharts, *};
 use crate::{
-    apps::Apps, counters::Memory, groups::Groups, names::Names, options::Files, scan::now,
+    accounting::Accounting, counters::Memory, names::TargetNames, options::Files, scan::now,
     system::fake::Fake,
 };
 
@@ -25,7 +26,7 @@ const MODULE: ModuleDef = ModuleDef {
 };
 
 struct Rig {
-    apps: Apps<Fake>,
+    accounting: Accounting<Fake>,
     maker: ChartMaker,
     own: OwnCharts,
     recorder: Arc<Recorder>,
@@ -35,11 +36,11 @@ impl Rig {
     fn new(settings: Settings) -> Self {
         let setup = Setup::bare(MemoryOptions::new([]), PathBuf::new(), 1);
         let env = setup.env(&MODULE);
-        let groups = Groups::parse("site: web\nunused: nobody");
-        let names = Names::new(Path::new("/nowhere"));
+        let groups = AppGroups::parse("site: web\nunused: nobody");
+        let names = TargetNames::new(Path::new("/nowhere"));
         let system = Fake::default();
         Self {
-            apps: Apps::new(system, groups, names, settings, 1),
+            accounting: Accounting::new(system, groups, names, settings, 1),
             maker: ChartMaker::new(&env, &settings, false),
             own: OwnCharts::new(&env, true),
             recorder: Recorder::new(),
@@ -47,7 +48,7 @@ impl Rig {
     }
 
     fn system(&mut self) -> &mut Fake {
-        &mut self.apps.system
+        &mut self.accounting.system
     }
 
     fn tick(&mut self) {
@@ -60,17 +61,17 @@ impl Rig {
                 update_every: 1,
             },
         };
-        let apps = &mut self.apps;
-        apps.update().unwrap();
-        for target in apps.families.retire(now()) {
+        let accounting = &mut self.accounting;
+        accounting.update().unwrap();
+        for target in accounting.families.retire(now()) {
             target.charts.unwrap().obsolete();
         }
-        self.own.update(&cx, apps, None, None);
+        self.own.update(&cx, accounting, None, None);
         let moment = Moment {
-            shares: apps.shares,
-            kernel: apps.kernel_counts,
+            shares: accounting.shares,
+            ebpf: accounting.ebpf_available,
         };
-        for targets in apps.families.each() {
+        for targets in accounting.families.each() {
             self.maker.update(&cx, targets, moment);
         }
     }
@@ -93,7 +94,7 @@ fn a_target_has_the_charts_of_its_family() {
     let status = &mut rig.system().start(5, 1, "web").status;
     status.memory = memory;
     // nobody has such an id
-    (status.user, status.group) = (3_999_999_999, 3_999_999_998);
+    (status.user, status.user_group) = (3_999_999_999, 3_999_999_998);
     rig.tick();
 
     let chart = rig.chart("app.site_mem_private_usage");

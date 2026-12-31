@@ -11,7 +11,7 @@ const STAT: &[u8] = b"4242 (a) R (b c) S 17 4242 4242 0 -1 4194560 500 600 7 8 1
 fn the_state_of_a_process_is_read() {
     let stat = stat(STAT, true).unwrap();
     // names can have parentheses and spaces
-    assert_eq!(stat.command, b"a) R (b c");
+    assert_eq!(*stat.command, *b"a) R (b c");
     assert_eq!(
         (stat.state, stat.parent, stat.kernel),
         (State::Sleeping, 17, false)
@@ -84,7 +84,7 @@ const STATUS: &[u8] = b"Name:\tcat\nUmask:\t0022\nState:\tR (running)\nPid:\t7\n
 fn the_status_has_owner_and_memory() {
     let expected = Status {
         user: 1001,
-        group: 2001,
+        user_group: 2001,
         memory: Memory {
             virtual_size: 5000 * 1024,
             resident: 1700 * 1024,
@@ -105,7 +105,7 @@ fn a_status_can_lack_most_lines() {
     let zombie =
         status(b"Name:\ta\nState:\tZ (zombie)\nUid:\t0\t5\t0\t0\nGid:\t0\t6\t0\t0\nThreads:\t1\n")
             .unwrap();
-    assert_eq!((zombie.user, zombie.group), (5, 6));
+    assert_eq!((zombie.user, zombie.user_group), (5, 6));
     assert_eq!(zombie.memory, Memory::default());
     // Linux 3.10 does not say which memory is shared
     let old = status(
@@ -219,12 +219,12 @@ fn ids_in_namespaces() {
 #[test]
 fn files_of_linux_3_10() {
     let stat = stat(include_bytes!("testdata/centos7/stat"), true).unwrap();
-    assert_eq!(stat.command, b"chronyd");
+    assert_eq!(*stat.command, *b"chronyd");
     assert_eq!((stat.parent, stat.started), (1, 1576));
     assert_eq!((stat.own.cpu.system, stat.own.faults.major), (4, 2));
     let text = include_bytes!("testdata/centos7/status");
     let status = status(text).unwrap();
-    assert_eq!((status.user, status.group), (998, 995));
+    assert_eq!((status.user, status.user_group), (998, 995));
     assert_eq!(status.memory.resident, 1708 * 1024);
     assert_eq!(status.memory.shared, 1284 * 1024);
     assert_eq!(status.switches.voluntary, 100);

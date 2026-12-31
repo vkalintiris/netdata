@@ -30,7 +30,7 @@ mod sensor;
 mod session;
 mod title;
 
-use std::{ffi::OsString, path::PathBuf, time::SystemTime};
+use std::{ffi::OsString, path::PathBuf};
 
 use nd_plugin::{About, Answer, End, FOUR_HOURS, Function, Functions, HttpAccess, Plugin, run};
 
@@ -48,6 +48,7 @@ const ABOUT: About = About {
     options: options::USAGE,
     every: MIN_SENSORS_EVERY,
     restart_after: Some(FOUR_HOURS),
+    disable_status: 0,
     ..About::DEFAULT
 };
 
@@ -85,9 +86,9 @@ fn start(mut plugin: Plugin) -> Result<(), End> {
     let ipmi = match Ipmi::load(options.debug) {
         Ok(ipmi) => ipmi,
         Err(LoadError::Missing(why)) => {
-            tracing::error!("cannot load libipmimonitoring of FreeIPMI: {why}");
-            plugin.output.send(b"DISABLE\n");
-            return Ok(());
+            return Err(End::disable(format!(
+                "cannot load libipmimonitoring of FreeIPMI: {why}"
+            )));
         }
         Err(LoadError::Init(why)) => {
             return Err(End::failed(format!("ipmi_monitoring_init: {why}")));
@@ -110,7 +111,6 @@ fn start(mut plugin: Plugin) -> Result<(), End> {
             options.ignore_status.clone(),
         )),
         cache_directory,
-        output: plugin.output.clone(),
         options,
     };
 
@@ -122,17 +122,9 @@ fn start(mut plugin: Plugin) -> Result<(), End> {
                 return Answer::error(503, "the sensors are not read yet");
             }
             let info = call.arguments.iter().any(|word| word == "info");
-            let now = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs());
             let every = setup.update_every;
-            let body = function::answer(
-                sensors.inventory.sensors().values(),
-                info,
-                every,
-                i64::try_from(now).unwrap_or(i64::MAX),
-            );
-            Answer::json(body, every.into())
+            let table = function::answer(sensors.inventory.sensors().values(), info, every);
+            Answer::table(table, every.into())
         };
         Functions::new(vec![
             Function::new(function::NAME, function::HELP, answer)

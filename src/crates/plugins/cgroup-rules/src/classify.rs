@@ -35,7 +35,7 @@ impl Class {
 
 /// A unit of systemd, from the path of its cgroup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Unit<'a> {
+pub struct Unit<'a> {
     pub name: &'a str,
     pub kind: &'static str,
     actor_type: &'static str,
@@ -71,14 +71,14 @@ impl<'a> Unit<'a> {
 }
 
 /// What the cgroup is, by the first rule that fits.
-pub(super) fn classify(cgroup: &Cgroup, unit: Option<Unit<'_>>) -> Class {
+pub(super) fn classify<S>(cgroup: &Cgroup<'_, S>, unit: Option<Unit<'_>>) -> Class {
     let known = cgroup.status == Status::Known;
     if known && let Some(class) = container(cgroup.orchestrator) {
         return class;
     }
     // seen from another cgroup namespace, the scope in the path is that of a container whose name comes later
     if let Some(unit) = unit
-        && (known || !is_namespace_relative(&cgroup.path))
+        && (known || !is_namespace_relative(cgroup.path))
     {
         return Class::new("systemd", unit.actor_type, unit.kind);
     }
@@ -113,7 +113,7 @@ fn is_namespace_relative(path: &str) -> bool {
 
 /// The cgroup names a container by itself, so that it is not the session of a user even below `user.slice`, where
 /// containers without root are.
-pub(super) fn names_a_container(cgroup: &Cgroup) -> bool {
+pub(super) fn names_a_container<S: AsRef<str>>(cgroup: &Cgroup<'_, S>) -> bool {
     cgroup.status == Status::Known
         && (cgroup.label("k8s_container_name").is_some()
             || cgroup.label("container_name").is_some()
@@ -144,12 +144,12 @@ mod tests {
     use super::*;
 
     fn class(status: Status, orchestrator: Orchestrator, path: &str) -> (&str, &str, &str) {
-        let cgroup = Cgroup {
+        let cgroup = Cgroup::<&str> {
             status,
             orchestrator,
-            path: path.into(),
-            name: String::new(),
-            labels: Vec::new(),
+            path,
+            name: "",
+            labels: &[],
         };
         let class = classify(&cgroup, Unit::of(path));
         (class.orchestrator, class.actor_type, class.actor_kind)

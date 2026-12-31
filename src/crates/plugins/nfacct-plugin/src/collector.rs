@@ -2,8 +2,7 @@
 //! What happens at each tick: the kernel is asked for the three things, and the charts get them.
 
 use nd_plugin::{
-    Algorithm, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Failure, Instance, Module,
-    ModuleDef, Start,
+    Charts, Cx, DynChart, DynDim, Env, Failure, Instance, Module, ModuleDef, Start, dyn_dim,
 };
 
 use crate::charts;
@@ -57,16 +56,10 @@ fn dimensions(
     divisor: i32,
     of: fn(&Object) -> u64,
 ) -> impl Iterator<Item = DynDim<'_>> {
-    objects.iter().map(move |object| DynDim {
-        spec: DimensionSpec {
-            id: &object.name,
-            name: "",
-            algorithm: Algorithm::Incremental,
-            multiplier: 1,
-            divisor,
-            hidden: false,
-        },
-        value: of(object).into(),
+    objects.iter().map(move |object| {
+        dyn_dim(&object.name)
+            .scale(1, divisor)
+            .incremental(of(object))
     })
 }
 

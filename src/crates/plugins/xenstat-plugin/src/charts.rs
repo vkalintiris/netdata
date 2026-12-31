@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 
 use nd_plugin::{
-    Algorithm, ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, DynTable,
-    Env, Failure, Instance, Module, Table, Value, dim,
+    ChartDef, Charts, Cx, Device, Devices, DynChart, DynTable, Env, Failure, Instance, Module,
+    Table, Value, dim, dyn_dim,
 };
 use nd_text::sanitize;
 
@@ -358,17 +358,9 @@ impl DomainCharts {
             .collect();
         self.vcpus.update(
             cx,
-            online.iter().map(|(id, ns)| DynDim {
-                spec: DimensionSpec {
-                    id,
-                    name: "",
-                    algorithm: Algorithm::Incremental,
-                    multiplier: 100,
-                    divisor: NS_PER_SECOND,
-                    hidden: false,
-                },
-                value: (*ns).into(),
-            }),
+            online
+                .iter()
+                .map(|(id, ns)| dyn_dim(id).scale(100, NS_PER_SECOND).incremental(*ns)),
         );
 
         let type_id = &self.type_id;

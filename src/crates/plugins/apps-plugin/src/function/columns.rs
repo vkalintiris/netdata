@@ -14,7 +14,7 @@ use nd_text::{
 use crate::{
     cgroups::describe::Description,
     counters::{Counters, Cpu, DETAIL, NANOSECONDS},
-    files::FileCounts,
+    files::{FileKind, KINDS},
     process::Process,
 };
 
@@ -23,7 +23,7 @@ pub struct Row<'a> {
     pub process: &'a Process,
     pub app: &'a str,
     pub user: &'a str,
-    pub group: &'a str,
+    pub user_group: &'a str,
     pub cgroup: Description<'a>,
     /// Seconds since it was asked for its part of shared memory.
     pub proportion_age: Option<u64>,
@@ -287,9 +287,25 @@ fn cut(text: &[u8], most: usize) -> Cow<'_, str> {
     format!("{}\u{2026}", String::from_utf8_lossy(text)).into()
 }
 
-fn files(row: &Row<'_>, count: fn(&FileCounts) -> u32) -> Cell<'static> {
-    Cell::Count(count(&row.process.descriptors.counts).into())
+#[expect(clippy::indexing_slicing, reason = "it is done by the compiler")]
+const fn open_files<const KIND: usize>() -> Column {
+    let names = &KINDS[KIND];
+    count(names.column, names.title, "fds", |r| {
+        Cell::Count(r.process.descriptors.counts.of(KIND).into())
+    })
 }
+
+/// The keys of the columns of open files.
+#[expect(clippy::indexing_slicing, reason = "it is done by the compiler")]
+pub const FILES: [&str; KINDS.len()] = {
+    let mut keys = [""; KINDS.len()];
+    let mut kind = 0;
+    while kind < keys.len() {
+        keys[kind] = KINDS[kind].column;
+        kind += 1;
+    }
+    keys
+};
 
 static COLUMNS: [Column; 67] = [
     id("PID", "Process ID", |r| Cell::Count(r.process.id.into()))
@@ -318,36 +334,49 @@ static COLUMNS: [Column; 67] = [
     .sticky(),
     text("User", "User Owner", |r| Cell::Text(r.user.into())).shown(),
     id("Uid", "User ID", |r| Cell::Count(r.process.user.into())),
-    text("Group", "Group Owner", |r| Cell::Text(r.group.into())),
-    id("Gid", "Group ID", |r| Cell::Count(r.process.group.into())),
+    text("Group", "Group Owner", |r| Cell::Text(r.user_group.into())),
+    id("Gid", "Group ID", |r| {
+        Cell::Count(r.process.user_group.into())
+    }),
     text("CgroupStatus", "Cgroup Status", |r| known(r.cgroup.status)),
     text("CgroupPath", "Cgroup Path", |r| known(r.cgroup.path)).wide(),
     text("CgroupName", "Cgroup Name", |r| known(r.cgroup.name)),
     text("ContainerName", "Container / Service Name", |r| {
-        known(r.cgroup.container)
+        known(r.cgroup.called)
     })
     .shown(),
     text("Orchestrator", "Orchestrator", |r| {
-        known(r.cgroup.orchestrator)
+        known(r.cgroup.rules.orchestrator)
     })
     .shown(),
-    text("K8sPodName", "Kubernetes Pod", |r| known(r.cgroup.pod)),
+    text("K8sPodName", "Kubernetes Pod", |r| {
+        known(r.cgroup.rules.pod)
+    }),
     text("K8sNamespace", "Kubernetes Namespace", |r| {
-        known(r.cgroup.namespace)
+        known(r.cgroup.rules.namespace)
     }),
     text("K8sWorkload", "Kubernetes Workload", |r| {
-        known(&r.cgroup.workload)
+        known(r.cgroup.rules.workload)
     }),
     text("DockerContainerName", "Container Name", |r| {
-        known(r.cgroup.container_name)
+        known(r.cgroup.rules.container)
     }),
-    text("DockerImage", "Container Image", |r| known(r.cgroup.image)).wide(),
-    text("SystemdUnitName", "Systemd Unit", |r| known(r.cgroup.unit)),
+    text("DockerImage", "Container Image", |r| {
+        known(r.cgroup.rules.image)
+    })
+    .wide(),
+    text("SystemdUnitName", "Systemd Unit", |r| {
+        known(r.cgroup.rules.unit)
+    }),
     text("SystemdUnitKind", "Systemd Unit Kind", |r| {
-        known(r.cgroup.unit_kind)
+        known(r.cgroup.rules.unit_kind)
     }),
-    text("ActorKind", "Actor Kind", |r| known(r.cgroup.actor_kind)),
-    text("ActorType", "Actor Type", |r| known(r.cgroup.actor_type)),
+    text("ActorKind", "Actor Kind", |r| {
+        known(r.cgroup.rules.actor_kind)
+    }),
+    text("ActorType", "Actor Type", |r| {
+        known(r.cgroup.rules.actor_type)
+    }),
     bar("CPU", "Total CPU Time (100% = 1 core)", "%", |r| {
         cpu(r, |c| all(&c.own.cpu) + all(&c.children.cpu))
     })
@@ -477,29 +506,15 @@ static COLUMNS: [Column; 67] = [
     count("FDs", "All Open File Descriptors", "fds", |r| {
         Cell::Count(r.process.descriptors.counts.sum())
     }),
-    count("Files", "Open Files", "fds", |r| files(r, |f| f.files)),
-    count("Pipes", "Open Pipes", "fds", |r| files(r, |f| f.pipes)),
-    count("Sockets", "Open Sockets", "fds", |r| {
-        files(r, |f| f.sockets)
-    }),
-    count("iNotiFDs", "Open iNotify Descriptors", "fds", |r| {
-        files(r, |f| f.inotifies)
-    }),
-    count("EventFDs", "Open Event Descriptors", "fds", |r| {
-        files(r, |f| f.events)
-    }),
-    count("TimerFDs", "Open Timer Descriptors", "fds", |r| {
-        files(r, |f| f.timers)
-    }),
-    count("SigFDs", "Open Signal Descriptors", "fds", |r| {
-        files(r, |f| f.signals)
-    }),
-    count("EvPollFDs", "Open Event Poll Descriptors", "fds", |r| {
-        files(r, |f| f.event_polls)
-    }),
-    count("OtherFDs", "Other Open Descriptors", "fds", |r| {
-        files(r, |f| f.other)
-    }),
+    open_files::<{ FileKind::File as usize }>(),
+    open_files::<{ FileKind::Pipe as usize }>(),
+    open_files::<{ FileKind::Socket as usize }>(),
+    open_files::<{ FileKind::Inotify as usize }>(),
+    open_files::<{ FileKind::Event as usize }>(),
+    open_files::<{ FileKind::Timer as usize }>(),
+    open_files::<{ FileKind::Signal as usize }>(),
+    open_files::<{ FileKind::EventPoll as usize }>(),
+    open_files::<{ FileKind::Other as usize }>(),
     count("Processes", "Processes", "processes", |_| Cell::Count(1)),
     count("Threads", "Threads", "threads", |r| {
         Cell::Count(r.process.threads)

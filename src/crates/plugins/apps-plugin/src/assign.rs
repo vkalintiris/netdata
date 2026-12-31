@@ -13,13 +13,13 @@
 
 use crate::{
     files::OpenFiles,
-    groups::Groups,
-    names::Names,
+    names::TargetNames,
     process::Process,
     table::Table,
     targets::{Family, Limits, Target, TargetId, Targets},
     usage::sum_up,
 };
+use app_groups::AppGroups;
 
 /// The process that all others come from.
 const FIRST: u32 = 1;
@@ -38,10 +38,10 @@ pub struct Families {
 
 impl Families {
     /// `users` and `user_groups` tell whether these have charts. The Function shows their names in any case.
-    pub fn new(groups: &Groups, limits: Limits, users: bool, user_groups: bool) -> Self {
+    pub fn new(app_groups: &AppGroups, limits: Limits, users: bool, user_groups: bool) -> Self {
         let mut apps = Family::new("app", limits);
         let mut add = |name: &str| apps.add_permanent(name.into(), name);
-        let configured = groups.names.iter().map(|name| add(name)).collect();
+        let configured = app_groups.names.iter().map(|name| add(name)).collect();
         let mut all = Self {
             apps,
             users: Family::new("user", limits),
@@ -59,11 +59,11 @@ impl Families {
         &mut self,
         table: &mut Table,
         files: &mut Option<OpenFiles>,
-        groups: &Groups,
-        names: &mut Names,
+        app_groups: &AppGroups,
+        names: &mut TargetNames,
         now: u64,
     ) {
-        self.assign_apps(table, groups, now);
+        self.assign_apps(table, app_groups, now);
         sum_up(&mut self.apps.targets, table, files.as_mut(), |p| {
             p.member.app
         });
@@ -78,15 +78,16 @@ impl Families {
         let targets = &mut self.users.targets;
         sum_up(targets, table, files.as_mut(), |p| p.member.user);
 
-        for id in names.groups.begin_round() {
+        for id in names.user_groups.begin_round() {
             self.user_groups.forget(&id);
         }
-        let mut name = |id: &u32| names.groups.name(*id);
+        let mut name = |id: &u32| names.user_groups.name(*id);
         for process in table.iter_mut() {
-            process.member.group = Some(self.user_groups.find(process.group, now, &mut name));
+            process.member.user_group =
+                Some(self.user_groups.find(process.user_group, now, &mut name));
         }
         let targets = &mut self.user_groups.targets;
-        sum_up(targets, table, files.as_mut(), |p| p.member.group);
+        sum_up(targets, table, files.as_mut(), |p| p.member.user_group);
     }
 
     pub fn each(&mut self) -> impl Iterator<Item = &mut Targets> {
@@ -107,7 +108,7 @@ impl Families {
         retired
     }
 
-    fn assign_apps(&mut self, table: &mut Table, groups: &Groups, now: u64) {
+    fn assign_apps(&mut self, table: &mut Table, app_groups: &AppGroups, now: u64) {
         self.moved.clear();
         for place in 0..table.len() {
             let Some(process) = table.at(place) else {
@@ -116,6 +117,9 @@ impl Families {
             let parent = process.parent;
             let parent_moved = parent.is_some_and(|parent| self.moved.get(parent) == Some(&true));
             let member = process.member;
+            // Its target is looked for when it is new or has another name, when it waits in `other` and there is room now, and
+            // when its parent, whose target it may have, got one in this pass. All others keep theirs: also when the parent
+            // ends and the process gets another one, which says nothing about what it is.
             let moved = process.renamed
                 || member
                     .app
@@ -126,7 +130,9 @@ impl Families {
                 continue;
             }
 
-            let group = groups.of(&process.identity).filter(|_| !process.manager);
+            let group = app_groups
+                .of(&process.identity)
+                .filter(|_| !process.manager);
             let configured = group.and_then(|group| self.configured.get(group).copied());
             let app = configured
                 .or_else(|| inherited(table, process))
@@ -142,19 +148,22 @@ impl Families {
     }
 }
 
-/// The parent of a process, unless that one only starts others.
+/// The parent of a process, as far as it says what the process belongs to. The first process and managers start what has
+/// nothing to do with them, so the way up ends below these, and what is there gives its name.
 fn guardian<'a>(table: &'a Table, process: &Process) -> Option<&'a Process> {
     table
         .parent_of(process)
         .filter(|parent| parent.id != FIRST && !parent.manager)
 }
 
+/// The target of the parent. Unlike in [`guardian`] this can be the first process too, when `apps_groups.conf` names it: in
+/// a container it is often the application itself, and then what it starts belongs to it. A manager has no part in the target
+/// of its parent; [`own_name`] looks further up for it.
 fn inherited(table: &Table, process: &Process) -> Option<TargetId> {
     if process.manager {
         return None;
     }
     let parent = table.parent_of(process).filter(|parent| !parent.manager)?;
-    // in a container the first process can be the application itself
     (parent.id != FIRST || parent.member.configured)
         .then_some(parent.member.app)
         .flatten()

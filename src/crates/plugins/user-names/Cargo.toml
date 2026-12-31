@@ -1,0 +1,18 @@
+[package]
+name = "user-names"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The names of users and of their groups, without waiting long for a system that is slow to tell"
+
+[lints]
+workspace = true
+
+[dependencies]
+indexmap = { workspace = true }
+nix = { workspace = true, features = ["user"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

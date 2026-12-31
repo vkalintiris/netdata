@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nd_plugin::{
-    Algorithm, Attribute, ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env,
-    Failure, Instance, Module, ModuleDef, Start, Value, dim, read_once,
+    Attribute, ChartDef, Charts, Cx, DynChart, DynTable, Env, Failure, Instance, Module, ModuleDef,
+    Start, Value, dim, dyn_dim, read_once,
 };
 
 use crate::Shared;
@@ -198,17 +198,9 @@ impl Module for Powercap {
             zone.chart.update(cx, &energy);
             let subzones = zone.subzones.iter_mut().map(|subzone| {
                 let value = Value::or_gap(subzone.counter.read(cx));
-                DynDim {
-                    spec: DimensionSpec {
-                        id: &subzone.name,
-                        name: "",
-                        algorithm: Algorithm::Incremental,
-                        multiplier: 1,
-                        divisor: 1_000_000,
-                        hidden: false,
-                    },
-                    value,
-                }
+                dyn_dim(&subzone.name)
+                    .scale(1, 1_000_000)
+                    .incremental(value)
             });
             zone.subzones_chart.update(cx, subzones);
         }
@@ -349,8 +341,9 @@ mod tests {
             10,
         );
         let daemon = nd_plugin_test::TestDaemon::new();
-        let mut rig = Rig::start(&MODULE, dir.path(), []).unwrap();
-        rig.sink = nd_plugin::PluginSink::to(daemon.clone());
+        let mut rig = Rig::start(&MODULE, dir.path(), [])
+            .unwrap()
+            .with_sink(nd_plugin::PluginSink::to(daemon.clone()));
         rig.collect().unwrap();
         rig.after(1).unwrap();
         assert_eq!(daemon.charts().len(), 2, "{:?}", daemon.charts());

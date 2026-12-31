@@ -160,6 +160,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "app-groups"
+version = "0.1.3"
+dependencies = [
+ "memchr",
+ "nd-text",
+ "rustc-hash",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "apps-jvm"
 version = "0.1.3"
 dependencies = [
@@ -176,7 +187,9 @@ dependencies = [
 name = "apps-plugin"
 version = "0.1.3"
 dependencies = [
+ "app-groups",
  "apps-jvm",
+ "cgroup-rules",
  "itoa",
  "memchr",
  "nd-plugin",
@@ -190,6 +203,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "twox-hash",
+ "user-names",
 ]
 
 [[package]]
@@ -665,6 +679,13 @@ dependencies = [
  "nix",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "cgroup-rules"
+version = "0.1.3"
+dependencies = [
+ "netipc",
 ]
 
 [[package]]
@@ -4028,6 +4049,7 @@ dependencies = [
  "phf_codegen",
  "tokio",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -4312,6 +4334,7 @@ dependencies = [
 name = "network-viewer-plugin"
 version = "0.1.3"
 dependencies = [
+ "cgroup-rules",
  "indexmap",
  "local-sockets",
  "nd-plugin",
@@ -4325,7 +4348,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
- "twox-hash",
+ "user-names",
 ]
 
 [[package]]
@@ -7328,6 +7351,16 @@ name = "urlencoding"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
+
+[[package]]
+name = "user-names"
+version = "0.1.3"
+dependencies = [
+ "indexmap",
+ "nix",
+ "tempfile",
+ "tracing",
+]
 
 [[package]]
 name = "utf-8"

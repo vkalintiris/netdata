@@ -6,13 +6,13 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicU8, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
 
 use nd_collect_framework::{
-    IniOptions, Look, MemoryOptions, ModuleDef, Options, Setup, Stop, start,
+    Ending, IniOptions, Look, MemoryOptions, ModuleDef, Options, Setup, Stop, host_path, start,
 };
 
 use crate::{
@@ -45,6 +45,8 @@ pub struct About {
     pub variables: &'static [&'static str],
     /// The program ends after this time, and the daemon starts it again.
     pub restart_after: Option<Duration>,
+    /// The exit status after [`End::Disable`]. The daemon does not look at it, but others may.
+    pub disable_status: u8,
 }
 
 impl About {
@@ -60,23 +62,27 @@ impl About {
         every: 1,
         variables: &[],
         restart_after: None,
+        disable_status: 1,
     };
 }
 
 /// Why a program ends before the daemon wants it.
 ///
-/// After [`End::Disable`] the daemon does not start it again before its own next start. After another failure it does, ten
-/// intervals later, when the plugin had sent samples in this run; when not, it is disabled too. After `Ok` it starts again,
-/// also without samples, but not for ever.
+/// The first three are the [`Ending`]s of modules too: `?` makes one of the other. After `Ok` the daemon does what it does
+/// after [`End::Again`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// It cannot work on this machine. Status 1.
+    /// It cannot work here: the daemon does not start it again before its own next start. Status
+    /// [`About::disable_status`].
     Disable(String),
-    /// Status 1.
+    /// The daemon starts it again ten intervals later, when the plugin had sent samples in this run. Otherwise it is
+    /// disabled. Status 1.
     Failed(String),
+    /// The daemon starts it again, also without samples, but not for ever. Status 0.
+    Again(String),
     /// The arguments are wrong: the reason. Status 1. Without a reason somebody asked for the usage: status 0.
     Usage(String),
-    /// A failure with a status of its own.
+    /// [`End::Failed`] with a status of its own.
     Status(u8, String),
     /// Text that somebody asked for, as the version. Status 0.
     Answer(String),
@@ -88,6 +94,27 @@ impl End {
     }
     pub fn failed(reason: impl ToString) -> Self {
         Self::Failed(reason.to_string())
+    }
+}
+
+impl From<Ending> for End {
+    fn from(ending: Ending) -> Self {
+        match ending {
+            Ending::Disable(why) => Self::Disable(why),
+            Ending::Failed(why) => Self::Failed(why),
+            Ending::Again(why) => Self::Again(why),
+        }
+    }
+}
+
+/// The exit status.
+fn status(about: &About, end: &Result<(), End>) -> u8 {
+    match end {
+        Ok(()) | Err(End::Again(_) | End::Answer(_)) => 0,
+        Err(End::Disable(_)) => about.disable_status,
+        Err(End::Failed(_)) => 1,
+        Err(End::Usage(reason)) => (!reason.is_empty()).into(),
+        Err(End::Status(status, _)) => *status,
     }
 }
 
@@ -111,8 +138,8 @@ pub struct Plugin {
     pub stop: Arc<Stop>,
     logger: nd_log::Logger,
     started: Instant,
-    /// For the end that does not wait.
-    has_failed: Arc<AtomicBool>,
+    /// The exit status, for the end that does not wait.
+    status: Arc<AtomicU8>,
 }
 
 /// Runs a plugin. It must be the first thing in `main`: it removes the environment, which is not safe when there are other
@@ -132,13 +159,27 @@ pub fn run(about: &About, body: impl FnOnce(Plugin) -> Result<(), End>) -> ! {
         .and_then(|(stdout, stop)| prepare(about, environment, stdout, stop, logger));
     let code = match plugin {
         Ok(plugin) => {
-            let output = plugin.output.clone();
-            finish(about, body(plugin), Some(&output))
+            let (output, stop) = (plugin.output.clone(), plugin.stop.clone());
+            let last_status = plugin.status.clone();
+            let end = body(plugin);
+            let status = status(about, &end);
+            last_status.store(status, Relaxed);
+            // From now on it ends also when the daemon does not read its last words. Who asked for a text may read slowly.
+            if !matches!(end, Err(End::Answer(_))) {
+                stop.set();
+            }
+            finish(about, end, Some(&output));
+            status
         }
-        Err(end) => finish(about, Err(end), None),
+        Err(end) => {
+            let end = Err(end);
+            let status = status(about, &end);
+            finish(about, end, None);
+            status
+        }
     };
     // what waits in a system call is not waited for, and what is left to log is written
-    std::process::exit(code)
+    std::process::exit(code.into())
 }
 
 /// The stdout of the program, and a stop for its loss. From now on the descriptor of stdout is stderr, so that nothing that a
@@ -188,8 +229,8 @@ fn prepare(
     logger: nd_log::Logger,
 ) -> Result<Plugin, End> {
     input::stop_at_signals(&stop).map_err(End::failed)?;
-    let has_failed = Arc::default();
-    end_for_sure(&stop, &has_failed).map_err(End::failed)?;
+    let status = Arc::default();
+    end_for_sure(&stop, &status).map_err(End::failed)?;
     let host_prefix = environment.host_prefix().map_err(End::Failed)?;
     let given = environment
         .get("NETDATA_UPDATE_EVERY")
@@ -205,56 +246,47 @@ fn prepare(
         environment,
         logger,
         started: Instant::now(),
-        has_failed,
+        status,
     })
 }
 
 /// Ends the process some time after the stop, whatever hangs. The thread takes no lock that others hold for long.
-fn end_for_sure(stop: &Arc<Stop>, has_failed: &Arc<AtomicBool>) -> io::Result<()> {
-    let (stop, has_failed) = (stop.clone(), has_failed.clone());
+fn end_for_sure(stop: &Arc<Stop>, status: &Arc<AtomicU8>) -> io::Result<()> {
+    let (stop, status) = (stop.clone(), status.clone());
     std::thread::Builder::new()
         .name("END".into())
         .spawn(move || {
             while stop.sleep(Duration::from_secs(3600)) {}
             std::thread::sleep(LAST);
-            process::end_now(has_failed.load(Relaxed).into());
+            process::end_now(status.load(Relaxed).into());
         })?;
     Ok(())
 }
 
-/// Tells why it ends, to those who have to know. Returns the exit status.
-fn finish(about: &About, end: Result<(), End>, output: Option<&Output>) -> i32 {
-    let Err(end) = end else { return 0 };
+/// Tells why it ends, to those who have to know.
+fn finish(about: &About, end: Result<(), End>, output: Option<&Output>) {
+    let Err(end) = end else { return };
     match end {
         End::Answer(text) => {
             if let Some(output) = output {
                 output.send(text.as_bytes());
             }
-            0
         }
         End::Usage(reason) => {
             // without a reason, somebody asked for it
-            let is_error = !reason.is_empty();
-            if is_error {
+            if !reason.is_empty() {
                 tracing::error!("{reason}");
             }
             eprintln!("{}", arguments::usage(about));
-            is_error.into()
         }
-        End::Failed(reason) => {
+        End::Failed(reason) | End::Again(reason) | End::Status(_, reason) => {
             tracing::error!("{reason}");
-            1
-        }
-        End::Status(status, reason) => {
-            tracing::error!("{reason}");
-            status.into()
         }
         End::Disable(reason) => {
             tracing::error!("{reason}");
             if let Some(output) = output {
                 output.send(b"DISABLE\n");
             }
-            1
         }
     }
 }
@@ -298,6 +330,11 @@ impl Plugin {
         Ok(())
     }
 
+    /// Where a file of the host is seen from here, as [`Env::host_path`](nd_collect_framework::Env::host_path).
+    pub fn host_path(&self, path: &str) -> PathBuf {
+        host_path(&self.host_prefix, path)
+    }
+
     /// Reads the options of an ini file, that of the user or else the one that came with Netdata. False when there is none:
     /// then all options have their defaults.
     pub fn read_options(&mut self, file: &str) -> bool {
@@ -338,7 +375,7 @@ impl Plugin {
             }
             let (output, stop) = (plugin.output.clone(), plugin.stop.clone());
             let setup = setup.clone();
-            let give_up = move |why| setup.end_program(why);
+            let give_up = move |why| setup.end_program(Ending::Failed(why));
             functions::start(plugin.about.name, functions, output, stop, give_up).map(Some)
         })
     }
@@ -365,8 +402,8 @@ impl Plugin {
         let has_functions = serving.is_some();
         let mut end = Ok(());
         while !self.stop.is_set() {
-            if let Some(why) = running.failed() {
-                end = Err(End::failed(why));
+            if let Some(ending) = running.ending() {
+                end = Err(ending.clone().into());
                 break;
             }
             let look = match running.look_for_stuck() {
@@ -378,7 +415,10 @@ impl Plugin {
                 }
             };
             if !has_functions && running.is_over() {
-                end = Err(End::disable("there is nothing to collect here"));
+                end = Err(End::Disable(match running.why_over() {
+                    why if why.is_empty() => "there is nothing to collect here".into(),
+                    why => format!("there is nothing to collect here ({why})"),
+                }));
                 break;
             }
             let age = self.started.elapsed();
@@ -400,7 +440,7 @@ impl Plugin {
             running.wait(pause, has_functions);
         }
 
-        self.has_failed.store(end.is_err(), Relaxed);
+        self.status.store(status(&self.about, &end), Relaxed);
         self.stop.set();
         let until = Instant::now() + PATIENCE;
         let busy = running.stop(PATIENCE);

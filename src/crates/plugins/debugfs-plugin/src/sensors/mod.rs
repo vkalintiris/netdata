@@ -215,7 +215,7 @@ struct Sensors {
 }
 
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
-    let (config, warnings) = env.setup.shared.sensors.load();
+    let (config, warnings) = env.shared().sensors.load();
     for warning in warnings {
         tracing::warn!("sensors.conf: {warning}");
     }
@@ -247,7 +247,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         );
     }
 
-    env.setup.shared.sensors.passed(every);
+    env.shared().sensors.passed(every);
     Ok(Box::new(Sensors {
         histogram: env.table(&charts::HISTOGRAM).charts(Instance::default()),
         env: env.clone(),
@@ -275,11 +275,11 @@ impl Module for Sensors {
             {
                 histogram.add(celsius);
             }
-            let rows = &self.env.setup.shared.sensors.rows;
+            let rows = &self.env.shared().sensors.rows;
             rows.put(&one.id, function::Row::new(one, &sample));
         }
         self.histogram.update(cx, &histogram);
-        self.env.setup.shared.sensors.passed(self.every);
+        self.env.shared().sensors.passed(self.every);
         Ok(())
     }
 }

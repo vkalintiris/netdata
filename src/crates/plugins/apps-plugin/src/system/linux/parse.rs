@@ -4,8 +4,8 @@
 use memchr::{memchr, memmem, memrchr};
 
 use crate::{
-    counters::{Cpu, Faults, Io, Work},
-    system::{Stat, State, Status},
+    counters::{Cpu, Effort, Faults, Io},
+    system::{Command, Stat, State, Status},
 };
 
 /// Set in the flags of a process that the kernel made for itself.
@@ -63,7 +63,7 @@ pub fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// `/proc/PID/stat`. The name is between the first and the last parenthesis, as it may have some itself.
-pub fn stat(text: &[u8], guests: bool) -> Option<Stat<'_>> {
+pub fn stat(text: &[u8], guests: bool) -> Option<Stat> {
     let text = text.strip_suffix(b"\n")?;
     let start = memchr(b'(', text)? + 1;
     let end = memrchr(b')', text)?;
@@ -108,17 +108,17 @@ pub fn stat(text: &[u8], guests: bool) -> Option<Stat<'_>> {
     }
 
     Some(Stat {
-        command,
+        command: Command::new(command),
         state,
         parent,
         kernel: flags & KERNEL_THREAD != 0,
         threads,
         started,
-        own: Work {
+        own: Effort {
             cpu: without_guest(user, system, guest),
             faults: Faults { minor, major },
         },
-        children: Work {
+        children: Effort {
             cpu: without_guest(children_user, children_system, children_guest),
             faults: Faults {
                 minor: children_minor,
@@ -154,7 +154,7 @@ pub fn status(text: &[u8]) -> Option<Status> {
             [b'G', b'i', b'd', b':', ids @ ..] => {
                 let mut ids = Numbers(ids);
                 ids.skip(1)?;
-                status.group = u32::try_from(ids.next()?).ok()?;
+                status.user_group = u32::try_from(ids.next()?).ok()?;
             }
             [b'V', b'm', rest @ ..] => match rest {
                 [b'S', b'i', b'z', b'e', b':', size @ ..] => {

@@ -1,0 +1,20 @@
+[package]
+name = "app-groups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Which processes are shown together, by the rules of apps_groups.conf"
+
+[lints]
+workspace = true
+
+[dependencies]
+memchr = { workspace = true }
+nd-text = { workspace = true }
+rustc-hash = { workspace = true }
+# opens a file by the rights of the caller, which neither std nor nix can check for an open one
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

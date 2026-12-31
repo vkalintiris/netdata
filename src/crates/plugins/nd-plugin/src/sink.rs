@@ -361,13 +361,14 @@ impl ChartSink for PluginChart {
         }
     }
 
-    fn remove_dimension(&mut self, position: usize) {
-        if position < self.dimensions.len() {
-            let gone = self.dimensions.remove(position);
-            if gone.last.is_some() || !gone.is_news {
-                self.removed.push(gone);
-            }
-        }
+    fn retain_dimensions(&mut self, keep: &[bool]) {
+        let mut keep = keep.iter();
+        let gone = self
+            .dimensions
+            .extract_if(.., |_| keep.next() == Some(&false));
+        // the daemon hears only of those that it knows
+        self.removed
+            .extend(gone.filter(|one| one.last.is_some() || !one.is_news));
     }
 
     fn set_variable(&mut self, name: &str, value: f64) {

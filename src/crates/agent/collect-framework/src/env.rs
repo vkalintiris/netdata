@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
     ffi::{OsStr, OsString},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         Arc,
@@ -10,8 +10,8 @@ use std::{
 };
 
 use crate::{
-    ChartDef, DynTable, ModuleDef, Options, Section, Stop, Table, Toggle, Worker, charts::Origin,
-    schedule::Threads,
+    ChartDef, DynTable, Ending, ModuleDef, Options, Section, Stop, Table, Toggle, Worker,
+    charts::Origin, schedule::Threads,
 };
 
 /// What all modules of a program have in common. `X` is what they share with each other and with its Functions; programs
@@ -28,7 +28,7 @@ pub struct Setup<X = ()> {
     pub(crate) threads: Threads,
 }
 
-/// A number that one module writes and others read. Zero at the start.
+/// A `u64` that one module writes and others read. Zero at the start.
 #[derive(Default)]
 pub struct Number(AtomicU64);
 
@@ -41,10 +41,20 @@ impl Number {
     }
 }
 
+/// Where a file of the host is seen from here. An empty prefix is the host itself.
+pub fn host_path(prefix: &Path, path: &str) -> PathBuf {
+    if prefix.as_os_str().is_empty() {
+        path.into()
+    } else {
+        prefix.join(path.trim_start_matches('/'))
+    }
+}
+
 impl<X> Setup<X> {
-    /// The whole program ends as failed, as with [`Failure::End`](crate::Failure::End).
-    pub fn end_program(&self, why: impl ToString) {
-        self.threads.end(why.to_string());
+    /// The whole program ends, as with [`Failure::End`](crate::Failure::End). The first reason counts. The modules may be
+    /// called once more before the end.
+    pub fn end_program(&self, ending: Ending) {
+        self.threads.end(ending);
     }
     /// `stop` ends the modules when somebody sets it.
     pub fn new(
@@ -102,6 +112,11 @@ impl<X> Clone for Env<X> {
 }
 
 impl<X> Env<X> {
+    /// What the modules and the Functions of the program share.
+    pub fn shared(&self) -> &X {
+        &self.setup.shared
+    }
+
     /// The section of the module, as `[plugin:proc:/proc/loadavg]`.
     pub fn options(&self) -> Section {
         self.section(&self.module.section())
@@ -120,12 +135,7 @@ impl<X> Env<X> {
 
     /// Where a file of the host is seen from here.
     pub fn host_path(&self, path: &str) -> PathBuf {
-        let prefix = &self.setup.host_prefix;
-        if prefix.as_os_str().is_empty() {
-            path.into()
-        } else {
-            prefix.join(path.trim_start_matches('/'))
-        }
+        host_path(&self.setup.host_prefix, path)
     }
     /// The same, unless the option says otherwise: `env.path("filename to monitor", "/proc/loadavg")`.
     pub fn path(&self, option: &str, default: &str) -> PathBuf {
@@ -159,8 +169,8 @@ impl<X> Env<X> {
         &self.setup.threads.stop
     }
     /// [`Failure::End`](crate::Failure::End), for a thread that has no result to return.
-    pub fn end_program(&self, why: impl ToString) {
-        self.setup.end_program(why);
+    pub fn end_program(&self, ending: Ending) {
+        self.setup.end_program(ending);
     }
     /// A thread beside the module, for what may wait: slow mounts, helpers, servers. It ends with the collectors, so it must
     /// return when [`Worker::next`] says None or the [`Stop`] is set. When it hangs, the module does not count as stuck: one

@@ -71,8 +71,8 @@ pub trait ChartSink: Send {
     fn add_dimension(&mut self, spec: &DimensionSpec<'_>);
     /// Changes everything but the id.
     fn describe_dimension(&mut self, position: usize, spec: &DimensionSpec<'_>);
-    /// Makes it obsolete. The positions after it move down by one.
-    fn remove_dimension(&mut self, position: usize);
+    /// Makes those obsolete whose position is false in `keep`, which has one for each. The others move down, in their order.
+    fn retain_dimensions(&mut self, keep: &[bool]);
     fn set_variable(&mut self, name: &str, value: f64);
     /// One sample for each position, read just now. None is a gap.
     fn update(&mut self, values: &[Option<i64>]) -> Result<(), Gone>;

@@ -110,9 +110,8 @@ impl Output {
         self.flush();
     }
 
-    /// Tells the daemon that the plugin is alive. The daemon gives up one that is silent for two minutes. Programs do this
-    /// themselves only in a long start; later it happens by itself.
-    pub fn keep_alive(&self) {
+    /// Tells the daemon that the plugin is alive. The daemon gives up one that is silent for two minutes.
+    pub(crate) fn keep_alive(&self) {
         self.send(b"PLUGIN_KEEPALIVE\n");
     }
 

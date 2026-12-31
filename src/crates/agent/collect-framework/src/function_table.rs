@@ -3,7 +3,7 @@
 //!
 //! An answer is written with [`JsonWriter`](nd_text::JsonWriter): [`table_begin`](nd_text::fields::table_begin), the member
 //! `data` with an array for each row, [`columns`] in the same order, `default_sort_column`, [`charts`], `group_by`, and
-//! [`finalize_with_expiry`](nd_text::fields::finalize_with_expiry).
+//! [`finalize_with_expiry`](nd_text::fields::finalize_with_expiry), which programs leave to `Answer::table`.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

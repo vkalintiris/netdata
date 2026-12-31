@@ -90,7 +90,7 @@ pub fn shares(system: Cpu, processes: &Counters) -> Shares {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::counters::Work;
+    use crate::counters::Effort;
 
     fn cpu(user: u64, system: u64) -> Cpu {
         Cpu {
@@ -101,9 +101,9 @@ mod tests {
     }
 
     fn processes(own: Cpu, children: Cpu) -> Counters {
-        let work = |cpu| Work {
+        let work = |cpu| Effort {
             cpu,
-            ..Work::default()
+            ..Effort::default()
         };
         Counters {
             own: work(own),

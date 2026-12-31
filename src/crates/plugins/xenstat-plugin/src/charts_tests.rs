@@ -3,7 +3,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use nd_plugin::{
-    ChartType, MemoryOptions, ModuleDef, Recorded, Recorder, Setup, Sink, Start, Tick,
+    Algorithm, ChartType, MemoryOptions, ModuleDef, Recorded, Recorder, Setup, Sink, Start, Tick,
 };
 use nd_plugin_test::TestDaemon;
 

@@ -4,22 +4,22 @@
 use std::sync::Arc;
 
 use crate::{
-    counters::{Counters, Memory, Rate, Work},
+    counters::{Counters, Effort, Io, Memory, Rate},
     ebpf::Seen,
     files::Descriptors,
-    identity::Identity,
     system::State,
     targets::TargetId,
 };
+use app_groups::Identity;
 
-/// The groups that a process is counted in.
+/// The targets that a process is counted in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Membership {
     pub app: Option<TargetId>,
     /// `apps_groups.conf` names the process itself, so that it does not follow its parent.
     pub configured: bool,
     pub user: Option<TargetId>,
-    pub group: Option<TargetId>,
+    pub user_group: Option<TargetId>,
 }
 
 /// The share of its resident memory that a process has to answer for, when the memory it shares is divided.
@@ -32,6 +32,8 @@ pub struct Proportion {
     pub ratio: Option<f64>,
     /// The shared memory that the process had then.
     pub shared: u64,
+    /// Who asked waits, as in [`Process::io_silent`].
+    pub silent: bool,
 }
 
 impl Proportion {
@@ -61,29 +63,29 @@ pub struct FilesLimit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settlement {
     /// From the scan before.
-    due: Work,
-    new: Work,
+    due: Effort,
+    new: Effort,
 }
 
 impl Settlement {
-    pub fn child_ended(&mut self, shown: Work) {
+    pub fn child_ended(&mut self, shown: Effort) {
         self.new = self.new.plus(shown);
     }
 
     /// All that is still expected.
-    pub fn open(&self) -> Work {
+    pub fn open(&self) -> Effort {
         self.due.plus(self.new)
     }
 
     /// The part of `grown` that was not shown yet.
-    fn settle(&mut self, grown: Work) -> Work {
-        if self.open() == Work::default() {
+    fn settle(&mut self, grown: Effort) -> Effort {
+        if self.open() == Effort::default() {
             return grown;
         }
         let grown = grown.minus(self.due.min(grown));
         let paid = self.new.min(grown);
         self.due = self.new.minus(paid);
-        self.new = Work::default();
+        self.new = Effort::default();
         grown.minus(paid)
     }
 }
@@ -107,7 +109,7 @@ pub struct Process {
     pub depth: u32,
 
     pub identity: Arc<Identity>,
-    /// It only starts others. See [`crate::groups`].
+    /// It only starts others. See `managers` in [`app_groups`].
     pub manager: bool,
     /// Its name or arguments are new since this scan, so that it may belong elsewhere.
     pub renamed: bool,
@@ -115,6 +117,8 @@ pub struct Process {
     pub mute: bool,
     /// There was no time to ask for its arguments.
     pub unasked: bool,
+    /// Who asked for its [`Io`] waits. It is asked again when nobody waits because of its user any more.
+    pub io_silent: bool,
     pub kernel: bool,
     pub state: State,
     pub threads: u64,
@@ -122,7 +126,7 @@ pub struct Process {
     /// In seconds.
     pub uptime: u64,
     pub user: u32,
-    pub group: u32,
+    pub user_group: u32,
     pub memory: Memory,
     pub proportion: Proportion,
 
@@ -132,6 +136,9 @@ pub struct Process {
     /// Microseconds of the monotonic clock.
     pub read_at: u64,
     elapsed: u64,
+    /// The same two for [`Counters::io`], which can fail while the rest does not.
+    io_read_at: u64,
+    io_elapsed: u64,
     counted: Counters,
     /// What was counted since the scan before, as far as it is not shown yet.
     grown: Counters,
@@ -157,7 +164,7 @@ impl Process {
         }
     }
 
-    /// Takes the counters of this scan. `now` in microseconds; `interval` is the time between scans, which stands for the
+    /// Takes the counters of this scan, but not those of [`Counters::io`]: see [`Self::count_io`]. `now` in microseconds; `interval` is the time between scans, which stands for the
     /// time before the first one of this process.
     pub fn count(&mut self, counted: Counters, now: u64, interval: u64) {
         self.elapsed = if self.read_at == 0 {
@@ -166,17 +173,28 @@ impl Process {
             now.saturating_sub(self.read_at)
         };
         self.read_at = now;
+        let counted = Counters {
+            io: self.counted.io,
+            ..counted
+        };
         self.grown = counted.minus(self.counted);
         self.counted = counted;
     }
 
-    /// The counters as last read.
-    pub fn counted(&self) -> &Counters {
-        &self.counted
+    /// The same for what is read after the rest. What was missed in a scan is spread over the time that it took.
+    pub fn count_io(&mut self, counted: Io, now: u64, interval: u64) {
+        self.io_elapsed = if self.io_read_at == 0 {
+            interval.max(self.uptime.saturating_mul(1_000_000))
+        } else {
+            now.saturating_sub(self.io_read_at)
+        };
+        self.io_read_at = now;
+        self.grown.io = counted.minus(self.counted.io);
+        self.counted.io = counted;
     }
 
     /// All processor time and page faults of it and its descendants that charts have shown.
-    pub fn shown(&self) -> Work {
+    pub fn shown(&self) -> Effort {
         self.counted
             .own
             .plus(self.counted.children)
@@ -187,6 +205,7 @@ impl Process {
     pub fn rate(&mut self, ticks: u64) {
         self.grown.children = self.settlement.settle(self.grown.children);
         self.rates = Rate::over(self.elapsed, ticks).counters(&self.grown);
+        self.rates.io = Rate::over(self.io_elapsed, ticks).io(self.grown.io);
     }
 
     #[cfg(test)]
@@ -204,8 +223,8 @@ mod tests {
     use super::*;
     use crate::counters::{Cpu, DETAIL, Faults};
 
-    fn work(user: u64, minor: u64) -> Work {
-        Work {
+    fn work(user: u64, minor: u64) -> Effort {
+        Effort {
             cpu: Cpu {
                 user,
                 ..Cpu::default()
@@ -220,7 +239,7 @@ mod tests {
         settlement.child_ended(work(100, 7));
         // the child did 5 ticks more after it was last read
         assert_eq!(settlement.settle(work(105, 7)), work(5, 0));
-        assert_eq!(settlement.open(), Work::default());
+        assert_eq!(settlement.open(), Effort::default());
         assert_eq!(settlement.settle(work(3, 1)), work(3, 1));
     }
 
@@ -233,7 +252,7 @@ mod tests {
         // another child ends meanwhile
         settlement.child_ended(work(10, 0));
         assert_eq!(settlement.settle(work(112, 0)), work(2, 0));
-        assert_eq!(settlement.open(), Work::default());
+        assert_eq!(settlement.open(), Effort::default());
     }
 
     #[test]

@@ -63,7 +63,7 @@ impl<K: Kernel> Perf<K> {
     fn open(env: &Env<BTreeSet<Event>>, kernel: K, online_file: PathBuf) -> Result<Self, Failure> {
         let mut perf = Self {
             kernel,
-            selected: env.setup.shared.clone(),
+            selected: env.shared().clone(),
             cpus: cpus::online(&online_file),
             online_file,
             sampler: Sampler::default(),

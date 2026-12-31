@@ -224,7 +224,7 @@ impl MessageParser {
             // drop. The line layer already consumed the line, so the stream
             // stays in sync.
             cmd => {
-                eprintln!("Got cmd: {:#?}", cmd);
+                tracing::debug!("a command that is not of Functions: {cmd:?}");
                 None
             }
         }

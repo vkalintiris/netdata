@@ -44,12 +44,19 @@ struct Lost(Ticks);
 
 impl Module for Lost {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        if self.0.env.setup.shared.get() > 0 {
+        if self.0.env.shared().get() > 0 {
             return Err(Failure::end("the server is gone"));
         }
         self.0.collect(cx)
     }
 }
+
+/// Has to begin anew before it collected anything.
+const AGAIN: ModuleDef<Number> = ModuleDef::new(
+    "test.plugin",
+    "again",
+    Start::Module(|_| Err(Failure::End(Ending::again("from the start")))),
+);
 
 /// Hangs at its first call, on a thread of its own.
 const STUCK: ModuleDef<Number> = ModuleDef {
@@ -108,8 +115,8 @@ impl Module for Ticks {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         // a library that prints does no harm
         println!("noise");
-        let ticks = self.env.setup.shared.get() + 1;
-        self.env.setup.shared.set(ticks);
+        let ticks = self.env.shared().get() + 1;
+        self.env.shared().set(ticks);
         self.charts.update(cx, &ticks);
         Ok(())
     }
@@ -173,10 +180,19 @@ fn plugin() -> ! {
                 plugin.output.send(&vec![b'\n'; 1 << 20]);
                 Ok(())
             }
+            "again" => plugin.collect(&[AGAIN], Number::default()),
             "disabled" => plugin.collect(&[NOTHING], Number::default()),
             "functions" => plugin.collect_and_answer(&[MODULE], Number::default(), functions),
             "idle" => plugin.collect_and_answer(&[], Number::default(), functions),
-            _ => Err(End::failed("no such role")),
+            role => {
+                let size = role
+                    .strip_prefix("full ")
+                    .and_then(|size| size.parse().ok());
+                let size = size.ok_or(End::failed("no such role"))?;
+                // there is no room for `DISABLE`, and nobody reads
+                plugin.output.send(&vec![b'\n'; size]);
+                Err(End::disable("not here"))
+            }
         }
     })
 }
@@ -343,7 +359,13 @@ fn it_ends_by_itself() {
     assert_eq!(spawn(&["as", "restarted"]).end().0, Some(0));
     let (code, lines, errors) = spawn(&["as", "disabled"]).end();
     assert_eq!((code, &*lines), (Some(1), &["DISABLE".to_owned()][..]));
-    assert!(errors.contains("nothing to collect"), "{errors}");
+    assert!(
+        errors.contains("nothing to collect here (nothing: not here)"),
+        "{errors}"
+    );
+    let (code, lines, errors) = spawn(&["as", "again"]).end();
+    assert_eq!((code, lines.len()), (Some(0), 0), "{lines:?}");
+    assert!(errors.contains("from the start"), "{errors}");
 }
 
 fn a_module_can_end_the_program() {
@@ -434,8 +456,10 @@ fn functions_that_hang() {
     daemon.until("FUNCTION_RESULT_BEGIN ccc 200");
     daemon.say("FUNCTION ddd 1 \"stuck\" 0x13 \"me\"\n");
     daemon.until("FUNCTION_RESULT_BEGIN ddd 504");
+    // they do not hold up the end
+    daemon.say("QUIT\n");
     let (code, _, errors) = daemon.end();
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(0));
     assert!(errors.contains("the Function stuck is stuck"), "{errors}");
 }
 
@@ -468,6 +492,39 @@ fn it_ends_when_something_hangs() {
     }
 }
 
+/// The last word to the daemon does not hold up the end.
+#[cfg(not(target_os = "linux"))]
+fn it_ends_when_nobody_reads_why() {
+    // only Linux tells what fits into a pipe
+}
+
+/// The last word to the daemon does not hold up the end.
+#[cfg(target_os = "linux")]
+fn it_ends_when_nobody_reads_why() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let size = nix::fcntl::fcntl(&writer, nix::fcntl::FcntlArg::F_GETPIPE_SZ).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--plugin", "as", &format!("full {size}")])
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > PATIENCE {
+            let _ = child.kill();
+            panic!("it does not end");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(status.code(), Some(1));
+    drop(reader);
+}
+
 fn only_functions() {
     let mut daemon = spawn(&["as", "idle"]);
     for _ in 0..4 {
@@ -483,7 +540,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--plugin") {
         plugin();
     }
-    let tests: [(&str, fn()); 13] = [
+    let tests: [(&str, fn()); 14] = [
         ("arguments", arguments),
         ("nothing of the caller stays", nothing_of_the_caller_stays),
         ("quit", it_collects_until_it_is_told_to_quit),
@@ -497,6 +554,7 @@ fn main() {
         ("only functions", only_functions),
         ("functions that hang", functions_that_hang),
         ("something hangs", it_ends_when_something_hangs),
+        ("nobody reads why", it_ends_when_nobody_reads_why),
     ];
     for (name, test) in tests {
         test();

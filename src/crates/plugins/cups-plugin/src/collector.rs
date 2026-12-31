@@ -28,7 +28,7 @@ struct Cups {
 }
 
 fn start(env: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
-    let shared = &env.setup.shared;
+    let shared = env.shared();
     Ok(Box::new(Cups {
         client: Client::new(shared.server.clone(), shared.host.clone()),
         charts: Charts::new(env),
@@ -43,7 +43,7 @@ impl Cups {
             Failure::Skip(error.to_string())
         } else {
             // it may come back: the daemon starts the plugin again later
-            Failure::End(format!("no CUPS server: {error}"))
+            Failure::end(format!("no CUPS server: {error}"))
         }
     }
 }

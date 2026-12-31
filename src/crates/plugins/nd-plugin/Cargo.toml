@@ -28,6 +28,7 @@ twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
 [dev-dependencies]
 nd-plugin-test = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 # it runs itself as a plugin
 [[test]]

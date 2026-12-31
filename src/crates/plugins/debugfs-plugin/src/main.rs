@@ -23,7 +23,6 @@ mod rights;
 mod sensors;
 mod zswap;
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nd_plugin::{
@@ -34,15 +33,6 @@ use nd_plugin::{
 #[derive(Default)]
 pub struct Shared {
     pub sensors: sensors::Store,
-}
-
-/// Where an absolute path of the host is seen from here, for what runs before there are modules.
-pub fn under(host_prefix: &Path, path: &str) -> PathBuf {
-    if host_prefix.as_os_str().is_empty() {
-        path.into()
-    } else {
-        host_prefix.join(path.trim_start_matches('/'))
-    }
 }
 
 const ABOUT: About = About {
@@ -75,7 +65,7 @@ fn start(mut plugin: Plugin) -> Result<(), End> {
         Ok(is_test)
     })?;
 
-    let extfrag = under(&plugin.host_prefix, extfrag::FILE);
+    let extfrag = plugin.host_path(extfrag::FILE);
     let can_read_debugfs = std::fs::read(&extfrag);
     if !rights::has_them() && can_read_debugfs.is_err() {
         return Err(End::failed(
@@ -98,9 +88,7 @@ fn start(mut plugin: Plugin) -> Result<(), End> {
         sensors: sensors::Store::new(&plugin.environment),
     };
     // the Function is offered only where there are sensors
-    let has_sensors = shared
-        .sensors
-        .has_sensors(&under(&plugin.host_prefix, "/sys"));
+    let has_sensors = shared.sensors.has_sensors(&plugin.host_path("/sys"));
     let hostname = hostname(&plugin.environment);
     plugin.collect_and_answer(&MODULES, shared, |setup| {
         if !has_sensors {

@@ -867,6 +867,9 @@ where
     outbound_tx: mpsc::UnboundedSender<Message>,
     /// Taken by the writer task spawned in `run`.
     outbound_rx: Option<mpsc::UnboundedReceiver<Message>>,
+
+    /// The program around it handles signals and sends keepalives.
+    is_embedded: bool,
 }
 
 impl PluginRuntime<tokio::io::Stdin, tokio::io::Stdout> {
@@ -918,6 +921,16 @@ where
             shutdown_token: CancellationToken::default(),
             outbound_tx,
             outbound_rx: Some(outbound_rx),
+            is_embedded: false,
+        }
+    }
+
+    /// For a program that has more than Functions: the runtime handles no signals and sends no
+    /// keepalives, because the program does. It ends the runtime by ending its reader.
+    pub fn embedded(self) -> Self {
+        Self {
+            is_embedded: true,
+            ..self
         }
     }
 
@@ -988,7 +1001,8 @@ where
 
     /// Start the plugin runtime and process messages until shutdown.
     ///
-    /// 1. Installs signal handlers (SIGINT/SIGTERM) that trigger graceful shutdown
+    /// 1. Installs signal handlers (SIGINT/SIGTERM) that trigger graceful shutdown, unless it is
+    ///    [`embedded`](Self::embedded)
     /// 2. Declares all registered functions to the agent
     /// 3. Spawns the writer task and enters the main loop, dispatching calls,
     ///    cancels and results until the shutdown token is cancelled or stdin ends
@@ -1020,7 +1034,9 @@ where
     pub async fn run(mut self) -> Result<()> {
         info!("starting plugin runtime: {}", self.plugin_name);
 
-        self.handle_shutdown_signals();
+        if !self.is_embedded {
+            self.handle_shutdown_signals();
+        }
 
         self.declare_functions().await?;
 
@@ -1032,6 +1048,7 @@ where
             .take()
             .expect("outbound_rx consumed only once");
 
+        let sends_keepalives = !self.is_embedded;
         let writer_task = tokio::spawn(async move {
             let mut keepalive = tokio::time::interval(tokio::time::Duration::from_secs(60));
 
@@ -1048,7 +1065,7 @@ where
                             None => break,
                         }
                     }
-                    _ = keepalive.tick() => {
+                    _ = keepalive.tick(), if sends_keepalives => {
                         if let Err(e) = writer.lock().await.write_raw(b"PLUGIN_KEEPALIVE\n").await {
                             error!("keepalive write error: {}", e);
                             break;

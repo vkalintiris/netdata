@@ -59,12 +59,12 @@ counters! {
 
 /// What the kernel adds to a parent when a child ends and is waited for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Work {
+pub struct Effort {
     pub cpu: Cpu,
     pub faults: Faults,
 }
 
-impl Work {
+impl Effort {
     pub fn plus(self, other: Self) -> Self {
         Self {
             cpu: self.cpu.plus(other.cpu),
@@ -90,9 +90,9 @@ impl Work {
 /// All that only grows while a process lives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    pub own: Work,
+    pub own: Effort,
     /// Of the children that ended, with all that these had of their children.
-    pub children: Work,
+    pub children: Effort,
     pub io: Io,
     pub switches: Switches,
 }
@@ -151,8 +151,8 @@ impl Rate {
         (count as f64 * self.events) as u64
     }
 
-    fn work(self, work: Work) -> Work {
-        Work {
+    fn work(self, work: Effort) -> Effort {
+        Effort {
             cpu: self.cpu(work.cpu),
             faults: Faults {
                 minor: self.event(work.faults.minor),
@@ -161,21 +161,23 @@ impl Rate {
         }
     }
 
+    pub fn io(self, io: Io) -> Io {
+        if io == Io::default() {
+            return io;
+        }
+        io.zip(io, |count, _| self.event(count))
+    }
+
+    /// Without those of [`Counters::io`], which have their own time.
     pub fn counters(self, counted: &Counters) -> Counters {
-        let io = counted.io;
-        let io = if io == Io::default() {
-            io
-        } else {
-            io.zip(io, |count, _| self.event(count))
-        };
         Counters {
             own: self.work(counted.own),
             children: self.work(counted.children),
-            io,
             switches: Switches {
                 voluntary: self.event(counted.switches.voluntary),
                 involuntary: self.event(counted.switches.involuntary),
             },
+            io: Io::default(),
         }
     }
 }

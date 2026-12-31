@@ -11,7 +11,6 @@ use rustc_hash::FxHashMap;
 
 pub mod client;
 pub mod describe;
-mod kind;
 
 /// The most paths that wait for an answer; the others are asked in a later scan.
 const ASKED_MAX: usize = 4096;
@@ -32,13 +31,6 @@ pub struct Container {
     pub orchestrator: u16,
     pub name: Box<str>,
     pub labels: Vec<(Box<str>, Box<str>)>,
-}
-
-impl Container {
-    pub fn label(&self, key: &str) -> Option<&str> {
-        let label = self.labels.iter().find(|(known, _)| **known == *key)?;
-        Some(&label.1).map(|value| &**value)
-    }
 }
 
 /// The end of one question.
@@ -68,7 +60,7 @@ struct Entry {
 
 /// Numbers for the charts about the plugin.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Work {
+pub struct AnswerCounts {
     pub known: u64,
     pub later: u64,
     pub never: u64,
@@ -82,7 +74,7 @@ pub struct Cgroups {
     /// The highest count of an answer.
     generation: u64,
     asked: usize,
-    pub work: Work,
+    pub answers: AnswerCounts,
 }
 
 /// Processes there are in no container and no service.
@@ -117,7 +109,7 @@ impl Cgroups {
         let before = self.entries.len();
         self.entries
             .retain(|path, entry| entry.asked || Arc::strong_count(path) > 1);
-        self.work.forgotten += (before - self.entries.len()) as u64;
+        self.answers.forgotten += (before - self.entries.len()) as u64;
     }
 
     /// The paths to ask now. Each is given once, until [`Self::answered`] is told about it.
@@ -156,9 +148,9 @@ impl Cgroups {
                 self.generation = self.generation.max(generation);
                 for (path, answer) in answered.paths.iter().zip(answers) {
                     match answer {
-                        Answer::Known(_) => self.work.known += 1,
-                        Answer::Later => self.work.later += 1,
-                        Answer::Never => self.work.never += 1,
+                        Answer::Known(_) => self.answers.known += 1,
+                        Answer::Later => self.answers.later += 1,
+                        Answer::Never => self.answers.never += 1,
                     }
                     if let Some(entry) = self.entries.get_mut(path) {
                         entry.answer = answer;
@@ -214,7 +206,7 @@ mod tests {
         answer(&mut cgroups, questions, 3, &known("web"));
         assert_eq!(cgroups.answer(&path), &known("web"));
         assert!(cgroups.questions().is_empty());
-        assert_eq!((cgroups.waiting(), cgroups.work.known), (0, 1));
+        assert_eq!((cgroups.waiting(), cgroups.answers.known), (0, 1));
     }
 
     #[test]
@@ -261,6 +253,6 @@ mod tests {
         answer(&mut cgroups, questions, 1, &known("a"));
         drop(path);
         cgroups.forget_unused();
-        assert_eq!((cgroups.entries.len(), cgroups.work.forgotten), (0, 1));
+        assert_eq!((cgroups.entries.len(), cgroups.answers.forgotten), (0, 1));
     }
 }

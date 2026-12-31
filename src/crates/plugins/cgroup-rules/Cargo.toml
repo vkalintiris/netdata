@@ -1,0 +1,13 @@
+[package]
+name = "cgroup-rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What the cgroup of a process says: which container, service or user it belongs to"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+netipc = { workspace = true }

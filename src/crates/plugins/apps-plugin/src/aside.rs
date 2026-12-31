@@ -2,7 +2,8 @@
 //! Asks the system what it may never answer.
 //!
 //! Some questions about a process lead into memory or paths that its user chose, and these can be on a file system whose
-//! server is gone. The kernel holds whoever asks, and nothing ends that. So a thread asks, and we wait for it only for a
+//! server is gone. Others wait in the kernel until the process has started its program, which can be on such a file system
+//! too. The kernel holds whoever asks, and nothing ends that. So a thread asks, and we wait for it only for a
 //! moment. A thread that is held is left to itself and another one takes its place, up to a small number of them.
 //!
 //! Questions are handed over many at a time, since waking a thread costs more than most answers.
@@ -34,14 +35,16 @@ pub enum Reply<A> {
     Unasked,
 }
 
-type Work<Q, A> = Arc<dyn Fn(&Q) -> A + Send + Sync>;
+type Look<Q, A> = Arc<dyn Fn(&Q) -> A + Send + Sync>;
 
 /// `Q` is what is asked, always together with the user whom it is about, and `A` the answer.
 pub struct Aside<Q, A> {
     thread: &'static str,
     /// For the log: what is not answered.
     what: &'static str,
-    work: Work<Q, A>,
+    look: Look<Q, A>,
+    patience: Duration,
+    round: Duration,
     worker: Option<Worker<Q, A>>,
     held: Vec<Held>,
     left: Duration,
@@ -112,14 +115,14 @@ impl<A> Sheet<A> {
     }
 
     /// The replies that came in time, and whether the next one is missing because it takes too long.
-    fn wait(&self, limit: Duration) -> (Vec<Reply<A>>, bool) {
+    fn wait(&self, patience: Duration, limit: Duration) -> (Vec<Reply<A>>, bool) {
         let end = Instant::now() + limit;
         let mut page = self.page();
         loop {
             if page.replies.len() == page.wanted {
                 return (std::mem::take(&mut page.replies), false);
             }
-            let (now, silent) = (Instant::now(), page.since + PATIENCE);
+            let (now, silent) = (Instant::now(), page.since + patience);
             if now >= silent.min(end) {
                 page.given_up = true;
                 return (std::mem::take(&mut page.replies), now >= silent);
@@ -130,13 +133,13 @@ impl<A> Sheet<A> {
     }
 }
 
-fn work_on<Q, A>(jobs: &Receiver<Job<Q, A>>, work: &Work<Q, A>) {
+fn answer_all<Q, A>(jobs: &Receiver<Job<Q, A>>, look: &Look<Q, A>) {
     for job in jobs {
         for (user, question) in job.questions.iter().skip(job.from) {
             let reply = if job.refused.contains(user) {
                 Reply::Unasked
             } else {
-                Reply::Answer(work(question))
+                Reply::Answer(look(question))
             };
             if !job.sheet.add(reply) {
                 return;
@@ -146,16 +149,18 @@ fn work_on<Q, A>(jobs: &Receiver<Job<Q, A>>, work: &Work<Q, A>) {
 }
 
 impl<Q: Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
-    /// `thread` is the name of the thread, `what` for the log what it is asked for, and `work` finds an answer.
+    /// `thread` is the name of the thread, `what` for the log what it is asked for, and `look` finds an answer.
     pub fn new(
         thread: &'static str,
         what: &'static str,
-        work: impl Fn(&Q) -> A + Send + Sync + 'static,
+        look: impl Fn(&Q) -> A + Send + Sync + 'static,
     ) -> Self {
         Self {
             thread,
             what,
-            work: Arc::new(work),
+            look: Arc::new(look),
+            patience: PATIENCE,
+            round: ROUND,
             worker: None,
             held: Vec::new(),
             left: ROUND,
@@ -163,9 +168,21 @@ impl<Q: Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
         }
     }
 
+    /// For questions that a system that works needs longer for.
+    pub fn with_time(mut self, patience: Duration, round: Duration) -> Self {
+        (self.patience, self.round, self.left) = (patience, round, round);
+        self
+    }
+
+    /// Whether a question about this user still holds a thread.
+    pub fn is_held_by(&mut self, user: u32) -> bool {
+        self.held.retain(|held| !held.thread.is_finished());
+        self.held.iter().any(|held| held.user == user)
+    }
+
     /// Begins a round, which has its own time.
     pub fn begin_round(&mut self) {
-        self.left = ROUND;
+        self.left = self.round;
     }
 
     /// One reply for each question, in their order.
@@ -177,7 +194,7 @@ impl<Q: Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
                 break;
             };
             let start = Instant::now();
-            let (came, silent) = sheet.wait(self.left);
+            let (came, silent) = sheet.wait(self.patience, self.left);
             self.left = self.left.saturating_sub(start.elapsed());
             replies.extend(came);
             let Some((user, _)) = questions.get(replies.len()) else {
@@ -231,10 +248,10 @@ impl<Q: Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
             .is_none_or(|worker| worker.thread.is_finished())
         {
             let (jobs, received) = channel();
-            let work = self.work.clone();
+            let look = self.look.clone();
             let thread = Builder::new()
                 .name(self.thread.into())
-                .spawn(move || work_on(&received, &work))
+                .spawn(move || answer_all(&received, &look))
                 .inspect_err(|error| tracing::debug!("cannot ask for {}: {error}", self.what))
                 .ok()?;
             self.worker = Some(Worker { jobs, thread });

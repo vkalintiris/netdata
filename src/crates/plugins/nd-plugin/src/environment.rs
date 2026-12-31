@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use twox_hash::XxHash3_64;
+
 /// Where a program of the operating system is, for a plugin whose caller must not decide it.
 const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -62,6 +64,12 @@ impl Environment {
     /// One variable. None when it is not set, empty, or was not asked for in [`About::variables`](crate::About::variables).
     pub fn get(&self, name: &str) -> Option<&str> {
         self.variables.get(name).map(String::as_str)
+    }
+
+    /// The number by which processes of the same agent know each other, for the services between them. None when no daemon
+    /// started us.
+    pub fn service_token(&self) -> Option<u64> {
+        token(self.get("NETDATA_INVOCATION_ID")?)
     }
 
     /// The program has rights that its caller may not have, from its file. Then paths that the caller gives need care.
@@ -160,6 +168,17 @@ impl Environment {
         }
         Ok(path)
     }
+}
+
+/// The hash of the id of the start of the agent: 32 hexadecimal digits, with or without the dashes of a UUID. The daemon and
+/// the plugins in C come to the same.
+fn token(invocation: &str) -> Option<u64> {
+    let digits: String = invocation.chars().filter(|c| *c != '-').collect();
+    if digits.len() != 32 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let id = u128::from_str_radix(&digits, 16).ok()?;
+    Some(XxHash3_64::oneshot(&id.to_be_bytes()))
 }
 
 /// Nobody but root can put something else at this path.
@@ -265,6 +284,24 @@ mod tests {
         assert!(logs.iter().all(|name| environment.for_logs(name).is_none()));
         assert_eq!(environment.for_logs("NETDATA_LOG_LEVEL"), Some("debug"));
         assert!(environment.host_prefix().is_err());
+    }
+
+    #[test]
+    fn the_token_is_the_hash_of_the_bytes() {
+        let token = |id: &str| Environment::of([("NETDATA_INVOCATION_ID", id)]).service_token();
+        // XXH3_64bits() of the C library
+        assert_eq!(token(&"0".repeat(32)), Some(15_034_821_391_391_295_848));
+        for id in [
+            "0123456789abcdef0123456789abcdef",
+            "01234567-89AB-CDEF-0123-456789abcdef",
+        ] {
+            assert_eq!(token(id), Some(2_806_489_347_123_921_551));
+        }
+        let signed = format!("+{}", "0".repeat(31));
+        for bad in ["0123", &"g".repeat(32), &"0".repeat(33), &signed] {
+            assert_eq!(token(bad), None, "{bad}");
+        }
+        assert_eq!(Environment::default().service_token(), None);
     }
 
     #[test]

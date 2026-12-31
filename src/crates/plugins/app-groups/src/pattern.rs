@@ -3,9 +3,11 @@
 //!
 //! `name` is the whole name, `name*` its beginning and `*name` its end. `*name*` is searched in the command line. A star
 //! inside the word stands for any text. Upper and lower case are the same.
+//!
+//! Names are two: the one that is shown, and the one that the kernel has. Words match either, but one with a star inside
+//! looks only at the name that is shown.
 
-use memchr::memmem;
-use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+use memchr::memmem::Finder;
 use rustc_hash::FxHashMap;
 
 use crate::identity::Identity;
@@ -15,50 +17,74 @@ enum Rule {
     Name(Box<[u8]>),
     Start(Box<[u8]>),
     End(Box<[u8]>),
-    InCommandLine(Box<memmem::Finder<'static>>),
-    /// With a star inside: on the name, or on the command line.
-    Stars(SimplePattern),
-    StarsInCommandLine(SimplePattern),
+    /// With a star inside.
+    Parts(Parts),
+    InCommandLine(Parts),
+}
+
+/// Texts that have to come one after the other, with anything between them.
+#[derive(Debug)]
+struct Parts {
+    start: Box<[u8]>,
+    middle: Vec<Finder<'static>>,
+    end: Box<[u8]>,
+}
+
+impl Parts {
+    /// The texts between the stars of a word.
+    fn of(word: &str) -> Self {
+        let (start, rest) = word.split_once('*').unwrap_or((word, ""));
+        let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
+        let middle = middle.split('*').filter(|part| !part.is_empty());
+        Self {
+            start: start.as_bytes().into(),
+            middle: middle.map(|part| Finder::new(part).into_owned()).collect(),
+            end: end.as_bytes().into(),
+        }
+    }
+
+    fn are_in(&self, text: &[u8]) -> bool {
+        let Some(mut rest) = text.strip_prefix(&*self.start) else {
+            return false;
+        };
+        // the first place of each leaves most for those behind it
+        for part in &self.middle {
+            let end = part.find(rest).map(|at| at + part.needle().len());
+            let Some(after) = end.and_then(|end| rest.get(end..)) else {
+                return false;
+            };
+            rest = after;
+        }
+        rest.ends_with(&self.end)
+    }
 }
 
 impl Rule {
     fn of(word: &str) -> Self {
-        let word = word.trim();
+        let word = word.trim().to_ascii_lowercase();
         let (inner, start) = word
             .strip_suffix('*')
-            .map_or((word, false), |inner| (inner, true));
+            .map_or((&*word, false), |inner| (inner, true));
         let (inner, end) = inner
             .strip_prefix('*')
             .map_or((inner, false), |inner| (inner, true));
-        if inner.contains('*') {
-            let pattern = SimplePattern::new(word, Separators::None, PrefixMode::Exact, false);
-            return if start && end {
-                Self::StarsInCommandLine(pattern)
-            } else {
-                Self::Stars(pattern)
-            };
-        }
-        let text: Box<[u8]> = inner.to_ascii_lowercase().into_bytes().into();
+        let text = || inner.as_bytes().into();
         match (start, end) {
-            (false, false) => Self::Name(text),
-            (true, false) => Self::Start(text),
-            (false, true) => Self::End(text),
-            (true, true) => {
-                let finder = memmem::Finder::new(&text).into_owned();
-                Self::InCommandLine(Box::new(finder))
-            }
+            (true, true) => Self::InCommandLine(Parts::of(&word)),
+            _ if inner.contains('*') => Self::Parts(Parts::of(&word)),
+            (false, false) => Self::Name(text()),
+            (true, false) => Self::Start(text()),
+            (false, true) => Self::End(text()),
         }
     }
 
-    /// `process` in lower case.
     fn matches(&self, process: &Lowered) -> bool {
         match self {
             Self::Name(text) => process.names().any(|name| name == &**text),
             Self::Start(text) => process.names().any(|name| name.starts_with(text)),
             Self::End(text) => process.names().any(|name| name.ends_with(text)),
-            Self::InCommandLine(text) => text.find(&process.command_line).is_some(),
-            Self::Stars(pattern) => pattern.matches(&process.name),
-            Self::StarsInCommandLine(pattern) => pattern.matches(&process.command_line),
+            Self::Parts(parts) => parts.are_in(&process.name),
+            Self::InCommandLine(parts) => parts.are_in(&process.command_line),
         }
     }
 }
@@ -96,8 +122,7 @@ impl Patterns {
                 self.names.entry(name).or_insert(place);
             }
             rule => {
-                self.needs_command_line |=
-                    matches!(rule, Rule::InCommandLine(_) | Rule::StarsInCommandLine(_));
+                self.needs_command_line |= matches!(rule, Rule::InCommandLine(_));
                 self.others.push((place, rule));
             }
         }
@@ -178,6 +203,61 @@ mod tests {
             ("*worker*ng*", false),
         ] {
             assert_eq!(matches(word, &nginx), expected, "{word}");
+        }
+    }
+
+    #[test]
+    fn parts_come_one_after_the_other() {
+        for (word, text, expected) in [
+            ("a*b", "ab", true),
+            ("a*a", "a", false),
+            ("ab*bc", "abc", false),
+            ("a*b*c", "a-b-b-c", true),
+            ("a*bc*c", "a-bc", false),
+            ("a*b*", "a-b-c", true),
+            ("*a*b", "x-a-b", true),
+            ("*a*b", "x-b-a", false),
+            ("A*b", "axB", true),
+            // more stars are one
+            ("a**b", "axb", true),
+        ] {
+            assert_eq!(matches(word, &process("", text, "")), expected, "{word}");
+        }
+    }
+
+    /// The simple patterns of the daemon, which these words were first. The two differ only in odd words: with two stars
+    /// side by side, with `!` before them, or with a backslash.
+    #[test]
+    fn stars_mean_what_they_mean_elsewhere() {
+        use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+        let letters = ["", "a", "b", "ab", "ba", "aB"];
+        let mut texts = Vec::new();
+        for one in letters {
+            for two in letters {
+                for three in letters {
+                    texts.push(format!("{one}{two}-{three}"));
+                    texts.push(format!("{one}{two}{three}"));
+                }
+            }
+        }
+        for (one, two) in letters.iter().flat_map(|one| letters.map(|two| (one, two))) {
+            for word in [
+                format!("{one}*{two}"),
+                format!("*{one}-*{two}"),
+                format!("{one}*b*{two}"),
+                format!("{one}*A*-*{two}"),
+                format!("*{one}-*{two}b*"),
+            ] {
+                if word.contains("**") || !word.trim_matches('*').contains('*') {
+                    continue;
+                }
+                let pattern = SimplePattern::new(&word, Separators::None, PrefixMode::Exact, false);
+                for text in &texts {
+                    let process = process("", text, text);
+                    let expected = pattern.matches(text);
+                    assert_eq!(matches(&word, &process), expected, "{word} in {text}");
+                }
+            }
         }
     }
 

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A client over a real socket in a temporary directory.
 
+use app_groups::AppGroups;
 use netipc::service::apps_lookup::{AppsLookupClient, ClientConfig};
 
 use super::*;
-use crate::{groups::Groups, scan::Scanner, system::fake::Fake};
+use crate::{scan::Scanner, system::fake::Fake};
 
 #[test]
 fn clients_get_what_the_last_scan_found() {
@@ -16,7 +17,7 @@ fn clients_get_what_the_last_scan_found() {
     long.started = 77;
     system.start(11, 1, "lost");
     let mut scanner = Scanner::new(None);
-    scanner.scan(&mut system, &Groups::parse("")).unwrap();
+    scanner.scan(&mut system, &AppGroups::parse("")).unwrap();
 
     let directory = tempfile::tempdir().unwrap();
     let endpoint = Endpoint {

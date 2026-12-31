@@ -4,20 +4,21 @@
 use std::sync::Arc;
 
 use local_sockets::{AddressSpace, Protocol, Queues, Socket, State};
+use user_names::Names;
 
 use super::group::{Group, Measured, server};
 use crate::{
     cgroup::Placement,
     ebpf::{Rates, SocketRates},
     functions::{Placements, ProcessKey},
-    names::{Services, Users},
+    services::Services,
     words::{is_called, namespace_type, protocol_name},
 };
 
 /// What the rows need besides the sockets.
 pub(super) struct Context<'a> {
     pub own_namespace: u64,
-    pub users: &'a Users,
+    pub users: &'a Names,
     pub services: &'a Services,
     pub placements: &'a Placements,
     pub rates: &'a SocketRates,

@@ -10,7 +10,7 @@ use nd_text::{
 };
 
 use crate::{
-    apps::Apps,
+    accounting::Accounting,
     cgroups::describe::describe,
     process::Process,
     system::System,
@@ -69,21 +69,7 @@ const CHARTS: [(&str, &str, &[&str]); 14] = [
     ("MajFlt", "Major Page Faults", &["MajFlt", "CMajFlt"]),
     ("Threads", "Threads", &["Threads"]),
     ("Processes", "Processes", &["Processes"]),
-    (
-        "FDs",
-        "File Descriptors",
-        &[
-            "Files",
-            "Pipes",
-            "Sockets",
-            "iNotiFDs",
-            "EventFDs",
-            "TimerFDs",
-            "SigFDs",
-            "EvPollFDs",
-            "OtherFDs",
-        ],
-    ),
+    ("FDs", "File Descriptors", &columns::FILES),
 ];
 
 const GROUP_BY: [(&str, &str, &[&str]); 5] = [
@@ -98,13 +84,13 @@ const GROUP_BY: [(&str, &str, &[&str]); 5] = [
     ("Group", "Process Tree by Group", &["Group", "PPID"]),
 ];
 
-pub fn answer<S: System>(call: &Call, apps: &mut Apps<S>) -> Answer {
-    answer_within(call, apps, ANSWER_MAX)
+pub fn answer<S: System>(call: &Call, accounting: &mut Accounting<S>) -> Answer {
+    answer_within(call, accounting, ANSWER_MAX)
 }
 
 /// `most` is the most bytes of the table.
-fn answer_within<S: System>(call: &Call, apps: &mut Apps<S>, most: usize) -> Answer {
-    let filter = match Filter::read(&call.arguments, &apps.families) {
+fn answer_within<S: System>(call: &Call, accounting: &mut Accounting<S>, most: usize) -> Answer {
+    let filter = match Filter::read(&call.arguments, &accounting.families) {
         Ok(Wanted::Help) => {
             return Answer {
                 format: "text/plain",
@@ -116,7 +102,7 @@ fn answer_within<S: System>(call: &Call, apps: &mut Apps<S>, most: usize) -> Ans
         Err(reason) => return Answer::error(400, &reason),
     };
 
-    let every = apps.update_every;
+    let every = accounting.update_every;
     let mut json = begin(every);
     if let Some(filter) = filter {
         // arguments can have passwords
@@ -124,10 +110,16 @@ fn answer_within<S: System>(call: &Call, apps: &mut Apps<S>, most: usize) -> Ans
             | HttpAccess::SAME_SPACE
             | HttpAccess::SENSITIVE_DATA
             | HttpAccess::VIEW_AGENT_CONFIG;
-        let arguments = apps.settings.show_arguments || call.access.contains(trusted);
+        let arguments = accounting.settings.show_arguments || call.access.contains(trusted);
         let written = [ARGUMENTS_MAX, ARGUMENTS_SHORT].into_iter().any(|length| {
             json = begin(every);
-            write_table(&mut json, apps, &filter, arguments.then_some(length), most)
+            write_table(
+                &mut json,
+                accounting,
+                &filter,
+                arguments.then_some(length),
+                most,
+            )
         });
         if !written {
             return Answer::error(
@@ -152,28 +144,28 @@ fn begin(every: u32) -> JsonWriter {
 /// bytes.
 fn write_table<S: System>(
     json: &mut JsonWriter,
-    apps: &mut Apps<S>,
+    accounting: &mut Accounting<S>,
     filter: &Filter<'_>,
     arguments: Option<usize>,
     most: usize,
 ) -> bool {
-    let total_memory = apps.total_memory();
+    let total_memory = accounting.total_memory();
     let columns = columns::shown(
         arguments.is_some(),
         total_memory > 0,
-        apps.has_proportional_memory(),
+        accounting.has_proportional_memory(),
     );
 
     json.member_add_array("data");
     let mut largest = vec![0.0_f64; columns.len()];
-    for process in apps.scanner.table.iter() {
-        if !filter.takes(process, apps.scanner.table.parent_of(process)) {
+    for process in accounting.scanner.table.iter() {
+        if !filter.takes(process, accounting.scanner.table.parent_of(process)) {
             continue;
         }
         json.add_array_item_array();
         let row = Row {
             arguments_most: arguments.unwrap_or(0),
-            ..row(apps, process, total_memory)
+            ..row(accounting, process, total_memory)
         };
         for (column, largest) in columns.iter().zip(&mut largest) {
             write_cell(json, (column.value)(&row), largest);
@@ -195,24 +187,32 @@ fn write_table<S: System>(
     true
 }
 
-fn row<'a, S: System>(apps: &'a Apps<S>, process: &'a Process, total_memory: u64) -> Row<'a> {
+fn row<'a, S: System>(
+    accounting: &'a Accounting<S>,
+    process: &'a Process,
+    total_memory: u64,
+) -> Row<'a> {
     let name = |targets: &'a Targets, id: Option<TargetId>| {
         let target = id.and_then(|id| targets.get(id));
         target.map_or("-", |target| &*target.name)
     };
-    let (families, member) = (&apps.families, process.member);
-    let scans = apps.scanner.number.saturating_sub(process.proportion.scan);
+    let (families, member) = (&accounting.families, process.member);
+    let scans = accounting
+        .scanner
+        .number
+        .saturating_sub(process.proportion.scan);
     Row {
         process,
         app: name(&families.apps.targets, member.app),
         user: name(&families.users.targets, member.user),
-        group: name(&families.user_groups.targets, member.group),
+        user_group: name(&families.user_groups.targets, member.user_group),
         cgroup: describe(
-            &apps.scanner.cgroups,
+            &accounting.scanner.cgroups,
             process.cgroup.as_deref(),
             process.name(),
         ),
-        proportion_age: (process.proportion.scan > 0).then(|| scans * u64::from(apps.update_every)),
+        proportion_age: (process.proportion.scan > 0)
+            .then(|| scans * u64::from(accounting.update_every)),
         total_memory,
         arguments_most: 0,
     }

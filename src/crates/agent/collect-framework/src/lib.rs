@@ -57,15 +57,15 @@
 //!
 //! - **Values.** `Value::Absent`: this system does not have the dimension, so it is not made. `Value::Gap`: no sample now. A
 //!   chart without any value is not updated. An option that is `yes` overrides `when`; `no` makes no chart.
-//! - **Dimensions known only at runtime**: [`Env::dynamic`]. Factors that differ between instances: [`Factor::Of`].
+//! - **Dimensions known only at runtime**: [`Env::dynamic`] and [`dyn_dim`]. Factors that differ between instances: [`Factor::Of`].
 //! - **Files.** [`KeptFile`] for what is read each time, [`Attribute`] for one value of `/sys`, [`Keys`] for names with
 //!   numbers, `linux::mountinfo`. `collect` returns errors with `?` and is called again; [`Failure::Disable`] ends the module,
-//!   and [`Failure::End`] the program.
+//!   and [`Failure::End`] the program, for one of the reasons of [`Ending`].
 //! - **Options.** Read all of them in `start`, also those of charts that do not exist here. Read options of a device with
 //!   `env.options().device(name)`, and `only_if_set()` where there may be many.
 //! - **Slower work**: [`Module::every`], `min_every` of a chart, or [`Every`]. **What may block** (mounts, helpers,
 //!   servers) goes to a `thread` of its own, [`Start::Loop`] or [`Env::spawn`]; for programs use [`Helper`].
-//! - **What modules tell each other**, and Functions, is in [`Setup::shared`], a type of your own: `Env<Known>`,
+//! - **What modules tell each other**, and Functions, is in [`Env::shared`], a type of your own: `Env<Known>`,
 //!   `ModuleDef<Known>`. Without it, it is `()`.
 //! - **A loop of its own** ([`Start::Loop`]) is for a module that cannot be called at ticks: it reads the lines of a program
 //!   as they come (`tc`), or its sleep is what it measures (`idlejitter`). A thread of its own alone does not need it, only
@@ -108,10 +108,10 @@ mod sink;
 mod sys;
 mod table;
 
-pub use charts::{Charts, DynChart, DynDim, DynTable, Instance, Table};
+pub use charts::{Charts, DynChart, DynDim, DynDimBuilder, DynTable, Instance, Table, dyn_dim};
 pub use child::{Helper, Line};
 pub use devices::{Device, Devices, Scan};
-pub use env::{Env, Number, Setup};
+pub use env::{Env, Number, Setup, host_path};
 pub use file::{
     Attribute, KeptFile, Key, Keys, Separators, Words, decimal, hex, number, read_once, signed,
 };
@@ -121,8 +121,8 @@ pub use options::{MemoryOptions, Options, Section};
 pub use record::{Recorded, RecordedDimension, Recorder};
 pub use rig::Rig;
 pub use schedule::{
-    Body, Clock, Cx, Every, Failure, JobTime, Look, Module, ModuleDef, Running, Start, StartLoop,
-    StartModule, Stop, Tick, Worker, start,
+    Body, Clock, Cx, Ending, Every, Failure, JobTime, Look, Module, ModuleDef, Running, Start,
+    StartLoop, StartModule, Stop, Tick, Worker, start,
 };
 pub use sink::{ChartSink, ChartSpec, DimensionSpec, Gone, Label, Reading, Sink, Stored};
 pub use sys::page_size;

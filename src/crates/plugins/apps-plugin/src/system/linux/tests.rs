@@ -6,7 +6,7 @@ use std::{fs, os::unix::fs::symlink};
 use tempfile::TempDir;
 
 use super::*;
-use crate::files::{Descriptors, OpenFiles};
+use crate::files::{Descriptors, FileKind, OpenFiles};
 
 fn tree(files: &[(&str, &[u8])]) -> (TempDir, Linux) {
     let root = tempfile::tempdir().unwrap();
@@ -82,8 +82,18 @@ fn open_files_are_links() {
     let (mut files, mut found) = (OpenFiles::new(60, 1), Descriptors::default());
     linux.open_files(1, &mut files.walk(&mut found)).unwrap();
     let counts = found.counts;
-    assert_eq!((counts.files, counts.pipes, counts.sockets), (1, 2, 1));
-    assert_eq!((counts.event_polls, counts.sum()), (1, 5));
+    assert_eq!(
+        (
+            counts.of(FileKind::File as usize),
+            counts.of(FileKind::Pipe as usize),
+            counts.of(FileKind::Socket as usize)
+        ),
+        (1, 2, 1)
+    );
+    assert_eq!(
+        (counts.of(FileKind::EventPoll as usize), counts.sum()),
+        (1, 5)
+    );
     assert_eq!(files.len(), 4);
     assert!(
         linux

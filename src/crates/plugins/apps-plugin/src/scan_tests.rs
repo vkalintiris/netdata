@@ -3,20 +3,21 @@
 use super::*;
 use crate::{
     counters::{Faults, Io},
+    files::FileKind,
     system::fake::Fake,
 };
 
-fn faults(minor: u64) -> Work {
-    Work {
+fn faults(minor: u64) -> Effort {
+    Effort {
         faults: Faults { minor, major: 0 },
-        ..Work::default()
+        ..Effort::default()
     }
 }
 
 struct Rig {
     system: Fake,
     scanner: Scanner,
-    groups: Groups,
+    app_groups: AppGroups,
 }
 
 impl Rig {
@@ -28,14 +29,16 @@ impl Rig {
         let mut rig = Self {
             system,
             scanner: Scanner::new(Some(OpenFiles::new(60, 1))),
-            groups: Groups::parse(""),
+            app_groups: AppGroups::parse(""),
         };
         rig.scan();
         rig
     }
 
     fn scan(&mut self) {
-        self.scanner.scan(&mut self.system, &self.groups).unwrap();
+        self.scanner
+            .scan(&mut self.system, &self.app_groups)
+            .unwrap();
     }
 
     /// The faults that charts show of a process, own and of children, in events and not in a rate.
@@ -187,6 +190,46 @@ fn a_disk_usage_that_cannot_be_read_is_none() {
     assert_eq!(rig.scanner.table.get(10).unwrap().rates.io, Io::default());
 }
 
+/// Old kernels let who asks wait until the program that a process starts is found.
+#[test]
+fn a_process_that_starts_a_program_for_ever_holds_up_nobody() {
+    let mut rig = Rig::new();
+    let io = |physical_read| {
+        Some(Io {
+            physical_read,
+            ..Io::default()
+        })
+    };
+    let read = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().rates.io.physical_read;
+    rig.system.at(10).io = io(100);
+    let process = rig.system.start(20, 1, "starter");
+    process.io = io(100);
+    process.status.user = 7;
+    rig.scan();
+
+    let starting = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let guard = starting.lock().unwrap();
+    rig.system.at(20).starting = Some(starting.clone());
+    let start = std::time::Instant::now();
+    for scan in 2..50 {
+        rig.system.at(10).io = io(scan * 100);
+        rig.system.at(20).io = io(scan * 100);
+        rig.scan();
+        assert_ne!(read(&rig, 10), 0);
+        assert_eq!(read(&rig, 20), 0);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+
+    // it has its program: what was missed is spread over the time that it took
+    drop(guard);
+    while read(&rig, 20) == 0 {
+        rig.scan();
+    }
+    assert!(!rig.scanner.table.get(20).unwrap().io_silent);
+    let most = 4900.0 * crate::counters::DETAIL as f64 / 0.2;
+    assert!((read(&rig, 20) as f64) < most);
+}
+
 #[test]
 fn states_are_counted() {
     let mut rig = Rig::new();
@@ -209,7 +252,13 @@ fn a_process_with_too_many_files_is_left_out_for_some_time() {
     rig.scanner.files.as_mut().unwrap().most = 8;
     rig.scan();
     assert_eq!(
-        rig.scanner.table.get(10).unwrap().descriptors.counts.files,
+        rig.scanner
+            .table
+            .get(10)
+            .unwrap()
+            .descriptors
+            .counts
+            .of(FileKind::File as usize),
         4
     );
     rig.system.start(11, 1, "more").files = paths(8);

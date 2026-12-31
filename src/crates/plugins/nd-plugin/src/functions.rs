@@ -9,7 +9,7 @@ use std::{
     panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
         mpsc,
     },
@@ -23,7 +23,7 @@ use nd_plugin_proto::{
     command::Access,
     write::{self, FunctionDefinition},
 };
-use nd_text::{JsonOptions, JsonWriter};
+use nd_text::{JsonOptions, JsonWriter, fields::finalize_with_expiry};
 pub use netdata_plugin_protocol::HttpAccess;
 use netdata_plugin_protocol::{FunctionCall, FunctionResult};
 use netdata_plugin_rt::{CallDeadline, FunctionCallContext, PluginRuntime, ResultHandler};
@@ -37,10 +37,12 @@ use tokio::{
 
 use crate::{Output, input, output::clean};
 
-/// How long a function may go on after nobody waits for it. Then it counts as stuck, and another worker takes its place.
+/// How long a function may go on after nobody waits for it. Then another worker takes its place.
 const GRACE: Duration = Duration::from_secs(5);
-/// With more stuck functions than this the program ends, and the daemon starts it again.
-const MOST_STUCK: usize = 2;
+/// After this time it does not count as slow any more: it hangs.
+const HOPELESS: Duration = Duration::from_secs(60);
+/// With more functions that hang than this the program ends, and the daemon starts it again.
+const MOST_HANGING: usize = 2;
 
 const JSON: &str = "application/json";
 
@@ -165,12 +167,6 @@ impl Call {
             context.cancellation.is_cancelled() || Instant::now() >= deadline(&context.deadline)
         })
     }
-    /// How long the caller still waits. It becomes longer when the caller asks for the progress.
-    pub fn time_left(&self) -> Duration {
-        self.context.as_ref().map_or(Duration::MAX, |context| {
-            deadline(&context.deadline).saturating_duration_since(Instant::now())
-        })
-    }
     /// Tells the caller how much of the work is done. It is sent once a second at most.
     pub fn progress(&self, done: usize, all: usize) {
         if let Some(context) = &self.context {
@@ -193,15 +189,23 @@ pub struct Answer {
 impl Answer {
     /// JSON that is good for `seconds`.
     pub fn json(body: impl Into<Vec<u8>>, seconds: u64) -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
         Self {
             status: 200,
             format: JSON,
             expires: match seconds {
                 0 => 0,
-                seconds => now.map_or(0, |now| now.as_secs() + seconds),
+                seconds => now().saturating_add(seconds),
             },
             body: body.into(),
+        }
+    }
+    /// A table that is good for `seconds`, which it says itself too: see [`function_table`](crate::function_table).
+    pub fn table(json: JsonWriter, seconds: u64) -> Self {
+        let expires = now().saturating_add(seconds);
+        let body = finalize_with_expiry(json, i64::try_from(expires).unwrap_or(i64::MAX));
+        Self {
+            expires,
+            ..Self::json(body, 0)
         }
     }
     /// The error answer of every Function: `{"status": ..., "errorMessage": ...}`.
@@ -214,6 +218,11 @@ impl Answer {
             ..Self::json(json.finalize(), 0)
         }
     }
+}
+
+fn now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs())
 }
 
 fn deadline(of: &CallDeadline) -> Instant {
@@ -234,32 +243,69 @@ async fn over(of: CallDeadline) {
 /// What all Functions share.
 struct Shop {
     workers: Arc<Semaphore>,
-    stuck: AtomicUsize,
+    hanging: AtomicUsize,
     /// Ends the program, for a reason.
     give_up: Box<dyn Fn(String) + Send + Sync>,
 }
 
-/// The place of a worker, taken when it begins.
-type Place = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+/// What the function of one call does.
+enum Work {
+    Waits,
+    /// It has the place of a worker, until this is dropped.
+    Runs {
+        _place: OwnedSemaphorePermit,
+    },
+    /// It goes on, but another has its place.
+    Late,
+    /// So for long that nobody expects it to return.
+    Hangs,
+    Returned,
+}
 
-fn take(place: &Place) -> Option<OwnedSemaphorePermit> {
-    place.lock().unwrap_or_else(PoisonError::into_inner).take()
+type SharedWork = Arc<Mutex<Work>>;
+
+fn lock(work: &SharedWork) -> MutexGuard<'_, Work> {
+    work.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shop {
-    /// Gives the place of a worker to another one when it goes on for long though its call is over.
-    async fn look_after(self: Arc<Self>, name: String, place: Place) {
+    fn returned(&self, work: &SharedWork) {
+        let before = std::mem::replace(&mut *lock(work), Work::Returned);
+        if matches!(before, Work::Hangs) {
+            self.hanging.fetch_sub(1, Relaxed);
+        }
+    }
+
+    /// Looks what becomes of a function whose call is over.
+    async fn look_after(self: Arc<Self>, name: String, work: SharedWork) {
         tokio::time::sleep(GRACE).await;
-        let Some(permit) = take(&place) else { return };
-        let stuck = self.stuck.fetch_add(1, Relaxed) + 1;
+        {
+            let mut work = lock(&work);
+            if !matches!(*work, Work::Runs { .. }) {
+                return;
+            }
+            // this gives the place back
+            *work = Work::Late;
+        }
         tracing::error!(
             "the Function {name} is stuck: it goes on {} seconds after the end of its call",
             GRACE.as_secs()
         );
-        if stuck > MOST_STUCK {
-            (self.give_up)(format!("{stuck} calls of Functions are stuck"));
+
+        tokio::time::sleep(HOPELESS - GRACE).await;
+        let hanging = {
+            let mut work = lock(&work);
+            if !matches!(*work, Work::Late) {
+                return;
+            }
+            *work = Work::Hangs;
+            self.hanging.fetch_add(1, Relaxed) + 1
+        };
+        if hanging > MOST_HANGING {
+            (self.give_up)(format!(
+                "{hanging} calls of Functions hang, the last one of {name}"
+            ));
         }
-        drop(permit);
     }
 }
 
@@ -273,8 +319,8 @@ impl Answering {
         let cancelled = context.cancellation.clone();
         let deadline = context.deadline.clone();
         let (answer, shop) = (self.answer.clone(), self.shop.clone());
-        let place = Place::default();
-        let own_place = place.clone();
+        let state = Arc::new(Mutex::new(Work::Waits));
+        let own_state = state.clone();
         let call_ = Call {
             name: call.name.clone(),
             arguments: call.args.clone(),
@@ -287,13 +333,10 @@ impl Answering {
             let Ok(permit) = shop.workers.clone().acquire_owned().await else {
                 return Answer::error(503, "the plugin ends");
             };
-            *own_place.lock().unwrap_or_else(PoisonError::into_inner) = Some(permit);
+            *lock(&own_state) = Work::Runs { _place: permit };
             let work = tokio::task::spawn_blocking(move || {
                 let answer = std::panic::catch_unwind(AssertUnwindSafe(|| answer(&call_)));
-                // it was given to another worker when this one was stuck
-                if take(&own_place).is_none() {
-                    shop.stuck.fetch_sub(1, Relaxed);
-                }
+                shop.returned(&own_state);
                 answer.unwrap_or_else(|_| Answer::error(500, "the Function failed"))
             });
             let failed = |_| Answer::error(500, "the Function failed");
@@ -310,7 +353,7 @@ impl Answering {
             }
             answer = work => return answer,
         };
-        tokio::spawn(self.shop.clone().look_after(call.name.clone(), place));
+        tokio::spawn(self.shop.clone().look_after(call.name.clone(), state));
         early
     }
 }
@@ -458,10 +501,10 @@ fn serve(
     };
     let shop = Arc::new(Shop {
         workers: Arc::new(Semaphore::new(functions.workers.max(1))),
-        stuck: AtomicUsize::new(0),
+        hanging: AtomicUsize::new(0),
         give_up: Box::new(give_up),
     });
-    let mut plugin = PluginRuntime::with_streams(program, Input::new(pieces), messages);
+    let mut plugin = PluginRuntime::with_streams(program, Input::new(pieces), messages).embedded();
     for function in functions.all {
         output.add(|out| function.declare(out));
         let answering = Answering {
@@ -476,3 +519,6 @@ fn serve(
     runtime.shutdown_background();
     result.map_err(|error| io::Error::other(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests;

@@ -45,7 +45,7 @@ pub enum Wanted<'a> {
 pub struct Filter<'a> {
     category: Option<TargetId>,
     user: Option<TargetId>,
-    group: Option<TargetId>,
+    user_group: Option<TargetId>,
     process: Option<&'a str>,
     pid: Option<u32>,
     uid: Option<u32>,
@@ -75,9 +75,9 @@ impl<'a> Filter<'a> {
                     let found = families.users.targets.named(name);
                     filter.user = Some(found.ok_or("No user with that name found.")?);
                 }
-                Some(("group", name)) if filter.group.is_none() => {
+                Some(("group", name)) if filter.user_group.is_none() => {
                     let found = families.user_groups.targets.named(name);
-                    filter.group = Some(found.ok_or("No group with that name found.")?);
+                    filter.user_group = Some(found.ok_or("No group with that name found.")?);
                 }
                 Some(("process", name)) if filter.process.is_none() => filter.process = Some(name),
                 Some(("pid", value)) if filter.pid.is_none() => filter.pid = number(value)?,
@@ -100,12 +100,14 @@ impl<'a> Filter<'a> {
         };
         self.category.is_none_or(|id| member.app == Some(id))
             && self.user.is_none_or(|id| member.user == Some(id))
-            && self.group.is_none_or(|id| member.group == Some(id))
+            && self
+                .user_group
+                .is_none_or(|id| member.user_group == Some(id))
             && self.process.is_none_or(named)
             && self
                 .pid
                 .is_none_or(|id| process.id == id || process.parent_id == id)
             && self.uid.is_none_or(|id| process.user == id)
-            && self.gid.is_none_or(|id| process.group == id)
+            && self.gid.is_none_or(|id| process.user_group == id)
     }
 }

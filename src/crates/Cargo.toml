@@ -115,9 +115,11 @@ members = [
     "agent/timegroup",
 
     # The external plugins and helper programs.
+    "plugins/app-groups",
     "plugins/apps-jvm",
     "plugins/apps-plugin",
     "plugins/cgroup-network",
+    "plugins/cgroup-rules",
     "plugins/cups-plugin",
     "plugins/debugfs-plugin",
     "plugins/ebpf-plugin",
@@ -138,6 +140,7 @@ members = [
     "plugins/slabinfo-plugin",
     "plugins/systemd-cat-native",
     "plugins/systemd-units-plugin",
+    "plugins/user-names",
     "plugins/xenstat-plugin",
 
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
@@ -162,13 +165,16 @@ netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
 
 # Internal crates: what the external plugins and helpers share.
+app-groups = { path = "plugins/app-groups" }
 apps-jvm = { path = "plugins/apps-jvm" }
+cgroup-rules = { path = "plugins/cgroup-rules" }
 exec-helpers = { path = "plugins/exec-helpers" }
 hwmon = { path = "plugins/hwmon" }
 local-sockets = { path = "plugins/local-sockets" }
 nd-plugin = { path = "plugins/nd-plugin" }
 nd-plugin-test = { path = "plugins/nd-plugin-test" }
 netlink = { path = "plugins/netlink" }
+user-names = { path = "plugins/user-names" }
 
 # Internal crates: systemd journal files.
 journal = { path = "journal/journal" }
