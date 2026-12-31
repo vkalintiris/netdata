@@ -2,7 +2,7 @@
 //! Charts that the daemon makes on every operating system, and other programs make too. Their contexts must stay the same
 //! everywhere, so modules do not write them again. All values are in base units.
 
-use crate::{ChartDef, Dim, Switch, Toggle, Value, dim};
+use crate::{ChartDef, Dim, Switch, Toggle, Value, Var, dim};
 
 const MIB: i32 = 1024 * 1024;
 
@@ -377,6 +377,93 @@ pub static SEMAPHORES: [ChartDef<u64>; 1] = [ChartDef {
     switch: Switch::YesNo("semaphore totals", true),
     dims: &[dim("semaphores").absolute(|n| (*n).into())],
     ..ChartDef::AREA
+}];
+
+pub static SEMAPHORE_ARRAYS: [ChartDef<u64>; 1] = [ChartDef {
+    type_id: "system",
+    id: "ipc_semaphore_arrays",
+    family: "ipc semaphores",
+    title: "IPC Semaphore Arrays",
+    units: "arrays",
+    priority: 1204,
+    switch: Switch::YesNo("semaphore totals", true),
+    dims: &[dim("arrays").absolute(|n| (*n).into())],
+    ..ChartDef::AREA
+}];
+
+/// The load of the last 1, 5 and 15 minutes.
+pub type Load = [f64; 3];
+
+pub static LOAD: [ChartDef<Load>; 1] = [ChartDef {
+    type_id: "system",
+    id: "load",
+    family: "load",
+    title: "System Load Average",
+    units: "load",
+    priority: 100,
+    // the kernels calculate it every 5 seconds
+    min_every: 5,
+    switch: Switch::YesNo("enable load average", true),
+    dims: &[
+        dim("load1")
+            .scale(1, 1000)
+            .absolute(|l: &Load| Value::scaled(l[0], 1000.0)),
+        dim("load5")
+            .scale(1, 1000)
+            .absolute(|l: &Load| Value::scaled(l[1], 1000.0)),
+        dim("load15")
+            .scale(1, 1000)
+            .absolute(|l: &Load| Value::scaled(l[2], 1000.0)),
+    ],
+    ..ChartDef::LINE
+}];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ActiveProcesses {
+    pub active: u64,
+    /// The variable of alerts, where the system has it.
+    pub pid_max: Option<u64>,
+}
+
+pub static ACTIVE_PROCESSES: [ChartDef<ActiveProcesses>; 1] = [ChartDef {
+    type_id: "system",
+    id: "active_processes",
+    family: "processes",
+    title: "System Active Processes",
+    units: "processes",
+    priority: 750,
+    switch: Switch::YesNo("enable total processes", true),
+    dims: &[dim("active").absolute(|p: &ActiveProcesses| p.active.into())],
+    vars: &[Var {
+        name: "pidmax",
+        get: |p| p.pid_max.map(|max| max as f64),
+    }],
+    ..ChartDef::LINE
+}];
+
+/// Processes started since the boot.
+pub static FORKS: [ChartDef<u64>; 1] = [ChartDef {
+    type_id: "system",
+    id: "forks",
+    family: "processes",
+    title: "Started Processes",
+    units: "processes/s",
+    priority: 700,
+    switch: Switch::YesNo("processes started", true),
+    dims: &[dim("started").incremental(|n| Value::from(*n))],
+    ..ChartDef::LINE
+}];
+
+/// The time since the boot, in milliseconds.
+pub static UPTIME: [ChartDef<i64>; 1] = [ChartDef {
+    type_id: "system",
+    id: "uptime",
+    family: "uptime",
+    title: "System Uptime",
+    units: "seconds",
+    priority: 1000,
+    dims: &[dim("uptime").scale(1, 1000).absolute(|u| Value::from(*u))],
+    ..ChartDef::LINE
 }];
 
 /// Charts of one property of a power supply. The instance has the name of the supply and a label `device`.

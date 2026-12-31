@@ -8,23 +8,12 @@ use nd_base::Algorithm;
 use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Every, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, common::SEMAPHORES, dim, number,
-    read_once, sys,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value,
+    common::{SEMAPHORE_ARRAYS, SEMAPHORES},
+    dim, number, read_once, sys,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("ipc", "ipc", Start::Module(start));
-
-static ARRAYS: [ChartDef<u64>; 1] = [ChartDef {
-    type_id: "system",
-    id: "ipc_semaphore_arrays",
-    family: "ipc semaphores",
-    title: "IPC Semaphore Arrays",
-    units: "arrays",
-    priority: 1204,
-    switch: Switch::YesNo("semaphore totals", true),
-    dims: &[dim("arrays").absolute(|n| (*n).into())],
-    ..ChartDef::AREA
-}];
 
 static MESSAGES: ChartDef<()> = ChartDef {
     type_id: "system",
@@ -97,14 +86,14 @@ fn semaphore_limits(file: &Path) -> std::io::Result<(u64, u64)> {
     let text = read_once(file).unwrap_or_default();
     match Separators::SPACE.first(&text) {
         Some([_, semaphores, _, arrays]) => Ok((number(arrays), number(semaphores))),
-        None => sys::semaphore_limits(),
+        None => nd_sys::semaphore_limits(),
     }
 }
 
 impl Semaphores {
     fn new(env: &Env) -> Option<Self> {
         let used = env.table(&SEMAPHORES);
-        let arrays = env.table(&ARRAYS);
+        let arrays = env.table(&SEMAPHORE_ARRAYS);
         if used.is_all_off() {
             return None;
         }

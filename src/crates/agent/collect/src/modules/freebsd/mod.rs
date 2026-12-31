@@ -20,12 +20,16 @@ mod udp;
 mod uptime;
 mod zfs;
 
+use std::io;
 use std::sync::Arc;
 
 use nd_functions::HostFunctions;
 
 use super::common::{idlejitter, timex};
-use crate::{ModuleDef, NetworkInterfaces, Options, Setup, Start, register_network_interfaces};
+use crate::{
+    ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, NetworkInterfaces, Options,
+    Setup, Start, register_network_interfaces,
+};
 
 /// All of them, in the order in which they run.
 pub const ALL: &[ModuleDef] = &[
@@ -88,6 +92,37 @@ const fn freebsd_module(name: &'static str, job: &'static str, start: Start) -> 
         thread: "P[freebsd]",
         start,
     }
+}
+
+/// The charts of one value that the kernel gives, read at each tick.
+struct Sampled<S: 'static> {
+    charts: Charts<S>,
+    read: fn() -> io::Result<S>,
+}
+
+impl<S: 'static> Module for Sampled<S> {
+    fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
+        let sample = (self.read)()?;
+        self.charts.update(cx, &sample);
+        Ok(())
+    }
+}
+
+/// A module of `table`. It ends when its options want no chart, or when the system does not have the value.
+pub(super) fn sampled<S: 'static>(
+    env: &Env,
+    table: &'static [ChartDef<S>],
+    read: fn() -> io::Result<S>,
+) -> Result<Box<dyn Module>, Failure> {
+    let table = env.table(table);
+    if table.is_all_off() {
+        return Err(Failure::disable("all its charts are switched off"));
+    }
+    if let Err(error) = read() {
+        return Err(Failure::disable(error.to_string()));
+    }
+    let charts = table.charts(Instance::default());
+    Ok(Box::new(Sampled { charts, read }))
 }
 
 /// What the modules know together, and what one offers to another.

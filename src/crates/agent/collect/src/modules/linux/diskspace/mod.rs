@@ -3,7 +3,6 @@
 //! thread of their own, less often.
 
 mod function;
-mod probe;
 #[cfg(test)]
 mod tests;
 mod zfs;
@@ -26,7 +25,7 @@ use crate::{
     Section, Setup, Start, Table, Toggle, Value, dim,
 };
 
-use probe::{Call, Filesystems, Kernel, MAX_HELPERS, Prober, Sizes, Wait};
+use crate::modules::common::probe::{Call, Filesystems, Kernel, MAX_HELPERS, Prober, Sizes, Wait};
 use zfs::Zfs;
 
 pub(crate) const MODULE: ModuleDef = ModuleDef {

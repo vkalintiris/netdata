@@ -1948,7 +1948,9 @@ modules:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            In the version in Rust, `failed` of `ipv4.tcpsyncookies` counts the SYN cookies that the kernel refused.
+            FreeBSD 14 does not count them, so the dimension is there from FreeBSD 15 on.
         performance_impact:
           description: ""
     setup:
@@ -2701,12 +2703,14 @@ modules:
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          Only root can open the raw socket. An Agent that runs as another user, as `netdata`, has no charts of IPFW.
       default_behavior:
         auto_detection:
           description: ""
         limits:
-          description: ""
+          description: |
+            On FreeBSD 15 only the version in Rust can read the rules. The C version cannot.
         performance_impact:
           description: ""
     setup:

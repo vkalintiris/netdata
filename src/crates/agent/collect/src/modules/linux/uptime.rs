@@ -5,25 +5,14 @@ use nix::time::{ClockId, clock_gettime};
 
 use super::proc_module;
 use crate::{
-    ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, decimal, dim,
+    Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
+    common::UPTIME, decimal,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/uptime", "uptime", Start::Module(start));
 
 /// Milliseconds.
 type Uptime = i64;
-
-static CHARTS: [ChartDef<Uptime>; 1] = [ChartDef {
-    type_id: "system",
-    id: "uptime",
-    family: "uptime",
-    title: "System Uptime",
-    units: "seconds",
-    priority: 1000,
-    dims: &[dim("uptime").scale(1, 1000).absolute(|u| Value::from(*u))],
-    ..ChartDef::LINE
-}];
 
 struct Collector {
     file: KeptFile,
@@ -37,7 +26,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     Ok(Box::new(Collector {
         file: KeptFile::open(path)?,
         use_clock: None,
-        charts: env.table(&CHARTS).charts(Instance::default()),
+        charts: env.table(&UPTIME).charts(Instance::default()),
     }))
 }
 
