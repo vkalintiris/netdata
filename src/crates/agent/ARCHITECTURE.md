@@ -16,7 +16,7 @@ A crate uses only crates of its own layer and of those above it in this table. N
 | Layer | Crates |
 |---|---|
 | Values, machine | `base` value types; `text` formats and patterns; `files` opening files as root; `sys` all that the system is asked, one module for each system (Linux, FreeBSD), and calls without a safe wrapper; `storage` traits of a storage engine; `system-info` machine and build; `cli` the program `netdatacli` and its protocol |
-| Formats, tools | `plugin-proto` lines of plugins and of streaming; `stream-proto` handshake, compression, `stream.conf`; `cloud-proto` protobuf of Cloud; `ml-core` maths and format of the models; `timegroup` averages, percentiles, ...; `config` ini files; `collect-framework` how a collector is written, here and in the plugins of `../plugins`; `sqlite` opens and migrates the databases; `log` the logs; `status-file` how the last run ended |
+| Formats, tools | `plugin-proto` lines of plugins and of streaming; `stream-proto` handshake, compression, `stream.conf`; `cloud-proto` protobuf of Cloud; `ml-core` maths and format of the models; `timegroup` averages, percentiles, ...; `config` ini files; `tls` what the TLS clients share; `collect-framework` how a collector is written, here and in the plugins of `../plugins`; `sqlite` opens and migrates the databases; `log` the logs; `status-file` how the last run ended |
 | Stores | `dbengine` samples on disk; `memdb` samples in memory; `metadata` hosts, charts, dimensions in SQLite; `registry` agents that a browser has seen |
 | Services | `functions` calls of Functions; `process` plugins and scripts; `http` web server; `mqtt` transport to Cloud; `cloud` claim and connection; `ml` training and detection; `query` samples to a table; `weights` correlations; `promql` PromQL and its API |
 | Live data | `model` hosts, charts, dimensions, and how a value becomes a stored sample |
@@ -29,6 +29,24 @@ what makes a program of it.
 
 Some engines come from crates outside this directory: `netdata-health-engine` (`../health-engine`), `netdata-alert-rules`
 (`../alert-rules`) and `netdata-promql-engine` (`../promql-engine`).
+
+## Life of a plugin
+
+An external plugin is a program that prints charts and samples. The daemon supervises it in
+[`process/src/plugins`](process/src/plugins); `netdatad/src/parts/collectors.rs` starts the supervisor.
+
+1. **Found** (`discovery.rs`). Files named `*.plugin`, `*_plugin` or `*-plugin` in the plugin directories. The search is
+   repeated every `[plugins] check for new plugins every`. A file name is taken once; the first directory wins. Of
+   `ipmi.plugin` and `freeipmi.plugin` only one runs.
+2. **Switched.** `[plugins] <name>` turns it on or off; the default is `enable running new plugins`. `slabinfo` and `otelcol`
+   are off unless switched on.
+3. **Started** (`supervisor.rs`). A shell runs it with its `update every` and `command options` of `[plugin:<name>]`, and with
+   the `NETDATA_*` variables. `ingest/src/handler.rs` reads its stdout. Its stderr goes to the log.
+4. **Disconnected** when its output ends or cannot be parsed, when it is silent for two intervals (at least 120 s), or when the
+   daemon stops. It gets `QUIT` and then the signals.
+5. **Started again or given up** (`policy.rs`). It is given up until the daemon restarts when it sent `DISABLE`, when a signal
+   other than SIGTERM, SIGPIPE or a SIGKILL from outside ended it, when it failed and never collected anything, or after more than 10 runs in a row
+   that collected nothing. Else it starts again after one interval, or after ten if the run failed or it never collected.
 
 ## The way of a sample
 

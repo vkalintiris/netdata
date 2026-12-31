@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! All hosts of the daemon, and the settings and hooks that they share. Defining a host, cleaning up and counting are in the
+//! submodules.
+
 mod clean;
 mod define;
 mod report;

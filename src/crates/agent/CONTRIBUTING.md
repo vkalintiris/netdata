@@ -101,10 +101,11 @@ and `src/health/REFERENCE.md`.
 
 ## Smaller things
 
-- **A collector**: the guides, then `mod` and `ALL` in `collect/src/modules/mod.rs`. A new chart also needs its user documentation
+- **A collector**: the guides. The file goes to `collect/src/modules/linux/` or `freebsd/`, or to `common/` when both use it, and
+  into `ALL` in the `mod.rs` of each system that has it. A new chart also needs its user documentation
   in the `metadata.yaml` of the C plugin whose name it has (`src/collectors/`).
 - **A Function of the daemon**: a closure over `Invocation` with `nd_functions::local`, registered on the `HostFunctions` of the
-  local host. Examples: `introspect/src/lib.rs`, `collect/src/functions.rs`.
+  local host. Examples: `introspect/src/lib.rs`, `collect/src/modules/linux/functions.rs`.
 - **A command of streaming, child to parent**: `command.rs`, `parser.rs`, `write.rs` in `plugin-proto`; the parent applies it in
   `ingest/src/session.rs`, or passes it on through `Outward`. **Parent to child**: `parent.rs`, `write.rs` in `plugin-proto`, and
   `streaming/src/send/commands.rs`. Old peers do not know it: add a bit in `stream-proto/src/capabilities.rs` and send it only to

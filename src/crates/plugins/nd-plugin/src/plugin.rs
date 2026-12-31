@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! The life of the program: [`run`] sets up logs, output and the stop, gives the body a [`Plugin`], and ends the process with
+//! the right word and exit code. [`Plugin`] starts the modules.
+
 use std::{
     fs::File,
     io,

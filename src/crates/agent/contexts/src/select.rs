@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! What a query asks for ([`Selection`]), and the hosts, contexts, instances and metrics of the catalogue that match it.
+
 use std::sync::Arc;
 
 use nd_base::Seconds;

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! One context of a host: its instances, the summary that readers see, and when that summary is stored and sent to Cloud.
+
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering::AcqRel},

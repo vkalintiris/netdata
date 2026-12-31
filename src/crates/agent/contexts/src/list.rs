@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! The list that holds contexts, instances and metrics: ids are unique, the order of arrival is kept, and readers take a
+//! snapshot that does not block collectors.
+
 use std::{
     hash::{BuildHasher, Hasher},
     sync::Arc,

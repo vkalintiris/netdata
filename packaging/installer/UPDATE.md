@@ -189,7 +189,7 @@ This configuration file can be edited using our [`edit-config` script](/docs/net
 
 ## Installations with the Rust daemon
 
-The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, Linux x86_64 only). The published packages and static builds do not have it.
+The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, Linux and FreeBSD, x86_64). The published packages and static builds do not have it. To build it, see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
 
 The updater keeps a Rust daemon that the CMake build made: the installer, the static build or a package build. It does not know a daemon that you built with `cargo` and copied into place. An update replaces such a daemon with the C daemon.
 
@@ -201,7 +201,7 @@ The updater keeps the Rust daemon as follows:
 - A static installation accepts only an archive that has it. Build one with `NETDATA_RUST_DAEMON=1 packaging/makeself/build-static.sh`.
 - A native package that you built with `ENABLE_RUST_DAEMON=true` is not updated. Build and install a new package.
 
-The Rust plugins and helper programs are a build option of their own (`ENABLE_RUST_PLUGINS`). An update of a source installation builds them again. A static archive or a package replaces them with those that it has. They do the same work, so nothing is lost.
+The Rust plugins and helper programs are a build option of their own (`ENABLE_RUST_PLUGINS`). An update of a source installation builds them again. A static archive or a package replaces them with those that it has. They do the same work. Some things differ: see [How the Rust agent differs from the C agent](/packaging/installer/RUST-DIFFERENCES.md).
 
 Your package manager does not know the difference. An upgrade of the system, for example `apt upgrade`, replaces your package with the published one, which has the C daemon. To prevent this, hold the package:
 

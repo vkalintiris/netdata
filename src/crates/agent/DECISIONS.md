@@ -46,7 +46,7 @@ usual redirect. In C such a key fails and the agent serves plain HTTP. Code: `ne
 
 **27. A static build trusts the certificates that the static C build trusts.** They are in the directory of the bundled OpenSSL,
 which the installer links to the store of the system or to the bundled list. Only static builds look there. All TLS clients of the
-daemon use `nd_cloud::system_certificates`, so that they trust the same.
+daemon use `nd_tls::system_roots`, so that they trust the same.
 
 **28. glibc gets one arena for each processor, up to a limit, and unused memory goes back.** With the one arena of C, the threads of
 large queries wait for each other, because we take memory in smaller pieces. Small devices keep the values of C. Code:
@@ -70,7 +70,7 @@ requests. Cost: more memory at the peak, about twice. Builds with glibc keep its
 ## Network
 
 **16. TLS is rustls.** No C library reads untrusted input, and there is nothing to ship. Cost: no TLS below 1.2; `tls ciphers`
-only gives a warning; a certificate that is verified needs a name in SAN and version 3 of X.509. Code: `http`, `mqtt`,
+only gives a warning; a certificate that is verified needs a name in SAN and version 3 of X.509. Code: `tls`, `http`, `mqtt`,
 `streaming`.
 
 **41. Children that connect start at once.** C lets one start every 100 ms in each thread while it is not busy. Without a pace 500
@@ -78,7 +78,7 @@ children are back in 1 s instead of 13. Cost: the highest use of memory is up to
 a small request can wait half a second. Not measured with more than 500. Code: `streaming/src/receive`.
 
 **17. Exporting does not verify certificates.** As C: receivers with a certificate of their own would stop working after the
-update. Code: `tls_without_verification` in `netdatad/src/parts/exporting.rs`.
+update. Code: `tls_without_verification` in `exporting/src/send.rs`.
 
 **22. Exporting waits for the answer of an HTTP receiver.** So it can send a refused batch again. A request that was written whole
 counts as sent when no answer comes in time, or the same batch would go out for ever. Cost: less throughput than C when a receiver

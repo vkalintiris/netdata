@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! The catalogue of one host: its contexts, what is stored of hosts whose instances are not in memory, and what has to be
+//! looked at again. [`Host::open`] keeps the instances in memory while the caller reads them.
+
 use std::{
     ops::Deref,
     sync::{

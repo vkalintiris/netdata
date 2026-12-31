@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! A host, which is this machine, a child or a virtual node: its description and labels, the storage of its tiers and its
+//! charts.
+
 mod labels;
 pub(crate) mod life;
 mod status;

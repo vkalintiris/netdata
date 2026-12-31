@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! [`Health`], the engine of `health.d` as the daemon holds it: what it needs ([`Parts`]), its start and stop, and what it is
+//! told about hosts, charts and children. The evaluation itself is in `round.rs` and `node.rs`.
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;

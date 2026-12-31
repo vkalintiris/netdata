@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! An instance, which is a chart in the catalogue: its description and labels, its metrics, and the time for which there are
+//! samples. It outlives the chart while the engines have data.
+
 use std::sync::{
     Arc, Weak,
     atomic::{

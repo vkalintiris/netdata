@@ -16,6 +16,8 @@ pkg install bash e2fsprogs-libuuid git curl autoconf automake pkgconf pidof libl
 
 Approve any prompts that appear.
 
+To build the daemon or the plugins in Rust, see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
+
 ## 2. Choose an Installation Method
 
 <details>

@@ -31,6 +31,9 @@
 //! 2. Write `modules/<name>.rs` with a `start`. If the programs only count, that is one static `Counted` (as in `swap`): the maps, where the
 //!    counters are in a row, and the charts. Otherwise a `Source` for the maps and a `Module` that draws (as in `mdflush`).
 //! 3. Add a line to the table in [`modules`]. The name is also that of the option in `ebpf.d.conf` and of the file in `ebpf.d/`.
+//!    With a CO-RE file, add the name to `SUBJECTS` in `build.rs`. The build takes `<name>.skel.h` from the directory that
+//!    `NETDATA_EBPF_CORE_HEADERS` names; CMake downloads the headers (`NetdataEBPFCORE.cmake`) and sets it. The legacy files are
+//!    downloaded and installed by `NetdataEBPFLegacy.cmake`. A new subject needs a release of those repositories that has it.
 //! 4. Teach `examples/trial` to do a known number of these things, and compare on an old and a new kernel.
 //!
 //! # Charts for each application

@@ -153,6 +153,54 @@ cd netdata
   system `protobuf` and `protobuf-compiler` development packages to be installed beforehand.
 - `--disable-exporting-prometheus-remote-write`: Disable the Prometheus remote write exporting connector.
 
+## The Rust daemon and plugins
+
+Netdata has a second implementation of the daemon, and of its C plugins and helper programs, written in Rust. Two build
+options select them, separately:
+
+- `ENABLE_RUST_DAEMON`: the Rust `netdata` and `netdatacli` in place of the C ones.
+- `ENABLE_RUST_PLUGINS`: the Rust plugins and helper programs in place of the C ones.
+
+Both are off by default. The published packages and static builds do not have them. Before you switch, read
+[How the Rust agent differs from the C agent](/packaging/installer/RUST-DIFFERENCES.md).
+
+You need:
+
+- Linux or FreeBSD, x86_64.
+- A Rust toolchain, version 1.91 or newer, for example from [rustup](https://rustup.rs), besides the usual build
+  dependencies.
+- Network access during the build, which downloads Rust crates and other sources.
+- For the Rust daemon, the user `netdata`. Other users are not supported.
+
+With the installer, on Linux:
+
+```sh
+sudo env NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On" ./netdata-installer.sh
+```
+
+On FreeBSD, install the [dependencies](/packaging/installer/methods/freebsd.md) and Rust, then run as root:
+
+```sh
+env NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On" ./netdata-installer.sh
+```
+
+The build of the Rust programs uses link time optimization, which takes long. `NETDATA_RUST_LTO=Off` in the environment
+builds the plugins without it.
+
+For a static build (Linux):
+
+```sh
+NETDATA_RUST_DAEMON=1 NETDATA_RUST_PLUGINS=1 packaging/makeself/build-static.sh x86_64
+```
+
+A static build cannot include the Rust `freeipmi.plugin` and `xenstat.plugin`.
+
+For native DEB and RPM packages, follow
+[Build native packages](/packaging/building-native-packages-locally.md), and pass `-e ENABLE_RUST_DAEMON=true` and
+`-e ENABLE_RUST_PLUGINS=true` to the builder container. A package with the Rust daemon has no Sentry support.
+
+An update can replace the Rust programs: see [Installations with the Rust daemon](/packaging/installer/UPDATE.md#installations-with-the-rust-daemon).
+
 ### Connect node to Netdata Cloud during installation
 
 Unlike the [`kickstart.sh`](/packaging/installer/methods/kickstart.md), the `netdata-installer.sh` script does

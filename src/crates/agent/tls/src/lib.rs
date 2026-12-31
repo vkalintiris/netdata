@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the TLS clients of the agent have in common. Which certificates each of them believes is its own [`Rule`].
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 
 use rustls::{
