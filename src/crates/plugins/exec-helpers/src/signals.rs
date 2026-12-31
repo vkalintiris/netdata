@@ -7,7 +7,7 @@
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, sigprocmask};
 
-use crate::sys::{Disposition, set_disposition};
+use crate::sys::{self, Disposition, set_disposition};
 
 /// Gives SIGPIPE its usual effect. All other signals stay as the caller, or the service manager before it, set them.
 ///
@@ -19,11 +19,9 @@ pub fn restore_sigpipe() {
     let _ = sigprocmask(SigmaskHow::SIG_UNBLOCK, Some(&pipe), None);
 }
 
-/// Gives all signals their usual effect, so that the caller decides nothing about a command that runs as root.
+/// Gives all signals, the real time ones too, their usual effect, so that the caller decides nothing about a command
+/// that runs as root.
 pub fn reset_all() {
-    for signal in Signal::iterator() {
-        // SIGKILL and SIGSTOP refuse; they always have their usual effect.
-        let _ = set_disposition(signal, Disposition::Default);
-    }
+    sys::reset_dispositions();
     let _ = sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None);
 }

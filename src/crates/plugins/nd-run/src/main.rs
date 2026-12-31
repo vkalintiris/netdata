@@ -11,7 +11,8 @@
 //!    - [`tree`] (Linux) runs the command as a child and stays until none of its descendants is left;
 //!    - [`file_reader`] reads one file for a caller that may not trust its own rights.
 //!
-//! The command gets stdin, stdout and stderr, and no other descriptor. A collector with privileges may have opened files
+//! The command gets stdin, stdout and stderr, and no other descriptor; the two parts of this program that stay, the
+//! supervisor and the file reader, keep none either that they do not use. A collector with privileges may have opened files
 //! that the command must not read, and forgotten to close one. Nobody passes a descriptor on purpose: the callers use
 //! the three, and those of the protocol of [`tree`] are for this program only.
 //!
@@ -71,6 +72,7 @@ fn run(arguments: &[OsString]) -> Result<u8, String> {
                 return Err("the file reader requires an unprivileged identity".into());
             }
             signals::restore_sigpipe();
+            close_files_of_caller()?;
             return Ok(file_reader::run(file));
         }
         Action::Command {
@@ -87,10 +89,14 @@ fn run(arguments: &[OsString]) -> Result<u8, String> {
     }
 
     signals::restore_sigpipe();
-    sys::close_from(3).map_err(|error| format!("cannot close the files of the caller: {error}"))?;
+    close_files_of_caller()?;
     let error = sys::exec_in_path(command, &environment);
     complain(format_args!("execvp: {}", error.desc()));
     Ok(code_of_failed_exec(error))
+}
+
+fn close_files_of_caller() -> Result<(), String> {
+    sys::close_from(3).map_err(|error| format!("cannot close the files of the caller: {error}"))
 }
 
 /// As all programs that run others say it, so that the caller can tell it from the exit code of the command.

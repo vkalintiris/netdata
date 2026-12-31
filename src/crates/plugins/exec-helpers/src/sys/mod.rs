@@ -42,6 +42,18 @@ pub fn set_disposition(signal: Signal, disposition: Disposition) -> nix::Result<
     })
 }
 
+/// Stops the interval timers, which run on through the start of a program. No other kind of timer does.
+pub fn stop_timers() -> nix::Result<()> {
+    const REAL_VIRTUAL_AND_PROFILING: std::ops::RangeInclusive<i32> = 0..=2;
+    // SAFETY: all zero is a valid value of this structure of integers, and means "no timer".
+    let none: libc::itimerval = unsafe { std::mem::zeroed() };
+    for timer in REAL_VIRTUAL_AND_PROFILING {
+        // SAFETY: `none` lives through the call, and the old value is not asked for.
+        Errno::result(unsafe { libc::setitimer(timer as _, &none, ptr::null_mut()) })?;
+    }
+    Ok(())
+}
+
 /// Ends the process at once, without anything that was to run at its exit.
 pub fn exit_now(code: u8) -> ! {
     // SAFETY: _exit() has no preconditions, does not return and touches no memory of the process.

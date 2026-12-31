@@ -12,9 +12,29 @@ use nix::unistd::Pid;
 /// Closes `first` and all descriptors above it. Only right before the command is executed, or when all of them came from
 /// the caller: what this program still uses must not be among them.
 pub fn close_from(first: RawFd) -> io::Result<()> {
+    close_from_except(first, &[])
+}
+
+/// As [`close_from`], but leaves the descriptors in `kept` open.
+pub fn close_from_except(first: RawFd, kept: &[BorrowedFd<'_>]) -> io::Result<()> {
+    let mut kept: Vec<RawFd> = kept.iter().map(AsRawFd::as_raw_fd).collect();
+    kept.sort_unstable();
+    let mut start = first;
+    for fd in kept.iter().copied().filter(|fd| *fd >= first) {
+        if start < fd {
+            close_between(start, fd - 1)?;
+        }
+        start = fd + 1;
+    }
+    close_between(start, RawFd::MAX)
+}
+
+/// Closes the descriptors from `first` to `last`, for the two functions above and under their rule.
+fn close_between(first: RawFd, last: RawFd) -> io::Result<()> {
     let start = u32::try_from(first).map_err(|_| Errno::EINVAL)?;
+    let end = u32::try_from(last).map_err(|_| Errno::EINVAL)?;
     // SAFETY: the call takes three integers. What it closes nobody owns, by the rule above.
-    if unsafe { libc::syscall(libc::SYS_close_range, start, u32::MAX, 0u32) } == 0 {
+    if unsafe { libc::syscall(libc::SYS_close_range, start, end, 0u32) } == 0 {
         return Ok(());
     }
     // Before Linux 5.9, and where a filter of system calls does not know this one.
@@ -28,11 +48,39 @@ pub fn close_from(first: RawFd) -> io::Result<()> {
             open.push(fd);
         }
     }
-    for fd in open.into_iter().filter(|fd: &RawFd| *fd >= first) {
+    for fd in open.into_iter().filter(|fd| (first..=last).contains(fd)) {
         // SAFETY: as above. The descriptor of the listing itself is closed already, which gives a harmless EBADF.
         unsafe { libc::close(fd) };
     }
     Ok(())
+}
+
+/// Gives all signals their usual effect.
+pub fn reset_dispositions() {
+    const LAST: i32 = 64;
+    /// What the call wants to hear: the size of the mask in the kernel, one bit for each signal.
+    const SIZE_OF_MASK: usize = if cfg!(any(target_arch = "mips", target_arch = "mips64")) {
+        16
+    } else {
+        8
+    };
+    // The structure of the kernel differs between processors, but has at most eight words everywhere, and all zero
+    // means the same: SIG_DFL, no flags, an empty mask.
+    let usual = [0u64; 8];
+    for signal in 1..=LAST {
+        // Not by the function of the C library, which refuses the signals that it keeps for itself. The kernel refuses
+        // SIGKILL and SIGSTOP, which always have their usual effect.
+        // SAFETY: the kernel only reads from `usual`, and less than it has. No handler is installed.
+        unsafe {
+            libc::syscall(
+                libc::SYS_rt_sigaction,
+                signal,
+                usual.as_ptr(),
+                std::ptr::null_mut::<u64>(),
+                SIZE_OF_MASK,
+            )
+        };
+    }
 }
 
 /// Gives up all capabilities, and with the inheritable ones the ambient ones, and checks that none is left.

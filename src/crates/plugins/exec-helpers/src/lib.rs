@@ -4,6 +4,7 @@
 //!
 //! - [`sys`]: every `unsafe` block of the three packages.
 //! - [`signals`]: what a command inherits of the caller's signals.
+//! - [`limits`]: what a command inherits of the caller's resource limits.
 //! - [`supervision`] (Linux): the process that stays behind a command until none of its descendants is left.
 //! - this file: what a program says when it fails, and how it ends when it has a bug.
 
@@ -11,6 +12,7 @@ use std::fmt::Display;
 use std::io::{self, Write};
 use std::process::ExitStatus;
 
+pub mod limits;
 pub mod signals;
 #[cfg(target_os = "linux")]
 pub mod supervision;

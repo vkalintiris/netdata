@@ -13,11 +13,16 @@
 //!
 //! See [`exec_helpers::supervision`] for how the end of the tree is known. The supervisor has no more rights than the
 //! command, so the command must not gain any, or it could not be stopped: this is why `no_new_privs` is set here.
+//!
+//! The command runs as the same user, for which the supervisor is a process like any other of its own. So the
+//! supervisor keeps no descriptor but those of the protocol, and is not dumpable: then only root may trace it or open
+//! its files in `/proc`. It may still read them itself.
 
 mod completion;
 mod descendants;
 
 use std::ffi::CString;
+use std::os::fd::BorrowedFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
@@ -33,6 +38,11 @@ use crate::{CANNOT_RUN, code_of_failed_exec};
 
 /// Runs the command to the end of its last descendant and returns the exit code of this program.
 pub fn run(protocol: &TreeProtocol, command: &[CString], environment: &[CString]) -> u8 {
+    // The command does not inherit this: the start of a program resets it.
+    if let Err(error) = prctl::set_dumpable(false) {
+        complain(format_args!("nd-run: tree supervision: {}", error.desc()));
+        return CANNOT_RUN;
+    }
     let record = match protocol.completion.as_ref().map(Record::claim).transpose() {
         Ok(record) => record,
         Err(why) => {
@@ -56,7 +66,12 @@ pub fn run(protocol: &TreeProtocol, command: &[CString], environment: &[CString]
         return CANNOT_RUN;
     };
 
-    match start(command, environment) {
+    let of_protocol = [
+        pipes.descriptors().as_slice(),
+        of_record.as_ref().map_or(&[], |both| both.as_slice()),
+    ]
+    .concat();
+    match start(command, environment, &of_protocol) {
         Ok((supervisor, child)) => {
             let status = supervise(&supervisor, child, &pipes);
             finish(record);
@@ -75,8 +90,14 @@ pub fn run(protocol: &TreeProtocol, command: &[CString], environment: &[CString]
     }
 }
 
-/// Starts the command, or says why this system cannot supervise it; then nothing was started.
-fn start(command: &[CString], environment: &[CString]) -> Result<(Supervisor, Pid), String> {
+/// Starts the command, or says why this system cannot supervise it; then nothing was started. Of the descriptors that
+/// the caller left open, only `kept` stay.
+fn start(
+    command: &[CString],
+    environment: &[CString],
+    kept: &[BorrowedFd<'_>],
+) -> Result<(Supervisor, Pid), String> {
+    sys::close_from_except(3, kept).map_err(|error| format!("descriptors: {error}"))?;
     descendants::can_be_listed()?;
     let failed = |what: &'static str| move |error: Errno| format!("{what}: {}", error.desc());
 
@@ -90,7 +111,6 @@ fn start(command: &[CString], environment: &[CString]) -> Result<(Supervisor, Pi
             complain(format_args!("nd-run: tree signals: {}", error.desc()));
             return CANNOT_RUN;
         }
-        // Those of the protocol, and whatever else the caller left open.
         if let Err(error) = sys::close_from(3) {
             complain(format_args!("nd-run: tree descriptors: {error}"));
             return CANNOT_RUN;

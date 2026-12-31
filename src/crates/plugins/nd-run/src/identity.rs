@@ -26,7 +26,8 @@ pub fn unprivileged_account() -> Result<User, String> {
 
 /// Makes `account` the real, effective and saved user, so that there is no way back, and gives up all capabilities.
 ///
-/// A caller that is not root usually may not change its user. It keeps the one it has, also as real and saved one.
+/// A caller that is not root usually may not change its user. It keeps the one it has, also as real and saved one. A
+/// caller that may change its user but not its groups is refused.
 pub fn drop_privileges(account: &User) -> Result<(), String> {
     let (current_user, current_group) = (geteuid(), getegid());
 
@@ -36,7 +37,13 @@ pub fn drop_privileges(account: &User) -> Result<(), String> {
     } else {
         match switch_groups(account) {
             Ok(()) => (account.uid, account.gid),
-            Err(Errno::EPERM) if !current_user.is_root() => (current_user, current_group),
+            Err(Errno::EPERM) if !current_user.is_root() => {
+                // The only way to know is to do it. If it works, nothing is run any more.
+                if setresuid(account.uid, account.uid, account.uid).is_ok() {
+                    return Err("the caller may change its user, but not its groups".into());
+                }
+                (current_user, current_group)
+            }
             Err(error) => return Err(format!("cannot change the groups: {}", error.desc())),
         }
     };

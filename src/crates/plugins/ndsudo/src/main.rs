@@ -7,12 +7,17 @@
 //! 1. [`privileges`]: root is laid down before the arguments are looked at. All that reads what the caller sent runs
 //!    with the rights of the caller.
 //! 2. [`arguments`]: the characters of all arguments are checked, and the values are put into the template that
-//!    [`commands`], the table of all that can be run, has for the command. [`instance`] checks the one value that
-//!    names a directory.
+//!    [`commands`], the table of all that can be run, has for the command. [`device`] knows the devices that may be
+//!    asked for, and [`instance`] checks the one value that names a directory.
 //! 3. [`privileges`]: the process becomes root, in all its identities.
 //! 4. [`program`]: the executable is looked up in fixed directories.
-//! 5. [`execute`]: the command replaces this program. It gets the arguments, stdin, stdout and stderr, and nothing else
-//!    of the caller: no environment, no other descriptor, working directory, umask or setting of a signal.
+//! 5. [`execute`]: the command replaces this program. It gets the arguments, stdin, stdout and stderr. The environment,
+//!    other descriptors, working directory, umask, settings of signals, interval timers and the resource limits in
+//!    [`exec_helpers::limits`] are not those of the caller.
+//!
+//! What stays is where the kernel counts and how it schedules the process: niceness, scheduling and I/O class, CPU
+//! affinity, cgroup, score of the out-of-memory killer, process group, session, terminal, namespaces, and the limits
+//! that are not in that list. A service manager sets these for Netdata, and the command is to run within them.
 //!
 //! `tegrastats` (Linux) goes another way, see its module: the collector must be able to stop it, but an unprivileged
 //! caller may not send signals to a process of root.
@@ -26,6 +31,7 @@
 
 mod arguments;
 mod commands;
+mod device;
 mod help;
 mod instance;
 mod platform;
@@ -40,7 +46,7 @@ use std::convert::Infallible;
 use std::ffi::{CStr, CString, OsString};
 use std::process::ExitCode;
 
-use exec_helpers::{complain, signals, sys};
+use exec_helpers::{complain, limits, signals, sys};
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::{chdir, execve};
 
@@ -71,12 +77,12 @@ fn run(given: &[OsString]) -> Result<ExitCode, Refusal> {
         return Ok(ExitCode::from(tegrastats::supervise(rest, privileges)));
     }
 
-    let (test, words) = match given.split_first() {
+    let words = arguments::checked(given)?;
+    let (test, words) = match words.split_first() {
         None => return Err(Refusal::Usage("a command is required, see --help")),
-        Some((first, rest)) if first == "--test" => (true, rest),
-        Some(_) => (false, given),
+        Some((&"--test", rest)) => (true, rest),
+        Some(_) => (false, words.as_slice()),
     };
-    let words = arguments::checked(words)?;
     let Some((&name, values)) = words.split_first() else {
         return Err(Refusal::Usage("a command is required after --test"));
     };
@@ -104,9 +110,16 @@ fn run(given: &[OsString]) -> Result<ExitCode, Refusal> {
     match execute(&program, arguments)? {}
 }
 
+/// To be called as root: a user cannot raise a limit again.
+fn drop_timers_and_limits_of_caller() -> Result<(), Refusal> {
+    sys::stop_timers().map_err(|error| Refusal::Setup("stop the timers", error.into()))?;
+    limits::set_fixed().map_err(|error| Refusal::Setup("set the resource limits", error.into()))
+}
+
 /// Replaces this program by the command.
 fn execute(program: &CStr, arguments: Vec<CString>) -> Result<Infallible, Refusal> {
     chdir("/").map_err(|error| Refusal::Setup("change to the directory /", error.into()))?;
+    drop_timers_and_limits_of_caller()?;
     signals::reset_all();
     sys::close_from(3).map_err(|error| Refusal::Setup("close the caller's files", error))?;
 

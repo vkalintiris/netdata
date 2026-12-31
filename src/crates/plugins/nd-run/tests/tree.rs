@@ -139,6 +139,33 @@ fn the_command_gets_no_descriptor_of_the_protocol_or_the_caller() {
 }
 
 #[test]
+fn the_supervisor_keeps_no_other_descriptor_and_is_private() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let fifo = directory.path().join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("a pipe");
+    let mut reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .expect("the reading end");
+
+    // Others of the user can read this file of the command, but not that of the supervisor.
+    let script = "cat /proc/$$/environ >environ; echo >ready; while :; do sleep 1; done";
+    let mut tree = Tree::start_in(directory, script, "7>fifo 9</etc/passwd", "");
+    tree.wait_until_ready();
+    assert!(fs::metadata(tree.path("environ")).is_ok_and(|file| file.len() > 0));
+    // The end of the file says that nobody has the writing end any more.
+    assert_eq!(reader.read(&mut [0]).expect("the end"), 0);
+    if !nix::unistd::geteuid().is_root() {
+        let descriptors = format!("/proc/{}/fd", tree.supervisor.id());
+        let error = fs::read_dir(descriptors).expect_err("refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    drop(tree.supervisor.stdin.take());
+    tree.check("NDTREE1 9\n", 137);
+}
+
+#[test]
 fn pipes_that_others_hold_are_refused() {
     for extra in ["5<&3", "5>&4", "3</dev/null", "4>/dev/null"] {
         Tree::start("echo >started", extra, "").check("", 126);
@@ -227,4 +254,33 @@ fn a_refusal_before_the_start_is_an_end_too() {
     let directory = tree.check("", 126);
     assert!(!directory.path().join("ran").exists());
     assert!(directory.path().join("record/complete").exists());
+}
+
+#[test]
+fn an_invalid_id_is_refused() {
+    for id in ["0F".repeat(32), "0".repeat(63), "x".into()] {
+        let options = format!("--completion 5 {id}");
+        let directory = Tree::start_in(
+            directory_with_record(&id),
+            "echo >ran",
+            "5<record",
+            &options,
+        )
+        .check("", 126);
+        assert!(!directory.path().join("ran").exists());
+        assert!(!directory.path().join("record/started").exists());
+    }
+}
+
+#[test]
+fn a_lock_that_stays_taken_is_refused() {
+    let id = "c".repeat(64);
+    let options = format!("--completion 5 {id}");
+    let directory = directory_with_record(&id);
+    let lock = fs::File::open(directory.path().join("record/publication.lock")).expect("the lock");
+    lock.lock().expect("locked");
+
+    let directory = Tree::start_in(directory, "echo >ran", "5<record", &options).check("", 126);
+    assert!(!directory.path().join("ran").exists());
+    assert!(!directory.path().join("record/complete").exists());
 }

@@ -11,10 +11,12 @@
 //! The supervisor holds the lock from the start until it is done with the directory. So a reader needs both, the lock
 //! and `complete`. Each step reaches the disk before the next.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{self, Error, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use exec_helpers::sys::inherited_descriptor;
 use nix::errno::Errno;
@@ -24,6 +26,9 @@ use nix::unistd::{UnlinkatFlags, geteuid, linkat, unlinkat};
 
 use crate::request::Completion;
 
+/// How long the lock may be held by others before the run is refused.
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+
 /// A record that was claimed for this run.
 pub struct Record {
     directory: File,
@@ -32,9 +37,12 @@ pub struct Record {
 }
 
 impl Record {
-    /// Checks that the directory was made for this run and for no other, and claims it. May wait for a reader that
-    /// holds the lock.
+    /// Checks that the directory was made for this run and for no other, and claims it. A reader holds the lock for a
+    /// moment, so this may wait, but not for ever.
     pub fn claim(completion: &Completion) -> io::Result<Self> {
+        if !is_valid(&completion.id) {
+            return Err(refused("the id is not valid"));
+        }
         let directory = File::from(inherited_descriptor(completion.directory)?);
         fcntl(&directory, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
         let metadata = directory.metadata()?;
@@ -63,11 +71,7 @@ impl Record {
 
         create(&directory, "started")?.sync_all()?;
         directory.sync_all()?;
-        while let Err(error) = lock.lock() {
-            if error.kind() != ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
+        take(&lock)?;
         Ok(Self {
             directory,
             lock,
@@ -100,6 +104,27 @@ impl Record {
         )?;
         self.directory.sync_all()
     }
+}
+
+fn take(lock: &File) -> io::Result<()> {
+    let deadline = Instant::now() + LONGEST_WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => return Err(refused("its lock is not released")),
+            Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Interrupted => {}
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
+}
+
+/// 64 hexadecimal digits.
+fn is_valid(id: &str) -> bool {
+    let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    id.len() == 64 && id.bytes().all(is_digit)
 }
 
 fn refused(why: &'static str) -> Error {

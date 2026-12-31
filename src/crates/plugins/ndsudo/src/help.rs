@@ -7,7 +7,7 @@ use std::io::{self, Write as _};
 
 use exec_helpers::complain;
 
-use crate::commands::{self, Command, Programs, Rule};
+use crate::commands::{self, Command, IGT_INTERVAL, Programs, Rule};
 use crate::program::DIRECTORIES;
 
 pub fn print() {
@@ -62,13 +62,22 @@ Variables given as {{{{variable}}}} are expected on the command line as:
 
 VALUE can include letters, digits, spaces, underscores, hyphens, slashes, periods, commas, colons, and equals signs.
 VALUE must not start with '-', unless the command lists the variable under \"May start with '-'\".
+For smartctl, --deviceName is the usual name of a disk or of a RAID controller in /dev, or another path below /dev
+without '.' or '..' that leads to a block device; --deviceType is auto, ata, scsi, sat[,auto][,N], nvme[,0xNSID],
+usbcypress, usbprolific, usbsunplus[/sat], usbjmicron[,p][,N], usbasm1352r,N, sntasmedia[/sat], sntrealtek[/sat],
+sntjmicron[,0xNSID][/sat], or, also after sat[,auto][,N]+ or scsi+, one of megaraid,N, 3ware,N, cciss,N, areca,N[/E],
+hpt,L/M[/N], aacraid,H,L,ID, sssraid,E,S.
+For nvme, --device is /dev/nvmeN or /dev/nvmeNnN. For intel_gpu_top, --interval is a number of milliseconds from
+{} to {}.
 For varnishstat-stats, --instanceName is an instance name without '/' (not '.' or '..'), or an absolute path to
 a directory that neither it nor any of its parents is owned by or writable by the calling user, whose parents
 are searchable by the calling user (on FreeBSD, none may have an NFSv4 access control list beyond the permission
 bits). Its parents must belong to root or to the owner of the directory and be writable by nobody else. The resolved
 path is passed to varnishstat.
 
-"
+",
+        IGT_INTERVAL.start(),
+        IGT_INTERVAL.end()
     )
 }
 
@@ -87,8 +96,7 @@ fn describe(command: &Command, text: &mut String) {
             Rule::LeadingDashAllowed | Rule::VarnishInstance => {
                 writeln!(text, "  May start with '-': {{{{{variable}}}}}")
             }
-            Rule::Interval => writeln!(text, "  Milliseconds, at most 60000: {{{{{variable}}}}}"),
-            Rule::NoLeadingDash => Ok(()),
+            _ => Ok(()),
         };
     }
     text.push('\n');

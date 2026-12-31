@@ -4,6 +4,26 @@ use std::path::Path;
 
 use nix::sys::statfs::{FUSE_SUPER_MAGIC, Statfs};
 
+/// Where the packages of the distributions have Varnish keep its instances.
+pub const VARNISH_DIRECTORY: Option<&str> = Some("/var/lib/varnish");
+
+pub const DISKS_AND_CONTROLLERS: &[&str] = &[
+    "sd@",
+    "hd@",
+    "sg#",
+    "nvme#",
+    "nvme#n#",
+    // MegaRAID: a number for smartctl, no file.
+    "bus/#",
+    // 3ware.
+    "twa#",
+    "twe#",
+    "twl#",
+    "cciss/c#d#",
+    "bsg/sssraid#",
+    "bsg/#:#:#:#",
+];
+
 pub fn is_fuse(filesystem: &Statfs) -> bool {
     filesystem.filesystem_type() == FUSE_SUPER_MAGIC
 }

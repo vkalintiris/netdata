@@ -18,7 +18,7 @@ fn runs_as_root() -> bool {
 
 #[test]
 fn each_refusal_has_its_exit_code() {
-    let cases: [(&[&str], i32, &str); 11] = [
+    let cases: [(&[&str], i32, &str); 13] = [
         (&[], 1, "a command is required"),
         (&["--test"], 1, "after --test"),
         (&["nvme-list", "a;b"], 2, "invalid characters"),
@@ -27,16 +27,35 @@ fn each_refusal_has_its_exit_code() {
             2,
             "invalid characters",
         ),
-        (&["nvme-list", "stray"], 2, "no value after"),
-        (
-            &["--test", "powermetrics-thermal", "--sampleWindowMs", "-1"],
-            2,
-            "from 1 to 60000",
-        ),
+        (&["nvme-list", "stray"], 2, "takes no arguments"),
         (
             &["--test", "varnishstat-stats", "--instanceName", "../x"],
             2,
             "without '/'",
+        ),
+        (
+            &["--test", "nvme-smart-log", "--device", "/dev/null"],
+            2,
+            "not a device that this command may read",
+        ),
+        (
+            &["--test", "igt-json", "--interval", "1"],
+            2,
+            "not a number in the range",
+        ),
+        (
+            &[
+                "--test",
+                "smartctl-json-device-info",
+                "--deviceName",
+                "/dev/nvme0",
+                "--deviceType",
+                "no-such-type",
+                "--powerMode",
+                "never",
+            ],
+            2,
+            "not one of the types",
         ),
         (&["no-such-command"], 3, "not recognized"),
         (&["--test", "--help"], 3, "not recognized"),
@@ -45,7 +64,11 @@ fn each_refusal_has_its_exit_code() {
             5,
             "must not start with '-'",
         ),
-        (&["--test", "nvme-smart-log"], 5, "--device is required"),
+        (
+            &["--test", "nvme-smart-log"],
+            5,
+            "variable '--device' is required",
+        ),
     ];
     for (arguments, code, message) in cases {
         let output = ndsudo(arguments);
@@ -56,6 +79,38 @@ fn each_refusal_has_its_exit_code() {
             !stderr.contains("Command to run"),
             "{arguments:?}: {stderr}"
         );
+    }
+}
+
+/// The documentation of the Go collectors (`metadata.yaml`) quotes these messages, and the tests of the installer the
+/// one about Java. `NotInstalled` depends on the host, and is checked with its type.
+#[test]
+fn messages_that_the_documentation_quotes() {
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["ethtool-module-info", "--devname", "a@b"],
+            "invalid characters in parameters: command line argument No 3 includes invalid character '@'\n",
+        ),
+        (
+            &["varnishstat-stats", "--instanceName", ".."],
+            "invalid command parameters: varnishstat-stats: --instanceName must not be '.' or '..'\n",
+        ),
+        (
+            &["nvme-list", "extra"],
+            "invalid command parameters: nvme-list takes no arguments\n",
+        ),
+        (
+            &["ethtool-module-info", "--devname", "a\u{1b}"],
+            "invalid characters in parameters: command line argument No 3 includes invalid character '\\x1b'\n",
+        ),
+    ];
+    for (arguments, message) in cases {
+        assert_eq!(String::from_utf8_lossy(&ndsudo(arguments).stderr), message);
+    }
+    if !runs_as_root() {
+        let output = ndsudo(&["nvme-list"]);
+        let message = "ndsudo: failed to acquire root privileges (is the binary setuid-root?): ";
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with(message));
     }
 }
 
@@ -77,6 +132,7 @@ fn help_shows_the_table() {
     assert!(text.contains("- Command    : nvme-smart-log\n  Executables: nvme\n"));
     assert!(text.contains("  Parameters : smart-log {{device}} --output-format=json\n"));
     assert!(text.contains("  May start with '-': {{devname}}\n"));
+    assert!(text.contains("milliseconds from\n900 to 2500.\n"));
     assert!(text.contains("For varnishstat-stats, --instanceName"));
 }
 

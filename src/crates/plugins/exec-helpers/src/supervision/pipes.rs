@@ -51,6 +51,10 @@ impl ProtocolPipes {
         Some(pipes)
     }
 
+    pub fn descriptors(&self) -> [BorrowedFd<'_>; 2] {
+        [self.control.as_fd(), self.status.as_fd()]
+    }
+
     /// Sends one line of the protocol; `false` when it did not go out as a whole.
     pub fn send(&self, line: &str) -> bool {
         loop {

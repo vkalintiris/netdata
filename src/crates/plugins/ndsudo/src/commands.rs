@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The table of all that `ndsudo` runs. The Go collectors know the names and the variables.
+//! macOS still uses the C program, which has the commands that only exist there.
+
+use std::ops::RangeInclusive;
 
 /// One command.
 pub struct Command {
@@ -30,11 +33,20 @@ pub enum Rule {
     /// an option that takes a value or because the options ended before it, and values with a `-` at the start exist,
     /// such as names of interfaces.
     LeadingDashAllowed,
-    /// Milliseconds: a number from 1 to 60000, so that a caller cannot keep a command of root running for long.
-    Interval,
+    /// A device as [`crate::device`] knows it for `smartctl`.
+    SmartctlDevice,
+    /// A type of devices as [`crate::device`] knows it for `smartctl`.
+    SmartctlType,
+    /// A controller or namespace of NVMe, by its usual name in `/dev`.
+    NvmeDevice,
+    /// The milliseconds between two samples; see [`IGT_INTERVAL`].
+    IgtInterval,
     /// The name of a varnish instance, or its directory if the caller cannot change that; see [`crate::instance`].
     VarnishInstance,
 }
+
+/// From the least to the most that the Go collector asks for (`samplingInterval` in its `exec.go`).
+pub const IGT_INTERVAL: RangeInclusive<u32> = 900..=2500;
 
 impl Command {
     pub fn rule_of(&self, variable: &str) -> Rule {
@@ -101,11 +113,8 @@ const fn with_rules(
 }
 
 const MEGACLI: &[&str] = &["megacli", "MegaCli", "MegaCli64"];
-/// Only macOS has it. An absolute name is not looked up in other directories.
-const POWERMETRICS: &[&str] = &["/usr/bin/powermetrics"];
-const SAMPLE_WINDOW: &[(&str, Rule)] = &[("sampleWindowMs", Rule::Interval)];
-const SAMPLE_INTERVAL: &[(&str, Rule)] = &[("sampleIntervalMs", Rule::Interval)];
 const JAIL: &[(&str, Rule)] = &[("jail", Rule::LeadingDashAllowed)];
+const INTERVAL: &[(&str, Rule)] = &[("interval", Rule::IgtInterval)];
 
 #[rustfmt::skip]
 static COMMANDS: &[Command] = &[
@@ -130,10 +139,12 @@ static COMMANDS: &[Command] = &[
 
     command("smartctl-json-scan", &["smartctl"], "--json --scan"),
     command("smartctl-json-scan-open", &["smartctl"], "--json --scan-open"),
-    command("smartctl-json-sat-probe", &["smartctl"],
-        "--json --all {{deviceName}} --device sat --nocheck {{powerMode}}"),
-    command("smartctl-json-device-info", &["smartctl"],
-        "--json --all --log ssd {{deviceName}} --device {{deviceType}} --nocheck {{powerMode}}"),
+    with_rules("smartctl-json-sat-probe", &["smartctl"],
+        "--json --all {{deviceName}} --device sat --nocheck {{powerMode}}",
+        &[("deviceName", Rule::SmartctlDevice)]),
+    with_rules("smartctl-json-device-info", &["smartctl"],
+        "--json --all --log ssd {{deviceName}} --device {{deviceType}} --nocheck {{powerMode}}",
+        &[("deviceName", Rule::SmartctlDevice), ("deviceType", Rule::SmartctlType)]),
 
     // The socket is that of the host, as the container of the Agent sees it.
     command("fail2ban-client-status", &["fail2ban-client"], "status"),
@@ -151,29 +162,12 @@ static COMMANDS: &[Command] = &[
         &[("options", Rule::LeadingDashAllowed)]),
 
     command("igt-list-gpus", &["intel_gpu_top"], "-L"),
-    command("igt-device-json", &["intel_gpu_top"], "-d {{device}} -J -s {{interval}}"),
-    command("igt-json", &["intel_gpu_top"], "-J -s {{interval}}"),
+    with_rules("igt-device-json", &["intel_gpu_top"], "-d {{device}} -J -s {{interval}}", INTERVAL),
+    with_rules("igt-json", &["intel_gpu_top"], "-J -s {{interval}}", INTERVAL),
 
     command("nvme-list", &["nvme"], "list --output-format=json"),
-    command("nvme-smart-log", &["nvme"], "smart-log {{device}} --output-format=json"),
-
-    with_rules("powermetrics-thermal-smc-gpu", POWERMETRICS,
-        "-n 1 -i {{sampleWindowMs}} -s thermal,smc,gpu_power -f plist", SAMPLE_WINDOW),
-    with_rules("powermetrics-thermal-gpu", POWERMETRICS,
-        "-n 1 -i {{sampleWindowMs}} -s thermal,gpu_power -f plist", SAMPLE_WINDOW),
-    with_rules("powermetrics-thermal-smc", POWERMETRICS,
-        "-n 1 -i {{sampleWindowMs}} -s thermal,smc -f plist", SAMPLE_WINDOW),
-    with_rules("powermetrics-thermal", POWERMETRICS,
-        "-n 1 -i {{sampleWindowMs}} -s thermal -f plist", SAMPLE_WINDOW),
-    // These run until Netdata stops them: "-n 0" would mean no sample at all.
-    with_rules("powermetrics-thermal-smc-gpu-loop", POWERMETRICS,
-        "-b 0 -i {{sampleIntervalMs}} -s thermal,smc,gpu_power -f plist", SAMPLE_INTERVAL),
-    with_rules("powermetrics-thermal-gpu-loop", POWERMETRICS,
-        "-b 0 -i {{sampleIntervalMs}} -s thermal,gpu_power -f plist", SAMPLE_INTERVAL),
-    with_rules("powermetrics-thermal-smc-loop", POWERMETRICS,
-        "-b 0 -i {{sampleIntervalMs}} -s thermal,smc -f plist", SAMPLE_INTERVAL),
-    with_rules("powermetrics-thermal-loop", POWERMETRICS,
-        "-b 0 -i {{sampleIntervalMs}} -s thermal -f plist", SAMPLE_INTERVAL),
+    with_rules("nvme-smart-log", &["nvme"], "smart-log {{device}} --output-format=json",
+        &[("device", Rule::NvmeDevice)]),
 
     command("megacli-disk-info", MEGACLI, "-LDPDInfo -aAll -NoLog"),
     command("megacli-battery-info", MEGACLI, "-AdpBbuCmd -aAll -NoLog"),
@@ -218,6 +212,41 @@ mod tests {
                 assert!(used, "{}: {name}", command.name);
             }
         }
+    }
+
+    #[test]
+    fn values_with_a_list_of_what_is_known_are_these() {
+        let rules: Vec<_> = COMMANDS
+            .iter()
+            .flat_map(|command| command.rules.iter().map(|rule| (command.name, rule)))
+            .filter(|(_, (_, rule))| {
+                !matches!(rule, Rule::LeadingDashAllowed | Rule::VarnishInstance)
+            })
+            .map(|(command, (variable, rule))| (command, *variable, *rule))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                (
+                    "smartctl-json-sat-probe",
+                    "deviceName",
+                    Rule::SmartctlDevice
+                ),
+                (
+                    "smartctl-json-device-info",
+                    "deviceName",
+                    Rule::SmartctlDevice
+                ),
+                (
+                    "smartctl-json-device-info",
+                    "deviceType",
+                    Rule::SmartctlType
+                ),
+                ("igt-device-json", "interval", Rule::IgtInterval),
+                ("igt-json", "interval", Rule::IgtInterval),
+                ("nvme-smart-log", "device", Rule::NvmeDevice),
+            ]
+        );
     }
 
     #[test]

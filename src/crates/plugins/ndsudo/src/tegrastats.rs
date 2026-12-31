@@ -69,6 +69,8 @@ fn start(arguments: &[OsString], privileges: Suspended) -> Result<Running, &'sta
         return Err("arguments");
     }
     privileges.become_root().map_err(|_| "privilege")?;
+    // Those of this process; the command inherits the limits.
+    crate::drop_timers_and_limits_of_caller().map_err(|_| "setup")?;
     sys::close_from(STATUS + 1).map_err(|_| "setup")?;
     chdir("/").map_err(|_| "setup")?;
     let program = open_program()?;

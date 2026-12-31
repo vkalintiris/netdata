@@ -34,7 +34,7 @@ pub struct TreeProtocol {
 #[derive(Debug, PartialEq)]
 pub struct Completion {
     pub directory: RawFd,
-    /// 64 hexadecimal digits that name this run.
+    /// The name of this run. Whether it is valid is checked with the rest of the record.
     pub id: String,
 }
 
@@ -78,11 +78,7 @@ fn parse_supervision(arguments: &[OsString]) -> Result<Request, String> {
         [option, directory, id, rest @ ..] if option == "--completion" => {
             let completion = Completion {
                 directory: descriptor(directory)?,
-                id: id
-                    .to_str()
-                    .filter(|id| is_completion_id(id))
-                    .ok_or("invalid tree completion id")?
-                    .into(),
+                id: id.to_str().unwrap_or_default().into(),
             };
             (Some(completion), rest)
         }
@@ -104,13 +100,6 @@ fn descriptor(text: &OsStr) -> Result<RawFd, String> {
         .and_then(|text| text.parse().ok())
         .filter(|fd| *fd > 2)
         .ok_or_else(|| "tree protocol descriptors must be integers greater than 2".into())
-}
-
-fn is_completion_id(id: &str) -> bool {
-    id.len() == 64
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn command_after_dashes(arguments: &[OsString]) -> Option<Vec<CString>> {
@@ -251,16 +240,6 @@ mod tests {
                 "4",
                 "--completion",
                 "5",
-                "--",
-                "ls",
-            ],
-            &[
-                "--supervise-tree",
-                "3",
-                "4",
-                "--completion",
-                "5",
-                "0F",
                 "--",
                 "ls",
             ],

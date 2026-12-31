@@ -26,6 +26,13 @@ use crate::platform;
 
 /// Returns what `varnishstat` gets: the name, or the path without links; or why the value is refused.
 pub fn checked(value: &str) -> Result<String, String> {
+    // Packages give Varnish's own directory to its user, while a varnishd started by root makes the instances in it as
+    // root. The rule about the directories above would refuse these paths. They mean the same as the name, so they are
+    // taken for it: varnishstat then finds the directory by itself, as it does for a caller that gives the name.
+    let value = platform::VARNISH_DIRECTORY
+        .and_then(|directory| value.strip_prefix(directory)?.strip_prefix('/'))
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .unwrap_or(value);
     if !value.contains('/') {
         return match value {
             "." | ".." => Err("must not be '.' or '..'".into()),
@@ -154,6 +161,29 @@ mod tests {
         for bad in [".", "..", "../x", "a/b", "./a"] {
             assert!(checked(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_path_in_the_directory_of_varnish_is_a_name() {
+        assert_eq!(checked("/var/lib/varnish/node1"), Ok("node1".into()));
+        assert_eq!(checked("/var/lib/varnish/-node1"), Ok("-node1".into()));
+        for name in [".", ".."] {
+            let path = format!("/var/lib/varnish/{name}");
+            assert_eq!(checked(&path), Err("must not be '.' or '..'".into()));
+        }
+        // All others stay paths, which do not exist here.
+        for path in [
+            "x/y",
+            "../varnish/no-such",
+            "no-such/",
+            "/no-such",
+            "../no-such",
+        ] {
+            let refused = checked(&format!("/var/lib/varnish/{path}")).expect_err("a path");
+            assert!(refused.contains("cannot be resolved"), "{path}: {refused}");
+        }
+        assert!(checked("/var/lib/varnish2/no-such").is_err());
     }
 
     #[test]

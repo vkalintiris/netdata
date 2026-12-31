@@ -202,7 +202,7 @@ expect_args() {
     fi
 }
 
-# expect_exit <code> [--message <text>] command --var value ...
+# expect_exit <code>[|<code>...] [--message <text>] command --var value ...
 expect_exit() {
     local expected="$1" message="" output rc
     shift
@@ -215,7 +215,7 @@ expect_exit() {
     output=$("${ndsudo}" --test "$@" 2>&1)
     rc=$?
     set -e
-    if [[ "${rc}" -ne "${expected}" ]]; then
+    if [[ "|${expected}|" != *"|${rc}|"* ]]; then
         fail "expected exit ${expected}, got ${rc}: $(printf '%s' "${output}" | head -n 3 | tr '\n' ' ')"
         return
     fi
@@ -310,11 +310,12 @@ expect_dash_reject igt-json --interval --help
 # --- unchanged pre-existing rejections ------------------------------------------------------------
 expect_exit 2 smartctl-json-device-info --deviceName '/dev/sda;id' --deviceType auto --powerMode never
 expect_exit 2 fail2ban-client-status-jail --jail 'name@example'
-expect_exit 2 powermetrics-thermal --sampleWindowMs -1
 expect_exit 5 smartctl-json-device-info --deviceType auto --powerMode never
 expect_exit 3 no-such-command
-# powermetrics exists only on macOS, so on Linux this valid command reaches the executable search and fails it
-expect_exit 4 --message "not available in PATH" powermetrics-thermal --sampleWindowMs 1000
+# powermetrics exists only on macOS. On Linux the C program knows the command, checks its value and does not find the
+# executable; the Rust program does not know it.
+expect_exit '2|3' powermetrics-thermal --sampleWindowMs -1
+expect_exit '3|4' powermetrics-thermal --sampleWindowMs 1000
 
 # --- varnishstat instance: a name without '/', or an absolute path to a directory the caller cannot change ---
 fixtures=$(mktemp -d)
