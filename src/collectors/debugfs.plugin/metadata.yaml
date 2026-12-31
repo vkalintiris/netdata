@@ -91,40 +91,10 @@ modules:
           labels:
             - name: numa_node
               description: The NUMA node the metrics are associated with.
+            - name: zone
+              description: The memory zone the metrics are associated with.
           metrics:
-            - name: mem.fragmentation_index_dma
-              description: Memory fragmentation index for each order
-              unit: "index"
-              chart_type: line
-              dimensions:
-                - name: order0
-                - name: order1
-                - name: order2
-                - name: order3
-                - name: order4
-                - name: order5
-                - name: order6
-                - name: order7
-                - name: order8
-                - name: order9
-                - name: order10
-            - name: mem.fragmentation_index_dma32
-              description: Memory fragmentation index for each order
-              unit: "index"
-              chart_type: line
-              dimensions:
-                - name: order0
-                - name: order1
-                - name: order2
-                - name: order3
-                - name: order4
-                - name: order5
-                - name: order6
-                - name: order7
-                - name: order8
-                - name: order9
-                - name: order10
-            - name: mem.fragmentation_index_normal
+            - name: mem.numa_node_zone_fragmentation_index
               description: Memory fragmentation index for each order
               unit: "index"
               chart_type: line
@@ -232,25 +202,25 @@ modules:
           description: "Global zswap performance metrics."
           labels: []
           metrics:
-            - name: system.zswap_pool_compression_ratio
+            - name: mem.zswap_pool_compression_ratio
               description: Zswap compression ratio
               unit: "ratio"
               chart_type: line
               dimensions:
                 - name: compression_ratio
-            - name: system.zswap_pool_compressed_size
+            - name: mem.zswap_pool_compressed_size
               description: Zswap compressed bytes currently stored
               unit: "bytes"
               chart_type: area
               dimensions:
                 - name: compressed_size
-            - name: system.zswap_pool_raw_size
+            - name: mem.zswap_pool_raw_size
               description: Zswap uncompressed bytes currently stored
               unit: "bytes"
               chart_type: area
               dimensions:
                 - name: uncompressed_size
-            - name: system.zswap_rejections
+            - name: mem.zswap_rejections
               description: Zswap rejections
               unit: "rejections/s"
               chart_type: stacked
@@ -259,25 +229,25 @@ modules:
                 - name: kmemcache_fail
                 - name: alloc_fail
                 - name: reclaim_fail
-            - name: system.zswap_pool_limit_hit
+            - name: mem.zswap_pool_limit_hit
               description: Zswap pool limit was reached
               unit: "events/s"
               chart_type: line
               dimensions:
                 - name: limit
-            - name: system.zswap_written_back_raw_bytes
-              description: Zswap uncomressed bytes written back when pool limit was reached
+            - name: mem.zswap_written_back_raw_bytes
+              description: Zswap uncompressed bytes written back when pool limit was reached
               unit: "bytes/s"
               chart_type: area
               dimensions:
                 - name: written_back
-            - name: system.zswap_same_filled_raw_size
+            - name: mem.zswap_same_filled_raw_size
               description: Zswap same-value filled uncompressed bytes currently stored
               unit: "bytes"
               chart_type: area
               dimensions:
                 - name: same_filled
-            - name: system.zswap_duplicate_entry
+            - name: mem.zswap_duplicate_entry
               description: Zswap duplicate store was encountered
               unit: "entries/s"
               chart_type: line
@@ -370,14 +340,16 @@ modules:
       scopes:
         - name: global
           description: "Global Intel RAPL zones."
-          labels: []
+          labels:
+            - name: zone
+              description: The name of the RAPL zone.
           metrics:
             - name: cpu.powercap_intel_rapl_zone
               description: Intel RAPL Zone Power Consumption
               unit: "Watts"
               chart_type: line
               dimensions:
-                - name: Power
+                - name: power
             - name: cpu.powercap_intel_rapl_subzones
               description: Intel RAPL Subzones Power Consumption
               unit: "Watts"
@@ -551,9 +523,8 @@ modules:
           temperature histogram summarizes all temperature sensors in fixed bands, and a live
           `sensors` function lists every discovered sensor with its current reading and state.
         method_description: >
-          Uses a bundled copy of the libsensors library (the same library behind the `sensors`
-          command) to enumerate and read the hardware monitoring chips exposed under
-          `/sys/class/hwmon`.
+          Reads the hardware monitoring chips under `/sys/class/hwmon`, and applies `sensors.conf`
+          as the `sensors` command does.
       supported_platforms:
         include:
           - Linux
@@ -644,7 +615,6 @@ modules:
               dimensions:
                 - name: clear
                 - name: warning
-                - name: cap
                 - name: alarm
                 - name: critical
                 - name: emergency
@@ -668,10 +638,8 @@ modules:
               dimensions:
                 - name: clear
                 - name: warning
-                - name: cap
                 - name: alarm
                 - name: critical
-                - name: emergency
                 - name: fault
             - name: system.hw.sensor.fan.input
               description: Sensor Fan Speed
@@ -686,10 +654,7 @@ modules:
               dimensions:
                 - name: clear
                 - name: warning
-                - name: cap
                 - name: alarm
-                - name: critical
-                - name: emergency
                 - name: fault
             - name: system.hw.sensor.current.input
               description: Sensor Current
@@ -710,10 +675,8 @@ modules:
               dimensions:
                 - name: clear
                 - name: warning
-                - name: cap
                 - name: alarm
                 - name: critical
-                - name: emergency
                 - name: fault
             - name: system.hw.sensor.power.input
               description: Sensor Power
@@ -737,7 +700,6 @@ modules:
                 - name: cap
                 - name: alarm
                 - name: critical
-                - name: emergency
                 - name: fault
             - name: system.hw.sensor.energy.input
               description: Sensor Energy
@@ -751,11 +713,6 @@ modules:
               chart_type: line
               dimensions:
                 - name: clear
-                - name: warning
-                - name: cap
-                - name: alarm
-                - name: critical
-                - name: emergency
                 - name: fault
             - name: system.hw.sensor.humidity.input
               description: Sensor Humidity
@@ -769,11 +726,6 @@ modules:
               chart_type: line
               dimensions:
                 - name: clear
-                - name: warning
-                - name: cap
-                - name: alarm
-                - name: critical
-                - name: emergency
                 - name: fault
             - name: system.hw.sensor.intrusion.alarm
               description: Sensor Intrusion Alarm Status
@@ -781,11 +733,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: clear
-                - name: warning
-                - name: cap
                 - name: alarm
-                - name: critical
-                - name: emergency
                 - name: fault
         - name: global
           description: "Host-wide summary of all temperature sensors."
