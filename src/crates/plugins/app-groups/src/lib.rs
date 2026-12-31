@@ -40,12 +40,12 @@ const MANAGERS: &[&str] = &[
     "plasmashell",
     "xfwm4",
     "*python3*bin/yugabyted*",
+    // the parents of all plugins: the daemon, or the C daemon's own process for that, which has this name only on Linux
+    "netdata",
+    "spawn-plugins",
 ];
 #[cfg(not(target_os = "linux"))]
-const MANAGERS: &[&str] = &["init"];
-
-/// The parents of all plugins: the daemon, or the C daemon's own process for that.
-const DAEMON: [&str; 2] = ["netdata", "spawn-plugins"];
+const MANAGERS: &[&str] = &["init", "spawn-plugins"];
 
 /// Bytes of the file that are read.
 const LARGEST: u64 = 16 << 20;
@@ -71,7 +71,7 @@ impl AppGroups {
 
     pub fn parse(text: &str) -> Self {
         let mut managers: Vec<String> = Vec::new();
-        managers.extend(MANAGERS.iter().chain(&DAEMON).map(|name| name.to_string()));
+        managers.extend(MANAGERS.iter().map(|name| name.to_string()));
         let mut interpreters: Vec<String> = Vec::new();
         interpreters.extend(INTERPRETERS.iter().map(|name| name.to_string()));
 
@@ -209,13 +209,13 @@ mod tests {
     #[test]
     fn managers_and_interpreters_can_be_added_and_cleared() {
         let groups = AppGroups::parse("managers: supervisord\ninterpreters: ruby\n");
-        assert!(groups.is_manager(&process("systemd", "")));
+        assert!(groups.is_manager(&process("init", "")));
         assert!(groups.is_manager(&process("supervisord", "")));
         assert!(groups.interpreters.any(&process("ruby", "")));
         assert!(groups.interpreters.any(&process("bash", "")));
 
         let groups = AppGroups::parse("managers: clear\nmanagers: mine\n");
-        assert!(!groups.is_manager(&process("systemd", "")));
+        assert!(!groups.is_manager(&process("init", "")));
         assert!(groups.is_manager(&process("mine", "")));
         assert!(groups.interpreters.any(&process("bash", "")));
     }

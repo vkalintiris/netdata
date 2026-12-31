@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Command, Stat, State, Status, System};
+use super::{Command, Known, Stat, State, Status, System};
 use crate::{
     counters::{Cpu, Effort, Io},
     files::Walk,
@@ -41,6 +41,7 @@ pub struct Fake {
     /// Which processes were asked for their proportional memory.
     pub asked: Arc<Mutex<Vec<u32>>>,
     /// The same for their ids in namespaces.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "for Java"))]
     pub asked_ids: Vec<u32>,
     /// The processes at the start of the scan, for the readers on other threads.
     seen: Arc<Mutex<BTreeMap<u32, FakeProcess>>>,
@@ -72,6 +73,8 @@ impl Fake {
 }
 
 impl System for Fake {
+    const KNOWN: Known = Known::ALL;
+
     fn begin_scan(&mut self) -> io::Result<()> {
         *self.seen.lock().unwrap() = self.processes.clone();
         Ok(())
@@ -164,12 +167,8 @@ impl System for Fake {
         }
     }
 
-    fn cpu(&mut self) -> io::Result<Cpu> {
-        Ok(Cpu::default())
-    }
-
-    fn processors(&self) -> u64 {
-        1
+    fn cpu(&mut self) -> io::Result<Option<(Cpu, u64)>> {
+        Ok(Some((Cpu::default(), 1)))
     }
 
     fn ticks(&self) -> u64 {

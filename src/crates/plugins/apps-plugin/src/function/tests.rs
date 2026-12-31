@@ -5,7 +5,11 @@ use app_groups::AppGroups;
 use serde_json::Value;
 
 use super::*;
-use crate::{names::TargetNames, options::Settings, system::fake::Fake};
+use crate::{
+    names::TargetNames,
+    options::Settings,
+    system::{Known, fake::Fake},
+};
 
 fn accounting(settings: Settings) -> Accounting<Fake> {
     let mut system = Fake::default();
@@ -59,6 +63,45 @@ fn every_column_has_a_cell_in_each_row() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn columns_are_only_of_what_the_system_tells() {
+    let keys = |known| {
+        let has = Has {
+            known,
+            arguments: false,
+            total_memory: true,
+            proportion: false,
+        };
+        let columns = columns::shown(&has);
+        columns.iter().map(|column| column.key).collect::<Vec<_>>()
+    };
+    let all = keys(Known::ALL);
+    let less = keys(Known {
+        guests: false,
+        switches: false,
+        shared_memory: false,
+        swap: false,
+        physical_io: false,
+        io_calls: false,
+        cgroups: false,
+    });
+    let missing: Vec<_> = all.iter().filter(|key| !less.contains(key)).collect();
+    let (cgroups, others) = missing.split_at(14);
+    assert!(cgroups.contains(&&"CgroupPath") && cgroups.contains(&&"ActorType"));
+    #[rustfmt::skip]
+    let expected = [
+        "GuestCPU", "CGuestCPU", "vCtxSwitch", "iCtxSwitch", "Shared", "Swap", "PReads", "PWrites", "ROps", "WOps",
+    ];
+    assert!(others.iter().copied().eq(&expected), "{others:?}");
+    // none is there twice
+    for keys in [all, less] {
+        let mut once = keys.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), keys.len());
     }
 }
 

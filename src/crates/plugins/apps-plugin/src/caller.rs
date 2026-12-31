@@ -31,7 +31,8 @@ impl Directory {
     }
 }
 
-#[cfg(test)]
+// the path needs /proc, and only Linux has the services that use it
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

@@ -4,11 +4,7 @@
 //! A scan begins with [`System::begin_scan`]. A system that gives all processes at once takes them there and answers the
 //! rest from that; one with a file for each process reads the file when it is asked for.
 
-use std::{
-    io,
-    ops::Deref,
-    path::{Path, PathBuf},
-};
+use std::{io, ops::Deref};
 
 use crate::{
     counters::{Cpu, Effort, Io, Memory, Switches},
@@ -18,19 +14,14 @@ use crate::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{Linux as Host, check_rights};
+pub use linux::{FILES, Linux as Host, RIGHTS, check_rights};
+#[cfg(target_os = "freebsd")]
+mod freebsd;
+#[cfg(target_os = "freebsd")]
+pub use freebsd::{FILES, FreeBsd as Host, RIGHTS, check_rights};
 
 #[cfg(test)]
 pub mod fake;
-
-/// A path of the host, which `prefix` leads to when we are in a container.
-pub fn under(prefix: &Path, path: &str) -> PathBuf {
-    if prefix.as_os_str().is_empty() {
-        path.into()
-    } else {
-        prefix.join(path.trim_start_matches('/'))
-    }
-}
 
 /// What a process does now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,8 +94,37 @@ pub struct Status {
     pub switches: Switches,
 }
 
+/// What a system tells at all, besides what all of them do. Charts and columns about the rest are not there.
+#[derive(Clone, Copy, Debug)]
+pub struct Known {
+    /// The time of virtual machines.
+    pub guests: bool,
+    pub switches: bool,
+    pub shared_memory: bool,
+    pub swap: bool,
+    pub physical_io: bool,
+    pub io_calls: bool,
+    /// And so containers and services, which the daemon knows by them.
+    pub cgroups: bool,
+}
+
+impl Known {
+    #[cfg(any(target_os = "linux", test))]
+    pub const ALL: Self = Self {
+        guests: true,
+        switches: true,
+        shared_memory: true,
+        swap: true,
+        physical_io: true,
+        io_calls: true,
+        cgroups: true,
+    };
+}
+
 /// Any error about one process means that it ended, or that it is not for us to see.
 pub trait System {
+    const KNOWN: Known;
+
     fn begin_scan(&mut self) -> io::Result<()>;
 
     /// The ids of all processes, into an empty list.
@@ -123,6 +143,7 @@ pub trait System {
     fn arguments_reader(&self) -> impl Fn(&u32) -> io::Result<Box<[u8]>> + Send + Sync + 'static;
 
     /// The ids of a process from the namespace of the system down to its own. Empty where nobody can tell.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "for Java"))]
     fn namespace_ids(&mut self, id: u32) -> io::Result<Vec<u32>>;
 
     /// None where processes are not in groups of the kernel.
@@ -143,10 +164,10 @@ pub trait System {
         &self,
     ) -> impl Fn(&u32) -> io::Result<u64> + Send + Sync + 'static;
 
-    /// Ticks that all processors together spent on processes since the system started.
-    fn cpu(&mut self) -> io::Result<Cpu>;
+    /// Ticks that all processors together spent on processes since the system started, and how many processors there are.
+    /// None where the times of processes are more exact than this, so that it cannot correct them.
+    fn cpu(&mut self) -> io::Result<Option<(Cpu, u64)>>;
 
-    fn processors(&self) -> u64;
     /// Ticks in a second.
     fn ticks(&self) -> u64;
     /// Ticks since the system started, when the scan began.

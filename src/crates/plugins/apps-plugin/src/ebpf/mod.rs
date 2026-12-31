@@ -2,13 +2,9 @@
 //! What the eBPF plugin counted for each process: the page cache, the directory cache, and calls that open and close
 //! files. It publishes these in shared memory, for the processes of an interval of its own.
 
+use ebpf_shm::{Header, Process as Row, Segment};
+
 use crate::{table::Table, targets::Targets};
-
-mod layout;
-mod segment;
-
-use layout::{CACHESTAT, Cachestat, DCSTAT, FD, FD_ERRORS, Row};
-use segment::Segment;
 
 /// Which numbers there are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,13 +16,12 @@ pub struct Available {
 }
 
 impl Available {
-    fn of(flags: u32) -> Self {
-        let calls = flags & FD != 0;
+    fn of(header: &Header) -> Self {
         Self {
-            page_cache: flags & CACHESTAT != 0,
-            directory_cache: flags & DCSTAT != 0,
-            calls,
-            failed_calls: calls && flags & FD_ERRORS != 0,
+            page_cache: header.has_page_cache(),
+            directory_cache: header.has_directory_cache(),
+            calls: header.has_files(),
+            failed_calls: header.has_file_errors(),
         }
     }
 }
@@ -98,7 +93,7 @@ pub struct Calls {
 }
 
 pub struct Ebpf {
-    segment: Segment,
+    segment: Segment<Row>,
 }
 
 impl Ebpf {
@@ -108,23 +103,18 @@ impl Ebpf {
         }
     }
 
-    /// Adds what is new to the targets of the applications. `now` is the monotonic clock in microseconds.
-    pub fn update(
-        &mut self,
-        table: &mut Table,
-        apps: &mut Targets,
-        now: impl Fn() -> u64,
-    ) -> Available {
+    /// Adds what is new to the targets of the applications.
+    pub fn update(&mut self, table: &mut Table, apps: &mut Targets) -> Available {
         for target in apps.iter_mut() {
             target.usage.ebpf.page_cache.now = (0, 0);
             target.usage.ebpf.directory_cache = DirectoryCache::default();
         }
-        let Some(published) = self.segment.refresh(now) else {
+        let Some(published) = self.segment.refresh() else {
             return Available::default();
         };
-        let available = Available::of(published.header.flags);
+        let available = Available::of(&published.header);
         for process in table.iter_mut() {
-            let Some(row) = published.row(process.id) else {
+            let Some(row) = published.process(process.id) else {
                 continue;
             };
             let target = process.member.app.and_then(|id| apps.get_mut(id));
@@ -138,43 +128,40 @@ impl Ebpf {
 
 fn add(totals: &mut Totals, seen: &mut Seen, row: &Row, available: Available) {
     if available.page_cache {
-        let Cachestat {
-            ct,
-            dirty,
-            hit,
-            miss,
-            ends,
-        } = row.cachestat;
+        let new = &row.page_cache;
+        let interval = (new.ct, new.ends);
         // some versions do not change the first number with each interval
-        if ct != 0 && seen.page_cache.replace((ct, ends)) != Some((ct, ends)) {
+        if new.ct != 0 && seen.page_cache.replace(interval) != Some(interval) {
             let sum = &mut totals.page_cache;
-            sum.hits = sum.hits.wrapping_add(hit);
-            sum.misses = sum.misses.wrapping_add(miss);
-            sum.dirty = sum.dirty.wrapping_add(dirty);
-            sum.now = (sum.now.0.wrapping_add(hit), sum.now.1.wrapping_add(miss));
+            sum.hits = sum.hits.wrapping_add(new.hits);
+            sum.misses = sum.misses.wrapping_add(new.misses);
+            sum.dirty = sum.dirty.wrapping_add(new.dirty);
+            sum.now = (
+                sum.now.0.wrapping_add(new.hits),
+                sum.now.1.wrapping_add(new.misses),
+            );
         }
     }
-    if available.directory_cache && row.dc.ct != 0 && row.dc.ct != seen.directory_cache {
-        seen.directory_cache = row.dc.ct;
-        let [references, slow, not_found] = row.dc.current;
-        let [references_before, slow_before, not_found_before] = row.dc.previous;
+    let new = &row.directory_cache;
+    if available.directory_cache && new.ct != 0 && new.ct != seen.directory_cache {
+        seen.directory_cache = new.ct;
         let sum = &mut totals.directory_cache;
-        sum.references = sum
-            .references
-            .saturating_add(references.saturating_sub(references_before));
-        sum.slow = sum.slow.saturating_add(slow.saturating_sub(slow_before));
-        sum.not_found = sum
-            .not_found
-            .saturating_add(not_found.saturating_sub(not_found_before));
+        let add = |sum: &mut u64, now: u64, before: u64| {
+            *sum = sum.saturating_add(now.saturating_sub(before));
+        };
+        add(&mut sum.references, new.now.all, new.before.all);
+        add(&mut sum.slow, new.now.slow, new.before.slow);
+        add(&mut sum.not_found, new.now.not_found, new.before.not_found);
     }
-    if available.calls && row.fd.ct > seen.calls {
-        seen.calls = row.fd.ct;
+    let new = &row.files;
+    if available.calls && new.ct > seen.calls {
+        seen.calls = new.ct;
         let sum = &mut totals.calls;
-        sum.opened += u64::from(row.fd.open);
-        sum.closed += u64::from(row.fd.close);
+        sum.opened += u64::from(new.opened);
+        sum.closed += u64::from(new.closed);
         if available.failed_calls {
-            sum.open_failed += u64::from(row.fd.open_errors);
-            sum.close_failed += u64::from(row.fd.close_errors);
+            sum.open_failed += u64::from(new.open_failed);
+            sum.close_failed += u64::from(new.close_failed);
         }
     }
 }

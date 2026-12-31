@@ -18,10 +18,10 @@ use crate::{
     charts::{ChartMaker, Moment, own::OwnCharts},
     function,
     ipc::Endpoint,
-    jvm::{self, Jvm},
+    jvm::Jvm,
     lookup::{Answer, Server},
     scan::now,
-    system::Host,
+    system::{Host, System},
 };
 
 const MODULE: ModuleDef<Shared> = ModuleDef {
@@ -51,13 +51,13 @@ fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn run(plugin: Plugin, accounting: Accounting<Host>) -> Result<(), End> {
     let shared = share(&plugin, accounting);
-    let jvm = lock(&shared.jvm).as_ref().map(Jvm::table);
+    let jvm = lock(&shared.jvm).as_ref().map(Jvm::function);
     plugin.collect_and_answer(&[MODULE], shared, |setup| {
         let setup = setup.clone();
         let answer = move |call: &Call| function::answer(call, &mut lock(&setup.shared.accounting));
         let processes = Function::new(function::NAME, function::HELP, answer);
         let mut all = vec![processes.timeout(10).priority(10)];
-        all.extend(jvm.map(jvm::function));
+        all.extend(jvm);
         Functions::new(all)
     })
 }
@@ -90,8 +90,11 @@ pub fn profile(plugin: &Plugin, accounting: Accounting<Host>) -> Result<(), End>
 
 fn share(plugin: &Plugin, accounting: Accounting<Host>) -> Shared {
     let accounting = Arc::new(Mutex::new(accounting));
-    let endpoint = Endpoint::of(&plugin.environment);
-    let (client, server) = match &endpoint {
+    // the services are about cgroups
+    let endpoint = Host::KNOWN
+        .cgroups
+        .then(|| Endpoint::of(&plugin.environment));
+    let (client, server) = match &endpoint.flatten() {
         Some(endpoint) => connect(endpoint, &accounting),
         None => (None, None),
     };
@@ -136,6 +139,7 @@ fn start(env: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
     Ok(Box::new(Collector {
         maker: ChartMaker::new(
             env,
+            Host::KNOWN,
             &accounting.settings,
             accounting.has_proportional_memory(),
         ),

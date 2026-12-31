@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, io, time::Duration};
 
-use apps_jvm::{Container, Monitor, Options, Parent, ReaderProgram, Report, Table};
+use apps_jvm::{Container, Monitor, Options, Parent, ReaderProgram, Report};
 use nd_plugin::{
     Algorithm, Answer, Call, ChartSink, ChartSpec, ChartType, Cx, DimensionSpec, Function, Label,
     Plugin,
@@ -55,8 +55,22 @@ impl Jvm {
         })
     }
 
-    pub fn table(&self) -> Table {
-        self.monitor.table()
+    /// The Function `jvm`, which answers from the last collection.
+    pub fn function(&self) -> Function {
+        let table = self.monitor.table();
+        let answer = move |call: &Call| {
+            let mut words = vec![&*call.name];
+            words.extend(call.arguments.iter().map(|word| &**word));
+            let reply = table.answer(&words.join(" "), call.access, call.payload.is_some());
+            Answer {
+                status: reply.status,
+                expires: reply.expires,
+                ..Answer::json(reply.body, 0)
+            }
+        };
+        Function::new(apps_jvm::FUNCTION_NAME, apps_jvm::FUNCTION_HELP, answer)
+            .access(apps_jvm::function_access())
+            .priority(apps_jvm::FUNCTION_PRIORITY)
     }
 
     /// Once after each scan.
@@ -278,23 +292,6 @@ fn define(
         });
     }
     charts.insert(id.into(), new);
-}
-
-/// The Function `jvm`, which answers from the last collection.
-pub fn function(table: Table) -> Function {
-    let answer = move |call: &Call| {
-        let mut words = vec![&*call.name];
-        words.extend(call.arguments.iter().map(|word| &**word));
-        let reply = table.answer(&words.join(" "), call.access, call.payload.is_some());
-        Answer {
-            status: reply.status,
-            expires: reply.expires,
-            ..Answer::json(reply.body, 0)
-        }
-    };
-    Function::new(apps_jvm::FUNCTION_NAME, apps_jvm::FUNCTION_HELP, answer)
-        .access(apps_jvm::function_access())
-        .priority(apps_jvm::FUNCTION_PRIORITY)
 }
 
 #[cfg(test)]

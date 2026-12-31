@@ -4,9 +4,9 @@
 //! The programs that read `apps_groups.conf` have rights from their file that their caller may lack, and the caller chooses
 //! the path by a variable. The kernel answers for the real user, whatever rights the program has.
 
-use std::{fs::File, io, os::fd::AsRawFd as _, path::Path};
+use std::{fs::File, io, path::Path};
 
-use rustix::fs::{Access, CWD, Mode, OFlags, access, open as open_file, openat};
+use rustix::fs::{Access, Mode, OFlags, open as open_file};
 
 /// Opens an ordinary file for reading.
 pub fn open(path: &Path) -> io::Result<File> {
@@ -16,11 +16,28 @@ pub fn open(path: &Path) -> io::Result<File> {
     if !place.metadata()?.is_file() {
         return Err(io::Error::other("it is no ordinary file"));
     }
-    // the very file that was looked at, whatever the path leads to by now
+    read(&place)
+}
+
+/// The very file that was looked at, whatever the path leads to by now.
+#[cfg(target_os = "linux")]
+fn read(place: &File) -> io::Result<File> {
+    use std::os::fd::AsRawFd as _;
+
     let same = format!("/proc/self/fd/{}", place.as_raw_fd());
-    access(&*same, Access::READ_OK)?;
+    rustix::fs::access(&*same, Access::READ_OK)?;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
-    Ok(File::from(openat(CWD, &*same, flags, Mode::empty())?))
+    Ok(File::from(open_file(&*same, flags, Mode::empty())?))
+}
+
+/// The same, where no `/proc` leads to it but an empty path does.
+#[cfg(target_os = "freebsd")]
+fn read(place: &File) -> io::Result<File> {
+    use rustix::fs::{AtFlags, accessat, openat};
+
+    accessat(place, c"", Access::READ_OK, AtFlags::EMPTY_PATH)?;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::EMPTY_PATH;
+    Ok(File::from(openat(place, c"", flags, Mode::empty())?))
 }
 
 #[cfg(test)]

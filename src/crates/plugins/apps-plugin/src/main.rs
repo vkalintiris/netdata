@@ -4,7 +4,7 @@
 //! It looks at all processes at each tick, and adds them up in *targets*: groups of `apps_groups.conf` and other programs,
 //! users, and groups of users. Each target has charts. The Function `processes` shows the processes themselves.
 //!
-//! The way of the data, from `/proc` to the daemon:
+//! The way of the data, from the system to the daemon:
 //!
 //! ```text
 //! system ──▶ scan ───────▶ assign ─────▶ usage ──▶ charts ──▶ daemon
@@ -54,6 +54,7 @@ mod ebpf;
 mod files;
 mod function;
 mod ipc;
+#[cfg_attr(not(target_os = "linux"), path = "no_jvm.rs")]
 mod jvm;
 mod lookup;
 mod names;
@@ -110,8 +111,8 @@ fn main() {
 fn prepare(plugin: &Plugin, settings: Settings) -> Result<Accounting<Host>, End> {
     if let Err(error) = system::check_rights() {
         tracing::error!(
-            "no rights to read the disk I/O and the open files of other users: {error}. The program needs the \
-             capabilities cap_dac_read_search and cap_sys_ptrace, or to be of root with mode 4750"
+            "no rights to read the disk I/O and the open files of other users: {error}. The program needs {}",
+            system::RIGHTS
         );
     }
     let app_groups = read_groups(&plugin.environment)?;

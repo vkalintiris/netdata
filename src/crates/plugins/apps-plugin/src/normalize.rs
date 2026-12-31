@@ -22,6 +22,23 @@ pub struct Share {
     pub faults: f64,
 }
 
+impl Shares {
+    /// Nothing is corrected.
+    pub const WHOLE: Self = Self {
+        own: Share::WHOLE,
+        children: Share::WHOLE,
+    };
+}
+
+impl Share {
+    const WHOLE: Self = Self {
+        user: 1.0,
+        system: 1.0,
+        guest: 1.0,
+        faults: 1.0,
+    };
+}
+
 /// Follows the processor time of the system.
 #[derive(Debug, Default)]
 pub struct Processors {

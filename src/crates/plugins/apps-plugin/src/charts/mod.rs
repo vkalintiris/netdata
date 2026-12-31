@@ -9,6 +9,7 @@ use crate::{
     files::{FileKind, KINDS},
     normalize::{Share, Shares},
     options::{Files, Settings},
+    system::Known,
     targets::{Target, Targets},
     usage::Usage,
 };
@@ -35,6 +36,7 @@ struct Sample {
 
 #[derive(Clone, Copy)]
 struct With {
+    known: Known,
     children: bool,
     guests: bool,
     proportional: bool,
@@ -100,7 +102,7 @@ static USAGE: [ChartDef<Sample>; 15] = [
         title: "{} CPU guest utlization (100% = 1 core)",
         units: "percentage",
         priority: 20005,
-        when: Some(|s| s.with.guests),
+        when: Some(|s| s.with.known.guests && s.with.guests),
         dims: &[dim("guest")
             .scale(1, PERCENT)
             .absolute(|s| s.cpu(|t| t.guest, |s| s.guest))],
@@ -114,6 +116,7 @@ static USAGE: [ChartDef<Sample>; 15] = [
         title: "{} CPU context switches",
         units: "switches/s",
         priority: 20010,
+        when: Some(|s| s.with.known.switches),
         dims: &[
             dim("voluntary")
                 .scale(1, EVENT)
@@ -204,6 +207,7 @@ static USAGE: [ChartDef<Sample>; 15] = [
         title: "{} swap usage",
         units: "MiB",
         priority: 20065,
+        when: Some(|s| s.with.known.swap),
         dims: &[dim("swap")
             .scale(1, MIB)
             .absolute(|s| s.when_used(s.usage.memory.swap))],
@@ -217,6 +221,7 @@ static USAGE: [ChartDef<Sample>; 15] = [
         title: "{} disk physical IO",
         units: "KiB/s",
         priority: 20100,
+        when: Some(|s| s.with.known.physical_io),
         dims: &[
             dim("reads")
                 .scale(1, KIB)
@@ -389,12 +394,13 @@ fn texts(kind: &str) -> (&'static str, &'static str) {
 }
 
 impl ChartMaker {
-    pub fn new<X>(env: &Env<X>, settings: &Settings, proportional: bool) -> Self {
+    pub fn new<X>(env: &Env<X>, known: Known, settings: &Settings, proportional: bool) -> Self {
         Self {
             usage: env.table(&USAGE),
             files: (settings.files != Files::No).then(|| env.table(&FILES)),
             ebpf: ebpf::EbpfTables::new(env),
             with: With {
+                known,
                 children: settings.children,
                 guests: settings.guests,
                 proportional,

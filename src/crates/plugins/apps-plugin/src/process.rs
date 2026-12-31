@@ -147,6 +147,9 @@ pub struct Process {
     elapsed: u64,
     /// The counters of its disk usage were read before.
     io_known: bool,
+    /// As `read_at` and `elapsed`, since these are read behind all others.
+    io_read_at: u64,
+    io_elapsed: u64,
     /// Scans in a row without an answer about it.
     io_missed: u32,
     counted: Counters,
@@ -192,6 +195,16 @@ impl Process {
         self.counted = counted;
     }
 
+    /// Notes when the counters of [`Counters::io`] are read. In each scan, also when no answer comes.
+    pub fn time_io(&mut self, now: u64, interval: u64) {
+        self.io_elapsed = if self.io_read_at == 0 {
+            interval
+        } else {
+            now.saturating_sub(self.io_read_at)
+        };
+        self.io_read_at = now;
+    }
+
     /// The same for what is read after the rest.
     pub fn count_io(&mut self, counted: Io) {
         // what those that are older than this program did before the first answer is of no interval
@@ -211,7 +224,7 @@ impl Process {
         if self.io_missed > GUESSES {
             return;
         }
-        let seconds = self.elapsed as f64 / 1e6;
+        let seconds = self.io_elapsed as f64 / 1e6;
         let rates = self.rates.io;
         let guess = |rate: u64, _| (rate as f64 / DETAIL as f64 * seconds).round() as u64;
         self.grown.io = rates.zip(rates, guess);
@@ -229,7 +242,8 @@ impl Process {
     /// Makes the rates. To be done when it is known which children ended.
     pub fn rate(&mut self, ticks: u64) {
         self.grown.children = self.settlement.settle(self.grown.children);
-        self.rates = Rate::over(self.elapsed, ticks).counters(&self.grown);
+        let io = Rate::over(self.io_elapsed, ticks);
+        self.rates = Rate::over(self.elapsed, ticks).counters(&self.grown, io);
     }
 
     #[cfg(test)]
@@ -316,6 +330,7 @@ mod tests {
         // what is read in each second, or None when there is no answer
         let mut shown = |second: u64, total: Option<u64>| {
             process.count(Counters::default(), second * SECOND, SECOND);
+            process.time_io(second * SECOND, SECOND);
             match total {
                 Some(total) => process.count_io(read(total)),
                 None => process.guess_io(),
@@ -335,5 +350,27 @@ mod tests {
         let stuck: Vec<_> = (9..16).map(|second| shown(second, None)).collect();
         assert_eq!(stuck, [500, 500, 500, 500, 500, 0, 0]);
         assert_eq!(shown(16, Some(8000 + 5 * 500 + 300)), 300);
+    }
+
+    #[test]
+    fn a_steady_writer_has_a_steady_rate() {
+        let mut process = Process::new(1);
+        process.first_scan = 2;
+        // the scan comes once a second, and its reading of the disk usage so many milliseconds later
+        for (second, later) in (1u64..).zip([5, 100, 20, 150, 0, 300]) {
+            let (now, io_now) = (second * 1_000_000, (second * 1000 + later) * 1000);
+            process.count(Counters::default(), now, 1_000_000);
+            process.time_io(io_now, 1_000_000);
+            process.count_io(Io {
+                physical_written: io_now,
+                ..Io::default()
+            });
+            process.rate(100);
+            let rate = process.rates.io.physical_written / DETAIL;
+            assert!(
+                second == 1 || (999_999..=1_000_000).contains(&rate),
+                "{rate}"
+            );
+        }
     }
 }

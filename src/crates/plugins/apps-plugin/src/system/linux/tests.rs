@@ -34,8 +34,8 @@ fn processes_are_directories_with_a_number() {
     ids.sort_unstable();
     assert_eq!(ids, [12, 4_194_303]);
     assert_eq!(linux.total_memory(), 2048);
-    assert_eq!(linux.cpu().unwrap().user, 3);
-    assert_eq!(linux.processors(), 2);
+    let (time, processors) = linux.cpu().unwrap().unwrap();
+    assert_eq!((time.user, processors), (3, 2));
 }
 
 #[test]

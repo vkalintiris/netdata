@@ -173,7 +173,8 @@ impl Rate {
         io.zip(io, |count, _| self.event(count))
     }
 
-    pub fn counters(self, counted: &Counters) -> Counters {
+    /// `io` is the rate for [`Counters::io`], which are read at another time than the rest.
+    pub fn counters(self, counted: &Counters, io: Self) -> Counters {
         Counters {
             own: self.work(counted.own),
             children: self.work(counted.children),
@@ -181,7 +182,7 @@ impl Rate {
                 voluntary: self.event(counted.switches.voluntary),
                 involuntary: self.event(counted.switches.involuntary),
             },
-            io: self.io(counted.io),
+            io: io.io(counted.io),
         }
     }
 }

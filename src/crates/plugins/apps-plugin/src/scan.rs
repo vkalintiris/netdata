@@ -77,7 +77,8 @@ pub struct Scanner {
     paths: Paths,
     /// None before the first scan.
     arguments: Option<Arguments>,
-    io: Option<Aside<u32, io::Result<Io>>>,
+    /// Each answer with its time, since these can take long.
+    io: Option<Aside<u32, (io::Result<Io>, u64)>>,
     /// Microseconds since the scan before.
     interval: u64,
 }
@@ -187,16 +188,20 @@ impl Scanner {
     fn read_io(&mut self, system: &impl System) {
         let new = || {
             let read = system.io_reader();
+            let read = move |id: &u32| (read(id), now());
             Aside::new("P[appsio]", "the disk usage of processes", read)
         };
         let reader = self.io.get_or_insert_with(new);
         let here = |(_, process): &(usize, &Process)| process.scan == self.number;
         let here = self.table.iter().enumerate().filter(here);
         let (places, ids): (Vec<_>, _) = here.map(|(place, process)| (place, process.id)).unzip();
+        let now = now();
         for (place, answer) in places.into_iter().zip(reader.ask(ids)) {
             let Some(process) = self.table.at_mut(place) else {
                 continue;
             };
+            let (answer, at) = answer.map_or((None, now), |(answer, at)| (Some(answer), at));
+            process.time_io(at, self.interval);
             match answer {
                 None => process.guess_io(),
                 Some(Ok(io)) => process.count_io(io),
