@@ -272,14 +272,14 @@ fn children_are_accepted_at_a_pace() {
 fn a_stale_connection_makes_room() {
     let parent = Parent::new(Options {
         times: Times {
-            stale: Duration::from_millis(200),
+            stale: Duration::from_secs(1),
             ..Options::default().times
         },
         ..Options::default()
     });
     let mut old = RawChild::accepted(&parent, RAW);
     assert!(!RawChild::new(&parent, &query(RAW)).is_accepted());
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(1200));
     // another machine with a copy of its identity does not throw it out
     let other = RawChild::new(&parent, &query(RAW).replace("=raw", "=other"));
     assert!(other.reply.contains("not permitted"));

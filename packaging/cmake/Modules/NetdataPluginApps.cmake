@@ -18,8 +18,10 @@ endif()
 if(ENABLE_PLUGIN_APPS)
     if(apps-plugin IN_LIST NETDATA_RUST_PROGRAMS)
         netdata_install_rust_program(apps-plugin COMPONENT plugin-apps DESTINATION ${PLUGINS_DEST})
-        netdata_install_rust_program(apps-jvm-reader PACKAGE apps-jvm COMPONENT plugin-apps DESTINATION ${PLUGINS_DEST}
-                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE)
+        if(OS_LINUX)
+            netdata_install_rust_program(apps-jvm-reader PACKAGE apps-jvm COMPONENT plugin-apps DESTINATION ${PLUGINS_DEST}
+                    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE)
+        endif()
     else()
         set(APPS_PLUGIN_FILES
                 src/collectors/apps.plugin/apps_plugin.c

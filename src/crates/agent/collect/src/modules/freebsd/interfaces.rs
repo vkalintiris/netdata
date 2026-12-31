@@ -587,6 +587,7 @@ mod tests {
         let mtu = charts
             .get("net_mtu.lo0")
             .and_then(|chart| chart.value("mtu"));
-        assert_eq!(mtu, Some(16384));
+        // 65535 from release 16 on
+        assert!(matches!(mtu, Some(16384 | 65535)), "{mtu:?}");
     }
 }
