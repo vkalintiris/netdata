@@ -1,37 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The reader over files that stand for the segment, and the sums over the cases of the tests of C
+//! The sums over a file that stands for the segment, with the cases of the tests of C
 //! (`tests/test_cgroup_ebpfgo_*.c`).
 
-use std::{
-    fs,
-    os::unix::fs::FileExt,
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
-    },
-};
+use std::{fs, os::unix::fs::FileExt, path::PathBuf, sync::Arc};
 
+use ebpf_shm::Lock;
 use tempfile::TempDir;
 
-use super::{
-    charts::Charts,
-    layout::{CACHESTAT, DCSTAT, FD, FD_ERRORS, HEADER, ROW, SOCKET},
-    segment::{Lock, Segment},
-    *,
-};
+use super::{charts::Charts, *};
 use crate::{
     Cx, MemoryOptions, Recorder, Setup, Tick,
     modules::linux::cgroups::{Cgroup, Hierarchy, MODULE, State, collector::Source},
 };
 
-/// Held or not, and how often it was tried.
-struct Fake(Arc<AtomicBool>, Arc<AtomicUsize>);
+/// The segment has a header and rows. The first number of the header tells what the rows have.
+const HEADER: usize = 24;
+const ROW: usize = 584;
+const CACHESTAT: u32 = 1;
+const SOCKET: u32 = 2;
+const DCSTAT: u32 = 4;
+const FD: u32 = 8;
+const FD_ERRORS: u32 = 16;
 
-impl Lock for Fake {
+/// The time at which all is read.
+const NOW: u64 = 1_000_000_000;
+
+struct Free;
+
+impl Lock for Free {
     fn try_lock(&self) -> std::io::Result<bool> {
-        self.1.fetch_add(1, SeqCst);
-        Ok(!self.0.load(SeqCst))
+        Ok(true)
     }
     fn unlock(&self) {}
 }
@@ -88,8 +86,6 @@ impl Process {
 
 struct Plugin {
     dir: TempDir,
-    held: Arc<AtomicBool>,
-    tries: Arc<AtomicUsize>,
 }
 
 const CAPACITY: usize = 16;
@@ -98,8 +94,6 @@ impl Plugin {
     fn new() -> Self {
         let plugin = Self {
             dir: tempfile::tempdir().unwrap(),
-            held: Arc::default(),
-            tries: Arc::default(),
         };
         let file = fs::File::create(plugin.segment_path()).unwrap();
         file.set_len((HEADER + CAPACITY * ROW) as u64).unwrap();
@@ -108,10 +102,9 @@ impl Plugin {
     fn segment_path(&self) -> PathBuf {
         self.dir.path().join("segment")
     }
-    fn segment(&self) -> Segment {
-        let (held, tries) = (self.held.clone(), self.tries.clone());
-        let open = move || Ok(Box::new(Fake(held.clone(), tries.clone())) as Box<dyn Lock>);
-        Segment::new(self.segment_path(), Box::new(open))
+    fn segment(&self) -> Segment<ebpf_shm::Process> {
+        let open_lock = Box::new(|| Ok(Box::new(Free) as Box<dyn Lock>));
+        Segment::new(self.segment_path(), open_lock, Box::new(|| NOW))
     }
     fn write(&self, at: usize, bytes: &[u8]) {
         let file = fs::OpenOptions::new()
@@ -133,7 +126,7 @@ impl Plugin {
         for (at, row) in rows.iter().enumerate() {
             self.write(HEADER + at * ROW, &row.0);
         }
-        self.header(flags, 1, segment::monotonic(), rows.len() as u32);
+        self.header(flags, 1, NOW, rows.len() as u32);
     }
 }
 
@@ -176,161 +169,6 @@ impl Tree {
 
 fn read(reader: &mut Reader, tree: &Tree) -> Round {
     reader.read(&tree.snapshot, 1).expect("a plugin that lives")
-}
-
-#[test]
-fn when_there_is_nothing_to_read() {
-    let plugin = Plugin::new();
-    let mut segment = plugin.segment();
-    let now = segment::monotonic;
-    // made, and never published into
-    assert!(segment.refresh(now).is_none());
-
-    plugin.publish(SOCKET, &[Process::new(7)]);
-    let published = segment.refresh(now).unwrap();
-    assert_eq!((published.header.flags, published.header.live), (SOCKET, 1));
-    assert!(published.row(7).is_some() && published.row(8).is_none());
-
-    // a writer that holds the semaphore: the last copy serves, until it is too old
-    plugin.held.store(true, SeqCst);
-    plugin.publish(CACHESTAT, &[]);
-    let published = segment.refresh(now).unwrap();
-    assert_eq!((published.header.flags, published.header.live), (SOCKET, 1));
-    let later = segment::monotonic() + 8_000_000;
-    assert!(segment.refresh(|| later).is_none());
-    // and with no copy to serve, nothing does
-    assert!(segment.refresh(now).is_none());
-    plugin.held.store(false, SeqCst);
-    assert!(segment.refresh(now).is_some());
-
-    // dead: by the age of what it published, by the interval that it said
-    plugin.header(SOCKET, 0, segment::monotonic() - 59_000_000, 0);
-    assert!(segment.refresh(now).is_some());
-    plugin.header(SOCKET, 10, segment::monotonic() - 26_000_000, 0);
-    assert!(segment.refresh(now).is_none());
-    // ended, or a stamp of the future
-    plugin.header(SOCKET, 1, 0, 0);
-    assert!(segment.refresh(now).is_none());
-    plugin.header(SOCKET, 1, segment::monotonic() + 1_000_000_000, 0);
-    assert!(segment.refresh(now).is_none());
-}
-
-#[test]
-fn a_semaphore_that_stays_taken_is_not_waited_for() {
-    let plugin = Plugin::new();
-    let mut segment = plugin.segment();
-    let now = segment::monotonic;
-    plugin.publish(SOCKET, &[Process::new(1)]);
-    assert!(segment.refresh(now).is_some());
-    plugin.held.store(true, SeqCst);
-    let tries = |segment: &mut Segment| {
-        let before = plugin.tries.load(SeqCst);
-        assert!(segment.refresh(now).is_some());
-        plugin.tries.load(SeqCst) - before
-    };
-    // waited for a few times, then tried once
-    for _ in 0..3 {
-        assert!(tries(&mut segment) > 1);
-    }
-    for _ in 0..3 {
-        assert_eq!(tries(&mut segment), 1);
-    }
-    // free again: it serves at once, and a writer is waited for as before
-    plugin.held.store(false, SeqCst);
-    plugin.publish(FD, &[Process::new(2)]);
-    assert!(segment.refresh(now).unwrap().row(2).is_some());
-    plugin.held.store(true, SeqCst);
-    assert!(tries(&mut segment) > 1);
-}
-
-#[test]
-fn why_a_segment_is_not_used_is_said() {
-    let plugin = Plugin::new();
-    let mut segment = plugin.segment();
-    let now = segment::monotonic;
-    plugin.publish(SOCKET, &[]);
-    assert!(segment.refresh(now).is_some() && segment.refused().is_none());
-    let cut = |length| {
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .open(plugin.segment_path())
-            .unwrap();
-        file.set_len(length as u64).unwrap();
-    };
-    cut(HEADER + ROW + 1);
-    for _ in 0..2 {
-        assert!(segment.refresh(now).is_none());
-        assert_eq!(
-            segment.refused(),
-            Some("its size is not one that the plugin makes")
-        );
-    }
-    // being made, or not there: nothing to say
-    cut(0);
-    assert!(segment.refresh(now).is_none() && segment.refused().is_none());
-    fs::remove_file(plugin.segment_path()).unwrap();
-    assert!(segment.refresh(now).is_none() && segment.refused().is_none());
-    fs::create_dir(plugin.segment_path()).unwrap();
-    assert!(segment.refresh(now).is_none() && segment.refused().is_some());
-}
-
-#[test]
-fn a_writer_that_lies_or_cuts_the_file() {
-    let plugin = Plugin::new();
-    let mut segment = plugin.segment();
-    let now = segment::monotonic;
-    // more rows than the file holds
-    plugin.header(SOCKET, 1, segment::monotonic(), u32::MAX);
-    assert_eq!(segment.refresh(now).unwrap().header.live, u32::MAX);
-
-    let cut = |length| {
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .open(plugin.segment_path())
-            .unwrap();
-        file.set_len(length as u64).unwrap();
-    };
-    for wrong in [0, HEADER, HEADER + ROW - 1, HEADER + ROW + 1] {
-        cut(wrong);
-        assert!(segment.refresh(now).is_none(), "{wrong} bytes");
-    }
-    // more than the plugin ever makes
-    cut(HEADER + (layout::ROWS_MAX + 1) * ROW);
-    assert!(segment.refresh(now).is_none());
-
-    // cut between the two looks at its size
-    cut(HEADER + CAPACITY * ROW);
-    plugin.publish(SOCKET, &[Process::new(1)]);
-    assert!(segment.refresh(now).is_some());
-    cut(HEADER + ROW);
-    plugin.header(SOCKET, 1, segment::monotonic(), 1);
-    assert!(segment.refresh(now).is_some());
-
-    // not a file
-    fs::remove_file(plugin.segment_path()).unwrap();
-    assert!(segment.refresh(now).is_none());
-    nix::unistd::mkfifo(&plugin.segment_path(), nix::sys::stat::Mode::S_IRWXU).unwrap();
-    assert!(segment.refresh(now).is_none());
-    fs::remove_file(plugin.segment_path()).unwrap();
-    std::os::unix::fs::symlink("/dev/zero", plugin.segment_path()).unwrap();
-    assert!(segment.refresh(now).is_none());
-}
-
-#[test]
-fn a_writer_that_restarts() {
-    let plugin = Plugin::new();
-    let mut segment = plugin.segment();
-    let now = segment::monotonic;
-    plugin.publish(SOCKET, &[Process::new(1)]);
-    assert!(segment.refresh(now).unwrap().row(1).is_some());
-    let replacement = plugin.dir.path().join("new");
-    let file = fs::File::create(&replacement).unwrap();
-    file.set_len((HEADER + 4 * ROW) as u64).unwrap();
-    fs::rename(&replacement, plugin.segment_path()).unwrap();
-    plugin.publish(FD, &[Process::new(2)]);
-    let published = segment.refresh(now).unwrap();
-    assert_eq!(published.header.flags, FD);
-    assert!(published.row(1).is_none() && published.row(2).is_some());
 }
 
 #[test]
@@ -449,7 +287,7 @@ fn traffic_lasts_as_long_as_its_interval() {
     tree.holds(0, &[1, 2]);
     let mut of = |age: u64| {
         plugin.publish(SOCKET, &[with, without]);
-        plugin.header(SOCKET, 10, segment::monotonic() - age, 2);
+        plugin.header(SOCKET, 10, NOW - age, 2);
         let sum = read(&mut reader, &tree).cgroups[&0].socket.unwrap();
         (sum.bytes_received, sum.update_every)
     };

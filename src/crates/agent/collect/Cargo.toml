@@ -22,6 +22,7 @@ nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal"
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ebpf-shm = { workspace = true }
 netipc = { workspace = true }
 
 [dev-dependencies]

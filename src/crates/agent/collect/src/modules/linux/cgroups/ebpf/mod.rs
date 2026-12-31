@@ -5,22 +5,17 @@
 //! [`Charts`] is called by the thread that charts cgroups: once a tick, and then for each of them.
 
 mod charts;
-mod layout;
 mod procs;
-mod segment;
 mod sum;
-mod sys;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
 
+use ebpf_shm::{Process, Segment};
+
 pub(super) use self::charts::Charts;
-use self::sum::{Cachestat, Dcstat, FD_SCALE, Fd, Socket};
-use self::{
-    segment::Segment,
-    sum::{CachestatSum, DcstatSum, FdSum},
-};
+use self::sum::{Cachestat, CachestatSum, Dcstat, DcstatSum, FD_SCALE, Fd, FdSum, Socket};
 use crate::modules::linux::cgroups::Snapshot;
 
 /// The values of one cgroup. None: the plugin does not publish this now.
@@ -42,7 +37,7 @@ struct Round {
 }
 
 struct Reader {
-    segment: Segment,
+    segment: Segment<Process>,
     cachestat: CachestatSum,
     dcstat: DcstatSum,
     fd: FdSum,
@@ -56,7 +51,7 @@ impl Default for Reader {
 }
 
 impl Reader {
-    fn of(segment: Segment) -> Self {
+    fn of(segment: Segment<Process>) -> Self {
         Self {
             segment,
             cachestat: CachestatSum::default(),
@@ -73,18 +68,17 @@ impl Reader {
             dcstat,
             fd,
         } = self;
-        let published = segment.refresh(segment::monotonic)?;
-        let flags = published.header.flags;
-        let has = |flag| flags & flag != 0;
-        let (of_cachestat, of_dcstat) = (has(layout::CACHESTAT), has(layout::DCSTAT));
-        let (of_fd, of_socket) = (has(layout::FD), has(layout::SOCKET));
+        let published = segment.refresh()?;
+        let header = &published.header;
+        let (of_cachestat, of_dcstat) = (header.has_page_cache(), header.has_directory_cache());
+        let (of_fd, of_socket) = (header.has_files(), header.has_sockets());
         if !of_cachestat {
             cachestat.clear();
         }
         if !of_dcstat {
             dcstat.clear();
         }
-        let errors = of_fd.then(|| has(layout::FD_ERRORS));
+        let errors = of_fd.then(|| header.has_file_errors());
         if let Some(errors) = errors {
             fd.count_errors(errors);
             fd.start();

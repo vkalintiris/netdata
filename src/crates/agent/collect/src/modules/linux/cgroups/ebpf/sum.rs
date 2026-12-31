@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::{layout, segment::Published};
+use ebpf_shm::{Process, Published};
 
 /// The page cache of a cgroup during the last interval.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,20 +102,20 @@ fn percent_of_hits(hits: u64, misses: u64) -> u64 {
 pub(super) struct CachestatSum(Charges<Interval>);
 
 impl CachestatSum {
-    fn interval(row: &layout::Row) -> Interval {
-        (row.cachestat.ct, row.cachestat.ends)
+    fn interval(row: &Process) -> Interval {
+        (row.page_cache.ct, row.page_cache.ends)
     }
 
-    pub fn of(&mut self, pids: &[u32], published: &Published<'_>) -> Cachestat {
+    pub fn of(&mut self, pids: &[u32], published: &Published<'_, Process>) -> Cachestat {
         let mut sum = Cachestat::default();
-        for row in pids.iter().filter_map(|pid| published.row(*pid)) {
-            let sample = &row.cachestat;
-            if sample.ct == 0 || (sample.hit, sample.miss, sample.dirty) == (0, 0, 0) {
+        for row in pids.iter().filter_map(|pid| published.process(*pid)) {
+            let sample = &row.page_cache;
+            if sample.ct == 0 || (sample.hits, sample.misses, sample.dirty) == (0, 0, 0) {
                 continue;
             }
             if self.0.take(row.pid, Self::interval(row)) {
-                sum.hit = sum.hit.wrapping_add(sample.hit);
-                sum.miss = sum.miss.wrapping_add(sample.miss);
+                sum.hit = sum.hit.wrapping_add(sample.hits);
+                sum.miss = sum.miss.wrapping_add(sample.misses);
                 sum.dirty = sum.dirty.wrapping_add(sample.dirty);
             }
         }
@@ -123,8 +123,9 @@ impl CachestatSum {
         sum
     }
 
-    pub fn prune(&mut self, published: &Published<'_>) {
-        self.0.prune(|pid| published.row(pid).map(Self::interval));
+    pub fn prune(&mut self, published: &Published<'_, Process>) {
+        self.0
+            .prune(|pid| published.process(pid).map(Self::interval));
     }
 
     pub fn clear(&mut self) {
@@ -136,18 +137,16 @@ impl CachestatSum {
 pub(super) struct DcstatSum(Charges<u64>);
 
 impl DcstatSum {
-    pub fn of(&mut self, pids: &[u32], published: &Published<'_>) -> Dcstat {
+    pub fn of(&mut self, pids: &[u32], published: &Published<'_, Process>) -> Dcstat {
         let mut sum = Dcstat::default();
-        for row in pids.iter().filter_map(|pid| published.row(*pid)) {
-            let dc = &row.dc;
+        for row in pids.iter().filter_map(|pid| published.process(*pid)) {
+            let dc = &row.directory_cache;
             if dc.ct == 0 {
                 continue;
             }
-            let delta = |at: usize| {
-                let now = dc.current.get(at).copied().unwrap_or_default();
-                now.saturating_sub(dc.previous.get(at).copied().unwrap_or_default())
-            };
-            let (reference, slow, not_found) = (delta(0), delta(1), delta(2));
+            let reference = dc.now.all.saturating_sub(dc.before.all);
+            let slow = dc.now.slow.saturating_sub(dc.before.slow);
+            let not_found = dc.now.not_found.saturating_sub(dc.before.not_found);
             if (reference, slow, not_found) == (0, 0, 0) || !self.0.take(row.pid, dc.ct) {
                 continue;
             }
@@ -162,8 +161,9 @@ impl DcstatSum {
         sum
     }
 
-    pub fn prune(&mut self, published: &Published<'_>) {
-        self.0.prune(|pid| published.row(pid).map(|row| row.dc.ct));
+    pub fn prune(&mut self, published: &Published<'_, Process>) {
+        self.0
+            .prune(|pid| published.process(pid).map(|row| row.directory_cache.ct));
     }
 
     pub fn clear(&mut self) {
@@ -216,14 +216,14 @@ impl FdSum {
         self.sums += 1;
     }
 
-    pub fn of(&mut self, pids: &[u32], published: &Published<'_>, chart_every: u32) -> Fd {
+    pub fn of(&mut self, pids: &[u32], published: &Published<'_, Process>, chart_every: u32) -> Fd {
         let chart_every = chart_every.max(1);
         let now = self.sums;
         let mut sum = Fd::default();
         for &pid in pids {
             let sample = published
-                .row(pid)
-                .map(|row| &row.fd)
+                .process(pid)
+                .map(|row| &row.files)
                 .filter(|fd| fd.ct != 0);
             let every = match sample {
                 Some(fd) if fd.update_every != 0 => fd.update_every,
@@ -241,11 +241,11 @@ impl FdSum {
             let Some(sample) = sample else { continue };
             token.update_every = every;
             if sample.ct > token.ct {
-                token.rates.open = rate(sample.open, every);
-                token.rates.close = rate(sample.close, every);
+                token.rates.open = rate(sample.opened, every);
+                token.rates.close = rate(sample.closed, every);
                 if self.errors {
-                    token.rates.open_errors = rate(sample.open_errors, every);
-                    token.rates.close_errors = rate(sample.close_errors, every);
+                    token.rates.open_errors = rate(sample.open_failed, every);
+                    token.rates.close_errors = rate(sample.close_failed, every);
                 }
                 let holds = u64::from(every).div_ceil(u64::from(chart_every));
                 token.until = now + holds - 1;
@@ -263,7 +263,7 @@ impl FdSum {
     }
 
     /// Forgets processes that were not seen for an interval, unless what was counted is still published.
-    pub fn prune(&mut self, published: &Published<'_>, chart_every: u32) {
+    pub fn prune(&mut self, published: &Published<'_, Process>, chart_every: u32) {
         let now = self.sums;
         let chart_every = u64::from(chart_every.max(1));
         self.tokens.retain(|pid, token| {
@@ -273,16 +273,18 @@ impl FdSum {
             };
             let grace = every.div_ceil(chart_every).max(2);
             now.saturating_sub(token.seen) <= grace
-                || published.row(*pid).is_some_and(|row| row.fd.ct == token.ct)
+                || published
+                    .process(*pid)
+                    .is_some_and(|row| row.files.ct == token.ct)
         });
     }
 }
 
 /// The traffic is published as what happened in an interval: it is summed as it is, while the interval lasts.
-pub(super) fn socket(pids: &[u32], published: &Published<'_>, chart_every: u32) -> Socket {
+pub(super) fn socket(pids: &[u32], published: &Published<'_, Process>, chart_every: u32) -> Socket {
     let mut sum = Socket::default();
-    for row in pids.iter().filter_map(|pid| published.row(*pid)) {
-        let sample = &row.socket;
+    for row in pids.iter().filter_map(|pid| published.process(*pid)) {
+        let sample = &row.sockets;
         let every = match sample.update_every {
             0 => chart_every,
             every => every,
@@ -292,7 +294,7 @@ pub(super) fn socket(pids: &[u32], published: &Published<'_>, chart_every: u32) 
             sum.bytes_received = sum.bytes_received.wrapping_add(sample.bytes_received);
             sum.tcp_sent = sum.tcp_sent.wrapping_add(sample.tcp_sent);
             sum.tcp_received = sum.tcp_received.wrapping_add(sample.tcp_received);
-            sum.retransmit = sum.retransmit.wrapping_add(sample.retransmit);
+            sum.retransmit = sum.retransmit.wrapping_add(sample.retransmitted);
             sum.udp_sent = sum.udp_sent.wrapping_add(sample.udp_sent);
             sum.udp_received = sum.udp_received.wrapping_add(sample.udp_received);
             sum.connections_v4 = sum.connections_v4.wrapping_add(sample.connections_v4);

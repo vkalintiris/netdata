@@ -9,7 +9,7 @@ description = "Reads what ebpf-go.plugin publishes for the other plugins in shar
 [lints]
 workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[dependencies]
 nd-sys = { workspace = true }
 nix = { workspace = true, features = ["time", "user"] }
 tracing = { workspace = true }

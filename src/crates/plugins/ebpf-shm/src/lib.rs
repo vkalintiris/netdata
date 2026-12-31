@@ -19,8 +19,9 @@
 //!
 //! The numbers of a row are those of the last interval of the writer, which can last for many of the reader's. `ct` of each part changes
 //! when they are new.
+//!
+//! `ebpf-go.plugin` is only on Linux. Elsewhere this finds no segment.
 
-#![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
