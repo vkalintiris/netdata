@@ -19,7 +19,7 @@ use super::{
     resolve::{self, Resolver},
     store::{Store, Stores},
 };
-use crate::{Setup, modules::cgroups::Cgroup, modules::cgroups::Registry};
+use crate::{Setup, modules::linux::cgroups::Cgroup, modules::linux::cgroups::Registry};
 
 /// What a path turned out to be.
 enum Answer<'a> {

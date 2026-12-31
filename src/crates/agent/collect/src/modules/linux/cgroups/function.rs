@@ -12,8 +12,9 @@ use nd_text::{
     fields::{self, Field, FieldOptions, FieldSort, FieldTransform, FieldType},
 };
 
+use crate::modules::linux::ContainerInterface;
 use crate::{
-    Charts, ContainerInterface, Reading, Setup,
+    Charts, Reading, Setup,
     function_table::{bar_column, charts, columns, text_column},
 };
 

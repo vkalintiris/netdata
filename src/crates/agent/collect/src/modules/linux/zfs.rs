@@ -3,9 +3,10 @@
 
 use std::{fs, path::PathBuf, sync::Arc};
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef,
-    Separators, Setup, Start, Value, dim, proc_module,
+    Separators, Setup, Start, Value, dim,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module(

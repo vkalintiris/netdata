@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::{ChartDef, Env, Failure, Instance, ModuleDef, Start, Stop, Tick, dim};
 
-pub(super) const MODULE: ModuleDef = ModuleDef {
+pub(in crate::modules) const MODULE: ModuleDef = ModuleDef {
     name: "idlejitter",
     job: "measurements",
     plugin: "idlejitter.plugin",

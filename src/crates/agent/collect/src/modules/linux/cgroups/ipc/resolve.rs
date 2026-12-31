@@ -10,7 +10,7 @@ use std::{
 
 use super::store::{Store, bases, identity};
 use crate::{
-    modules::cgroups::{Cgroup, directory},
+    modules::linux::cgroups::{Cgroup, directory},
     read_once,
 };
 

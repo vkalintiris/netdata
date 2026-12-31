@@ -17,13 +17,13 @@ use std::{
 use indexmap::IndexMap;
 use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
 
+pub use function::MountPointsTable;
 pub(crate) use function::{HELP, Source};
-pub use function::{MountPoint, MountPointsTable};
 
+use super::mountinfo::{self, Mount};
 use crate::{
     ChartDef, Charts, Clock, Cx, Env, Factor, Failure, Instance, Module, ModuleDef, Reading,
     Section, Setup, Start, Table, Toggle, Value, dim,
-    mountinfo::{self, Mount},
 };
 
 use probe::{Call, Filesystems, Kernel, MAX_HELPERS, Prober, Sizes, Wait};

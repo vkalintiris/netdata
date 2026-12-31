@@ -3,11 +3,12 @@
 
 mod charts;
 
+use super::proc_module;
 use crate::{
     Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef, Separators, Start,
     Toggle,
     common::{PAGE_FAULTS, PageFaults},
-    proc_module, read_once, sys,
+    read_once, sys,
 };
 
 use charts::CHARTS;

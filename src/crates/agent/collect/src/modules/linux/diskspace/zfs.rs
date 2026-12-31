@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Duration};
 
 use nd_text::SimplePattern;
 
-use crate::mountinfo::Mount;
+use crate::modules::linux::mountinfo::Mount;
 
 const RECHECK: Duration = Duration::from_secs(300);
 

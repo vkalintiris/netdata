@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! The modules of the system and its memory over files made here. The expected values are those that the C daemon
 //! collects from the same files.
 

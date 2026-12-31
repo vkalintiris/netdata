@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/sys/kernel/random/entropy_avail`.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Start, dim, number,
-    proc_module,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module(

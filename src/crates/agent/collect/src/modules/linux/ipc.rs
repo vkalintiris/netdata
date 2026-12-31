@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use nd_base::Algorithm;
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Every, Failure, Instance, KeptFile,
     Module, ModuleDef, Separators, Start, Switch, Toggle, Value, common::SEMAPHORES, dim, number,
-    proc_module, read_once, sys,
+    read_once, sys,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("ipc", "ipc", Start::Module(start));

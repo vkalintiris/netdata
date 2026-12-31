@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! FreeBSD, from release 14 on: mostly `sysctl()`. Base FreeBSD mounts no `/proc`, so nothing here looks there.
+//!
+//! `disks`, `memory`, `ipc`, `protocols` and `network` have the structures of the kernel that the collectors read.
 
+pub mod disks;
 mod files;
 mod hardware;
+pub mod ipc;
 mod machine;
+pub mod memory;
+pub mod network;
 mod process;
+pub mod protocols;
 mod semaphore;
 mod signals;
 pub mod sysctl;

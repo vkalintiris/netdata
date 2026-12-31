@@ -6,11 +6,13 @@ use std::{sync::Arc, time::Duration};
 
 use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
 
+use super::ContainerInterface;
+use super::proc_module;
 use crate::{
-    Attribute, ChartDef, Charts, ContainerInterface, Cx, Device, Devices, Env, Failure, Instance,
-    KeptFile, Module, ModuleDef, Separators, Start, Switch, Table, Toggle, Value, Var, dim,
+    Attribute, ChartDef, Charts, Cx, Device, Devices, Env, Failure, Instance, KeptFile, Module,
+    ModuleDef, Separators, Start, Switch, Table, Toggle, Value, Var, dim,
     network_interfaces::{Row, Traffic},
-    number, proc_module,
+    number,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {

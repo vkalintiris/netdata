@@ -9,10 +9,11 @@ use std::{
 use nd_base::Algorithm;
 use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, Dim, DimensionSpec, DynChart, DynDim, DynTable, Env,
     Every, Factor, Failure, Instance, Module, ModuleDef, Section, Start, Switch, Table, Toggle,
-    Value, Var, dim, number, proc_module, read_once,
+    Value, Var, dim, number, read_once,
 };
 
 pub(super) const MODULE: ModuleDef =

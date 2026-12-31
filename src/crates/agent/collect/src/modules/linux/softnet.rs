@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/softnet_stat`: a line of hexadecimal counters for each CPU.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Table, Value, dim, hex, proc_module,
+    Start, Table, Value, dim, hex,
 };
 
 pub(super) const MODULE: ModuleDef =

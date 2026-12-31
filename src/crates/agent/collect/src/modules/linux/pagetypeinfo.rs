@@ -4,9 +4,10 @@
 use nd_base::Algorithm;
 use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
 
+use super::proc_module;
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, proc_module, sys,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, sys,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {

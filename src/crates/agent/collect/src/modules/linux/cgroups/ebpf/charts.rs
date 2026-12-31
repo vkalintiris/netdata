@@ -11,7 +11,7 @@ use nd_base::Algorithm;
 use super::{FD_SCALE, Reader, Round, Values};
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Instance, ModuleDef, Value,
-    modules::cgroups::{Cgroup, MODULE, Snapshot, collector::Source},
+    modules::linux::cgroups::{Cgroup, MODULE, Snapshot, collector::Source},
 };
 
 /// The priorities of containers and of services start here.
@@ -344,7 +344,7 @@ fn one(cx: &Cx<'_>, chart: &mut DynChart, id: &'static str, value: i64, divisor:
     chart.update(cx, [dimension(id, value, 1, divisor)]);
 }
 
-pub(in crate::modules::cgroups) struct Charts {
+pub(in crate::modules::linux::cgroups) struct Charts {
     containers: Kind,
     services: Kind,
     reader: Reader,

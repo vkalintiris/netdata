@@ -3,9 +3,10 @@
 
 use std::{fs, path::PathBuf};
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Section, Separators,
-    Start, Toggle, Value, dim, number, proc_module,
+    Start, Toggle, Value, dim, number,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module(SECTION_NAME, "numa", Start::Module(start));

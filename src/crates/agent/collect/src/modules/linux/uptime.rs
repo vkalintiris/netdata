@@ -3,9 +3,10 @@
 
 use nix::time::{ClockId, clock_gettime};
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, decimal, dim, proc_module,
+    Value, decimal, dim,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/uptime", "uptime", Start::Module(start));

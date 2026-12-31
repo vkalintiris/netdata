@@ -22,7 +22,8 @@ use std::{
 use nd_text::pattern::SimplePattern;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
-use crate::{ContainerInterface, Label, Stop};
+use crate::modules::linux::ContainerInterface;
+use crate::{Label, Stop};
 
 /// What runs a cgroup. The numbers are those of the protocol of `netipc`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

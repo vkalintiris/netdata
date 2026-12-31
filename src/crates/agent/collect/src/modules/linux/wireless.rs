@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/wireless`.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Switch, Table, Toggle, Value, decimal, dim, hex, number, proc_module,
+    Start, Switch, Table, Toggle, Value, decimal, dim, hex, number,
 };
 
 pub(super) const MODULE: ModuleDef =

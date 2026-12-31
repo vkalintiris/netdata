@@ -11,14 +11,15 @@ mod tests;
 
 use std::{array, sync::Arc};
 
-pub use function::{BlockDevice, BlockDevicesTable};
+pub use function::BlockDevicesTable;
 pub(crate) use function::{HELP, Source};
 
+use super::{mountinfo, proc_module};
 use crate::{
     Charts, Cx, Device, Devices, Env, Failure, Instance, KeptFile, Module, ModuleDef, Reading,
     Separators, Setup, Start, Table,
     common::{DISK, Disk as Sample, SYSTEM_IO, SystemIo},
-    mountinfo, number, proc_module,
+    number,
 };
 
 use bcache::{ALLOCATIONS, Allocations, Bcache, STATS, Stats};

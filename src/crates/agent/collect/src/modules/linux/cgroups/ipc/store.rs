@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
-use crate::modules::cgroups::{Cgroup, Hierarchy, Registry, Snapshot, directory};
+use crate::modules::linux::cgroups::{Cgroup, Hierarchy, Registry, Snapshot, directory};
 
 /// The longest name and path that the C daemon sends.
 const NAME_MAX: usize = 254;

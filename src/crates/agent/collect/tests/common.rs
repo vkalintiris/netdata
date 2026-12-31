@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use nd_collect::{
     ChartDef, Cx, Env, Failure, Instance, MemoryOptions, ModuleDef, Recorder, Setup, Start, Tick,
-    common, proc_module,
+    common,
 };
 
 #[test]
 fn common_charts_are_well_formed() {
-    const MODULE: ModuleDef = proc_module(
-        "test",
+    const MODULE: ModuleDef = ModuleDef::new(
+        "test.plugin",
         "test",
         Start::Module(|_| Err(Failure::disable("not used"))),
     );
@@ -52,5 +52,5 @@ fn common_charts_are_well_formed() {
     ];
     assert_eq!(charts.keys().collect::<Vec<_>>(), expected);
     assert_eq!(charts["disk.x"].plugin, "proc");
-    assert_eq!(charts["system.ram"].plugin, "proc.plugin");
+    assert_eq!(charts["system.ram"].plugin, "test.plugin");
 }

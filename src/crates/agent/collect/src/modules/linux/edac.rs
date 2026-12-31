@@ -6,9 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, Start, Value, dim, number,
-    proc_module, read_once,
+    read_once,
 };
 
 pub(super) const MODULE: ModuleDef =

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{ffi::OsString, path::Path, path::PathBuf, sync::Arc};
+use std::path::Path;
 
 use nd_collect_framework::function_table::Published;
 
-use crate::{
-    Interfaces, NetworkInterfaces, Number, Options, Separators, Setup,
-    modules::{cgroups, diskspace, diskstats},
-    read_once,
-};
+use super::{Interfaces, cgroups, diskspace, diskstats};
+use crate::{NetworkInterfaces, Number, Separators, read_once};
 
 /// What the modules of the daemon know together, and what one offers to another.
 #[derive(Default)]
@@ -32,31 +29,18 @@ pub struct Shared {
     pub(crate) mount_points: Published<diskspace::Source>,
 }
 
-/// What the modules need, on this host.
-pub fn setup(
-    options: Arc<dyn Options>,
-    host_prefix: PathBuf,
-    update_every: u32,
-    virtualization: String,
-    child_environment: Arc<[(String, OsString)]>,
-) -> Arc<Setup> {
-    let mounts = read_once(Path::new("/proc/self/mounts")).unwrap_or_default();
-    let is_lxcfs = |line| {
-        Separators::SPACE
-            .first::<2>(line)
-            .is_some_and(|[source, point]| source == "lxcfs" && point.starts_with("/proc"))
-    };
-    let shared = Shared {
-        in_lxc: mounts.lines().any(is_lxcfs),
-        virtualization,
-        ..Shared::default()
-    };
-    Setup::new(
-        options,
-        host_prefix,
-        update_every,
-        child_environment,
-        shared,
-        Arc::default(),
-    )
+impl Shared {
+    pub(crate) fn of_this_host(virtualization: String) -> Self {
+        let mounts = read_once(Path::new("/proc/self/mounts")).unwrap_or_default();
+        let is_lxcfs = |line| {
+            Separators::SPACE
+                .first::<2>(line)
+                .is_some_and(|[source, point]| source == "lxcfs" && point.starts_with("/proc"))
+        };
+        Self {
+            in_lxc: mounts.lines().any(is_lxcfs),
+            virtualization,
+            ..Self::default()
+        }
+    }
 }

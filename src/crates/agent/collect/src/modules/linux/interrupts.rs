@@ -5,9 +5,10 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use nd_base::Algorithm;
 
+use super::proc_module;
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, proc_module,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number,
 };
 
 pub(super) const MODULE: ModuleDef =

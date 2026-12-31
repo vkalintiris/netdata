@@ -10,7 +10,8 @@ use std::{
 use indexmap::IndexMap;
 use nd_text::sanitize;
 
-use crate::{ContainerInterface, Env, read_once};
+use crate::modules::linux::ContainerInterface;
+use crate::{Env, read_once};
 
 use super::{
     config::{self, Config},
@@ -519,7 +520,7 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryOptions, Setup, modules::cgroups::MODULE};
+    use crate::{MemoryOptions, Setup, modules::linux::cgroups::MODULE};
 
     #[test]
     fn names_from_paths() {

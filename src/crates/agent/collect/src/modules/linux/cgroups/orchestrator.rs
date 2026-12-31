@@ -117,13 +117,13 @@ pub(super) fn detect(id: &str, proxmox: bool) -> Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::cgroups::config::{SERVICES, pattern};
+    use crate::modules::linux::cgroups::config::{SERVICES, pattern};
 
     // The answers of `discovery_classify_orchestrator()` of C, compiled from its sources and fed these paths (those of its
     // own test among them): path, whether this is a Proxmox host, and the number.
     #[test]
     fn as_c_tells_them() {
-        let cases = include_str!("../../../tests/fixtures/cgroups/orchestrator.tsv");
+        let cases = include_str!("../../../../tests/fixtures/cgroups/orchestrator.tsv");
         let services = pattern(SERVICES);
         for line in cases.lines() {
             let mut fields = line.split('\t');

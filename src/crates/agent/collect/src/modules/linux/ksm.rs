@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/sys/kernel/mm/ksm`: the pages that the kernel merged because they are the same.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, dim, number, proc_module, sys,
+    Value, dim, number, sys,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/sys/kernel/mm/ksm", "ksm", Start::Module(start));

@@ -18,7 +18,7 @@ use netipc::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::{MemoryOptions, Recorder, Setup, modules::cgroups::MODULE};
+use crate::{MemoryOptions, Recorder, Setup, modules::linux::cgroups::MODULE};
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const PROFILES: u32 = PROFILE_BASELINE | PROFILE_SHM_HYBRID | PROFILE_SHM_FUTEX;

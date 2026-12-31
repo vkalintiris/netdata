@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/sockstat6`.
 
+use super::proc_module;
 use super::sockstat::read_sections;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef, Start,
-    Switch, Toggle, dim, proc_module,
+    Switch, Toggle, dim,
 };
 
 pub(super) const MODULE: ModuleDef =

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/rpc/nfsd`: the NFS server. A section of the file is shown when something in it is not zero.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, DynChart, Env, Failure, Instance, KeptFile, Module, ModuleDef,
-    Separators, Start, Switch, Value, dim, number, proc_module,
+    Separators, Start, Switch, Value, dim, number,
 };
 
 use super::nfs::{counts, section};

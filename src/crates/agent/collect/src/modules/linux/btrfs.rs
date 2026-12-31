@@ -7,9 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, Env, Every, Failure, Instance, Module, ModuleDef, Start,
-    Switch, Table, Toggle, Value, dim, number, proc_module, read_once, signed,
+    Switch, Table, Toggle, Value, dim, number, read_once, signed,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/sys/fs/btrfs", "btrfs", Start::Module(start));

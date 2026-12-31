@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! Filesystems, NFS and hardware over trees made here. The expected charts are those that the C daemon shows for such
 //! trees (`tools/compare_charts.py` with their path options).
 

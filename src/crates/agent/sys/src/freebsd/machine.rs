@@ -61,9 +61,7 @@ pub fn machine_id() -> impl Iterator<Item = String> {
 ///
 /// Its first half is zero, which tells it from a UUID, and the second is the number.
 pub fn boot_id() -> Option<[u8; 16]> {
-    let value = sysctl::bytes(c"kern.boottime").ok()?;
-    // SAFETY: the value is one `timeval`, which is two numbers
-    let started = unsafe { sysctl::structures::<libc::timeval>(&value) }.next()?;
+    let started: libc::timeval = sysctl::structure(c"kern.boottime").ok()?;
     let second = u64::try_from(started.tv_sec).ok().filter(|s| *s > 0)?;
     let mut id = [0; 16];
     let (_, half) = id.split_at_mut(8);

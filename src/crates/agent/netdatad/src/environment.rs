@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nd_collect::modules::cgroups;
+use nd_collect::{IniOptions, modules};
 use nd_process::{Directories, PluginEnv, Registry};
 use nd_system_info::timezone::{self, Sources, Timezone};
 
@@ -90,12 +90,12 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
         log: found.log,
         system_info: Vec::new(),
     };
-    let name_timeout = plugins::cgroup_name_timeout(config);
-    let more = vec![
-        (
-            cgroups::NAME_TIMEOUT_VARIABLE.to_owned(),
-            cgroups::name_timeout_ms(name_timeout).to_string().into(),
-        ),
+    let of_collectors = modules::variables_of_children(&IniOptions(settings.config.clone()));
+    let mut more: Vec<(String, OsString)> = of_collectors
+        .into_iter()
+        .map(|(name, value)| (name, value.into()))
+        .collect();
+    more.extend([
         (
             "NETDATA_CONF_CPUS".to_owned(),
             settings.threads.cpus.to_string().into(),
@@ -106,7 +106,7 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
             "UV_THREADPOOL_SIZE".to_owned(),
             settings.threads.worker_threads.to_string().into(),
         ),
-    ];
+    ]);
     (env, more)
 }
 

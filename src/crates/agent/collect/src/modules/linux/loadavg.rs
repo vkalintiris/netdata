@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/loadavg`.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Switch, Value, Var, decimal, dim, number, proc_module, read_once,
+    Switch, Value, Var, decimal, dim, number, read_once,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/loadavg", "loadavg", Start::Module(start));

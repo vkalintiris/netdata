@@ -9,11 +9,8 @@ use std::{
 
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, TMPFS_MAGIC, statfs};
 
-use crate::{
-    Env, Helper, Line, Stop,
-    mountinfo::{self, Mount},
-    read_once,
-};
+use crate::modules::linux::mountinfo::{self, Mount};
+use crate::{Env, Helper, Line, Stop, read_once};
 
 use super::record::Hierarchy;
 

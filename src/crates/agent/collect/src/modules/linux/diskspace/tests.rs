@@ -11,7 +11,7 @@ use std::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::{MemoryOptions, Recorder, Tick, functions::MountPointsTable};
+use crate::{MemoryOptions, Recorder, Tick};
 
 #[derive(Default)]
 struct Held {

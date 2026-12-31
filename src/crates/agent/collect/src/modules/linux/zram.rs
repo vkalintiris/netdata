@@ -3,9 +3,10 @@
 
 use std::fs;
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Table, Value, dim, number, proc_module, read_once,
+    Table, Value, dim, number, read_once,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/sys/block/zram", "zram", Start::Module(start));

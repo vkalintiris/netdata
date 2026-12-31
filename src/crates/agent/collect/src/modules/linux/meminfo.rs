@@ -5,11 +5,12 @@ mod charts;
 
 use std::sync::Arc;
 
+use super::proc_module;
 use crate::{
     Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef, Separators, Setup,
     Start,
     common::{MEMORY, Memory, SWAP, Swap},
-    proc_module, read_once,
+    read_once,
 };
 
 use charts::{CHARTS, SWAPPING};

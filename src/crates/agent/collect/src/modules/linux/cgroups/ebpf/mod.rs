@@ -21,7 +21,7 @@ use self::{
     segment::Segment,
     sum::{CachestatSum, DcstatSum, FdSum},
 };
-use crate::modules::cgroups::Snapshot;
+use crate::modules::linux::cgroups::Snapshot;
 
 /// The values of one cgroup. None: the plugin does not publish this now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,7 +37,7 @@ struct Values {
 struct Round {
     /// The plugin counts failed calls on files too. None: it says nothing of files now.
     fd_errors: Option<bool>,
-    /// Of each enabled cgroup, by [`Cgroup::instance`](crate::modules::cgroups::Cgroup::instance).
+    /// Of each enabled cgroup, by [`Cgroup::instance`](crate::modules::linux::cgroups::Cgroup::instance).
     cgroups: HashMap<u64, Values>,
 }
 

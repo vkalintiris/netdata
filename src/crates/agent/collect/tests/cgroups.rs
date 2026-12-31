@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! Discovery over trees of directories that stand for those of the kernel, with helpers that answer from a table.
 //!
 //! The fixtures `tests/fixtures/cgroups/*.json` hold what the C daemon did with the same trees, tables and options: it ran
@@ -15,7 +16,7 @@ use std::{
 
 use nd_collect::{
     MemoryOptions, Recorder, Setup,
-    modules::cgroups::{
+    modules::linux::cgroups::{
         Cgroup, Disabled, Discovery, Hierarchy, MODULE, Orchestrator, Snapshot, State,
     },
 };

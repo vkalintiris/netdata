@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/stat/synproxy`: a line of titles, then hexadecimal counters for each CPU.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Switch, Toggle, dim, hex, proc_module,
+    Switch, Toggle, dim, hex,
 };
 
 pub(super) const MODULE: ModuleDef =

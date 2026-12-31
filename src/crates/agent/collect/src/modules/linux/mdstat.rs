@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, Env, Failure, Instance,
     KeptFile, Module, ModuleDef, Separators, Start, Table, Toggle, Value, decimal, dim, number,
-    proc_module, read_once,
+    read_once,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/mdstat", "mdstat", Start::Module(start));

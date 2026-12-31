@@ -76,7 +76,7 @@ impl Fixture {
 
     /// The rows of the Function of containers.
     fn rows(&self) -> usize {
-        let table = crate::functions::cgroups_table(&self.setup, false, "host", 0);
+        let table = crate::modules::linux::functions::cgroups_table(&self.setup, false, "host", 0);
         let table: serde_json::Value = serde_json::from_slice(&table).unwrap();
         table["data"].as_array().unwrap().len()
     }
@@ -197,7 +197,7 @@ fn a_cgroup_that_is_gone_takes_its_charts_and_its_row() {
 fn the_time_for_a_name_fits_in_32_bits() {
     let given = [-1, 0, 120, 2_147_483, 2_147_484, i64::MAX];
     let expected = [0, 0, 120_000, 2_147_483_000, 2_147_483_647, 2_147_483_647];
-    assert_eq!(given.map(super::name_timeout_ms), expected);
+    assert_eq!(given.map(super::config::name_timeout_ms), expected);
 }
 
 #[test]
@@ -207,7 +207,8 @@ fn a_service_that_restarts_keeps_its_charts() {
     f.collect();
     let cgroups = f.setup.clone();
     let cgroups = &cgroups.shared.cgroups;
-    let instance = |of: &crate::modules::cgroups::Registry| of.snapshot().cgroups[0].instance;
+    let instance =
+        |of: &crate::modules::linux::cgroups::Registry| of.snapshot().cgroups[0].instance;
     let before = instance(cgroups);
     // the update falls into the moment without a cgroup: a scan now would forget the service
     f.remove(id);

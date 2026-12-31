@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! The four modules over files made here. The expected charts are those that the C daemon shows for the same files
 //! (`tools/compare_charts.py`).
 
 use std::{fs, path::Path};
 
-use nd_collect::{ContainerInterface, Failure, Label, ModuleDef, Rig, modules};
+use nd_collect::modules::linux::ContainerInterface;
+use nd_collect::{Failure, Label, ModuleDef, Rig, modules};
 use tempfile::TempDir;
 
 fn module(name: &str) -> &'static ModuleDef {

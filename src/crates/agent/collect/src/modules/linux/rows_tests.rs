@@ -6,12 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{cgroups, diskspace, diskstats};
 use crate::{
     Body, Cx, Env, Failure, MemoryOptions, Module, ModuleDef, Reading, Recorder, Running, Setup,
-    Shared, Start, modules,
-    modules::{cgroups, diskspace, diskstats},
-    network_interfaces::Row,
-    start,
+    Shared, Start, modules, network_interfaces::Row, start,
 };
 
 /// A row for each Function of the collectors.

@@ -18,7 +18,7 @@
 )]
 
 #[cfg(target_os = "freebsd")]
-mod freebsd;
+pub mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
 mod unix;
@@ -63,8 +63,6 @@ pub use unix::files::{
 };
 pub use unix::semaphore::NamedSemaphore;
 
-// what only one system has
-#[cfg(target_os = "freebsd")]
-pub use freebsd::sysctl;
+// what only one system has; the collectors of FreeBSD use its module by name
 #[cfg(target_os = "linux")]
 pub use linux::HardwarePaths;

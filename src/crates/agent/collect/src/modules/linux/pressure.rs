@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/pressure`: the share of time in which tasks waited for a resource.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Dim, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Value, dim, number, proc_module,
+    Start, Value, dim, number,
 };
 
 pub(super) const MODULE: ModuleDef =

@@ -4,9 +4,10 @@
 
 use std::path::PathBuf;
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Every, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
-    Start, Switch, Toggle, Value, dim, hex, number, proc_module, read_once,
+    Start, Switch, Toggle, Value, dim, hex, number, read_once,
 };
 
 const SECTION: &str = "plugin:proc:/proc/net/stat/nf_conntrack";

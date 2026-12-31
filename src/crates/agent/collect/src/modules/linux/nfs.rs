@@ -3,9 +3,10 @@
 
 use nd_base::Algorithm;
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Value, dim, number, proc_module,
+    Module, ModuleDef, Separators, Start, Switch, Value, dim, number,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/net/rpc/nfs", "nfs", Start::Module(start));

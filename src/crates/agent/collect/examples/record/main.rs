@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg_attr(target_os = "freebsd", path = "freebsd.rs")]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+mod system;
+
 use nd_base::{DbMode, Seconds};
 use nd_collect::{
-    Attribute, ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Gone, HostSink, Instance,
-    KeptFile, MemoryOptions, Reading, Recorder, Setup, Sink, Tick, Value, dim, functions,
-    functions::{BlockDevicesTable, MountPointsTable},
-    modules,
-    modules::network_protocols::{Reader, Sample, reply},
-    start,
+    ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Gone, HostSink, Instance, MemoryOptions,
+    Reading, Recorder, Setup, Sink, Tick, Value, dim, modules, start,
 };
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{Host, HostSpec, HostTier, Hosts, Settings};
@@ -57,14 +57,14 @@ fn main() {
     };
     let running = start(modules::ALL, &setup, Arc::new(sink));
 
-    let mut protocols = Reader::new(&setup.host_prefix);
+    let mut functions = system::Functions::new(&setup);
     let clock = Instant::now();
     let mut tables = serde_json::Map::new();
     for second in 1..=seconds {
         std::thread::sleep(Duration::from_secs(second).saturating_sub(clock.elapsed()));
-        let sample = protocols.sample(|| clock.elapsed());
+        functions.sample(clock.elapsed());
         if second + SNAPSHOTS > seconds {
-            for (name, table) in snapshot(&setup, &sample) {
+            for (name, table) in snapshot(&setup, &functions) {
                 let all = tables.entry(name).or_insert_with(|| json!([]));
                 all.as_array_mut().expect("a list").push(table);
             }
@@ -122,7 +122,7 @@ fn model(seconds: u64, now: Seconds) -> (Arc<Hosts>, Arc<Host>) {
         machine_guid: "11111111-1111-1111-1111-111111111111",
         hostname: "compare",
         registry_hostname: "",
-        os: "linux",
+        os: std::env::consts::OS,
         timezone: "UTC",
         abbreviated_timezone: "UTC",
         utc_offset: 0,
@@ -164,24 +164,16 @@ fn points(host: &Host, chart: &str, dimension: &str, after: Seconds) -> Vec<Json
 }
 
 /// Every Function as it answers now.
-fn snapshot(setup: &Setup, protocols: &Sample) -> [(&'static str, Json); 6] {
-    let parse = |table: &[u8]| -> Json { serde_json::from_slice(table).expect("JSON") };
+fn snapshot(setup: &Setup, functions: &system::Functions) -> Vec<(&'static str, Json)> {
     let now = now_seconds();
     let interfaces = &setup.shared.network_interfaces;
-    let disks = BlockDevicesTable::read(setup).to_json("compare", now);
-    let mounts = MountPointsTable::read(setup).to_json("compare", now);
-    let cgroups = |services| parse(&functions::cgroups_table(setup, services, "compare", now));
-    [
-        (
-            "network-interfaces",
-            parse(&interfaces.table("compare", 1, now)),
-        ),
-        ("block-devices", parse(&disks)),
-        ("mount-points", parse(&mounts)),
-        ("network-protocols", parse(&reply(protocols, false).body)),
-        ("containers-vms", cgroups(false)),
-        ("systemd-services", cgroups(true)),
-    ]
+    let mut tables = functions.tables(setup, now);
+    tables.push(("network-interfaces", interfaces.table("compare", 1, now)));
+    let parse = |table: Vec<u8>| serde_json::from_slice(&table).expect("JSON");
+    tables
+        .into_iter()
+        .map(|(name, table)| (name, parse(table)))
+        .collect()
 }
 
 /// Describes the charts to the recorder and feeds them to the data model.
@@ -331,18 +323,7 @@ fn cost(options: Arc<MemoryOptions>) {
         sample[0] += 1;
         charts.update(&cx, black_box(&sample));
     });
-    for path in ["/proc/loadavg", "/proc/meminfo", "/proc/net/dev"] {
-        let mut file = KeptFile::open(path).expect("the file");
-        measure(&format!("reading {path}, kept open"), 1, || {
-            black_box(file.read().expect("the content"));
-        });
-    }
-    for keep in [false, true] {
-        let mut file = Attribute::new("/sys/class/net/lo/mtu").keep_open(keep);
-        measure(&format!("an attribute, kept open: {keep}"), 1, || {
-            black_box(file.number(Duration::ZERO));
-        });
-    }
+    system::cost_of_files();
     for module in modules::ALL {
         let Some(start) = module.start.module() else {
             continue;

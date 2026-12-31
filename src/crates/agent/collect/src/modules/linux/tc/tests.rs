@@ -5,7 +5,7 @@ use super::*;
 use crate::{MemoryOptions, Recorder, Setup, Sink, Start};
 
 /// What `tc -s` prints for an HTB tree and for a tree of disciplines, with the lines the helper adds.
-const RECORDED: &str = include_str!("../../../tests/fixtures/tc-htb.txt");
+const RECORDED: &str = include_str!("../../../../tests/fixtures/tc-htb.txt");
 
 struct Run {
     tc: Tc,

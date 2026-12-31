@@ -7,7 +7,8 @@ use std::{fs, os::unix::fs::symlink, path::Path};
 use tempfile::TempDir;
 
 use super::*;
-use crate::{Rig, functions::BlockDevicesTable, proc_module};
+use crate::Rig;
+use crate::modules::linux::proc_module;
 
 fn numbers(path: &Path) -> Option<(u64, u64)> {
     let text = fs::read_to_string(path).ok()?;

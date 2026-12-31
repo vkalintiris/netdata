@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/sys/fs/file-nr`: open files of the whole system.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Value, dim, number, proc_module,
+    Value, dim, number,
 };
 
 pub(super) const MODULE: ModuleDef =

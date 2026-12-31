@@ -5,9 +5,8 @@ use std::{fs, os::unix::fs::MetadataExt, path::Path, path::PathBuf};
 
 use nix::unistd::{AccessFlags, access};
 
-use crate::{
-    ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, Start, dim, proc_module,
-};
+use super::proc_module;
+use crate::{ChartDef, Charts, Cx, Env, Failure, Instance, Module, ModuleDef, Start, dim};
 
 pub(super) const MODULE: ModuleDef = proc_module(
     "/run/reboot_required",

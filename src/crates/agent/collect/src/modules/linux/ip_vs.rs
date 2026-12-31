@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/ip_vs_stats`: two lines of titles and one of hexadecimal totals.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators, Start,
-    Switch, dim, hex, proc_module,
+    Switch, dim, hex,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {

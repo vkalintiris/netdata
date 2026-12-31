@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::{
-    modules::cgroups::{Hierarchy, directory},
+    modules::linux::cgroups::{Hierarchy, directory},
     read_once,
 };
 

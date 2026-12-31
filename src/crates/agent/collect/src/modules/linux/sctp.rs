@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/sctp/snmp`.
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Env, Failure, Instance, KeptFile, Key, Keys, Module, ModuleDef,
-    Separators, Start, Switch, Toggle, dim, proc_module,
+    Separators, Start, Switch, Toggle, dim,
 };
 
 pub(super) const MODULE: ModuleDef =

@@ -6,9 +6,10 @@ mod counters;
 
 use self::charts::{NETSTAT_CHARTS, SNMP_CHARTS, SNMP6_CHARTS};
 use self::counters::{ICMP, ICMP_MSG, IP, IP_EXT, Net, SNMP6, TCP, TCP_EXT, UDP, UDP_LITE};
+use super::proc_module;
 use crate::{
     Charts, Cx, Env, Failure, Instance, KeptFile, Keys, Module, ModuleDef, Separators, Start,
-    proc_module, signed,
+    signed,
 };
 
 pub(super) const MODULE: ModuleDef =

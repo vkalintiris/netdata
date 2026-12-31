@@ -16,7 +16,8 @@ use std::{
 use nd_functions::{Definition, HostFunctions, Origin, Reply, access_from_name, local, status};
 use nd_text::{JsonOptions, JsonWriter};
 
-use crate::{Clock, ModuleDef, Setup, Start, proc_module};
+use super::proc_module;
+use crate::{Clock, ModuleDef, Setup, Start};
 
 const NAME: &str = "network-protocols";
 const HELP: &str =

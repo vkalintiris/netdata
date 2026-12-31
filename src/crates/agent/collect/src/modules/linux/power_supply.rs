@@ -9,9 +9,10 @@ use std::{
 
 use nd_base::Algorithm;
 
+use super::proc_module;
 use crate::{
     Attribute, ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, DynTable,
-    Env, Failure, Instance, Module, ModuleDef, Start, Table, common, dim, number, proc_module,
+    Env, Failure, Instance, Module, ModuleDef, Start, Table, common, dim, number,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module(

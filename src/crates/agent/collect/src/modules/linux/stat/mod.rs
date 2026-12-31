@@ -4,11 +4,12 @@
 mod cpuidle;
 mod sensors;
 
+use super::proc_module;
 use crate::{
     ChartDef, Charts, Cx, Dim, Env, Failure, Instance, KeptFile, Module, ModuleDef, Separators,
     Start, Switch, Table, Value,
     common::{PROCESSES, Processes},
-    dim, number, proc_module,
+    dim, number,
 };
 
 use cpuidle::Cpuidle;

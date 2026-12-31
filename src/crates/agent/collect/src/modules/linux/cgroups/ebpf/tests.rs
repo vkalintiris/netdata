@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     Cx, MemoryOptions, Recorder, Setup, Tick,
-    modules::cgroups::{Cgroup, Hierarchy, MODULE, State, collector::Source},
+    modules::linux::cgroups::{Cgroup, Hierarchy, MODULE, State, collector::Source},
 };
 
 /// Held or not, and how often it was tried.

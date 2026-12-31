@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/softirqs`.
 
+use super::proc_module;
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, proc_module,
+    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number,
 };
 
 use super::interrupts::{MAX_NAME, cpu_count, per_core_instance, truncated};

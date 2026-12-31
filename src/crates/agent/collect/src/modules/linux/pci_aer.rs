@@ -11,9 +11,10 @@ use nd_base::Algorithm;
 
 use nd_text::sanitize;
 
+use super::proc_module;
 use crate::{
     ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Value, number, proc_module,
+    Module, ModuleDef, Separators, Start, Value, number,
 };
 
 pub(super) const MODULE: ModuleDef =

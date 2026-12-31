@@ -6,7 +6,7 @@ use std::{path::PathBuf, time::Duration};
 use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
 use nix::unistd::{AccessFlags, access};
 
-use crate::{Env, Toggle};
+use crate::{Env, Options, Toggle};
 
 use super::{detect, record::Hierarchy};
 
@@ -55,15 +55,22 @@ pub(super) fn pattern(list: &str) -> SimplePattern {
 }
 
 /// The option in `[plugin:cgroups]` for how long `cgroup-name` may take, and its default in seconds.
-pub const NAME_TIMEOUT: (&str, i64) = ("cgroup-name timeout", 120);
+const NAME_TIMEOUT: (&str, i64) = ("cgroup-name timeout", 120);
 /// The variable that tells it to `cgroup-name`. C gives it to all children.
-pub const NAME_TIMEOUT_VARIABLE: &str = "NETDATA_CGROUP_NAME_TIMEOUT_MS";
+pub(super) const NAME_TIMEOUT_VARIABLE: &str = "NETDATA_CGROUP_NAME_TIMEOUT_MS";
 
 /// The value of the variable; 0 is no limit. The helper reads 32 bits with a sign (`cgroup_name_timeout_ms_from_seconds()`).
-pub fn name_timeout_ms(seconds: i64) -> u32 {
+pub(super) fn name_timeout_ms(seconds: i64) -> u32 {
     let most = i32::MAX.unsigned_abs();
     let ms = seconds.max(0).saturating_mul(1000);
     u32::try_from(ms).map_or(most, |ms| ms.min(most))
+}
+
+/// The variable with its value, for the children of the daemon.
+pub fn name_timeout_variable(options: &dyn Options) -> (String, String) {
+    let seconds = options.seconds("plugin:cgroups", NAME_TIMEOUT.0, NAME_TIMEOUT.1);
+    let value = name_timeout_ms(seconds).to_string();
+    (NAME_TIMEOUT_VARIABLE.to_owned(), value)
 }
 
 pub(super) fn read(env: &Env) -> Config {

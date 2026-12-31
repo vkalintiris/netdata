@@ -6,7 +6,7 @@ use crate::{
     sys::{ClockState, clock_state},
 };
 
-pub(super) const MODULE: ModuleDef = ModuleDef {
+pub(in crate::modules) const MODULE: ModuleDef = ModuleDef {
     name: "timex",
     job: "clock check",
     plugin: "timex.plugin",
