@@ -26,7 +26,6 @@
   "network --cgroup /sys/fs/cgroup/custom/one.two/leaf",
   "network --cgroup /sys/fs/cgroup/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
   "network --cgroup /sys/fs/cgroup/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
-  "network --cgroup /sys/fs/cgroup/machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
   "network --cgroup /sys/fs/cgroup/podman",
   "network --cgroup /sys/fs/cgroup/podman/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
  ],
@@ -93,13 +92,6 @@
    "context": "",
    "labels": {
     "cgroup_name": "/machine.slice/libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope/container",
-    "image": "[none]"
-   }
-  },
-  "cgroup_machine-slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-scope": {
-   "context": "",
-   "labels": {
-    "cgroup_name": "/machine.slice/libpod-conmon-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope",
     "image": "[none]"
    }
   },

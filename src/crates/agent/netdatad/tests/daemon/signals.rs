@@ -204,15 +204,20 @@ fn a_new_metadata_database_is_told_of() {
     assert!(running.stop(Signal::SIGTERM).success());
 }
 
-/// A script that reads the errors of `netdata` must not wait for as long as the daemon runs.
+/// A script that reads the output of `netdata` must not wait for as long as the daemon runs.
 #[test]
-fn a_daemon_in_the_background_lets_go_of_the_stderr_of_its_caller() {
+fn a_daemon_in_the_background_lets_go_of_the_output_of_its_caller() {
     let agent = Agent::new();
-    let mut caller = agent.daemon().stderr(Stdio::piped()).spawn().unwrap();
-    let mut errors = caller.stderr.take().unwrap();
+    let (mut output, both) = std::io::pipe().unwrap();
+    let mut caller = agent
+        .daemon()
+        .stdout(both.try_clone().unwrap())
+        .stderr(both)
+        .spawn()
+        .unwrap();
     let (tell, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = errors.read_to_end(&mut Vec::new());
+        let _ = output.read_to_end(&mut Vec::new());
         let _ = tell.send(());
     });
     assert!(caller.wait().unwrap().success());
@@ -225,5 +230,5 @@ fn a_daemon_in_the_background_lets_go_of_the_stderr_of_its_caller() {
     wait_for("the daemon to end", || {
         (!agent.at("run/netdata.pid").exists()).then_some(())
     });
-    assert!(ended.is_ok(), "the daemon holds the stderr of its caller");
+    assert!(ended.is_ok(), "the daemon holds the output of its caller");
 }

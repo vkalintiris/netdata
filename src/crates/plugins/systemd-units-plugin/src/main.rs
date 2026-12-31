@@ -16,6 +16,8 @@ mod systemd;
 mod table;
 mod unit;
 
+use std::path::Path;
+
 use nd_plugin::{About, End, Plugin, Unknown, run};
 
 const BUS_VARIABLE: &str = "DBUS_SYSTEM_BUS_ADDRESS";
@@ -46,6 +48,12 @@ fn body(mut plugin: Plugin) -> Result<(), End> {
         .unwrap_or(bus::DEFAULT_ADDRESS)
         .to_string();
     if !once {
+        // the bus may start later than the daemon, but not without systemd
+        let possible = ["/run/systemd/system", "/run/dbus/system_bus_socket"];
+        let is_told = plugin.environment.get(BUS_VARIABLE).is_some();
+        if !is_told && !possible.iter().any(|path| Path::new(path).exists()) {
+            return Err(End::disable("systemd does not run here"));
+        }
         return plugin.collect_and_answer(&[], (), |_| function::functions(bus_address));
     }
     let mut answer = function::units_once(&bus_address);

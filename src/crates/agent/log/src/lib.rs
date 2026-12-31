@@ -115,9 +115,10 @@ pub fn flush() -> bool {
     queue::OF_PROCESS.get().is_none_or(|queues| queues.flush())
 }
 
-/// For a daemon that goes to the background: closes the copy of the stderr it was started with.
-pub fn let_go_of_stderr() {
-    sys::let_go_of_stderr();
+/// For a daemon that goes to the background: closes the copy of the stderr it was started with, and lets stdout lead to
+/// where stderr leads now.
+pub fn let_go_of_output() {
+    sys::let_go_of_output();
 }
 
 /// The id that ties the logs of one run together: `NETDATA_INVOCATION_ID`, else systemd's `INVOCATION_ID`, else a

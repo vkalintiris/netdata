@@ -338,7 +338,7 @@ fn prepare(
         privileges::detach(|part| {
             status.startup_step(&format!("become daemon - {part}"));
         });
-        nd_log::let_go_of_stderr();
+        nd_log::let_go_of_output();
     }
     let pid_file = launch.pid_file.as_deref().and_then(|path| {
         status.startup_step("become daemon - write pid");

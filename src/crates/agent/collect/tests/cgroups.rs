@@ -225,6 +225,7 @@ fn names_retries_and_labels_like_c() {
 #[test]
 fn containers_of_docker_and_podman_like_c() {
     like_c("docker");
+    // but for the monitor of Podman, which C draws
     like_c("podman");
 }
 

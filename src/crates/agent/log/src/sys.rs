@@ -33,9 +33,12 @@ pub(crate) fn given_stderr() -> Option<Arc<OwnedFd>> {
     }
 }
 
-/// Whoever started the process may wait for the end of its stderr, so a daemon in the background must not hold it.
-pub(crate) fn let_go_of_stderr() {
+/// Whoever started the process may wait for the end of its output, so a daemon in the background must not hold it.
+pub(crate) fn let_go_of_output() {
     *given() = Given::LetGo;
+    if let Err(e) = nix::unistd::dup2_stdout(io::stderr()) {
+        tracing::error!("Cannot let go of the standard output: {e}");
+    }
 }
 
 /// A copy above the numbers that callers and scripts use for files of their own.
