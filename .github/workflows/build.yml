@@ -1626,7 +1626,7 @@ jobs:
             && needs.file-check.outputs.run == 'true'
           }}
 
-  rust-daemon-build: # Source install with the Rust daemon (ENABLE_RUST_DAEMON). Informational, do not make it required.
+  rust-daemon-build: # Source install with the Rust daemon and plugins (ENABLE_RUST_DAEMON, ENABLE_RUST_PLUGINS). Informational, do not make it required.
     name: Test Source Build (Rust daemon)
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -1657,9 +1657,10 @@ jobs:
           docker run --security-opt seccomp=unconfined -e NETDATA_RUST_LTO -w /netdata test:rust-daemon /bin/bash -ec '
             apt-get install -y --no-install-recommends curl jq netcat-openbsd ca-certificates
             curl -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal
-            export NETDATA_CMAKE_OPTIONS=-DENABLE_RUST_DAEMON=On
+            export NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On"
             ./netdata-installer.sh --dont-wait --dont-start-it --one-time-build
             /usr/sbin/netdata -W buildinfo | grep -F -- -DENABLE_RUST_DAEMON=On
+            /usr/sbin/netdata -W buildinfo | grep -F -- -DENABLE_RUST_PLUGINS=On
             /usr/sbin/netdata -D > ./netdata.log 2>&1 &
             trap "cat ./netdata.log" EXIT
             NETDATA_LIBEXEC_PREFIX=/usr/libexec/netdata \

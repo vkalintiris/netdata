@@ -616,7 +616,7 @@ jobs:
             && github.repository == 'netdata/netdata'
           }}
 
-  # Native package with the Rust daemon (ENABLE_RUST_DAEMON): built and install-tested, never uploaded.
+  # Native package with the Rust daemon and plugins (ENABLE_RUST_DAEMON, ENABLE_RUST_PLUGINS): built and install-tested, never uploaded.
   # Informational, do not make it required.
   rust-daemon-package:
     name: Build (Rust daemon)
@@ -667,7 +667,7 @@ jobs:
           version="$(jq -r .version <<< "${entry}")"
           base_image="$(jq -r .base_image <<< "${entry}")"
           builder="netdata/package-builders:debian${version}-$(jq -r .builder_rev <<< "${entry}")"
-          docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e NETDATA_RUST_LTO -e ENABLE_RUST_DAEMON=true \
+          docker run --security-opt seccomp=unconfined -e DISABLE_TELEMETRY=1 -e NETDATA_RUST_LTO -e ENABLE_RUST_DAEMON=true -e ENABLE_RUST_PLUGINS=true \
             -e VERSION="${VERSION}" -e ENABLE_SENTRY=false -e UPLOAD_SENTRY=false -e BUILD_DESTINATION="debian${version}_amd64" \
             -e NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR=/netdata/.topology-ip-intel-stock -e GOOS=linux -e GOARCH=amd64 \
             -v "$PWD":/netdata "${builder}"
