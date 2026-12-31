@@ -118,6 +118,8 @@ mod tests {
         );
         assert_eq!(open("/tmp/x").err(), Some(Untrusted::Unsafe));
         assert_eq!(open("/").err(), Some(Untrusted::Unsafe));
+        // Other systems mount no /proc by default.
+        #[cfg(target_os = "linux")]
         assert_eq!(open("/proc/self/exe").err(), Some(Untrusted::Unsafe));
     }
 }

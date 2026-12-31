@@ -16,6 +16,9 @@ pub const DISKS_AND_CONTROLLERS: &[&str] = &[
     "hptmv", "hptmv6",
 ];
 
+/// SATA disks: `smartctl --scan` says so, and the collector sends it back.
+pub const OWN_SMARTCTL_TYPES: &[&str] = &["atacam"];
+
 pub fn is_fuse(filesystem: &Statfs) -> bool {
     filesystem.filesystem_type_name().contains("fuse")
 }

@@ -73,8 +73,10 @@ fn a_name_cannot_forge_an_entry() {
     assert_eq!(complaints.lines().count(), 1, "{complaints}");
 }
 
-/// Lines that start and end anywhere in the reads of the input.
+/// Lines that start and end anywhere in the reads of the input. Linux only: other systems send much smaller entries
+/// in a file already.
 #[test]
+#[cfg(target_os = "linux")]
 fn lines_longer_than_one_read_stay_whole() {
     let directory = tempfile::tempdir().unwrap();
     let journal = Journal::new(directory.path());

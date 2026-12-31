@@ -24,6 +24,8 @@ pub const DISKS_AND_CONTROLLERS: &[&str] = &[
     "bsg/#:#:#:#",
 ];
 
+pub const OWN_SMARTCTL_TYPES: &[&str] = &[];
+
 pub fn is_fuse(filesystem: &Statfs) -> bool {
     filesystem.filesystem_type() == FUSE_SUPER_MAGIC
 }

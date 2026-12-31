@@ -202,7 +202,15 @@ mod tests {
         let failure = (0..100_000)
             .find_map(|_| journal.send(b"MESSAGE=x\n").err())
             .unwrap();
-        assert_eq!(failure.kind(), io::ErrorKind::WouldBlock);
+        // FreeBSD does not wait for a full datagram socket: it refuses at once.
+        if cfg!(target_os = "freebsd") {
+            assert_eq!(
+                failure.raw_os_error(),
+                Some(nix::errno::Errno::ENOBUFS as i32)
+            );
+        } else {
+            assert_eq!(failure.kind(), io::ErrorKind::WouldBlock);
+        }
     }
 
     #[test]

@@ -73,7 +73,12 @@ pub fn is_smartctl_type(text: &str) -> bool {
         Some((how, controller)) => {
             (how == "scsi" || is_sat(how)) && is_behind_controller(controller)
         }
-        None => is_sat(text) || is_direct(text) || is_behind_controller(text),
+        None => {
+            is_sat(text)
+                || is_direct(text)
+                || is_behind_controller(text)
+                || platform::OWN_SMARTCTL_TYPES.contains(&text)
+        }
     }
 }
 
@@ -301,6 +306,7 @@ mod tests {
         ] {
             assert!(is_smartctl_type(known), "{known}");
         }
+        assert_eq!(is_smartctl_type("atacam"), cfg!(target_os = "freebsd"));
         for unknown in [
             "",
             "x",

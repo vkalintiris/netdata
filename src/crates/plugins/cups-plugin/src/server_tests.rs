@@ -61,8 +61,9 @@ fn without_configuration_the_socket_then_localhost() {
 #[test]
 fn the_user_file_overrides_the_system_file_and_the_environment_both() {
     let mut system = Fake::default();
+    let system_file = format!("{CONFIG_DIR}/client.conf").leak();
     system.files.insert(
-        "/etc/cups/client.conf",
+        system_file,
         "# comment\nServerName first:1\nUser  from\\#system # trailing\nEncryption Required\n",
     );
     let server = Server::discover(&system);
