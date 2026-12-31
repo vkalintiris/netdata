@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::{Direction, Report, Socket, direction, system};
+use crate::{Direction, Entry, Report, Socket, direction, system};
 
 /// Each part that is not asked for saves work. Start from [`Query::listeners`] or [`Query::everything`].
 #[derive(Clone, Debug)]
@@ -114,9 +114,7 @@ impl Query {
         let system = system::System::open(&self.host_prefix)?;
 
         let mut entries = system.entries(self, &mut report);
-        let mut seen = HashSet::with_capacity(entries.len());
-        // the kernel may repeat a socket if its table changes while it is read
-        entries.retain(|entry| seen.insert(entry.inode));
+        drop_repeats(&mut entries);
 
         let mut sockets: Vec<_> = report.time("directions", |_| {
             direction::classify(entries)
@@ -147,6 +145,13 @@ impl Query {
     }
 }
 
+/// The kernel may repeat a socket if its table changes while it is read. The inode alone does not
+/// tell a repetition: the subflows of an MPTCP connection share it and differ in their addresses.
+fn drop_repeats(entries: &mut Vec<Entry>) {
+    let mut seen = HashSet::with_capacity(entries.len());
+    entries.retain(|entry| seen.insert((entry.inode, entry.local, entry.remote)));
+}
+
 impl Directions {
     pub(crate) fn only_listeners(self) -> bool {
         !(self.inbound || self.outbound || self.local)
@@ -159,5 +164,40 @@ impl Directions {
             Direction::Outbound => self.outbound,
             Direction::LocalInbound | Direction::LocalOutbound => self.local,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Protocol, Queues, State};
+
+    fn entry(inode: u64, local: &str, remote: &str, state: State) -> Entry {
+        Entry {
+            protocol: Protocol::Tcp,
+            state,
+            local: local.parse().unwrap(),
+            remote: remote.parse().unwrap(),
+            inode,
+            namespace: 1,
+            uid: None,
+            v6_only: None,
+            queues: Queues::Data {
+                receive: 0,
+                send: 0,
+            },
+            tcp_info: None,
+        }
+    }
+
+    #[test]
+    fn a_repeated_socket_is_dropped_and_each_subflow_stays() {
+        let first = entry(5, "127.0.0.1:80", "127.0.0.1:4000", State::Established);
+        let second = entry(5, "127.0.0.1:80", "127.0.0.2:5000", State::Established);
+        let again = entry(5, "127.0.0.1:80", "127.0.0.1:4000", State::CloseWait);
+
+        let mut entries = vec![first.clone(), second.clone(), again];
+        drop_repeats(&mut entries);
+        assert_eq!(entries, [first, second]);
     }
 }

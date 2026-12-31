@@ -27,7 +27,7 @@ const AF_INET6: u8 = AddressFamily::Inet6 as u8;
 const IPPROTO_TCP: u8 = 6;
 const IPPROTO_UDP: u8 = 17;
 
-/// The kernel answers at once. If a dump is not through after this long, no answer will come.
+/// The kernel answers at once. If it is silent for this long, no answer will come.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// A dump during which the table changed is asked for again, this many times in all.
 const ATTEMPTS: usize = 3;

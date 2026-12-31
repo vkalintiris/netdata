@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use netlink::{Client, Error, Record, SockProtocol};
 
-/// A dump that takes longer is given up, so that collection goes on.
+/// A dump that the kernel leaves silent for this long is given up, so that collection goes on.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// `struct nfgenmsg`: address family, version, resource id. All zero asks for every family.
 const NFGEN_HEADER: usize = 4;
