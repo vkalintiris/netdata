@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 nd-plugin-proto = { workspace = true }
 nd-sys = { workspace = true }
-nix = { workspace = true, features = ["fs", "process", "signal"] }
+nix = { workspace = true, features = ["fs", "poll", "process", "signal"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
