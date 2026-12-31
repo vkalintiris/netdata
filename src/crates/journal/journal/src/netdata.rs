@@ -3129,7 +3129,7 @@ fn column_metadata(key: &str, index: usize) -> Value {
                 Value::String("-".to_string())
             },
         },
-        "sort": "ascending",
+        "sort": if key == "timestamp" { "descending" } else { "ascending" },
         "sortable": false,
         "sticky": false,
         "summary": "count",
