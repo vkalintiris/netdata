@@ -205,3 +205,9 @@ BEGIN t.c79
 DIMENSION late
 SET late = 1
 END
+== accept 80
+CLABEL _ x 1
+CLABEL '' x 1
+CLABEL_COMMIT
+SET a = 1
+END

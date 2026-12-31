@@ -9,7 +9,7 @@ use support::Daemon;
 
 #[test]
 fn the_same_lines_end_a_plugin_as_in_c() {
-    judge(include_str!("fixtures/plugin-lines.txt"), 80);
+    judge(include_str!("fixtures/plugin-lines.txt"), 81);
 }
 
 /// Only what the parser refuses: what a configuration layer refuses is for `Outward::config`.

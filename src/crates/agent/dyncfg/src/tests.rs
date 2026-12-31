@@ -212,3 +212,17 @@ async fn what_the_plugin_says_during_a_write_stands() {
     assert_eq!(job.current.status, Status::Running);
     assert!(job.cmds.contains(Cmds::RESTART));
 }
+
+/// The C daemon refuses only white space and `'` in an id.
+#[tokio::test]
+async fn an_id_that_only_we_refuse_does_not_end_the_plugin() {
+    let dir = TempDir::new().unwrap();
+    let (_functions, _host, dyncfg) = daemon(&dir);
+    let line = |id: &str| SINGLE.replace("test:single", id);
+    for id in ["''", "'a\"b'", "a\u{a0}b", "a\u{1}b"] {
+        assert!(config(&dyncfg, &line(id)), "{id:?}");
+    }
+    assert!(!dyncfg.exists("a\"b"));
+    assert!(!config(&dyncfg, &line("'a b'")));
+    assert!(!config(&dyncfg, &line("\"a'b\"")));
+}

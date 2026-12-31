@@ -123,6 +123,8 @@ impl<O: Outward> Session<O> {
             Ok(dim) => dim,
             // removed since we looked: the peer did nothing wrong
             Err(nd_model::DefineError::Removed) => return Ok(()),
+            // so was its host, or the daemon ends
+            Err(nd_model::DefineError::Closed) => return Err(Stop::Retry),
             Err(_) => return Err(broken("cannot create the dimension")),
         };
         let at = state.remember(dim);
@@ -154,10 +156,11 @@ impl<O: Outward> Session<O> {
         let chart = self.chart_state()?.chart.clone();
         let mut one = Labels::default();
         one.add(line.name, line.value, label_source(line.source));
+        // a label without a usable name counts for `CLABEL_COMMIT` too
+        let group = self.chart_labels.get_or_insert_with(Labels::default);
         let Some(label) = one.iter().next() else {
             return Ok(());
         };
-        let group = self.chart_labels.get_or_insert_with(Labels::default);
         if group.len() < MAX_LABELS {
             group.merge(&one);
         }
