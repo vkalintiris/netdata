@@ -14,9 +14,6 @@ const (
 	// Rounding leaves tiny holes between samples. One failed sample leaves up to a second, or 5 seconds in rows of
 	// earlier versions.
 	minHole = 10 * time.Second
-	// Two parts with missing blockers become one across such a hole, but not across a complete sample, which stands for
-	// 8 seconds or more.
-	maxJoinedHole = 6 * time.Second
 	// One sample can have failed, up to 12 seconds after the last good one, and the next can still be on its way. It
 	// comes up to 12 seconds later and takes up to 5 seconds.
 	minHoleAtEnd = 29 * time.Second
@@ -26,15 +23,17 @@ const (
 type Window struct {
 	// Committed contains the IDs of all sample markers in the selection, including idle samples.
 	Committed map[string]bool
+	// Samples are in order of time, without those that stand for no time in the selection. Their parts of the selection do
+	// not overlap.
+	Samples []SampledPart
 	// Unsampled lists sampling gaps and lost blockers in time order.
 	Unsampled []Unsampled
 
 	expected map[string]expectedHeads
-	// before contains the IDs of the sample markers in the last seconds before the selection.
-	before map[string]bool
 }
 
 type expectedHeads struct {
+	order    int // of the sample among all samples of the time frame
 	at       time.Time
 	duration time.Duration // time credited to the sample, counting overlaps once
 	count    int
@@ -43,12 +42,13 @@ type expectedHeads struct {
 
 // Unsampled describes an interval with missing samples or blockers.
 type Unsampled struct {
-	From, To     time.Time
-	Text         string
+	From, To time.Time
+	Text     string
+	// MissingHeads is set for the time of samples that lack blockers. It can lie in a gap, when reports lost them.
 	MissingHeads bool
 	// Reported is set by SampledTime when SQL Server reported lock waits for this time.
-	Reported  bool
-	gapPrefix string
+	Reported bool
+	gap      *Gap
 }
 
 type span struct{ from, to time.Time }
@@ -64,7 +64,6 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	w := &Window{
 		Committed: make(map[string]bool),
 		expected:  make(map[string]expectedHeads),
-		before:    make(map[string]bool),
 	}
 	samples, endCoverageStart, sampledAfter, err := w.readSamples(ctx, s, gaps, from, to)
 	if err != nil {
@@ -77,15 +76,24 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 
 	covered := make([]span, 0, len(samples)+len(gaps)+1)
 	last := from
-	for _, sample := range samples {
+	for i, sample := range samples {
 		interval := span{sample.Time.Add(-sample.Interval), sample.Time}
 		covered = append(covered, interval)
 		counted := sample.Time.Sub(later(interval.from, last))
 		last = sample.Time
+		if counted > 0 {
+			w.Samples = append(w.Samples, SampledPart{
+				From:     sample.Time.Add(-counted),
+				To:       sample.Time,
+				Sessions: sample.Sessions,
+				id:       sample.ID,
+			})
+		}
 		// Logs includes the left endpoint and tied timestamps. A marker
 		// with no time to credit still needs its heads verified.
 		if sample.BlockedSessions > 0 {
 			w.expected[sample.ID] = expectedHeads{
+				order:    i,
 				at:       sample.Time,
 				duration: counted,
 				count:    sample.Heads,
@@ -101,10 +109,10 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	for _, gap := range gaps {
 		covered = append(covered, span{gap.From, gap.To})
 		part := Unsampled{
-			From:      later(gap.From, from),
-			To:        earlier(gap.To, to),
-			Text:      gap.Summary(),
-			gapPrefix: gap.SampleIDPrefix(),
+			From: later(gap.From, from),
+			To:   earlier(gap.To, to),
+			Text: gap.Summary(),
+			gap:  &gap,
 		}
 		if part.To.Sub(part.From) >= least {
 			w.Unsampled = append(w.Unsampled, part)
@@ -134,16 +142,12 @@ func compareUnsampled(a, b Unsampled) int {
 	return cmp.Or(a.From.Compare(b.From), b.To.Compare(a.To), strings.Compare(a.Text, b.Text))
 }
 
-// Agent samples stand for less time than this: a longer time without samples is a gap.
-const maxInterval = 25 * time.Second
-
 // readSamples uses one scan for the window and for checking the totals on closing gap rows. Retention can
 // delete report samples before the closing row, including samples outside the selected part of a gap.
 func (w *Window) readSamples(
 	ctx context.Context, stream *Stream, gaps []Gap, from, to time.Time,
 ) (samples []Sample, endCoverageStart time.Time, sampledAfter bool, err error) {
-	beforeFrom := from.Add(-maxInterval)
-	start := beforeFrom
+	start := from
 	expected := make(map[string]*Gap)
 	for i := range gaps {
 		gap := &gaps[i]
@@ -169,13 +173,7 @@ func (w *Window) readSamples(
 				found[gap]++
 			}
 		}
-		if sample.Time.Before(from) {
-			if !sample.Time.Before(beforeFrom) {
-				w.before[sample.ID] = true
-			}
-			continue
-		}
-		if w.Committed[sample.ID] {
+		if sample.Time.Before(from) || w.Committed[sample.ID] {
 			continue
 		}
 		if sample.Time.After(to) {
@@ -189,11 +187,13 @@ func (w *Window) readSamples(
 	}
 	for _, gap := range expected {
 		if found[gap] < gap.Samples {
-			gap.Result, gap.Reason = GapIncomplete, "some are no longer stored"
+			gap.Result, gap.Reason = GapIncomplete, reportsDeleted
 		}
 	}
 	return samples, endCoverageStart, sampledAfter, nil
 }
+
+const reportsDeleted = "some are no longer stored"
 
 func reportPrefix(id string) string {
 	return id[:strings.LastIndexByte(id, '-')+1]
@@ -202,8 +202,8 @@ func reportPrefix(id string) string {
 // CheckHeads visits the selected blockers and checks the number of roots against the same sample markers
 // used for coverage. A file can disappear between scans, leaving only part of a sample behind.
 //
-// The duration is the time of the window that a sample stands for. It is zero for a sample at the start of the window and
-// for the samples in the seconds before, which tell what the blockers did when the first interval began.
+// The duration is the time of the window that a sample stands for. Samples that stand for none, such as one at the start of
+// the window, are checked but not visited.
 func (w *Window) CheckHeads(
 	ctx context.Context,
 	stream *Stream,
@@ -221,17 +221,11 @@ func (w *Window) CheckHeads(
 	}
 	reported := make(map[reportHead]bool)
 	found := make(map[string]int, len(w.expected))
-	for row, err := range stream.Heads(ctx, from.Add(-maxInterval)) {
+	for row, err := range stream.Heads(ctx, from) {
 		if err != nil {
 			return err
 		}
 		id := row.Sample.ID
-		if w.before[id] {
-			if visit != nil {
-				visit(&row, 0)
-			}
-			continue
-		}
 		want, ok := w.expected[id]
 		if !ok {
 			continue
@@ -244,7 +238,7 @@ func (w *Window) CheckHeads(
 			reported[key] = true
 		}
 		found[id]++
-		if visit != nil {
+		if visit != nil && want.duration > 0 {
 			visit(&row, want.duration)
 		}
 	}
@@ -255,11 +249,15 @@ func (w *Window) CheckHeads(
 func (w *Window) addLost(found map[string]int) {
 	gaps := make(map[string]*Unsampled)
 	for i := range w.Unsampled {
-		if prefix := w.Unsampled[i].gapPrefix; prefix != "" {
-			gaps[prefix] = &w.Unsampled[i]
+		if gap := w.Unsampled[i].gap; gap != nil {
+			gaps[gap.SampleIDPrefix()] = &w.Unsampled[i]
 		}
 	}
-	var lost []Unsampled
+	type lostHeads struct {
+		Unsampled
+		order int
+	}
+	var lost []lostHeads
 	for id, want := range w.expected {
 		if found[id] >= want.count {
 			continue
@@ -268,30 +266,30 @@ func (w *Window) addLost(found map[string]int) {
 		if want.cut {
 			text = "The sample row limit left out some blockers"
 		}
-		// Replace a gap's coverage claim instead of showing contradictory notes for the same time.
-		if gap := gaps[reportPrefix(id)]; gap != nil {
-			if !gap.MissingHeads || want.cut {
-				gap.Text = text
-				gap.MissingHeads = true
-			}
-			continue
+		// The gap was complete when it was written. Now it cannot say that nothing is lost.
+		if part := gaps[reportPrefix(id)]; part != nil && part.gap.Result == GapComplete {
+			part.gap.Result, part.gap.Reason = GapIncomplete, reportsDeleted
+			part.Text = part.gap.Summary()
 		}
-		lost = append(lost, Unsampled{
-			From:         want.at.Add(-want.duration),
-			To:           want.at,
-			Text:         text,
-			MissingHeads: true,
+		lost = append(lost, lostHeads{
+			Unsampled: Unsampled{
+				From:         want.at.Add(-want.duration),
+				To:           want.at,
+				Text:         text,
+				MissingHeads: true,
+			},
+			order: want.order,
 		})
 	}
-	slices.SortFunc(lost, compareUnsampled)
-	var previous *Unsampled
-	for _, part := range lost {
-		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < maxJoinedHole {
-			previous.To = later(previous.To, part.To)
+	slices.SortFunc(lost, func(a, b lostHeads) int { return cmp.Compare(a.order, b.order) })
+	for i, part := range lost {
+		// Samples that follow each other become one part. A complete sample between them can be as short as a hole.
+		if i > 0 && part.order == lost[i-1].order+1 && part.Text == lost[i-1].Text &&
+			part.From.Sub(lost[i-1].To) < minHole {
+			w.Unsampled[len(w.Unsampled)-1].To = part.To
 			continue
 		}
-		w.Unsampled = append(w.Unsampled, part)
-		previous = &w.Unsampled[len(w.Unsampled)-1]
+		w.Unsampled = append(w.Unsampled, part.Unsampled)
 	}
 	slices.SortFunc(w.Unsampled, compareUnsampled)
 }

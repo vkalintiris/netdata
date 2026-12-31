@@ -66,7 +66,7 @@ modules:
           | Which queries got slower or faster with a new execution plan? | `plan-history`, from Query Store |
           | What runs now, and which session blocks which? | `running-queries` |
           | Which queries did the sessions run in a timeframe, and what did they wait for? | `query-waits`, when `functions.session_history.enabled` is on |
-          | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
+          | Which session or application blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
           | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
           | Which deadlocks happened in a timeframe, and which ones repeat? | `deadlock-info`, from the events that SQL Server records by default |
           | Which SQL errors were raised? | `error-info`, from an Extended Events session |
@@ -112,14 +112,23 @@ modules:
               was cut short by an Agent service crash can show as running until Agent starts a new session.
             - A job that succeeded with failed intermediate steps is reported as `warning` only while that step history
               still exists; if the history is purged before collection, it is reported as `ok`.
-            - Whether Always On is enabled is checked once, when the job starts. Restart the job after enabling it.
             - The active sessions, waiting tasks and worker thread charts show the moment of each collection, not what
               happened between two collections. CPU usage is calculated from counters and can span a missed sample.
               When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
               across a restart or server switch is discarded.
-            - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
-              the collector sends empty values when that query fails and other queries still succeed. When readings
-              resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
+            - Each collection runs its queries one after another. When one fails, only its charts miss the reading.
+              A query that exceeds `timeout` or loses the connection also ends the collection. The next one runs that
+              query last, so that the queries that were left out are not left out again. Only without a connection, or
+              without an answer to the first query, is nothing collected.
+            - A missed reading is a gap in the charts of the whole instance that show current values, and in those of
+              SQL Server Agent jobs, current locks and backups. The other charts, such as those of databases and wait
+              types, get no update, so the Netdata Agent can draw a line across a single missed reading.
+              A measured zero remains zero.
+            - When SQL Server has no free memory for queries, a query that sorts, groups or uses a hash join waits. Of
+              the collector, these are the queries for current locks, backups, the last executions of SQL Server Agent
+              jobs, replication and availability groups. Their charts can stay empty until memory is free again, those of
+              backups for up to an hour longer. The others keep updating, such as `mssql.memory_pending_grants`, whose
+              alert reports when queries have waited without a break for 5 minutes. Functions can time out meanwhile.
             - Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
               or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
               After a timeout, the collector skips this query for one minute and retries on the next poll.
@@ -214,8 +223,8 @@ modules:
               and 12 seconds, so that they do not stay in step with jobs that run regularly. A block that ends between
               two samples is not in it. A sample stores up to 200 rows, prioritizing the heads of blocking trees, other
               blockers, blocked requests and then running requests. Totals include rows beyond the limit.
-              `blocking-history` warns when some heads are missing and returns at most 500 blockers. `query-waits` lists
-              the 200 queries with the most time and adds up the others in one row.
+              `blocking-history` warns when some heads are missing and returns at most 500 blockers, or 200 applications,
+              hosts or logins. `query-waits` lists the 200 queries with the most time and adds up the others in one row.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
@@ -821,6 +830,22 @@ modules:
               ```
 
               On SQL Server 2022 and later, `GRANT VIEW SERVER PERFORMANCE STATE` is enough for the metrics.
+          - error: "`partial collection: the cycle ended at backup history, which timed out or lost the connection; not read: locks by resource`"
+            when: |
+              In the Netdata log, at most once per hour. It names the query that ended this collection and the ones that
+              could not run. The error itself has its own line, also at most once per hour.
+            cause: |
+              A query took longer than `timeout`, usually because SQL Server is short of memory or worker threads, or
+              the network connection broke. The other charts keep updating, and the next collection runs the failed
+              query last.
+            fix: |
+              Look at `mssql.memory_pending_grants`, `mssql.worker_thread_utilization` and `mssql.tasks_waiting` for the
+              time of the message. This query shows who waits for query memory and who holds it:
+
+              ```sql
+              SELECT session_id, requested_memory_kb, granted_memory_kb, wait_time_ms
+              FROM sys.dm_exec_query_memory_grants;
+              ```
           - error: "`job metrics will be unavailable: the login has no SELECT permission on msdb.dbo.sysjobs`"
             cause: |
               The login has no access to the SQL Server Agent tables in `msdb`. Every other metric keeps being collected;
@@ -970,9 +995,11 @@ modules:
             fix: |
               Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
               job has started.
-          - error: "Query Waits or Blocking History shows `Not recorded` rows"
+          - error: "Query Waits or Blocking History starts with a row such as `40% not recorded` or `Blockers missing`"
             cause: |
-              There are no samples for this time. The `Note` explains what is missing. The causes in both Functions are:
+              There are no samples for this part of the timeframe, so the times in the table can be too low. The `Note` has the
+              main reason. Click on the row to see `Gaps`, with the single times and their reasons. The causes in both
+              Functions are:
 
               - The Agent or the job did not run, or the sample failed.
               - The time is before session history was turned on, or its history was deleted to stay within the limits.
@@ -984,14 +1011,16 @@ modules:
                 file. Until the file can be read again, or you delete it, nothing is recorded, and old rows stay longer
                 than `functions.session_history.retention.max_duration`.
 
-              Blocking History can fill such a time with lock waits that SQL Server reported, and its `Note` says which
-              reports were available. These causes are only there:
+              Blocking History can fill such a time with lock waits that SQL Server reported. There, `Note` and `Gaps` say
+              whether reports can be missing. These causes are only there:
 
               - The Extended Events session does not exist, does not run, or started after that time.
               - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
               - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
                 filter or has dropped events, or its files or the stored history have reached their limits.
-              - There are samples, but the 200-row limit left out some blockers, or part of a sample is no longer stored.
+
+              `Blockers missing` is only in Blocking History. There are samples, but the 200-row limit left out some
+              blockers, or part of a sample is no longer stored. Then the order of the rows can be wrong.
             fix: |
               Keep the Agent and the job running, and set `functions.session_history.retention.max_size` and
               `functions.session_history.retention.max_duration` high enough for the time that you want to look back.
@@ -2451,8 +2480,8 @@ modules:
 
             The times differ from those of the other Functions:
 
-            - [Blocking History](#blocking-history) counts a wait only for as long as SQL Server measured it, so its times can
-              be shorter.
+            - [Blocking History](#blocking-history) counts less for a blocker in a single sample. So its rows can add up to much
+              less when there are many short blocks. With `View By` set to an application, host or login, it counts as here.
             - [Query History](#query-history) reads Query Store, which leaves out the time that a commit waits for the
               transaction log, also at the end of a single `INSERT`, `UPDATE` or `DELETE`. It can also have a query under
               another hash.
@@ -2532,8 +2561,9 @@ modules:
               With another `View By`, one row per wait category, wait type, application, host, login or database, with its main
               query. The columns that only these views have come last.
 
-              Rows named `Not recorded` come first and tell which times have no samples. `[not stored]` is the time of
-              sessions that SQL Server had, but that are not in the history: a sample keeps at most 200 of them.
+              When samples are missing, the first row tells for how much of the timeframe, such as `40% not recorded`. `Note`
+              has the main reason, and `Gaps` the single times. `[not stored]` is the time of sessions that SQL Server had,
+              but that are not in the history: a sample keeps at most 200 of them.
             columns:
               - name: Query
                 type: string
@@ -2647,6 +2677,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Query hash. Queries that differ only in values have the same one."
+              - name: Gaps
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "The single times without samples, and why. Lists the 10 longest."
               - name: Row ID
                 type: string
                 unit: ""
@@ -2696,27 +2731,57 @@ modules:
             Each row is one session at the top of a blocking chain: it blocked others and waited for nobody itself. The row
             has the application, host and login to contact, and what the session ran.
 
+            To see which application, host or login blocked others most, select it in `View By`:
+
+            - An application with a connection pool can have hundreds of blockers, each in a single sample. This view adds
+              them up in one row, and `Blockers` counts them.
+            - Here each sample counts for the whole time since the sample before it, so the total also stands for short blocks
+              that no sample found. It can be much higher than the sum of the single blockers. `Note` says so.
+            - Dashboards that can draw a chart for a table show when it was bad: the average number of blocked sessions at a
+              time.
+            - In the view by application, the Blockers action of a row lists its blockers. To see on which hosts one
+              application blocked others, select it in `Blocking Application` and view by host.
+            - Blockers that are not sessions have a row of their own in each view, and `[not known]` has the sessions without a
+              value.
+            - A step of a SQL Server Agent job can appear as two applications: one with the ID of the job, and one with its name.
+
+            How to read the rows of single blockers:
+
             - `Total Wait` adds up the time of all sessions that waited, so a blocker that stopped 50 sessions for
               one minute ranks above one that stopped a single session for ten minutes.
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
-            - Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
-              A sample counts at most the longest wait that it or the sample before it found, so a short block does not count
-              as 10 seconds.
-              Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
+            - Times are estimates from samples, one about every 10 seconds. Each sample counts for the time since the sample
+              before it. A blocker in a single sample counts for less when the longest wait was short: twice as long as that
+              wait had lasted.
+            - A wait can be older than its blocker, because another session was at the top of the chain before. In a single
+              sample, only the time since the blocker logged in or began its transaction counts. `Longest Wait` shows the
+              whole wait.
+            - `Seen In` tells how much the times rest on: a few samples can be far off, and many are close.
+            - Only time within the selection counts. Where reports and samples overlap, it counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
+            - Blocks that end between two samples are missing. With many short blocks, the rows add up to much less than all
+              sessions waited. For the time that all sessions waited for locks, see [Query Waits](#query-waits), or use another
+              `View By`.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
               that wait for each other, or a parallel query while more than 250 tasks wait for locks.
 
-            Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
-            A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
-            and a threshold or filter change that was reversed during an outage can go undetected.
+            When something is missing, up to two rows come first:
 
-            To see who waited for a blocker, with the applications, hosts and logins, use the Blocked Sessions action of its
-            row. It opens [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for
-            this blocker, directly or through another session. A sample stores at most 200 rows, so a very large block can have
-            more waiting sessions than the list. The list leaves out what versions of Netdata before this action recorded, and
-            `Note` says so.
+            - A row such as `40% not recorded` tells how much of the timeframe has neither samples nor reports.
+            - `Blockers missing` tells that there are samples, but some blockers are not in them. Then the order of the
+              rows can be wrong.
+
+            `Note` has the main reason, or what is known about the reports of SQL Server for most of that time. `Gaps` has
+            the single times. A complete read means Netdata detected no loss in the available reports. SQL Server can miss
+            waits, and a threshold or filter change that was reversed during an outage can go undetected.
+
+            To see who waited, with the applications, hosts and logins, use the Blocked Sessions action of a row. It opens
+            [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for the blockers of
+            the row, directly or through another session. A sample stores at most 200 rows, so a very large block can have
+            more waiting sessions than the list. The list can leave out what versions of Netdata before this action recorded, and
+            `Note` says so. It is empty for `[not known]` and `[other]`, because Session History cannot select them. For the same
+            reason, it is empty for all sessions while `Blocking Application` is `[not known]` in the views by host and login.
 
             For a session, a row is one login. An application with a connection pool logs in again each time it takes a connection
             from the pool, so it can have many rows with the same session number. Reports of SQL Server have no login time. A blocker
@@ -2729,6 +2794,32 @@ modules:
               required: false
               default: First job with a history
               options: []
+            - id: view
+              name: View By
+              type: select
+              description: List each blocker, or add up the blockers of each application, host or login.
+              required: false
+              default: blocker
+              options:
+                - id: blocker
+                  name: Blocker
+                  default: true
+                - id: application
+                  name: Blocking Application
+                - id: host
+                  name: Blocking Host
+                - id: login
+                  name: Blocking Login
+            - id: application
+              name: Blocking Application
+              type: select
+              description: Show the blockers of a single application. The dashboard lists the 50 applications that caused the most waiting in the timeframe. To call the Function yourself, put `=` before the name.
+              required: false
+              default: all
+              options:
+                - id: all
+                  name: All applications
+                  default: true
             - id: after
               name: After
               description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
@@ -2744,7 +2835,11 @@ modules:
               default: Now
               options: []
           returns:
-            description: One row per blocker, up to 500, after any rows about gaps or missing blockers.
+            description: |
+              One row per blocker, up to 500, after at most two rows about missing samples and missing blockers.
+
+              With another `View By`, one row per application, host or login, up to the 200 that caused the most waiting, then
+              `[other]` with the time of the rest. The columns that only these views have come last.
             columns:
               - name: Blocker
                 type: string
@@ -2753,11 +2848,11 @@ modules:
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
-                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate from 10-second samples. The rows are in this order."
+                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate: each sample counts for the time since the sample before it, about 10 seconds. A blocker in a single sample counts for less when the longest wait was short: twice as long as that wait had lasted. The rows are in this order. In the views by application, host and login, all sessions that waited for one of its blockers, and each sample counts in full."
               - name: Most Blocked
                 type: integer
                 unit: ""
-                description: "Highest number of sessions that waited for the blocker at one time, directly or through another session."
+                description: "Highest number of sessions that waited for the blocker at one time, directly or through another session. In the other views, for all blockers of the row together."
               - name: Application
                 type: string
                 unit: ""
@@ -2789,15 +2884,19 @@ modules:
               - name: Blocking Time
                 type: duration
                 unit: "milliseconds"
-                description: "Estimated time spent blocking others within the selection, counting overlapping intervals once."
+                description: "Time that the blocker blocked others, estimated like Total Wait. Waits at the same time count once."
               - name: Longest Wait
                 type: duration
                 unit: "milliseconds"
-                description: "The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer."
+                description: "How long the longest single wait had lasted when Netdata saw it. It can have gone on until the next sample. A client that gives up and tries again starts a new wait, so a block can last longer."
+              - name: Seen In
+                type: string
+                unit: ""
+                description: "Samples in which sessions waited for this blocker, such as `6 of 360 samples`. The fewer they are, the less exact are the times. Reports of SQL Server count as samples too."
               - name: Note
                 type: string
                 unit: ""
-                description: "What is known about a time without samples. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded."
+                description: "How much time has no samples or lacks blockers, and the main reason. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. In the other views, also why the single blockers add up to less."
               - name: Status
                 type: string
                 unit: ""
@@ -2828,11 +2927,40 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Netdata samples or SQL Server reports. Reports can miss lock waits and underestimate their duration."
+              - name: Gaps
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "The single times without samples or with missing blockers, and why. Lists the 10 longest."
               - name: Row ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "The blocker, as Session History names it under Root Blocker, or the time without samples."
+                description: "The blocker, as Session History names it under Root Blocker. In the other views, what the row is about. Rows about missing data have the ID `unsampled` or `blockers_missing`."
+              - name: Blocking Application
+                type: string
+                unit: ""
+                description: "Only with this `View By`: application name from the connection string of the blockers. A blocker that is not a session has its own row."
+              - name: Share
+                type: float
+                unit: "%"
+                description: "Not in the view by blocker: part of the total wait of all rows."
+              - name: Blockers
+                type: integer
+                unit: ""
+                description: "Not in the view by blocker: number of rows in that view. Each login of a session counts, so a connection pool can have many."
+              - name: Main Query
+                type: string
+                unit: ""
+                description: "Not in the view by blocker: what the blockers ran while they caused the most waiting. It may not be the statement that took the lock. Statements with other values in the text count as other queries."
+              - name: Blocking Host
+                type: string
+                unit: ""
+                description: "Only with this `View By`: name of the client computer of the blockers, as the client reports it. A blocker that is not a session has its own row."
+              - name: Blocking Login
+                type: string
+                unit: ""
+                description: "Only with this `View By`: SQL Server login that the blockers run as. A blocker that is not a session has its own row."
           performance: |
             Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact.
           security: |

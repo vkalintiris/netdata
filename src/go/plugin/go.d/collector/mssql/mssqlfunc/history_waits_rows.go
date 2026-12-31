@@ -5,7 +5,6 @@ package mssqlfunc
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -13,9 +12,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
-
-// queryWaitsGapLimit is the highest number of rows that name a single time without samples.
-const queryWaitsGapLimit = 10
 
 // waitRow is a row of the table: a group, the rest of the time, or a note.
 type waitRow struct {
@@ -32,6 +28,7 @@ type waitRow struct {
 	mainBlocker     string
 	seenIn          string
 	note            string
+	gaps            string
 	severity        string
 }
 
@@ -64,8 +61,8 @@ func (r *queryWaitsReport) rows() []*waitRow {
 			)
 		}
 		add(&waitRow{
-			id:   otherWaitsID,
-			name: otherWaitsName,
+			id:   otherRowID,
+			name: otherRowName,
 			line: r.other,
 			note: note,
 		})
@@ -98,7 +95,7 @@ func (r *queryWaitsReport) rows() []*waitRow {
 func (r *queryWaitsReport) groupRow(line *waitLine) *waitRow {
 	row := &waitRow{
 		id:     r.groupID(line.group),
-		name:   cmp.Or(line.group.value, unknownWaitValue),
+		name:   cmp.Or(line.group.value, unknownValue),
 		group:  &line.group,
 		line:   line,
 		seenIn: r.seenIn(line),
@@ -130,41 +127,17 @@ func (r *queryWaitsReport) seenIn(line *waitLine) string {
 	return fmt.Sprintf("%d of %d samples", line.samples, len(r.samples))
 }
 
-// unsampledWaitRows returns the longest times without samples, in order of time, and one row for the rest.
-func unsampledWaitRows(parts []sessionhistory.Unsampled) []*waitRow {
-	const layout = "2006-01-02 15:04:05"
-	var rest []sessionhistory.Unsampled
-	if len(parts) > queryWaitsGapLimit {
-		parts = slices.Clone(parts)
-		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int {
-			return cmp.Compare(b.To.Sub(b.From), a.To.Sub(a.From))
-		})
-		parts, rest = parts[:queryWaitsGapLimit], parts[queryWaitsGapLimit:]
-		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int { return a.From.Compare(b.From) })
-	}
-	rows := make([]*waitRow, 0, len(parts)+1)
-	add := func(id, note string) {
+// unsampledWaitRows returns the row for the times without samples, if there are any.
+func unsampledWaitRows(sampled *sessionhistory.SampledTime, after, before time.Time) []*waitRow {
+	var rows []*waitRow
+	for _, row := range unsampledRows(sampled.Unsampled, sampled.Samples, after, before, "samples") {
 		rows = append(rows, &waitRow{
-			id:       "unsampled " + id,
-			name:     "Not recorded",
-			note:     note,
+			id:       row.id,
+			name:     row.name,
+			note:     row.note,
+			gaps:     row.gaps,
 			severity: severityWarning,
 		})
-	}
-	for _, part := range parts {
-		note := fmt.Sprintf("No samples from %s to %s UTC. %s.",
-			part.From.UTC().Format(layout), part.To.UTC().Format(layout), part.Text)
-		if part.Reported {
-			note += " Blocking History has the lock waits that SQL Server reported for this time."
-		}
-		add(part.From.UTC().Format(time.RFC3339Nano), note)
-	}
-	if len(rest) > 0 {
-		var total time.Duration
-		for _, part := range rest {
-			total += part.To.Sub(part.From)
-		}
-		add("rest", fmt.Sprintf("%d shorter times without samples, %s in total.", len(rest), total.Round(time.Second)))
 	}
 	return rows
 }
@@ -173,6 +146,8 @@ func unsampledWaitRows(parts []sessionhistory.Unsampled) []*waitRow {
 const (
 	waitsViewColumn  = "waitsView"
 	waitsQueryColumn = "waitsQuery"
+	// blockersViewColumn is also a column of Blocking History.
+	blockersViewColumn = "blockersView"
 )
 
 // waitsOfQueryLink opens this Function for one query. It keeps the application filter.
@@ -202,12 +177,16 @@ var waitsOfQueryLink = funcapi.RowLink{
 
 var allBlockersLink = funcapi.RowLink{
 	Name:     "Blockers in This Timeframe",
-	Help:     "Show in Blocking History which sessions blocked others, for all queries",
-	Function: "mssql:" + blockingHistoryMethodID,
+	Help:     "Show in Blocking History which applications blocked others, for all queries",
+	Function: blockingHistoryFunction,
 	Selections: []funcapi.RowLinkSelection{
 		{
 			Param:     paramServer,
 			Selection: paramServer,
+		},
+		{
+			Param:  paramBlockingView,
+			Column: blockersViewColumn,
 		},
 	},
 }
@@ -222,8 +201,6 @@ var waitSessionFields = []string{
 	sessionhistory.FieldLogin,
 }
 
-func waitSessionColumn(field string) string { return "sessions:" + field }
-
 // addQueryWaitsLinks adds the columns that the row links read, and returns the links.
 func addQueryWaitsLinks(
 	columns map[string]any,
@@ -237,17 +214,14 @@ func addQueryWaitsLinks(
 	}
 	var links []funcapi.RowLink
 	add := func(name, description string, value func(*waitRow) any) {
-		columns[name] = linkColumn(len(columns), description)
-		for i, row := range rows {
-			data[i] = append(data[i], value(row))
-		}
+		addLinkColumn(columns, data, name, description, func(i int) any { return value(rows[i]) })
 	}
 
 	if request.view.id == queryWaitsByQuery {
 		add(waitsViewColumn, "View of the waits of the query", func(*waitRow) any { return queryWaitsByCategory })
 		add(waitsQueryColumn, "Query of the row", func(row *waitRow) any {
 			if row.group == nil {
-				return queryWaitsNoQuery
+				return filterNone
 			}
 			return row.id
 		})
@@ -257,37 +231,17 @@ func addQueryWaitsLinks(
 	// Session History cannot select what a request did, only the wait type that is stored in its row. So a row about a
 	// wait has the link only when a query is selected, and it opens all sessions of the query.
 	if request.view.id == queryWaitsByQuery || request.view.field != "" || request.filter.query != nil {
-		sessions := funcapi.RowLink{
-			Name:     "Sessions",
-			Help:     "Show the sessions of this query or value in Session History, sample by sample",
-			Function: sessionHistoryFunction,
-			Selections: []funcapi.RowLinkSelection{
-				{
-					Param:     paramServer,
-					Selection: paramServer,
-				},
-			},
-		}
+		help := "Show the sessions of this query or value in Session History, sample by sample"
 		if request.view.id != queryWaitsByQuery && request.view.field == "" {
-			sessions.Help = "Show all sessions of the selected query in Session History, sample by sample"
+			help = "Show all sessions of the selected query in Session History, sample by sample"
 		}
 		selected := make([]map[string]string, len(rows))
 		for i, row := range rows {
 			selected[i] = request.sessionsOf(row, result.sampled)
 		}
-		for _, field := range waitSessionFields {
-			column := waitSessionColumn(field)
-			columns[column] = linkColumn(len(columns), sessionHistoryFieldNames[field]+" of the sessions")
-			for i := range rows {
-				data[i] = append(data[i], optional(selected[i][field]))
-			}
-			sessions.Selections = append(sessions.Selections, funcapi.RowLinkSelection{
-				Param:  field,
-				Column: column,
-			})
-		}
-		links = append(links, sessions)
+		links = append(links, addSessionsLink(columns, data, "Sessions", help, waitSessionFields, selected))
 	}
+	add(blockersViewColumn, "View of the blockers", func(*waitRow) any { return blockingByApplication })
 	return append(links, allBlockersLink)
 }
 
@@ -296,7 +250,7 @@ func addQueryWaitsLinks(
 // the values is empty, or when they do not identify the query.
 func (r queryWaitsRequest) sessionsOf(row *waitRow, sampled *sessionhistory.SampledTime) map[string]string {
 	none := map[string]string{
-		sessionhistory.FieldQueryHash: queryWaitsNoQuery,
+		sessionhistory.FieldQueryHash: filterNone,
 	}
 	if row.group == nil {
 		return none
@@ -490,9 +444,13 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 			},
 		))
 	}
-	return append(columns, column(
-		keyColumnMeta("Row ID", "What the row is about. The data for a chart has the same ID."),
-		false,
-		func(row *waitRow) any { return row.id },
-	))
+	return append(
+		columns,
+		column(gapsColumnMeta("without samples"), false, func(row *waitRow) any { return optional(row.gaps) }),
+		column(
+			keyColumnMeta("Row ID", "What the row is about. The data for a chart has the same ID."),
+			false,
+			func(row *waitRow) any { return row.id },
+		),
+	)
 }
