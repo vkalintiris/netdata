@@ -10,3 +10,12 @@ description = "What running Java virtual machines tell about themselves, and the
 workspace = true
 
 [dependencies]
+libc = { workspace = true }
+nd-text = { workspace = true }
+netdata-plugin-types = { workspace = true }
+rustix = { version = "1.1", features = ["event", "fs", "net", "param", "process", "thread", "time"] }
+seccompiler = "0.5"
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
