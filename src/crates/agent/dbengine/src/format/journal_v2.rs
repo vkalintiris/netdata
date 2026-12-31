@@ -213,7 +213,7 @@ impl<B: Deref<Target = [u8]>> JournalV2<B> {
             };
             list.get(..PAGE_HEADER_BYTES)
                 .and_then(page_list_len)
-                .and_then(|len| list.get(PAGE_HEADER_BYTES..PAGE_HEADER_BYTES + len))
+                .and_then(|len| list.get(PAGE_HEADER_BYTES..len.checked_add(PAGE_HEADER_BYTES)?))
                 .is_some_and(page_list_is_intact)
         })
     }

@@ -336,14 +336,14 @@ impl<'a> DecodedExtent<'a> {
         if length == 0 || descriptor.start_time_ut / 1_000_000 == 0 {
             return None;
         }
-        // C adds the lengths in 32 bits
-        let offset = self.descriptors[..index]
-            .iter()
-            .fold(0u32, |sum, d| sum.wrapping_add(d.page_length)) as usize;
+        // C adds the lengths in 32 bits, where the sum can come round to the bytes of another page
+        let before = self.descriptors.iter().take(index);
+        let offset: u64 = before.map(|d| u64::from(d.page_length)).sum();
 
         let latest = latest_acceptable_time_s(now_s);
         let valid = validate(descriptor, known_update_every_s, latest).filter(|_| !self.damaged);
         let page = valid.and_then(|_| {
+            let offset = usize::try_from(offset).ok()?;
             let bytes = self.payload.get(offset..offset.checked_add(length)?)?;
             Page::from_disk(PageType::from_u8(descriptor.page_type)?, bytes)
         });
@@ -366,4 +366,27 @@ fn uncompressed_length(descriptors: &[PageDescriptor]) -> Option<usize> {
         total = total.checked_add(length)?;
     }
     (total <= MAX_EXTENT_PAYLOAD).then_some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sum of page lengths that leaves 32 bits must not come round to the bytes of another page.
+    #[test]
+    fn a_page_behind_the_end_of_the_payload_is_not_loaded() {
+        let descriptor = |page_length| PageDescriptor {
+            page_type: PageType::Array32 as u8,
+            uuid: [1; 16],
+            page_length,
+            start_time_ut: 100_000_000,
+            tail: 100_000_000,
+        };
+        let descriptors = vec![descriptor(u32::MAX - 3), descriptor(8), descriptor(4)];
+        let extent = Extent::assemble(descriptors, vec![7; 12], Compression::None);
+        let decoded = DecodedExtent::decode(extent.bytes()).unwrap();
+        let loaded = decoded.load_page(2, 1, 1000).unwrap();
+        assert!(loaded.valid.is_some());
+        assert!(loaded.page.is_none());
+    }
 }
