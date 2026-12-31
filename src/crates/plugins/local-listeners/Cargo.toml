@@ -10,3 +10,5 @@ description = "Prints the programs that listen on this host, for service discove
 workspace = true
 
 [dependencies]
+local-sockets = { workspace = true }
+nix = { workspace = true, features = ["resource"] }

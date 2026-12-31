@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Finds the sockets of this very test, in the ways that need no privileges.
+#![cfg(target_os = "linux")]
+
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+
+use local_sockets::{Direction, Protocol, Query, Queues, Snapshot, Socket, State};
+
+fn find(snapshot: &Snapshot, local: SocketAddr) -> &Socket {
+    let mut found = snapshot
+        .sockets
+        .iter()
+        .filter(|socket| socket.entry.local == local)
+        .filter(|socket| {
+            // the accepted side has the same local address as the listener
+            socket.direction != Direction::LocalInbound
+        });
+    let socket = found.next().unwrap();
+    assert!(found.next().is_none());
+    socket
+}
+
+#[test]
+fn finds_a_connection_and_its_listener() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    caller.write_all(b"unread").unwrap();
+
+    for netlink in [true, false] {
+        let query = Query {
+            netlink,
+            namespaces: false,
+            ..Query::everything()
+        };
+        let snapshot = query.run().unwrap();
+
+        let found = find(&snapshot, listener.local_addr().unwrap());
+        assert_eq!(found.direction, Direction::Listen);
+        assert_eq!(found.entry.state, State::Listen);
+        assert_eq!(found.entry.namespace, snapshot.own_namespace);
+        assert!(matches!(
+            found.entry.queues,
+            Queues::Listener { waiting: 0, backlog } if backlog.is_some() == netlink
+        ));
+        assert_eq!(found.process.as_ref().unwrap().pid, std::process::id());
+        assert!(found.command_line().contains("own_sockets"));
+        assert!(found.identity().unwrap().start_time > 0);
+
+        let found = find(&snapshot, caller.local_addr().unwrap());
+        assert_eq!(found.direction, Direction::LocalOutbound);
+        assert_eq!(found.entry.remote, listener.local_addr().unwrap());
+        assert_eq!(found.entry.tcp_info.is_some(), netlink);
+
+        let found = snapshot
+            .sockets
+            .iter()
+            .find(|socket| socket.entry.remote == caller.local_addr().unwrap())
+            .unwrap();
+        assert_eq!(found.entry.local, accepted.local_addr().unwrap());
+        assert_eq!(found.direction, Direction::LocalInbound);
+        assert_eq!(
+            found.entry.queues,
+            Queues::Data {
+                receive: 6,
+                send: 0
+            }
+        );
+
+        let found = find(&snapshot, udp.local_addr().unwrap());
+        assert_eq!(found.entry.protocol, Protocol::Udp);
+        assert_eq!(found.direction, Direction::Listen);
+    }
+}
+
+#[test]
+fn a_query_for_listeners_gets_no_connections() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    for netlink in [true, false] {
+        let query = Query {
+            netlink,
+            namespaces: false,
+            ..Query::listeners()
+        };
+        let snapshot = query.run().unwrap();
+        find(&snapshot, listener.local_addr().unwrap());
+        let caller = caller.local_addr().unwrap();
+        assert!(snapshot.sockets.iter().all(|s| s.entry.local != caller));
+        assert!(
+            snapshot
+                .sockets
+                .iter()
+                .all(|s| s.direction == Direction::Listen)
+        );
+    }
+}

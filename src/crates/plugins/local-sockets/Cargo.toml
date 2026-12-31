@@ -10,3 +10,11 @@ description = "The sockets of this host with their processes, also those of cont
 workspace = true
 
 [dependencies]
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["dir", "fs", "sched", "socket"] }
+
+[dev-dependencies]
+libc = { workspace = true }
+tempfile = { workspace = true }
