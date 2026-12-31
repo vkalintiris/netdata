@@ -10,7 +10,7 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     thread::JoinHandle,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use nd_base::{Seconds, StoragePoint};
@@ -229,12 +229,6 @@ pub struct Trainer<R: Registry> {
     started: Instant,
 }
 
-fn now() -> Seconds {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
-        Seconds::try_from(d.as_secs()).unwrap_or(Seconds::MAX)
-    })
-}
-
 impl<R: Registry> Trainer<R> {
     /// Without a `store` models live only in memory.
     pub fn new(config: Arc<MlConfig>, registry: R, store: Option<Arc<dyn ModelStore>>) -> Self {
@@ -420,7 +414,10 @@ impl<R: Registry> Trainer<R> {
             .transactions
             .is_multiple_of(PRUNE_EVERY)
             .then(|| Prune {
-                after: storage::prune_after_cutoff(now(), self.config.delete_models_older_than),
+                after: storage::prune_after_cutoff(
+                    nd_base::now_s(),
+                    self.config.delete_models_older_than,
+                ),
                 limit: flushes.stored_since_prune,
             });
         let taken = pending.len();
@@ -460,7 +457,7 @@ impl<R: Registry> Trainer<R> {
             return true;
         }
         let limit = self.config.models_per_dimension;
-        let after = storage::load_after_cutoff(now(), limit, self.config.train_every);
+        let after = storage::load_after_cutoff(nd_base::now_s(), limit, self.config.train_every);
         let rows = store.load(&target.uuid(), after, limit);
         dimension.asked(rows == Err(StoreError::Failed));
         let rows = match rows {
@@ -502,7 +499,7 @@ impl<R: Registry> Trainer<R> {
             Ok(received) => received,
             Err(error @ DecodeError::OtherHost { .. }) => {
                 // a child could flood the log with these
-                let second = now().unsigned_abs();
+                let second = nd_base::now_s().unsigned_abs();
                 if self.other_host_logged.swap(second, Relaxed) != second {
                     return failed(&error);
                 }
@@ -561,7 +558,7 @@ impl<R: Registry> Trainer<R> {
             Resolved::Found(target) => target
                 .source()
                 .page_time_to_close()
-                .map_or(0, |seconds| now() + seconds),
+                .map_or(0, |seconds| nd_base::now_s() + seconds),
             Resolved::Gone | Resolved::Unavailable => 0,
         }
     }

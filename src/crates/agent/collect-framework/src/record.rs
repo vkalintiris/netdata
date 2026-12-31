@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 use indexmap::IndexMap;
+use nd_base::lock;
 use nd_base::{Algorithm, ChartType};
 use nd_text::sanitize;
 
@@ -103,10 +104,6 @@ type Charts = Arc<Mutex<IndexMap<String, Arc<Mutex<Recorded>>>>>;
 pub struct Recorder {
     charts: Charts,
     host_variables: Mutex<IndexMap<String, f64>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// As the daemon keeps texts.

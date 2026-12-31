@@ -19,9 +19,9 @@ use uuid::Uuid;
 use crate::Health;
 use crate::busy::Db;
 use crate::cloud::{self, queues};
-use crate::health::lock;
 use crate::host::Pinned;
 use crate::sql::{Id, Refused, Row, Value, each, each_while, number, run};
+use nd_base::lock;
 
 /// The tables also have a copy of the alerts of `alerts.d`, for Netdata Cloud. Nothing here cares for them.
 macro_rules! not_of_alerts_d {

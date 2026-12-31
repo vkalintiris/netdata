@@ -24,6 +24,6 @@ mod netdata_conf;
 pub mod sections;
 
 pub use facts::{BuildPaths, Facts, HostFs};
-pub use ini::{Config, OnDemand, parse_boolean};
+pub use ini::{Config, OnDemand};
 pub use nd_sys::Memory;
 pub use netdata_conf::{NetdataConf, Startup};

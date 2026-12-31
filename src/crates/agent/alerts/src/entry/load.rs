@@ -2,7 +2,7 @@
 // From netdata-alerts/src/entry.rs at 5e09cda807.
 //! The rule files and the database, at the start and whenever the files changed.
 
-use super::{Alerts, DEFECT, lock, state::State, tell_problem};
+use super::{Alerts, DEFECT, state::State, tell_problem};
 use crate::{
     Daemon,
     cloud::Cloud,
@@ -12,6 +12,7 @@ use crate::{
     post::Raised,
     store::{Past, Store},
 };
+use nd_base::lock;
 use netdata_alert_rules::engine::{Engine, Saved};
 use netdata_health_engine::log::FIRST_OF_ALERTS_D;
 use std::{

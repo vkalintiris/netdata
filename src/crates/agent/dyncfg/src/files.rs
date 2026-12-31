@@ -13,7 +13,7 @@ use nd_plugin_proto::LINE_MAX;
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType};
 use uuid::Uuid;
 
-use crate::node::{Node, Protocol, Saved, now_ut, template_of};
+use crate::node::{Node, Protocol, Saved, template_of};
 
 const VERSION: u32 = 1;
 const SUFFIX: &str = ".dyncfg";
@@ -273,7 +273,7 @@ impl Store {
         let new = !self.is_present(id);
         let path = self.dir.join(&name);
 
-        let modified_ut = now_ut();
+        let modified_ut = nd_base::now_us();
         let created_ut = match node.saved.created_ut {
             0 => modified_ut,
             t => t,
@@ -501,7 +501,7 @@ impl Record {
             let_go: false,
             protocol: Protocol::Plain,
         };
-        let now = now_ut();
+        let now = nd_base::now_us();
         node.current.created_ut = match node.saved.created_ut {
             0 => now,
             t => t,

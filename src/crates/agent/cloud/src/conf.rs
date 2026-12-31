@@ -94,20 +94,13 @@ impl CloudConf {
     }
 
     pub(crate) fn insecure(&self) -> bool {
-        self.get("insecure").is_some_and(boolean)
+        self.get("insecure").is_some_and(nd_text::option::boolean)
     }
 
     pub(crate) fn save(&self, dir: &Path) -> io::Result<()> {
         // it holds the claiming token
         write_private(&dir.join("cloud.conf"), self.ini.generate().as_bytes())
     }
-}
-
-/// `inicfg_test_boolean_value()`.
-pub(crate) fn boolean(value: &str) -> bool {
-    ["yes", "true", "on", "auto", "on demand"]
-        .iter()
-        .any(|v| value.eq_ignore_ascii_case(v))
 }
 
 /// Replaces the file in one step. Not readable by others.

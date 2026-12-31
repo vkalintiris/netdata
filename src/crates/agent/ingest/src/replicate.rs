@@ -148,10 +148,7 @@ impl<O: Outward> Session<O> {
     ) -> Result<Outcome, Stop> {
         let (_, now) = self.now();
         let chart = self.chart_state()?.chart.clone();
-        let before = chart.update_flags(
-            ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS,
-            ChartFlags::RECEIVER_REPLICATION_FINISHED,
-        );
+        let before = chart.set_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
         // the child sends this again when it adds dimensions
         if before.contains(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS) {
             return Ok(Outcome::Defined { asked: false });
@@ -370,8 +367,5 @@ impl<O: Outward> Session<O> {
 
 /// The chart collects live samples from now on.
 fn release(chart: &Chart) {
-    chart.update_flags(
-        ChartFlags::RECEIVER_REPLICATION_FINISHED,
-        ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS | ChartFlags::SYNC_CLOCK,
-    );
+    chart.clear_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS | ChartFlags::SYNC_CLOCK);
 }

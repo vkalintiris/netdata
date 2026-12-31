@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use nd_text::option::boolean;
 use nd_text::{duration, size};
 
 use super::Config;
@@ -34,11 +35,6 @@ impl OnDemand {
             _ => None,
         }
     }
-}
-
-/// `yes`, `true`, `on`, `auto` and `on demand` are true; everything else is false.
-pub fn parse_boolean(value: &str) -> bool {
-    OnDemand::parse(value).is_some_and(|v| v != OnDemand::No)
 }
 
 /// An integer, decimal or `0x` hex. What follows the digits is ignored, as files with trailing comments rely on it.
@@ -182,7 +178,7 @@ impl Config {
 
     pub fn get_bool(&self, section: &str, name: &str, default: bool) -> bool {
         let default = if default { "yes" } else { "no" };
-        parse_boolean(&self.read(section, name, default, "yes or no", |_| None))
+        boolean(&self.read(section, name, default, "yes or no", |_| None))
     }
 
     pub fn set_bool(&self, section: &str, name: &str, value: bool) {

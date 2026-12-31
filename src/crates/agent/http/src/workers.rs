@@ -115,7 +115,7 @@ impl State {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         // nothing under the lock can leave the state half changed
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.state)
     }
 
     fn work(&self) {

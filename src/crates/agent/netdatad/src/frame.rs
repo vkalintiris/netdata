@@ -31,7 +31,7 @@ use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::shutdown::{Step, Timeline};
-use crate::status::now_ut;
+use nd_base::now_us;
 
 /// What the steps after the storing need of the time that the daemon has at its end.
 pub const FOR_THE_REST: Duration = Duration::from_secs(10);
@@ -306,7 +306,7 @@ impl Parts {
             name,
             move || drop(stop),
             move || loop {
-                let pause = until_tick(now_ut(), every);
+                let pause = until_tick(now_us(), every);
                 let begun = std::time::Instant::now();
                 let ended = stopped.recv_timeout(pause);
                 if ended != Err(RecvTimeoutError::Timeout) {

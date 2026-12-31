@@ -527,9 +527,6 @@ impl<O: Outward> Session<O> {
 /// No chart waits for history of a connection that is gone.
 fn reset_replication(host: &Host) {
     for chart in host.charts() {
-        chart.update_flags(
-            ChartFlags::RECEIVER_REPLICATION_FINISHED,
-            ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS,
-        );
+        chart.clear_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
     }
 }

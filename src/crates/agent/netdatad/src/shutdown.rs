@@ -140,11 +140,7 @@ impl Timeline {
     }
 
     fn change<T>(&self, change: impl FnOnce(&mut Option<Current>) -> T) -> T {
-        let mut current = self
-            .0
-            .current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut current = nd_base::lock(&self.0.current);
         let result = change(&mut current);
         self.0.changed.notify_all();
         result
@@ -213,10 +209,7 @@ impl Timeline {
 }
 
 fn watch(shared: &Shared, deadline: Duration, too_late: impl FnOnce(Step, &str, &StatusFile)) {
-    let mut current = shared
-        .current
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut current = nd_base::lock(&shared.current);
     while let Some(now) = current.as_ref() {
         let left = deadline.saturating_sub(shared.begun.elapsed());
         if left.is_zero() {

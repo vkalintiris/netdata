@@ -23,13 +23,13 @@ use netdata_health_engine::log::{Event, State, flags};
 use serde_json::{Map, Value, json};
 
 use crate::busy::Db;
-use crate::health::lock;
 use crate::host::Pinned;
 use crate::life::Changes;
 use crate::messages::MOST_AT_ONCE;
 use crate::node::{Agent, in_words};
 use crate::sql::each;
 use crate::{Clock, Health, Parts, Paths, Rounds, Script, Scripts, Settings};
+use nd_base::lock;
 
 const SECOND_US: u64 = 1_000_000;
 const FIRST_ID: u32 = 1_000_000_000;

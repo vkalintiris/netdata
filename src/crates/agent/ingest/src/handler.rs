@@ -3,7 +3,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nd_functions::{Link, Remote};
@@ -56,7 +56,7 @@ impl StdinLink {
     }
 
     fn say_full(&self) {
-        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut refused = nd_base::lock(&self.refused);
         refused.0 += 1;
         if refused.1.is_none_or(|said| said.elapsed() >= SAY_EVERY) {
             tracing::error!(

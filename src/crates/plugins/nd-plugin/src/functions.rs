@@ -14,7 +14,7 @@ use std::{
         mpsc,
     },
     task::{Context, Poll},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -222,8 +222,7 @@ impl Answer {
 }
 
 fn now() -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.map_or(0, |now| now.as_secs())
+    nd_base::now_s().cast_unsigned()
 }
 
 /// Returns when the time of a call is over. The deadline may move meanwhile.

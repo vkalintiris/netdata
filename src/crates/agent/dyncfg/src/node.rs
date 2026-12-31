@@ -2,7 +2,6 @@
 //! One configuration and its states.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use nd_functions::{Access, Provider};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
@@ -146,12 +145,6 @@ pub(crate) fn template_of(id: &str) -> Option<&str> {
 pub(crate) fn is_job_of(id: &str, template: &str) -> bool {
     let name = id.strip_prefix(template).and_then(|r| r.strip_prefix(':'));
     name.is_some_and(|name| !name.is_empty() && !name.contains(':'))
-}
-
-pub(crate) fn now_ut() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as u64)
 }
 
 /// Who runs the commands of a configuration.

@@ -20,7 +20,8 @@ pub(crate) struct Peers {
 #[derive(Debug)]
 pub(crate) struct Inbound {
     pub connections: u32,
-    pub reason: HandshakeReason,
+    /// None while it works.
+    pub reason: Option<HandshakeReason>,
     pub peers: Peers,
     pub tls: bool,
     pub capabilities: Capabilities,
@@ -36,7 +37,8 @@ pub(crate) struct Inbound {
 pub(crate) struct Outbound {
     pub status: &'static str,
     pub since: Seconds,
-    pub reason: HandshakeReason,
+    /// None while it works.
+    pub reason: Option<HandshakeReason>,
     pub connections: u32,
     pub hops: i16,
     pub peers: Peers,
@@ -108,7 +110,7 @@ impl Node {
         ) {
             "critical"
         } else if self.outbound.status == "offline"
-            && self.outbound.reason != HandshakeReason::NO_DESTINATION
+            && self.outbound.reason != Some(HandshakeReason::NO_DESTINATION)
         {
             "warning"
         } else {
@@ -150,7 +152,7 @@ impl Introspection {
             connections: host.connections.load(Ordering::Relaxed),
             reason: received
                 .as_ref()
-                .map_or(HandshakeReason::NEVER, |r| r.reason),
+                .map_or(Some(HandshakeReason::NEVER), |r| r.reason),
             peers: Peers::default(),
             tls: false,
             capabilities: Capabilities::empty(),
@@ -172,7 +174,7 @@ impl Introspection {
         let mut outbound = Outbound {
             status: "disabled",
             since: started,
-            reason: HandshakeReason::NEVER,
+            reason: Some(HandshakeReason::NEVER),
             connections: 0,
             hops: status.hops.saturating_add(1),
             peers: Peers::default(),
@@ -198,12 +200,7 @@ impl Introspection {
             if !never && sent.since != 0 {
                 outbound.since = sent.since;
             }
-            // any positive reason reads "CONNECTED", which is what a working stream shows
-            outbound.reason = if sent.state.is_connected() {
-                HandshakeReason(1)
-            } else {
-                sent.reason
-            };
+            outbound.reason = (!sent.state.is_connected()).then_some(sent.reason);
             outbound.connections = sent.connections;
             if sent.state.is_connected() {
                 outbound.hops = sent.hops;

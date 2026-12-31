@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::provider::{Invocation, Provider, Responder};
 use crate::reply::{Reply, status};
-use crate::sync::lock;
+use nd_base::lock;
 
 /// The way to a plugin or a child.
 pub trait Link: Send + Sync + 'static {

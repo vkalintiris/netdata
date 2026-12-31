@@ -10,7 +10,7 @@ use nd_functions::{Access, Definition, HostFunctions, Origin, Remover};
 
 use crate::call::Method;
 use crate::node::Owner;
-use crate::service::lock;
+use nd_base::lock;
 
 pub(crate) enum Change {
     /// Registers a Function `config <id>`; the hooks of the host run.

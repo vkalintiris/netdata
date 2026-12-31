@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Value types shared by every crate of the daemon. No I/O, no locks, no globals.
+//! Value types shared by every crate of the daemon, and its clock. No I/O, no locks, no globals.
 
 #![forbid(unsafe_code)]
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+mod panics;
 pub mod point;
 pub mod storage_number;
 pub mod types;
 
+pub use panics::{lock, unless_panicked};
 pub use point::StoragePoint;
 pub use storage_number::{SnFlags, StorageNumber, StorageNumberTier1};
 pub use types::{Algorithm, ChartType, DbMode};
@@ -18,3 +22,21 @@ pub type Microseconds = u64;
 
 /// The number of database tiers the daemon supports at most.
 pub const STORAGE_TIERS: usize = 5;
+
+/// The clock of the system. Zero when it stands before the epoch.
+#[inline]
+fn since_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+#[inline]
+pub fn now_s() -> Seconds {
+    since_epoch().as_secs().cast_signed()
+}
+
+#[inline]
+pub fn now_us() -> Microseconds {
+    u64::try_from(since_epoch().as_micros()).unwrap_or(u64::MAX)
+}

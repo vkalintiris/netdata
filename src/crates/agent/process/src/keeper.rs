@@ -87,13 +87,13 @@ impl Keeper {
 
     #[cfg(test)]
     pub fn pid(&self) -> Option<Pid> {
-        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = nd_base::lock(&self.0);
         state.shell.as_ref().map(|s| s.pid)
     }
 
     #[cfg(test)]
     pub fn groups(&self) -> usize {
-        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = nd_base::lock(&self.0);
         state.groups.len()
     }
 
@@ -106,7 +106,7 @@ impl Keeper {
     }
 
     fn update(&self, op: char, group: Pid) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = nd_base::lock(&self.0);
         if op == '+' {
             state.groups.insert(group);
         } else {

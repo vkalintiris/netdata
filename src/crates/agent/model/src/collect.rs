@@ -15,10 +15,7 @@
 //!
 //! A child may be a daemon that anybody runs, so no time and no number from it can make this code panic.
 
-use std::{
-    sync::{Arc, atomic::Ordering},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::{Arc, atomic::Ordering};
 
 use nd_base::{Microseconds, Seconds};
 
@@ -61,11 +58,8 @@ pub struct Now {
 
 impl Now {
     pub fn read() -> Self {
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
         Self {
-            wall: u64::try_from(wall.as_micros()).unwrap_or(u64::MAX),
+            wall: nd_base::now_us(),
             since_boot: Seconds::try_from(nd_sys::since_boot().as_secs()).unwrap_or(0),
         }
     }

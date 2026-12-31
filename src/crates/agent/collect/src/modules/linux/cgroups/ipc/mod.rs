@@ -8,7 +8,6 @@ mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;
-mod token;
 
 use std::{sync::Arc, time::Duration};
 
@@ -50,7 +49,7 @@ impl Endpoint {
 
     /// None when the invocation id is no UUID.
     pub fn new(run_dir: String, invocation: &str) -> Option<Self> {
-        let token = token::of_invocation(invocation)?;
+        let token = nd_text::uuid::service_token(invocation)?;
         (!run_dir.is_empty()).then_some(Self { run_dir, token })
     }
 }

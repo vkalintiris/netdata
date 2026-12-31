@@ -9,7 +9,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use nd_text::uuid::{self, Uuid};
 
@@ -61,8 +60,7 @@ impl Db {
         db.open_log();
         db.load();
         db.replay();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        db.save_if_due(now.map_or(0, |d| d.as_secs() as i64));
+        db.save_if_due(nd_base::now_s());
         db
     }
 

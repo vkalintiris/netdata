@@ -20,6 +20,6 @@ mod grouping;
 mod number;
 mod series;
 
-pub use aggregator::{Aggregator, Smoothing, Window};
+pub use aggregator::{Aggregator, RowShape, Smoothing};
 pub use condition::{Comparison, Condition, InvalidCondition, Operand, Point};
 pub use grouping::{Method, OptionKind, PointMode, TierFetch, TimeGrouping, Traits, Unit};

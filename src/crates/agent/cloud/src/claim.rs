@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nd_base::lock;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -15,7 +16,7 @@ use crate::conf::{self, CloudConf};
 use crate::ini::{FILE_LIMIT, Ini};
 use crate::link::Target;
 use crate::status::CloudStatus;
-use crate::{Cloud, Environment, keys, lock};
+use crate::{Cloud, Environment, keys};
 
 const RESPONSE_LIMIT: usize = 10 * 1024 * 1024;
 const ATTEMPTS: u32 = 5;
@@ -509,7 +510,7 @@ impl Claimer {
             token: get("token", ""),
             rooms: get("rooms", ""),
             proxy: get("proxy", "env"),
-            insecure: conf::boolean(&get("insecure", "no")),
+            insecure: nd_text::option::boolean(&get("insecure", "no")),
         };
         (!request.url.is_empty() && !request.token.is_empty()).then_some(request)
     }
@@ -518,7 +519,7 @@ impl Claimer {
 /// The roots of every other TLS client of the daemon, without those that would make the whole client fail.
 pub fn system_certificates() -> Vec<reqwest::Certificate> {
     let mut usable = rustls::RootCertStore::empty();
-    nd_mqtt::tls::system_roots()
+    nd_tls::system_roots()
         .into_iter()
         .filter(|der| usable.add(der.clone()).is_ok())
         .filter_map(|der| reqwest::Certificate::from_der(&der).ok())

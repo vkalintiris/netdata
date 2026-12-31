@@ -12,8 +12,8 @@ use netdata_health_engine::configuration::Identified;
 use netdata_health_engine::expression::Expression;
 
 use crate::busy::{Access, Db};
-use crate::health::lock;
 use crate::sql::{Id, Refused, Value, run};
+use nd_base::lock;
 
 /// The table has more columns, which older Agents wrote.
 const STORE: &str = "INSERT OR REPLACE INTO alert_hash (hash_id, date_updated, alarm, template, on_key, class, component, \

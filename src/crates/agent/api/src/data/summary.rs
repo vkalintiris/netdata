@@ -115,7 +115,6 @@ struct Item<'a> {
 
 /// How a list names the row that stands for those a cardinality limit left out.
 struct Rest {
-    id: &'static str,
     name_key: &'static str,
     what: &'static str,
     /// Whether the row tells its contribution also outside its statistics.
@@ -170,7 +169,7 @@ fn list<'a>(
             sum.stats.merge(&item.stats);
         }
         json.add_array_item_object();
-        json.member_add_string("id", rest.id);
+        json.member_add_string("id", format!("__remaining_{}__", rest.what));
         json.member_add_string(
             rest.name_key,
             format!("remaining {} {}", folded.len(), rest.what),
@@ -206,29 +205,15 @@ fn count(totals: &mut Counts, metrics: &Counts) {
     }
 }
 
-/// Writes `summary` and `totals`. `limit` is the cardinality limit of the request.
-pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
-    let parts = Parts::new(table);
-    let keys = parts.keys;
-    let summary = &table.summary;
-    let limit = if table.options.contains(Options::CARDINALITY_LIMIT_ALL) {
-        limit
-    } else {
-        0
-    };
-    let nothing = |_: &mut JsonWriter, _: &Item<'_>| {};
+fn nothing(_: &mut JsonWriter, _: &Item<'_>) {}
 
-    json.member_add_object("summary");
-    if table.options.contains(Options::MCP_INFO) {
-        json.member_add_string("info", INFO);
-    }
-
+fn nodes(json: &mut JsonWriter, parts: &Parts, table: &Table, limit: usize) -> Counts {
     json.member_add_array("nodes");
-    let nodes = list(
+    let counts = list(
         json,
-        &parts,
+        parts,
         limit,
-        summary.nodes.iter().map(|n| Item {
+        table.summary.nodes.iter().map(|n| Item {
             name: &n.node.hostname,
             instances: Some(n.instances),
             metrics: n.metrics,
@@ -237,24 +222,23 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
             ..Item::default()
         }),
         &Rest {
-            id: "__remaining_nodes__",
-            name_key: keys.hostname,
+            name_key: parts.keys.hostname,
             what: "nodes",
             contribution: true,
         },
         |json, i, _| {
-            let Some(n) = summary.nodes.get(i) else {
+            let Some(n) = table.summary.nodes.get(i) else {
                 return;
             };
-            json.member_add_string(keys.machine_guid, &n.node.machine_guid);
+            json.member_add_string(parts.keys.machine_guid, &n.node.machine_guid);
             if let Some(id) = n.node.node_id {
-                json.member_add_uuid(keys.node_id, Some(id.as_bytes()));
+                json.member_add_uuid(parts.keys.node_id, Some(id.as_bytes()));
             }
-            json.member_add_string(keys.hostname, &n.node.hostname);
-            json.member_add_uint64(keys.node_index, i as u64);
+            json.member_add_string(parts.keys.hostname, &n.node.hostname);
+            json.member_add_uint64(parts.keys.node_index, i as u64);
             if !parts.minimal {
-                json.member_add_object(keys.status);
-                json.member_add_uint64(keys.agent_index, 0);
+                json.member_add_object(parts.keys.status);
+                json.member_add_uint64(parts.keys.agent_index, 0);
                 json.member_add_uint64("code", 200);
                 json.member_add_string("msg", "");
                 if !n.duration.is_zero() {
@@ -266,13 +250,16 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
         nothing,
     );
     json.array_close();
+    counts
+}
 
+fn contexts(json: &mut JsonWriter, parts: &Parts, table: &Table) -> Counts {
     json.member_add_array("contexts");
-    let contexts = list(
+    let counts = list(
         json,
-        &parts,
+        parts,
         0,
-        summary.contexts.iter().map(|c| Item {
+        table.summary.contexts.iter().map(|c| Item {
             name: &c.context.id,
             instances: Some(c.instances),
             metrics: c.metrics,
@@ -281,8 +268,7 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
             ..Item::default()
         }),
         &Rest {
-            id: "",
-            name_key: keys.name,
+            name_key: parts.keys.name,
             what: "contexts",
             contribution: false,
         },
@@ -290,13 +276,16 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
         nothing,
     );
     json.array_close();
+    counts
+}
 
+fn instances(json: &mut JsonWriter, parts: &Parts, table: &Table, limit: usize) -> Counts {
     json.member_add_array("instances");
-    let instances = list(
+    let counts = list(
         json,
-        &parts,
+        parts,
         limit,
-        summary.instances.iter().map(|i| Item {
+        table.summary.instances.iter().map(|i| Item {
             name: &i.instance.id,
             metrics: i.metrics,
             alerts: i.alerts,
@@ -304,35 +293,37 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
             ..Item::default()
         }),
         &Rest {
-            id: "__remaining_instances__",
-            name_key: keys.name,
+            name_key: parts.keys.name,
             what: "instances",
             contribution: true,
         },
         |json, i, item| {
             json.member_add_string("id", item.name);
-            let Some(i) = summary.instances.get(i) else {
+            let Some(i) = table.summary.instances.get(i) else {
                 return;
             };
             if i.instance.name != i.instance.id {
-                json.member_add_string(keys.name, &i.instance.name);
+                json.member_add_string(parts.keys.name, &i.instance.name);
             }
-            json.member_add_uint64(keys.node_index, i.node as u64);
+            json.member_add_uint64(parts.keys.node_index, i.node as u64);
             let contribution = i.stats.contribution(&table.totals);
             if contribution > 0.0 {
-                json.member_add_double(keys.contribution, contribution);
+                json.member_add_double(parts.keys.contribution, contribution);
             }
         },
         nothing,
     );
     json.array_close();
+    counts
+}
 
+fn dimensions(json: &mut JsonWriter, parts: &Parts, table: &Table, limit: usize) -> Counts {
     json.member_add_array("dimensions");
-    let dimensions = list(
+    let counts = list(
         json,
-        &parts,
+        parts,
         limit,
-        summary.dimensions.iter().map(|d| Item {
+        table.summary.dimensions.iter().map(|d| Item {
             name: &d.name,
             priority: d.priority,
             metrics: d.metrics,
@@ -340,19 +331,22 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
             ..Item::default()
         }),
         &Rest {
-            id: "__remaining_dimensions__",
-            name_key: keys.name,
+            name_key: parts.keys.name,
             what: "dimensions",
             contribution: true,
         },
         |json, _, item| json.member_add_string("id", item.name),
-        |json, item| json.member_add_uint64(keys.priority, item.priority.into()),
+        |json, item| json.member_add_uint64(parts.keys.priority, item.priority.into()),
     );
     json.array_close();
+    counts
+}
 
+/// The counts of the keys, and of their values.
+fn labels(json: &mut JsonWriter, parts: &Parts, table: &Table, limit: usize) -> (Counts, Counts) {
     let (mut label_keys, mut label_values) = (Counts::default(), Counts::default());
     json.member_add_array("labels");
-    for label in &summary.labels {
+    for label in &table.summary.labels {
         json.add_array_item_object();
         json.member_add_string("id", &label.key);
         let of_key = Item {
@@ -362,10 +356,10 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
         };
         parts.figures(json, &of_key);
         count(&mut label_keys, &label.metrics);
-        json.member_add_array(keys.label_values);
+        json.member_add_array(parts.keys.label_values);
         let of_values = list(
             json,
-            &parts,
+            parts,
             limit,
             label.values.iter().map(|v| Item {
                 name: &v.value,
@@ -374,8 +368,7 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
                 ..Item::default()
             }),
             &Rest {
-                id: "__remaining_values__",
-                name_key: keys.name,
+                name_key: parts.keys.name,
                 what: "values",
                 contribution: false,
             },
@@ -387,6 +380,29 @@ pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
         json.object_close();
     }
     json.array_close();
+    (label_keys, label_values)
+}
+
+/// Writes `summary` and `totals`. `limit` is the cardinality limit of the request.
+pub(super) fn write(json: &mut JsonWriter, table: &Table, limit: usize) {
+    let parts = Parts::new(table);
+    let keys = parts.keys;
+    let limit = if table.options.contains(Options::CARDINALITY_LIMIT_ALL) {
+        limit
+    } else {
+        0
+    };
+
+    json.member_add_object("summary");
+    if table.options.contains(Options::MCP_INFO) {
+        json.member_add_string("info", INFO);
+    }
+
+    let nodes = nodes(json, &parts, table, limit);
+    let contexts = contexts(json, &parts, table);
+    let instances = instances(json, &parts, table, limit);
+    let dimensions = dimensions(json, &parts, table, limit);
+    let (label_keys, label_values) = labels(json, &parts, table, limit);
 
     if !parts.minimal {
         json.member_add_array("alerts");

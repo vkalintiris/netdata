@@ -471,7 +471,7 @@ impl World {
 }
 
 fn now_s() -> nd_base::Seconds {
-    wall_clock().as_secs() as nd_base::Seconds
+    nd_base::now_s()
 }
 
 /// The node id of a host in these tests.

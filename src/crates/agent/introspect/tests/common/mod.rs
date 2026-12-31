@@ -337,9 +337,9 @@ impl World {
             replication_answers: 1,
         };
         for (host, connection, reason) in [
-            (CHILD, Some(connected.clone()), HandshakeReason(1)),
-            (VNODE, Some(connected), HandshakeReason(1)),
-            (GONE, None, HandshakeReason::CLOSED_BY_REMOTE),
+            (CHILD, Some(connected.clone()), None),
+            (VNODE, Some(connected), None),
+            (GONE, None, Some(HandshakeReason::CLOSED_BY_REMOTE)),
         ] {
             let mut status = receive::Status {
                 connection,

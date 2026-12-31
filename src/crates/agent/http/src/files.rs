@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use crate::acl::Acl;
 use crate::protocol::{ContentType, html_escape};
 use crate::request::Request;
-use crate::response::{Response, now};
+use crate::response::Response;
 
 const PATH_MAX: usize = 4096;
 
@@ -175,7 +175,7 @@ impl StaticFiles {
                 resp.body = body;
                 resp.content_type = ContentType::for_filename(&path);
                 resp.date = modified;
-                resp.expires = now() + 86_400;
+                resp.expires = nd_base::now_s() + 86_400;
                 resp.cacheable = true;
                 resp.code = 200;
             }

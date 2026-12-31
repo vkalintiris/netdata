@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use nd_plugin_proto::command::ResultFormat;
 use nd_text::{JsonOptions, JsonWriter};
 
@@ -57,9 +55,8 @@ impl Reply {
         }
         json.member_add_string("errorMessage", message);
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
         Self {
-            expires: now.map_or(0, |d| d.as_secs() as i64 + 1),
+            expires: nd_base::now_s() + 1,
             ..Self::json(status, json.finalize())
         }
     }

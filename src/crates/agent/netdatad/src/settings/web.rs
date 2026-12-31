@@ -8,7 +8,6 @@ use nd_config::Config;
 use nd_http::{AccessLists, AccessPattern, Gzip, HeaderSettings, TlsConfig};
 use nd_query::Smoothing;
 use nd_text::SimplePattern;
-use nd_text::pattern::{PrefixMode, Separators};
 
 use super::global::Profile;
 use super::{Settings, registry};
@@ -136,8 +135,7 @@ pub(super) fn access(
                     keys.1
                 );
             }
-            SimplePattern::new(&from, Separators::Whitespace, PrefixMode::Exact, true)
-                .is_potential_name()
+            SimplePattern::words(&from).is_potential_name()
         }
     };
     Access { from, by_dns }

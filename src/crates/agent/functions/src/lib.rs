@@ -22,7 +22,6 @@ mod provider;
 mod registry;
 mod remote;
 mod reply;
-mod sync;
 
 pub use access::{access_from_name, access_names};
 pub use call::{Caller, Functions, Limits, Request, gone_when, parse_transaction};

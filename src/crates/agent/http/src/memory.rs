@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
@@ -158,7 +158,7 @@ impl Memory {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         // nothing under the lock can leave the state half changed
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.state)
     }
 
     /// Bytes of all shares.

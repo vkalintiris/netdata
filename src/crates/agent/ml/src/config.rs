@@ -6,10 +6,7 @@
 
 use nd_config::{Config, OnDemand};
 use nd_ml_core::{FeatureShape, features::smoothing_window};
-use nd_text::{
-    JsonWriter, SimplePattern,
-    pattern::{PrefixMode, Separators},
-};
+use nd_text::{JsonWriter, SimplePattern};
 use nd_timegroup::TimeGrouping;
 
 const SECTION: &str = "ml";
@@ -60,10 +57,6 @@ pub struct MlConfig {
     profile_update_every: u32,
     hosts_pattern: SimplePattern,
     charts_pattern: SimplePattern,
-}
-
-fn pattern(text: &str) -> SimplePattern {
-    SimplePattern::new(text, Separators::Whitespace, PrefixMode::Exact, true)
 }
 
 /// Old files count the training data in samples. Their options become the ones counted in time, in memory only.
@@ -258,8 +251,8 @@ impl MlConfig {
             suppression_threshold,
             statistics_charts,
             stream_anomaly_charts,
-            hosts_pattern: pattern(&hosts_to_skip),
-            charts_pattern: pattern(&charts_to_skip),
+            hosts_pattern: SimplePattern::words(&hosts_to_skip),
+            charts_pattern: SimplePattern::words(&charts_to_skip),
             hosts_to_skip,
             charts_to_skip,
             profile_update_every: env.update_every,

@@ -260,7 +260,7 @@ impl<L: LiveChart> Context<L> {
             }
             if !gone.is_empty() && host.backend().keeps_identities() {
                 // the next definition must find what the row has
-                let mut identities = host.identities.lock();
+                let mut identities = host.stored.known.lock();
                 for m in &gone {
                     identities.keep_dimension(m.chart_uuid, &m.id, m.uuid);
                     // not while the instance has others: the chart could come back in another context

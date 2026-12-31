@@ -66,7 +66,7 @@ fn load(config: &TlsConfig) -> Result<TlsAcceptor, TlsError> {
     if config.ciphers != "none" && !config.ciphers.is_empty() {
         tracing::warn!("\"tls ciphers\" is not supported, using the default suites");
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = nd_tls::provider();
     let server = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_no_client_auth()

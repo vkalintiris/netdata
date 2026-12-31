@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::mpsc;
 
-use nd_base::{Microseconds, SnFlags, StoragePoint};
+use nd_base::{Microseconds, SnFlags, StoragePoint, now_s};
 use nd_storage::{Collector, Priority, Sample};
 
 use super::file::DataFile;

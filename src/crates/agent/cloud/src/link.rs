@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use nd_base::lock;
 use nd_cloud_proto::{
     AgentConnectionUpdate, CancelPendingRequest, ContextsCheckpoint, CreateNodeInstanceResult,
     DisconnectReq, RxMessage, SendAlarmCheckpoint, SendAlarmConfiguration, SendAlarmSnapshot,
@@ -24,7 +25,7 @@ use crate::messages::Inbound;
 use crate::query::{self, Replier};
 use crate::state::Step;
 use crate::status::AclkStatus;
-use crate::{Control, Shared, capas, epoch_seconds, epoch_us, lock};
+use crate::{Control, Shared, capas};
 
 const GOODBYE_ACK: Duration = Duration::from_secs(2);
 const GOODBYE_FLUSH: Duration = Duration::from_secs(4);
@@ -129,7 +130,7 @@ pub(crate) async fn run(shared: &Arc<Shared>) {
         let delay = reconnect_delay(shared, &target, &mut attempts);
         {
             let mut state = lock(&shared.state);
-            state.history.next_attempt = epoch_seconds() + delay.as_secs() as i64;
+            state.history.next_attempt = nd_base::now_s() + delay.as_secs() as i64;
             state.history.last_backoff = delay;
         }
         tracing::debug!(
@@ -307,7 +308,7 @@ fn send_connection_update(shared: &Shared, claim_id: Uuid, reachable: bool) -> O
         reachable,
         session_id: session_id as i64,
         lwt: false,
-        updated_at: epoch_us().into(),
+        updated_at: nd_base::now_us().into(),
         capabilities: &capabilities,
     }
     .encode();

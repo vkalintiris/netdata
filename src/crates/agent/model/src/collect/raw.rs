@@ -127,7 +127,8 @@ impl Update {
                     collection.restart_rates |= self.now.wall <= collection.last_collected;
                     return false;
                 }
-                collection.since_last_update = collection.elapsed(chart, step, now, 0, false);
+                chart.clear_flags(ChartFlags::SYNC_CLOCK);
+                collection.since_last_update = collection.elapsed(step, now, 0, false);
             }
             Timing::After {
                 elapsed, trusted, ..
@@ -138,8 +139,11 @@ impl Update {
                     collection.restart_rates = true;
                     return false;
                 }
+                let before = chart.clear_flags(ChartFlags::SYNC_CLOCK);
+                let is_given = !before.contains(ChartFlags::SYNC_CLOCK);
+                let given = if is_given { elapsed } else { 0 };
                 collection.since_last_update =
-                    collection.elapsed(chart, step, self.now.wall, elapsed, trusted);
+                    collection.elapsed(step, self.now.wall, given, trusted);
             }
             Timing::After { .. } => {}
         }
@@ -245,22 +249,17 @@ impl ChartCollection {
         now < self.last_collected && self.last_collected.saturating_add(elapsed) - now > usual
     }
 
-    /// `given` is zero when the collector did not measure the time.
+    /// `given` is zero when the collector did not measure the time, or it does not count.
     fn elapsed(
         &self,
-        chart: &Chart,
         step: Microseconds,
         now: Microseconds,
         given: Microseconds,
         trusted: bool,
     ) -> Microseconds {
-        let sync = chart
-            .clear_flags(ChartFlags::SYNC_CLOCK)
-            .contains(ChartFlags::SYNC_CLOCK);
         if self.last_collected == 0 {
             return step;
         }
-        let given = if sync { 0 } else { given };
         if trusted && given != 0 {
             return given;
         }

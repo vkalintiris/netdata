@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use nd_base::{Algorithm, Seconds, SnFlags, StoragePoint};
 use nd_storage::{Collector, Cursor, Metric, MetricGroup, Priority, Retention};
-use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+use nd_text::pattern::SimplePattern;
 use prost::Message;
 
 use crate::remote_write::WriteRequest;
@@ -848,7 +848,7 @@ fn prometheus() {
 fn a_filter_takes_the_place_of_the_configured_charts() {
     let mock = source(|_| (1.0, 1_000_000_000, 1.0));
     let mut config = config().prometheus;
-    config.charts = SimplePattern::new("none", Separators::Whitespace, PrefixMode::Exact, true);
+    config.charts = SimplePattern::words("none");
     let pull = AllMetrics::new(config, "/nonexistent");
     let lines = |query: &[(&str, &str)]| {
         let answer = ask(&pull, &mock, query, 1_000_000_000);

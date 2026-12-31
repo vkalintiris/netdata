@@ -2,13 +2,8 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs::File,
-    io,
-    os::{fd::AsFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
 };
-
-use twox_hash::XxHash3_64;
 
 /// Where a program of the operating system is, for a plugin whose caller must not decide it.
 const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -69,7 +64,7 @@ impl Environment {
     /// The number by which processes of the same agent know each other, for the services between them. None when no daemon
     /// started us.
     pub fn service_token(&self) -> Option<u64> {
-        token(self.get("NETDATA_INVOCATION_ID")?)
+        nd_text::uuid::service_token(self.get("NETDATA_INVOCATION_ID")?)
     }
 
     /// The program has rights that its caller may not have, from its file. Then paths that the caller gives need care.
@@ -96,17 +91,25 @@ impl Environment {
 
     /// The caller cannot put something of its own there.
     fn is_trusted(&self, dir: &Path) -> bool {
-        !self.privileged || is_of_root(dir)
+        !self.privileged
+            || (nd_sys::open_directory_of_root(dir).is_some()
+                && !dir.ancestors().any(may_have_hidden_rights))
     }
 
-    fn directory(&self, name: &str, default: &str) -> PathBuf {
-        match self.get(name) {
-            Some(given) if given == default || self.is_trusted(Path::new(given)) => given.into(),
+    /// The directory that a variable names. Another caller than root can only choose one that root alone can change, or
+    /// the default.
+    pub fn directory(&self, name: &str, default: impl Into<PathBuf>) -> PathBuf {
+        let default = default.into();
+        match self.get(name).map(Path::new) {
+            Some(given) if given == default || self.is_trusted(given) => given.into(),
             Some(given) => {
-                tracing::error!("not using {name}: others than root can change {given}");
-                default.into()
+                let given = given.display();
+                tracing::error!(
+                    "not using {name}: {given} is no plain path that only root can change"
+                );
+                default
             }
-            None => default.into(),
+            None => default,
         }
     }
 
@@ -157,38 +160,13 @@ impl Environment {
             return refused("it contains '%'");
         }
         if !self.is_trusted(&path) {
-            return refused("others than root can change it");
+            return refused("it is no plain path that only root can change");
         }
-        for (dir, kind) in [("proc", Kind::Proc), ("sys", Kind::Sys)] {
-            match is_mount_of(&path.join(dir), kind) {
-                Ok(true) => {}
-                Ok(false) => return refused(&format!("its {dir} is not that of a kernel")),
-                Err(error) => return refused(&format!("its {dir}: {error}")),
-            }
+        match nd_sys::check_host_prefix(prefix) {
+            Ok(_) => Ok(path),
+            Err(reason) => refused(&reason),
         }
-        Ok(path)
     }
-}
-
-/// The hash of the id of the start of the agent: 32 hexadecimal digits, with or without the dashes of a UUID. The daemon and
-/// the plugins in C come to the same.
-fn token(invocation: &str) -> Option<u64> {
-    let digits: String = invocation.chars().filter(|c| *c != '-').collect();
-    if digits.len() != 32 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
-    }
-    let id = u128::from_str_radix(&digits, 16).ok()?;
-    Some(XxHash3_64::oneshot(&id.to_be_bytes()))
-}
-
-/// Nobody but root can put something else at this path.
-fn is_of_root(path: &Path) -> bool {
-    path.is_absolute()
-        && path.ancestors().all(|part| {
-            std::fs::symlink_metadata(part)
-                .is_ok_and(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
-                && !may_have_hidden_rights(part)
-        })
 }
 
 /// Whether others may change a directory although its mode says no. On Linux the mode tells it.
@@ -201,35 +179,6 @@ fn may_have_hidden_rights(_: &Path) -> bool {
 #[cfg(target_os = "freebsd")]
 fn may_have_hidden_rights(directory: &Path) -> bool {
     exec_helpers::sys::has_nfs4_acl(directory).unwrap_or(true)
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Proc,
-    Sys,
-}
-
-/// Asks the opened directory, so that nobody can change it in between.
-fn is_mount_of(path: &Path, kind: Kind) -> io::Result<bool> {
-    let dir = File::open(path)?;
-    let found = nix::sys::statfs::fstatfs(dir.as_fd())?;
-    #[cfg(target_os = "linux")]
-    {
-        use nix::sys::statfs::{PROC_SUPER_MAGIC, SYSFS_MAGIC};
-        Ok(found.filesystem_type()
-            == match kind {
-                Kind::Proc => PROC_SUPER_MAGIC,
-                Kind::Sys => SYSFS_MAGIC,
-            })
-    }
-    #[cfg(target_os = "freebsd")]
-    {
-        let _ = kind;
-        Ok(matches!(
-            found.filesystem_type_name(),
-            "procfs" | "linprocfs" | "linsysfs"
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -264,7 +213,10 @@ mod tests {
             std::fs::create_dir(dir.path().join(name)).unwrap();
         }
         let prefix = |path: &str| Environment::of([("NETDATA_HOST_PREFIX", path)]).host_prefix();
-        assert!(prefix(dir.path().to_str().unwrap()).is_err());
+        // FreeBSD has no /proc that must be there
+        if cfg!(target_os = "linux") {
+            assert!(prefix(dir.path().to_str().unwrap()).is_err());
+        }
         assert!(prefix("/%s").unwrap_err().contains('%'));
         assert_eq!(Environment::default().host_prefix(), Ok(PathBuf::new()));
         // in a build container there may be no /sys
@@ -276,9 +228,6 @@ mod tests {
     #[test]
     fn only_paths_of_root_are_safe() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(!is_of_root(dir.path()) && !is_of_root(Path::new("proc")));
-        assert!(!is_of_root(Path::new("/tmp")));
-
         let given = dir.path().to_str().unwrap();
         let journal = dir.path().join("socket");
         let mut environment = Environment::of([
@@ -297,24 +246,6 @@ mod tests {
         assert!(logs.iter().all(|name| environment.for_logs(name).is_none()));
         assert_eq!(environment.for_logs("NETDATA_LOG_LEVEL"), Some("debug"));
         assert!(environment.host_prefix().is_err());
-    }
-
-    #[test]
-    fn the_token_is_the_hash_of_the_bytes() {
-        let token = |id: &str| Environment::of([("NETDATA_INVOCATION_ID", id)]).service_token();
-        // XXH3_64bits() of the C library
-        assert_eq!(token(&"0".repeat(32)), Some(15_034_821_391_391_295_848));
-        for id in [
-            "0123456789abcdef0123456789abcdef",
-            "01234567-89AB-CDEF-0123-456789abcdef",
-        ] {
-            assert_eq!(token(id), Some(2_806_489_347_123_921_551));
-        }
-        let signed = format!("+{}", "0".repeat(31));
-        for bad in ["0123", &"g".repeat(32), &"0".repeat(33), &signed] {
-            assert_eq!(token(bad), None, "{bad}");
-        }
-        assert_eq!(Environment::default().service_token(), None);
     }
 
     #[test]

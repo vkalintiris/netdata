@@ -14,7 +14,8 @@ use crate::compression::{CompressionLevels, CompressionOrder};
 
 mod values;
 
-use values::{boolean, duration_seconds};
+use nd_text::option::boolean;
+use values::duration_seconds;
 
 /// The section of this agent's own settings. It is never an API key.
 const STREAM: &str = "stream";

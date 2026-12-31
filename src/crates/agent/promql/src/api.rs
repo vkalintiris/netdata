@@ -193,7 +193,7 @@ pub struct Operations {
 impl Operations {
     fn state(&self) -> MutexGuard<'_, State> {
         // Each change of the state is complete in itself.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.state)
     }
 
     /// Registers a request. `None` during shutdown.

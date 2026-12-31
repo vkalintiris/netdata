@@ -4,7 +4,7 @@
 use std::io;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::ExitStatus;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nix::sys::signal::{Signal, killpg};
@@ -166,7 +166,7 @@ struct Process {
 
 impl Process {
     fn signal(&self, signal: Signal) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = nd_base::lock(&self.state);
         if state.reaped {
             return false;
         }
@@ -188,7 +188,7 @@ impl Process {
     }
 
     fn has_exited(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = nd_base::lock(&self.state);
         state.reaped
     }
 
@@ -203,7 +203,7 @@ impl Process {
     }
 
     fn try_reap(&self) -> Option<Ended> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = nd_base::lock(&self.state);
         let peek = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
         // an exit status that nix cannot name is an error here, and still an exit
         if matches!(waitid(Id::Pid(self.pid), peek), Ok(WaitStatus::StillAlive)) {

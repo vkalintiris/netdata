@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Weak};
 
+use nd_base::lock;
 use nd_functions::{Invocation, Provider, Reply, Responder, status, validate_payload};
 use nd_text::JsonWriter;
 use uuid::Uuid;
@@ -11,7 +12,7 @@ use crate::daemon::{Request, message};
 use crate::files::FileOp;
 use crate::node::{Action, Owner, is_success};
 use crate::registration::{Binding, Revision};
-use crate::service::{DynCfg, Effect, State, lock};
+use crate::service::{DynCfg, Effect, State};
 use crate::tree;
 use crate::writer::attempt;
 

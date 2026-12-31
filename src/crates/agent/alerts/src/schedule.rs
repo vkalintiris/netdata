@@ -4,7 +4,7 @@
 //! the computer slept.
 use std::{
     sync::{
-        Mutex, PoisonError,
+        Mutex,
         atomic::{AtomicI64, AtomicU64, Ordering::SeqCst},
     },
     time::Duration,
@@ -81,11 +81,7 @@ impl Schedule {
 
     /// `pause`: how many seconds follow a sleep of the computer.
     pub(crate) fn look(&self, now: Clocks, are_all_disabled: bool, pause: i32) -> Look {
-        let seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(now);
+        let seen = nd_base::lock(&self.seen).replace(now);
         if let Some(seen) = seen {
             let awake = now.uptime.saturating_sub(seen.uptime);
             match now.time_of_day.checked_sub(seen.time_of_day) {

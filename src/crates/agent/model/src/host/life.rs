@@ -99,7 +99,7 @@ impl HostPin {
         };
         let until = Instant::now() + WAIT_FOR_CHARTS;
         for chart in self.charts() {
-            chart.end_receiver_replication(ChartFlags::empty());
+            chart.clear_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
             if !chart.try_set_obsolete(now, until) {
                 return Err(HostError::Busy);
             }
@@ -226,7 +226,7 @@ impl Host {
             Step::begin(self, &mut presence, |presence| &mut presence.changing)
         };
         for chart in self.charts() {
-            chart.end_receiver_replication(ChartFlags::empty());
+            chart.clear_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
         }
         let _presence = step.settle();
         self.last_disconnected.store(now, Relaxed);

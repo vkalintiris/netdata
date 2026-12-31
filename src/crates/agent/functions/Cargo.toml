@@ -10,6 +10,7 @@ description = "Functions: their registry, permissions, and calls that can be can
 workspace = true
 
 [dependencies]
+nd-base = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-text = { workspace = true }
 serde = { workspace = true }

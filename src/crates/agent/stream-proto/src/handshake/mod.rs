@@ -8,8 +8,8 @@ pub use request::{ChildRequest, ParentRequest, Rejection};
 
 use crate::capabilities::Capabilities;
 
-/// Why a stream is in its state. Negative values are failures; values of 1 and above mean connected and hold the
-/// negotiated capabilities (or an old version number). Logs and APIs show these, so the numbers may not change.
+/// Why there is no connection, or no working one. Logs and APIs show these, so the numbers may not change. In C a
+/// positive number means connected; here that is no reason at all, see [`Self::shown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HandshakeReason(pub i32);
 
@@ -75,17 +75,16 @@ reasons! {
 
 impl HandshakeReason {
     pub fn name(self) -> &'static str {
-        if self.0 >= 1 {
-            return "CONNECTED";
-        }
         self.entry().map_or("UNKNOWN", |e| e.0)
+    }
+
+    /// How the APIs say it. There is no reason while the stream works.
+    pub fn shown(reason: Option<Self>) -> &'static str {
+        reason.map_or("CONNECTED", Self::name)
     }
 
     /// The HTTP status the logs attach to the reason.
     pub fn http_status(self) -> u16 {
-        if self.0 >= 1 {
-            return 200;
-        }
         self.entry().map_or(404, |e| e.1)
     }
 }
@@ -286,7 +285,7 @@ mod tests {
 
     #[test]
     fn reason_names() {
-        assert_eq!(HandshakeReason(1234).name(), "CONNECTED");
+        assert_eq!(HandshakeReason::shown(None), "CONNECTED");
         assert_eq!(HandshakeReason::NEVER.http_status(), 204);
         assert_eq!(
             (

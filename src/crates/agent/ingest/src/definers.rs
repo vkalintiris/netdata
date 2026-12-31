@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Which plugin connection defined each local chart last: only its end makes the chart obsolete, as in C.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use nd_model::Chart;
 use rustc_hash::FxHashMap;
@@ -19,7 +19,7 @@ pub struct Definers(Arc<Mutex<Table>>);
 
 impl Definers {
     fn table(&self) -> MutexGuard<'_, Table> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.0)
     }
 
     pub(crate) fn connect(&self) -> u64 {

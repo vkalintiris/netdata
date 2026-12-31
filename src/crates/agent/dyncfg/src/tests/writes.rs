@@ -15,8 +15,8 @@ use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
 use super::daemon;
-use crate::service::lock;
 use crate::{Configurable, DynCfg, Status, message};
+use nd_base::lock;
 
 const SINGLE: &str = "CONFIG test:single create running single /collectors/test stock 'src' \
                       'get update enable disable restart' 0x0 0x0";

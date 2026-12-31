@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 form_urlencoded = "1"
 go-std = { workspace = true }
+nd-base = { workspace = true }
 nd-log = { workspace = true }
 nd-process = { workspace = true }
 nd-promql = { workspace = true }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::Arc;
 
-use nd_base::{Algorithm, ChartType, DbMode};
+use nd_base::{ChartType, DbMode};
 use nd_storage::Retention;
 use parking_lot::Mutex;
 use uuid::Uuid;
@@ -231,10 +231,8 @@ fn renames_keep_the_id() {
     let (_hosts, host, _) = daemon(Arc::new(()));
     let known = host.define_chart(&chart("chart", "ID", ""), 1).unwrap();
     assert_eq!(&*known.info().name, "chart.ID");
-    known.set_flags(ChartFlags::EXPORTING_IGNORE);
     let renamed = |name| host.define_chart(&chart("chart", "ID", name), 1).unwrap();
     assert!(Arc::ptr_eq(&renamed("CHARTNAME1"), &known));
-    assert!(!known.flags().contains(ChartFlags::EXPORTING_IGNORE));
     renamed("CHARTNAME2");
     assert_eq!(
         (&*known.id, &*known.info().name),
@@ -287,26 +285,6 @@ fn dimensions_are_described() {
         known.define_dimension(&dimension(""), 1).err(),
         Some(DefineError::NoId)
     );
-
-    assert!(
-        known.flags().contains(ChartFlags::HETEROGENEOUS),
-        "id3 multiplies by zero"
-    );
-    define(dimension("id3"));
-    assert!(!known.flags().contains(ChartFlags::HETEROGENEOUS));
-    define(DimensionSpec {
-        multiplier: -1,
-        ..dimension("id3")
-    });
-    assert!(
-        !known.flags().contains(ChartFlags::HETEROGENEOUS),
-        "the sign does not matter"
-    );
-    define(DimensionSpec {
-        algorithm: Algorithm::Incremental,
-        ..dimension("id3")
-    });
-    assert!(known.flags().contains(ChartFlags::HETEROGENEOUS));
 
     let hidden = define(DimensionSpec {
         hidden: true,

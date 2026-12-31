@@ -13,12 +13,12 @@ use uuid::Uuid;
 
 use crate::Health;
 use crate::clock::EngineTime;
-use crate::health::lock;
 use crate::host::Pinned;
 use crate::log::NodeLog;
 use crate::node::in_words;
 use crate::scripts::{STOPPED, Script};
 use crate::sql::Id;
+use nd_base::lock;
 
 /// The most and the fewest scripts that run at once, whatever memory there is. The other messages wait.
 pub(crate) const MOST_AT_ONCE: usize = 1024;

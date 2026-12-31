@@ -4,13 +4,14 @@
 
 use std::path::PathBuf;
 
+use nd_base::lock;
 use nd_text::JsonWriter;
 use uuid::Uuid;
 
+use crate::Cloud;
 use crate::claim::ClaimRequest;
 use crate::conf::write_private;
 use crate::status::CloudStatus;
-use crate::{Cloud, lock};
 
 /// The query parameters.
 #[derive(Clone, Default)]

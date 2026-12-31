@@ -37,7 +37,4 @@ fn escapes() {
         json_string(b"a\"\\\x01\x1f\xc3\xa9", 100),
         b"a\\\"\\\\_\x1f__"
     );
-    let mut out = Vec::new();
-    html_escape_into(&mut out, "<a href='/'>&\"");
-    assert_eq!(out, b"&lt;a href=&#x27;&#x2F;&#x27;&gt;&amp;&quot;");
 }

@@ -29,7 +29,7 @@ use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::settings::db;
 use crate::shutdown::Step;
-use crate::status::now_s;
+use nd_base::now_s;
 
 pub type Contexts = Arc<Catalogue<Chart>>;
 

@@ -8,11 +8,12 @@ use nd_contexts::{Context, Instance, Metric, OpenHost, Span};
 use nd_model::{Chart, Host, Labels};
 use nd_query::Timeframe;
 use nd_text::JsonWriter;
-use nd_text::pattern::{PatternMatch, PrefixMode, SimplePattern};
+use nd_text::pattern::{PatternMatch, SimplePattern};
 
 use super::describe::{AgentView, DaemonFacts};
 use super::pretty;
 use crate::names::{ContextOptions as O, context_options};
+use crate::params::pattern;
 use crate::{ApiError, Call, Caller, Operation, Reply, Watch};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -300,10 +301,6 @@ impl Writing<'_> {
         }
         true
     }
-}
-
-fn pattern(text: Option<&str>) -> Option<SimplePattern> {
-    SimplePattern::from_config(text?, PrefixMode::Exact, true)
 }
 
 impl ContextV1 {

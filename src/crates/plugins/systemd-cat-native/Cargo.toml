@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 memchr = { workspace = true }
 nd-text = { workspace = true }
+nd-tls = { workspace = true }
 nix = { workspace = true, features = ["fs", "hostname", "poll", "socket", "time", "uio"] }
 # for memfd_create: it needs no function of glibc 2.27
 rustix = { version = "1.1", features = ["fs"] }

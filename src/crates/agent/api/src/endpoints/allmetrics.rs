@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use super::allmetrics_source::{Read, Reading};
 use crate::limits::watched;
-use crate::transactions::now;
 use crate::{ApiError, Call, Caller, Handler, Operation, Reply};
 
 pub struct AllMetricsEndpoint<S> {
@@ -48,7 +47,7 @@ impl<S: Source> Operation for AllMetricsEndpoint<S> {
         let request = PullRequest {
             params: &params,
             client_ip: caller.client_ip,
-            now_us: now(),
+            now_us: nd_base::now_us(),
         };
         let reading = Arc::new(Reading::default());
         let source = Read {

@@ -99,7 +99,7 @@ struct Job {
 
 impl Queries {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.state)
     }
 
     /// The query took longer than the rules can wait. It runs again at once.

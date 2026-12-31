@@ -2,14 +2,15 @@
 //! What users see of the connection: the `cloud` object of the APIs (`cloud-status.c`) and
 //! `netdatacli aclk-state` (`aclk_state`, `aclk_state_json`).
 
+use nd_base::lock;
 use nd_text::JsonWriter;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::Cloud;
 use crate::agent::NodeReport;
 use crate::state::STABLE_PUBACKS;
 use crate::status::CloudStatus;
-use crate::{Cloud, lock};
 
 /// `%Y-%m-%d %H:%M:%S`.
 fn timestamp(seconds: i64, utc: bool) -> Option<String> {

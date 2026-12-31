@@ -9,17 +9,18 @@ use std::{
     },
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{
             AtomicBool, AtomicU64, AtomicUsize,
             Ordering::{Acquire, Relaxed, Release},
         },
     },
     thread::JoinHandle,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use nd_base::Microseconds;
+use nd_base::lock;
 
 use crate::{Env, Options, Setup, Sink};
 
@@ -41,11 +42,8 @@ pub struct Tick {
 impl Tick {
     /// The clocks now.
     pub fn read(update_every: u32) -> Self {
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
         Self {
-            now: u64::try_from(wall.as_micros()).unwrap_or(u64::MAX),
+            now: nd_base::now_us(),
             uptime: uptime(),
             elapsed: Duration::ZERO,
             update_every,
@@ -314,10 +312,6 @@ impl Default for Stop {
                 .map(|(here, there)| (here, Mutex::new(Some(there)))),
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Stop {

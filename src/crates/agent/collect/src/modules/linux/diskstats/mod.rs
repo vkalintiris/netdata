@@ -21,10 +21,11 @@ use crate::{
     common::{DISK, Disk as Sample, SYSTEM_IO, SystemIo},
     number,
 };
+use nd_text::SimplePattern;
 
 use bcache::{ALLOCATIONS, Allocations, Bcache, STATS, Stats};
 use charts::{EXTRA, Extra};
-use config::{Config, Wants, pattern};
+use config::{Config, Wants};
 use discover::{Kind, Naming, Paths, Probe};
 
 pub(crate) const MODULE: ModuleDef = ModuleDef {
@@ -361,7 +362,7 @@ fn start_with(env: &Env, probe: Probe) -> Result<Box<dyn Module>, Failure> {
     let naming = Naming {
         paths: Paths::read(env),
         by_id: options.boolean("name disks by id", false),
-        preferred: pattern(&options.text("preferred disk ids", "*")),
+        preferred: SimplePattern::words(options.text("preferred disk ids", "*")),
         probe,
     };
     let tables = Tables {

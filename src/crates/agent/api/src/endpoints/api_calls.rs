@@ -13,7 +13,7 @@ use nd_text::fields::{
 
 use super::pretty;
 use crate::access;
-use crate::transactions::{Transaction, Transactions, now};
+use crate::transactions::{Transaction, Transactions};
 
 const HELP: &str = "Monitors active and recent Netdata API requests with transaction details, \
                     duration, and response sizes.";
@@ -46,7 +46,7 @@ struct Largest {
 }
 
 fn table(hostname: &str, transactions: &[Transaction]) -> Reply {
-    let now = now();
+    let now = nd_base::now_us();
     let mut largest = Largest::default();
     let mut json = pretty();
     table_begin(&mut json, Some(hostname), 1, HELP);

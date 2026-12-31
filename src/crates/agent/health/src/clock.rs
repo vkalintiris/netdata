@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
-use crate::health::lock;
+use nd_base::lock;
 
 /// The clocks of the alerts. Tests move them.
 pub trait Clock: Send + Sync {
@@ -25,9 +25,7 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn realtime_us(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_micros() as u64)
+        nd_base::now_us()
     }
 
     fn monotonic_us(&self) -> u64 {

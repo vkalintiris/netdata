@@ -8,7 +8,7 @@ use std::{
     hint::black_box,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[cfg_attr(target_os = "freebsd", path = "freebsd.rs")]
@@ -49,7 +49,7 @@ fn main() {
         Default::default(),
     );
     let recorder = Recorder::new();
-    let started = now_seconds();
+    let started = nd_base::now_s();
     let (_hosts, host) = model(seconds, started);
     let sink = Tee {
         about: recorder.clone(),
@@ -106,11 +106,6 @@ fn main() {
     );
 }
 
-fn now_seconds() -> Seconds {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.map_or(0, |now| now.as_secs().cast_signed())
-}
-
 /// A data model that keeps the whole run, so that rates and percentages are what the daemon would store.
 fn model(seconds: u64, now: Seconds) -> (Arc<Hosts>, Arc<Host>) {
     let hosts = Hosts::new(Settings::default(), Arc::new(()));
@@ -151,7 +146,7 @@ fn points(host: &Host, chart: &str, dimension: &str, after: Seconds) -> Vec<Json
     let Some(metric) = dimension.metrics.first() else {
         return Vec::new();
     };
-    let now = now_seconds();
+    let now = nd_base::now_s();
     let mut cursor = metric.query(after, now, Priority::Synchronous);
     let mut points = Vec::new();
     while let Some(point) = cursor.next() {
@@ -165,7 +160,7 @@ fn points(host: &Host, chart: &str, dimension: &str, after: Seconds) -> Vec<Json
 
 /// Every Function as it answers now.
 fn snapshot(setup: &Setup, functions: &system::Functions) -> Vec<(&'static str, Json)> {
-    let now = now_seconds();
+    let now = nd_base::now_s();
     let interfaces = &setup.shared.network_interfaces;
     let mut tables = functions.tables(setup, now);
     tables.push(("network-interfaces", interfaces.table("compare", 1, now)));

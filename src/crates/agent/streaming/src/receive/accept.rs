@@ -14,7 +14,7 @@ use nd_stream_proto::{
     handshake::{HandshakeReason, ParentRequest, Refusal, accept_reply},
 };
 use nd_system_info::SystemInfo;
-use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
+use nd_text::SimplePattern;
 
 use super::{
     Shared,
@@ -22,7 +22,6 @@ use super::{
     daemon::Health,
     live::{ChildLink, Live, Received},
     settings::route,
-    wall_seconds,
 };
 
 /// How long the end of a stale connection may take.
@@ -138,9 +137,7 @@ fn admit<'a>(
     if shared.is_stopping() || !shared.daemon.accepts_children() {
         return Err(refuse(Refusal::BUSY, "the daemon starts or stops"));
     }
-    let allowed = |list: &str, ip: &str| {
-        SimplePattern::new(list, Separators::Whitespace, PrefixMode::Exact, true).matches(ip)
-    };
+    let allowed = |list: &str, ip: &str| SimplePattern::words(list).matches(ip);
     request
         .admit(&shared.settings.conf, client_ip, allowed)
         .map_err(|rejection| refuse(Refusal::NOT_PERMITTED, rejection.0))?;
@@ -314,7 +311,7 @@ fn attach(
         history,
         tiers: shared.daemon.tiers(conf.db_mode, history, update_every),
     };
-    let now = wall_seconds();
+    let now = nd_base::now_s();
     let failed = |error| of_host(shared, wanted, error);
     let pin = shared.hosts.define_host(&spec, now).map_err(failed)?;
     let host = Arc::clone(&pin);

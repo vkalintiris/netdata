@@ -81,15 +81,8 @@ impl std::error::Error for HostError {}
 
 /// A machine GUID with nothing before or after it, with all hyphens or none. `rrdhost_machine_guid_is_valid()` in C.
 pub fn machine_guid(text: &str) -> Option<Uuid> {
-    let is_canonical = text.len() == 36
-        && text
-            .bytes()
-            .enumerate()
-            .all(|(at, c)| (c == b'-') == matches!(at, 8 | 13 | 18 | 23));
-    if !is_canonical && (text.len() != 32 || text.contains('-')) {
-        return None;
-    }
-    nd_text::uuid::parse(text).map(Uuid::from_bytes)
+    let is_complete = matches!(text.len(), 32 | 36);
+    is_complete.then(|| Uuid::try_parse(text).ok()).flatten()
 }
 
 /// How many samples a memory engine keeps for a wish of `entries`. `align_entries_to_pagesize()` in C.

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 libc = { workspace = true }
+nd-base = { workspace = true }
 nd-files = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }

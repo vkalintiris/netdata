@@ -40,7 +40,6 @@ mod environment;
 pub mod link;
 pub mod receive;
 pub mod send;
-mod unwind;
 
 pub use environment::{Agent, Environment, Features, HostCalls, News};
 pub use link::Link;

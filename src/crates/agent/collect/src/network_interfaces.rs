@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Function `network-interfaces`: what the module of `/proc/net/dev` last saw, as a table.
 
-use std::{
-    sync::{Arc, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::{Arc, Mutex};
 
 use nd_functions::{Access, Definition, HostFunctions, Origin, Reply, local, status};
 use nd_text::{
@@ -285,7 +282,7 @@ fn presentation(wb: &mut JsonWriter) {
 impl NetworkInterfaces {
     /// Replaces the rows. The old ones come back in `rows`, for their memory.
     pub(crate) fn publish(&self, rows: &mut Vec<Row>) {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = nd_base::lock(&self.0);
         std::mem::swap(&mut *all, rows);
     }
 
@@ -295,7 +292,7 @@ impl NetworkInterfaces {
         table_begin(&mut wb, Some(hostname), update_every.into(), HELP);
         let mut maxima = [0.0; RATES];
         wb.member_add_array("data");
-        for row in self.0.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        for row in nd_base::lock(&self.0).iter() {
             add_row(&mut wb, row, &mut maxima);
         }
         wb.array_close();
@@ -317,8 +314,7 @@ pub fn register_network_interfaces(
 ) -> bool {
     let setup = setup.clone();
     let provider = local(move |_| {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |since| since.as_secs().cast_signed());
+        let now = nd_base::now_s();
         let interfaces = &setup.shared.network_interfaces;
         Reply::json(
             status::OK,

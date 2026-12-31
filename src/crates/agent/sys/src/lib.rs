@@ -61,7 +61,8 @@ pub use system::{
     bind_in, open_descriptors, open_socket_to_all, path_of, reopen_terminal,
 };
 pub use unix::files::{
-    close_from, close_range, close_range_on_exec, duplicate_above, set_close_on_exec,
+    close_from, close_range, close_range_on_exec, duplicate_above, open_directory_of_root,
+    set_close_on_exec,
 };
 pub use unix::semaphore::NamedSemaphore;
 

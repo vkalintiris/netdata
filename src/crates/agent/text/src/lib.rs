@@ -14,6 +14,7 @@ pub mod json;
 pub mod json_keys;
 mod localtime;
 pub mod number;
+pub mod option;
 pub mod pattern;
 pub mod sanitize;
 pub mod size;

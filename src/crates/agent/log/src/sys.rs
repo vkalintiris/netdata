@@ -4,7 +4,7 @@
 use std::io::{self, IoSlice};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub(crate) use nd_sys::{at_exit, exit_now, thread_id};
@@ -23,7 +23,7 @@ enum Given {
 static GIVEN_STDERR: Mutex<Given> = Mutex::new(Given::NotYet);
 
 fn given() -> MutexGuard<'static, Given> {
-    GIVEN_STDERR.lock().unwrap_or_else(PoisonError::into_inner)
+    nd_base::lock(&GIVEN_STDERR)
 }
 
 pub(crate) fn given_stderr() -> Option<Arc<OwnedFd>> {

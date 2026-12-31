@@ -6,14 +6,15 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use nd_base::lock;
 use serde_json::{Map, Value, json};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::agent::{HttpReply, QueryControl, QueryExecutor};
-use crate::{Scope, SendError, lock};
+use crate::{Scope, SendError};
 
 const SEPARATOR: &[u8] = b"\r\n\r\n";
 const VERSION: i64 = 2;
@@ -98,14 +99,8 @@ pub(crate) fn parse_command(payload: &[u8]) -> Result<Command, &'static str> {
     })
 }
 
-fn now_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as u64)
-}
-
 fn envelope(msg_id: &str, session_us: u64) -> Map<String, Value> {
-    let now = now_us();
+    let now = nd_base::now_us();
     let mut map = Map::new();
     for (key, value) in [
         ("type", json!("http")),
@@ -189,7 +184,7 @@ impl Queries {
 
     pub(crate) fn submit(self: &Arc<Self>, command: Command, replier: Arc<dyn Replier>) {
         let received = Instant::now();
-        let received_us = now_us();
+        let received_us = nd_base::now_us();
         let size = held(&command);
         let count = self.count.fetch_add(1, Ordering::Relaxed);
         let bytes = self.bytes.fetch_add(size, Ordering::Relaxed);

@@ -3,7 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 
 use indexmap::IndexMap;
@@ -131,7 +131,7 @@ impl MemoryOptions {
         Arc::new(Self(Mutex::new(values.collect())))
     }
     fn all(&self) -> std::sync::MutexGuard<'_, IndexMap<(String, String), String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.0)
     }
     /// Every `(section, name, value)`.
     pub fn entries(&self) -> Vec<(String, String, String)> {

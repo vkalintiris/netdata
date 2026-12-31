@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 
 use crate::files::FileOp;
-use crate::service::lock;
+use nd_base::lock;
 
 struct Job {
     op: FileOp,

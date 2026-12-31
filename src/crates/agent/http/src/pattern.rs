@@ -3,8 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 
-use nd_text::pattern::Separators;
-use nd_text::{PatternMatch, PrefixMode, SimplePattern};
+use nd_text::{PatternMatch, SimplePattern};
 
 /// A list with its `allow ... by dns` decision. An empty list allows everyone.
 #[derive(Debug, Clone, Default)]
@@ -16,7 +15,7 @@ pub struct AccessPattern {
 impl AccessPattern {
     /// `dns` is the configuration value: `yes`, `no`, anything else is `heuristic`.
     pub fn new(list: &str, dns: &str) -> Self {
-        let pattern = SimplePattern::new(list, Separators::Whitespace, PrefixMode::Exact, true);
+        let pattern = SimplePattern::words(list);
         let allow_dns = match dns {
             "yes" => true,
             "no" => false,

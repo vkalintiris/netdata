@@ -48,7 +48,7 @@ use crate::frame::Parts;
 use crate::settings::db::{Backfill, Db};
 use crate::settings::{Settings as Options, global};
 use crate::shutdown::Step;
-use crate::status::now_s;
+use nd_base::now_s;
 
 /// C looks as often (`SERVICE_HEARTBEAT`).
 const CLEAN_UP_EVERY: Duration = Duration::from_secs(10);

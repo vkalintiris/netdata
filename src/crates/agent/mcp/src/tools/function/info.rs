@@ -3,7 +3,7 @@
 //! C: `mcp-tools-execute-function-registry.c`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -140,7 +140,7 @@ pub(crate) struct InfoCache {
 
 impl InfoCache {
     fn entries(&self) -> MutexGuard<'_, HashMap<Key, (Instant, Arc<Info>)>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        nd_base::lock(&self.entries)
     }
 
     /// What was answered lately.

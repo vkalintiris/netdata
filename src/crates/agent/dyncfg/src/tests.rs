@@ -11,8 +11,8 @@ use tempfile::TempDir;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Metadata, Subscriber, span};
 
-use crate::service::lock;
 use crate::{Agent, Cmds, DynCfg, Settings, Status, message};
+use nd_base::lock;
 
 mod random;
 mod table;

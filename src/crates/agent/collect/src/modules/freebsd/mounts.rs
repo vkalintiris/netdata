@@ -14,7 +14,7 @@ use std::{
 };
 
 use nd_sys::freebsd::disks::{Mount, mounts};
-use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
+use nd_text::SimplePattern;
 
 use super::freebsd_module;
 use crate::modules::common::probe::{
@@ -183,7 +183,7 @@ impl Mounts {
         let options = env.options();
         let pattern = |name: &str, default: &str| {
             let text = options.text(name, default);
-            SimplePattern::new(text, Separators::Whitespace, PrefixMode::Exact, true)
+            SimplePattern::words(text)
         };
         let new_points =
             options.toggle("enable new mount points detected at runtime", Toggle::Auto);

@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use nd_base::lock;
 use nd_functions::{
     Access, HostFunctions, Invocation, Origin, Provider, Responder, validate_payload,
 };
@@ -21,7 +22,7 @@ use crate::daemon::{Configurable, Declaration, Request};
 use crate::files::{self, Store};
 use crate::node::{
     Action, Current, Node, Owner, Protocol, Saved, ends_the_plugin, is_job_of, is_success,
-    is_valid_id, now_ut, sanitize_cmds, status_of, template_of,
+    is_valid_id, sanitize_cmds, status_of, template_of,
 };
 use crate::outbox::{Change, Outbox, definition};
 use crate::registration::{Edit, Revision, Route, Stage};
@@ -39,10 +40,6 @@ const DEFAULT_VIEW: Access = Access(SIGNED_ID | SAME_SPACE | VIEW_AGENT_CONFIG);
 const DEFAULT_EDIT: Access = Access(SIGNED_ID | SAME_SPACE | COMMERCIAL_SPACE | EDIT_AGENT_CONFIG);
 /// What the daemon has when it repeats a command by itself.
 const ALL_ACCESS: Access = Access((1 << 11) - 1);
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Where the files are, and whose configurations these are.
 #[derive(Clone, Debug)]
@@ -442,7 +439,7 @@ impl State {
         }
 
         let default = |access: Access, or: Access| if access.0 == 0 { or } else { access };
-        let now = now_ut();
+        let now = nd_base::now_us();
         let node = Node {
             serial: 0,
             host,

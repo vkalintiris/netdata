@@ -26,13 +26,13 @@ use super::{
     Shared,
     commands::{Commands, replication_steps},
     connect::{Connection, Stream, interface_of},
-    host::{HostStream, Session, wall_seconds},
+    host::{HostStream, Session},
     outbox::{ByTraffic, Chunk},
     parents::Place,
     probe,
     sending::{Facts, Run, Step},
 };
-use crate::unwind;
+use nd_base::unless_panicked;
 
 /// For each step of asking a parent what it has.
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
@@ -134,7 +134,7 @@ impl<'a> Task<'a> {
                 // it waits the usual pause before it connects
                 self.work().await;
             };
-            if unwind::caught(work).await.is_ok() {
+            if unless_panicked(work).await.is_some() {
                 return;
             }
             let host = self.stream.host.upgrade();
@@ -457,7 +457,9 @@ impl Drop for Requests<'_> {
 /// How many agents the samples have passed when they are at the parent.
 fn hops(host: &Host, shared: &Shared) -> i16 {
     let started = shared.environment.agent().started;
-    host.status(wall_seconds(), started).hops.saturating_add(1)
+    host.status(nd_base::now_s(), started)
+        .hops
+        .saturating_add(1)
 }
 
 /// All that the parent answers, or what came until it closed the connection or the time was over.

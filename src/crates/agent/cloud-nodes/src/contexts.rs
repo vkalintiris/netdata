@@ -8,8 +8,8 @@ use nd_contexts::{Catalogue, ContextRecord, Identity};
 use nd_model::{Chart, Host};
 use uuid::Uuid;
 
+use crate::Nodes;
 use crate::board::{SOON, What};
-use crate::{Nodes, wall_clock};
 
 /// What this crate asks of the contexts. Hosts are given by machine GUID.
 pub trait Contexts: Send + Sync + 'static {
@@ -83,7 +83,7 @@ impl Nodes {
 
     /// For `Backend::send_updates`.
     pub fn send_context_updates(&self, host: &Uuid, updates: &[ContextRecord], version_hash: u64) {
-        let now = wall_clock().as_micros() as u64;
+        let now = nd_base::now_us();
         self.send_about_contexts(host, |claim_id, node_id| {
             let mut updated = ContextsUpdated::new(claim_id, node_id, version_hash, now);
             for context in updates {

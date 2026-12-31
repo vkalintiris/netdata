@@ -4,7 +4,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use nd_config::{Config, NetdataConf, OnDemand, parse_boolean};
+use nd_config::{Config, NetdataConf, OnDemand};
+use nd_text::option::boolean;
 
 /// A directory of its own, removed when dropped.
 struct Dir(PathBuf);
@@ -80,7 +81,7 @@ fn typed_values() {
         ("no", false),
         ("1", false),
     ] {
-        assert_eq!(parse_boolean(value), expected, "{value}");
+        assert_eq!(boolean(value), expected, "{value}");
     }
 
     config.set_default("s", "double", "9");

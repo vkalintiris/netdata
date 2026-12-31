@@ -41,7 +41,7 @@ use tokio::sync::SetOnce;
 
 use super::{
     connect::Ends,
-    host::{HostStream, Session, wall_seconds},
+    host::{HostStream, Session},
     parents::{ParentStatus, Parents},
     settings::Route,
     status::{State, Status, TrafficBytes},
@@ -145,7 +145,7 @@ impl Now {
     /// The only place that changes the stage.
     fn enter(&mut self, stage: Stage, reason: HandshakeReason) {
         if self.stage.state() != stage.state() {
-            self.since = wall_seconds();
+            self.since = nd_base::now_s();
         }
         self.stage = stage;
         self.reason = reason;
@@ -168,7 +168,7 @@ impl Default for Sending {
                 stage: Stage::Off {
                     parents: Vec::new(),
                 },
-                since: wall_seconds(),
+                since: nd_base::now_s(),
                 reason: HandshakeReason::NEVER,
                 connections: 0,
                 last: Facts::default(),

@@ -4,7 +4,7 @@
 //! `u32 payload_length, u8 compression, u8 pages`, the page descriptors, the payload, `u32 crc` of all before it.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use nd_base::Seconds;
 use zstd::bulk::Compressor;
@@ -27,7 +27,7 @@ const ZSTD_LEVEL: i32 = 3;
 static COMPRESSORS: Mutex<Vec<Compressor<'static>>> = Mutex::new(Vec::new());
 
 fn compressors() -> MutexGuard<'static, Vec<Compressor<'static>>> {
-    COMPRESSORS.lock().unwrap_or_else(PoisonError::into_inner)
+    nd_base::lock(&COMPRESSORS)
 }
 
 fn zstd_compress(input: &[u8]) -> Option<Vec<u8>> {

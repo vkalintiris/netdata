@@ -1131,6 +1131,7 @@ version = "0.1.3"
 dependencies = [
  "nd-plugin",
  "nd-plugin-test",
+ "nd-tls",
  "nix",
  "rustls",
  "tempfile",
@@ -3232,6 +3233,7 @@ version = "0.1.3"
 dependencies = [
  "form_urlencoded",
  "go-std",
+ "nd-base",
  "nd-log",
  "nd-process",
  "nd-promql",
@@ -3313,11 +3315,13 @@ version = "0.1.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "nd-base",
  "nd-cloud-proto",
  "nd-files",
  "nd-log",
  "nd-mqtt",
  "nd-text",
+ "nd-tls",
  "rcgen",
  "reqwest",
  "rustls",
@@ -3463,6 +3467,7 @@ dependencies = [
 name = "nd-dyncfg"
 version = "0.1.3"
 dependencies = [
+ "nd-base",
  "nd-functions",
  "nd-log",
  "nd-plugin-proto",
@@ -3489,6 +3494,7 @@ dependencies = [
  "nd-sys",
  "nd-system-info",
  "nd-text",
+ "nd-tls",
  "nix",
  "prost",
  "rcgen",
@@ -3516,6 +3522,7 @@ dependencies = [
 name = "nd-functions"
 version = "0.1.3"
 dependencies = [
+ "nd-base",
  "nd-plugin-proto",
  "nd-text",
  "serde",
@@ -3558,9 +3565,11 @@ dependencies = [
  "dns-lookup",
  "flate2",
  "libc",
+ "nd-base",
  "nd-files",
  "nd-sys",
  "nd-text",
+ "nd-tls",
  "rcgen",
  "rustix",
  "rustls",
@@ -3619,6 +3628,7 @@ name = "nd-log"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "nd-base",
  "nd-files",
  "nd-sys",
  "nd-text",
@@ -3725,10 +3735,9 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "getrandom 0.3.4",
- "openssl-probe",
+ "nd-tls",
  "rcgen",
  "rustls",
- "rustls-native-certs",
  "sha1 0.10.7",
  "thiserror 2.0.20",
  "tokio",
@@ -3787,6 +3796,7 @@ dependencies = [
 name = "nd-process"
 version = "0.1.3"
 dependencies = [
+ "nd-base",
  "nd-plugin-proto",
  "nd-sys",
  "nix",
@@ -3870,6 +3880,7 @@ version = "0.1.3"
 dependencies = [
  "indexmap",
  "libc",
+ "nd-base",
  "nd-text",
  "serde",
  "serde_json",
@@ -3894,6 +3905,7 @@ version = "0.1.3"
 dependencies = [
  "cc",
  "libsqlite3-sys",
+ "nd-base",
  "rusqlite",
  "tempfile",
  "tracing",
@@ -3976,12 +3988,12 @@ dependencies = [
  "nd-log",
  "nd-memdb",
  "nd-model",
- "nd-mqtt",
  "nd-plugin-proto",
  "nd-storage",
  "nd-stream-proto",
  "nd-system-info",
  "nd-text",
+ "nd-tls",
  "nix",
  "parking_lot",
  "rcgen",
@@ -4036,6 +4048,17 @@ name = "nd-timegroup"
 version = "0.1.3"
 dependencies = [
  "nd-base",
+]
+
+[[package]]
+name = "nd-tls"
+version = "0.1.3"
+dependencies = [
+ "openssl-probe",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "tracing",
 ]
 
 [[package]]
@@ -6738,6 +6761,7 @@ version = "0.1.3"
 dependencies = [
  "memchr",
  "nd-text",
+ "nd-tls",
  "nix",
  "rcgen",
  "rustix",
@@ -6774,6 +6798,7 @@ name = "systemd-units-plugin"
 version = "0.1.3"
 dependencies = [
  "futures",
+ "nd-base",
  "nd-plugin",
  "serde_json",
  "tempfile",

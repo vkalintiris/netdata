@@ -7,7 +7,7 @@ use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
 use crate::audit::Logged;
 use crate::call::{Asked, Pending, Step};
 use crate::daemon::message;
-use crate::node::{Current, Node, Protocol, Saved, is_success, now_ut};
+use crate::node::{Current, Node, Protocol, Saved, is_success};
 use crate::registration::{Edit, Registration};
 use crate::service::{Effect, State};
 
@@ -54,7 +54,7 @@ impl State {
             | Cmds::ENABLE.0
             | Cmds::DISABLE.0
             | Cmds::REMOVE.0;
-        let now = now_ut();
+        let now = nd_base::now_us();
         let node = Node {
             serial: 0,
             host: parent.host,

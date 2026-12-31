@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The configurations that the daemon itself offers.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use nd_functions::{Access, Reply};
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType, Status};
 use nd_text::{JsonOptions, JsonWriter};
@@ -55,8 +53,6 @@ pub fn message(status: u16, text: &str) -> Reply {
     json.member_add_uint64("status", u64::from(status));
     json.member_add_string("message", text);
     let mut reply = Reply::json(status, json.finalize());
-    reply.expires = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    reply.expires = nd_base::now_s();
     reply
 }

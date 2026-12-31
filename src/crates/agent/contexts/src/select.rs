@@ -18,7 +18,7 @@ pub type InstanceTest<L> = dyn Fn(&Instance<L>) -> bool;
 /// What a query wants. An absent pattern matches everything.
 ///
 /// What is out of scope does not exist for the query. What is in scope but not selected is left out of the result, yet it is
-/// reported: such metrics come with [`Role::Excluded`].
+/// reported: such metrics come with [`Chosen::Excluded`].
 pub struct Selection<'a, L: LiveChart> {
     /// Match the hostname, the machine GUID or the node id. Without a scope, `nodes` is the scope too.
     pub scope_nodes: Option<SimplePattern>,
@@ -148,7 +148,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
+pub enum Chosen {
     Selected,
     /// Not to be shown, but needed for the result.
     Hidden,
@@ -179,6 +179,8 @@ pub struct SelectedContext<L: LiveChart> {
 
 pub struct SelectedInstance<L: LiveChart> {
     pub instance: Arc<Instance<L>>,
+    /// Not only in scope. Its metrics do not say it, when a pattern leaves all of them out.
+    pub is_selected: bool,
     /// Never empty.
     pub metrics: Vec<SelectedMetric<L>>,
 }
@@ -188,7 +190,7 @@ pub struct SelectedMetric<L: LiveChart> {
     /// Where it was among all metrics of the instance. They are not searched again: a metric may be replaced any time.
     pub position: usize,
     pub span: Span,
-    pub role: Role,
+    pub role: Chosen,
 }
 
 /// The first text that a word matches decides. Texts after it are not made.
@@ -310,9 +312,7 @@ impl<L: LiveChart> Search<'_, '_, L> {
                 if self.stops() {
                     break;
                 }
-                if let Some(metrics) = self.instance(&open, &instance, is_selected) {
-                    instances.push(SelectedInstance { instance, metrics });
-                }
+                instances.extend(self.instance(&open, instance, is_selected));
             }
             if !instances.is_empty() {
                 found.push(SelectedContext { context, instances });
@@ -357,10 +357,10 @@ impl<L: LiveChart> Search<'_, '_, L> {
     fn instance(
         &self,
         host: &Host<L>,
-        instance: &Instance<L>,
+        found: Arc<Instance<L>>,
         is_selected: bool,
-    ) -> Option<Vec<SelectedMetric<L>>> {
-        let wanted = self.wanted;
+    ) -> Option<SelectedInstance<L>> {
+        let (wanted, instance) = (self.wanted, &*found);
         let update_every = instance.info().update_every;
         if !instance
             .span()?
@@ -407,9 +407,9 @@ impl<L: LiveChart> Search<'_, '_, L> {
                 None => !metric.is_hidden(),
             };
             let role = match (is_selected, is_shown) {
-                (true, true) => Role::Selected,
-                (true, false) if wanted.all_dimensions => Role::Hidden,
-                _ => Role::Excluded,
+                (true, true) => Chosen::Selected,
+                (true, false) if wanted.all_dimensions => Chosen::Hidden,
+                _ => Chosen::Excluded,
             };
             // A chart that does not get samples any more counts as collected until it is obsolete. A query of the time after
             // its last sample must not find it, so there the engines decide (`query_metric_add()`). They are asked only for
@@ -418,7 +418,7 @@ impl<L: LiveChart> Search<'_, '_, L> {
                 collected: false,
                 ..span
             };
-            if role != Role::Excluded
+            if role != Chosen::Excluded
                 && span.collected
                 && !known.overlaps(wanted.window, self.now, update_every)
                 && *is_silent.get_or_insert_with(|| is_silent_since(instance, wanted.window.after))
@@ -447,7 +447,11 @@ impl<L: LiveChart> Search<'_, '_, L> {
                 role,
             });
         }
-        (!metrics.is_empty()).then_some(metrics)
+        (!metrics.is_empty()).then_some(SelectedInstance {
+            instance: found,
+            is_selected,
+            metrics,
+        })
     }
 
     fn match_metric(&self, pattern: &SimplePattern, metric: &Metric<L>) -> PatternMatch {

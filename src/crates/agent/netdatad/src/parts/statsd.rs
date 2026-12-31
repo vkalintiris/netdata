@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use crate::boot::Agent;
 use crate::frame::Parts;
 use crate::shutdown::Step;
-use crate::status::now_s;
+use nd_base::now_s;
 
 pub async fn start(parts: &mut Parts, agent: &Agent) -> Option<Arc<Mutex<Statsd>>> {
     let settings = &agent.settings;

@@ -32,21 +32,23 @@ bitflags::bitflags! {
     /// subsystems is not here: they keep it in their slots.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct HostFlags: u32 {
+        /// A plugin collects it. The flags up to `ARCHIVED` change only in `host/life.rs`.
         const VIRTUAL = 1 << 4;
+        /// A child or a plugin sends its samples, or it is this host.
         const COLLECTOR_ONLINE = 1 << 7;
+        /// Nobody has sent samples since it was made, or since its connection ended.
         const ORPHAN = 1 << 8;
+        /// It has no charts in memory.
         const ARCHIVED = 1 << 9;
+        /// Some charts are obsolete, or some dimensions with the next one. Cleared by the cleanup.
         const PENDING_OBSOLETE_CHARTS = 1 << 10;
         const PENDING_OBSOLETE_DIMENSIONS = 1 << 11;
-        const EXPORTING_SEND = 1 << 19;
-        const EXPORTING_DONT_SEND = 1 << 20;
+        /// Rows of the host or its charts have to be stored; the next two say which of its own. Cleared when they are read.
         const METADATA_UPDATE = 1 << 23;
         const METADATA_LABELS = 1 << 24;
         const METADATA_INFO = 1 << 25;
+        /// It comes from the database, and what it has is not known yet. Cleared by contexts.
         const PENDING_CONTEXT_LOAD = 1 << 26;
-        const METADATA_CLAIM_ID = 1 << 27;
-        const GLOBAL_FUNCTIONS_UPDATED = 1 << 28;
-        const CONTEXTS_NEED_RETENTION = 1 << 29;
         /// It leaves the index, and nobody can pin it any more. Set before subsystems hear of the removal, never cleared.
         /// C has no number for it.
         const REMOVED = 1 << 31;

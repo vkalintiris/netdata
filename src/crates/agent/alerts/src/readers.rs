@@ -13,7 +13,7 @@ use netdata_health_engine::{answers::list, time::rfc3339};
 use std::{
     borrow::Cow,
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 use twox_hash::XxHash64;
 use uuid::Uuid;
@@ -41,14 +41,14 @@ pub(crate) struct Shelf {
 impl Shelf {
     fn exchange(&self, new: Arc<Show>) {
         let old = {
-            let mut show = self.show.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut show = nd_base::lock(&self.show);
             std::mem::replace(&mut *show, new)
         };
         drop(old);
     }
 
     fn show(&self) -> Arc<Show> {
-        let show = self.show.lock().unwrap_or_else(PoisonError::into_inner);
+        let show = nd_base::lock(&self.show);
         show.clone()
     }
 

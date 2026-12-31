@@ -18,7 +18,7 @@ mod table;
 mod topology;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use nd_contexts::Catalogue;
 use nd_functions::{
@@ -99,11 +99,6 @@ impl Introspection {
     }
 }
 
-fn now_us() -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.map_or(0, |now| u64::try_from(now.as_micros()).unwrap_or(u64::MAX))
-}
-
 /// The arguments of a command, without the name of the function.
 fn arguments(command: &str) -> impl Iterator<Item = &str> {
     command
@@ -130,7 +125,7 @@ pub fn register(introspection: &Arc<Introspection>, host: &HostFunctions) -> boo
             let timeout = Duration::from_secs(u64::try_from(call.timeout_s).unwrap_or(0));
             let deadline = Instant::now() + timeout;
             let stop = || call.cancelled.is_cancelled() || Instant::now() >= deadline;
-            match introspection.answer(function, &call.command, now_us(), &stop) {
+            match introspection.answer(function, &call.command, nd_base::now_us(), &stop) {
                 Ok(body) => Reply::json(status::OK, body),
                 Err(Stopped) if call.cancelled.is_cancelled() => {
                     Reply::error(status::CLIENT_CLOSED_REQUEST, "Request cancelled")

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nd_stream_proto::conf::StreamConf;
-use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
+use nd_text::SimplePattern;
 
 use super::address::{self, Address};
 
@@ -34,12 +34,7 @@ impl Route {
         if list.trim() == "*" {
             return None;
         }
-        Some(SimplePattern::new(
-            list,
-            Separators::Whitespace,
-            PrefixMode::Exact,
-            true,
-        ))
+        Some(SimplePattern::words(list))
     }
 }
 

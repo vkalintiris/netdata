@@ -112,6 +112,7 @@ members = [
     "agent/sys",
     "agent/system-info",
     "agent/text",
+    "agent/tls",
     "agent/timegroup",
 
     # The external plugins and helper programs.
@@ -267,6 +268,7 @@ nd-streaming = { path = "agent/streaming" }
 nd-sys = { path = "agent/sys" }
 nd-system-info = { path = "agent/system-info" }
 nd-text = { path = "agent/text" }
+nd-tls = { path = "agent/tls" }
 nd-timegroup = { path = "agent/timegroup" }
 netipc = { path = "netipc" }
 

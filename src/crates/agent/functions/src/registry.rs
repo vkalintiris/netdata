@@ -12,7 +12,7 @@ use nd_text::sanitize::function_name;
 use crate::access;
 use crate::provider::Provider;
 use crate::reply::{Reply, status};
-use crate::sync::lock;
+use nd_base::lock;
 
 /// The longest command: a longer one does not fit the line that carries it to a plugin.
 const COMMAND_MAX: usize = LINE_MAX - 1024;

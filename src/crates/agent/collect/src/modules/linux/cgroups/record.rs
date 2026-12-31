@@ -336,7 +336,7 @@ impl Registry {
         let generation = snapshot.generation;
         self.publish_part(snapshot);
         let (lock, changed) = &self.published;
-        *lock.lock().unwrap_or_else(PoisonError::into_inner) = generation;
+        *nd_base::lock(lock) = generation;
         changed.notify_all();
     }
 
@@ -353,7 +353,7 @@ impl Registry {
     /// Waits until a scan after `generation` was published. False when none was in `patience`.
     pub fn wait_after(&self, generation: u64, patience: Duration) -> bool {
         let (lock, changed) = &self.published;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = nd_base::lock(lock);
         let waited = changed.wait_timeout_while(guard, patience, |last| *last <= generation);
         waited.is_ok_and(|(_, timeout)| !timeout.timed_out())
     }

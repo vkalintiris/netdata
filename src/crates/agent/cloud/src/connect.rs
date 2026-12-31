@@ -2,6 +2,7 @@
 //! One attempt to connect, in three steps: what Cloud says of itself (`/env`), the login with the key of the claim (OTP),
 //! and MQTT. Each returns what the next one needs, and changes nothing that others see.
 
+use nd_base::lock;
 use nd_cloud_proto::{AgentConnectionUpdate, Topic};
 use nd_mqtt::https::{self, Method, Request};
 use nd_mqtt::proxy::Proxy;
@@ -10,12 +11,12 @@ use nd_mqtt::{ConnectParams, Connection, Will, tls};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
+use crate::Shared;
 use crate::auth::{self, Env, Password, Refusal};
 use crate::keys::PrivateKey;
 use crate::link::{Attempts, Target};
 use crate::state::Session;
 use crate::status::AclkStatus;
-use crate::{Shared, epoch_us, lock};
 
 /// Why there is no connection, and what Cloud dictated with it.
 pub(crate) struct Failure {
@@ -218,14 +219,14 @@ async fn open(
         .ok_or(AclkStatus::NO_TRANSPORT)?;
     let url = Url::parse(endpoint).map_err(|_| AclkStatus::INVALID_TRANSPORT_URL)?;
 
-    let session_id = epoch_us();
+    let session_id = nd_base::now_us();
     let claim_id = route.claim_id.to_string();
     let will = AgentConnectionUpdate {
         claim_id: claim_id.as_bytes(),
         reachable: false,
         session_id: session_id as i64,
         lwt: true,
-        updated_at: epoch_us().into(),
+        updated_at: nd_base::now_us().into(),
         capabilities: &[],
     }
     .encode();

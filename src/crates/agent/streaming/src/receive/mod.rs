@@ -40,9 +40,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_base::Seconds;
 use nd_http::{Request, StreamReply};
-use nd_model::{Host, Hosts, Replicating, collect::Now};
+use nd_model::{Host, Hosts, Replicating};
 use nd_plugin_proto::{command::JsonKind, write};
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason};
 use parking_lot::Mutex;
@@ -61,10 +60,6 @@ pub use status::{Connected, Status};
 
 /// How long the end of the daemon waits for its connections.
 const SHUTDOWN: Duration = Duration::from_secs(5);
-
-fn wall_seconds() -> Seconds {
-    Seconds::try_from(Now::read().wall / 1_000_000).unwrap_or(Seconds::MAX)
-}
 
 /// Everything that all children share.
 struct Shared {
@@ -120,7 +115,7 @@ impl Shared {
             host,
             &environment.agent(),
             environment.features(host),
-            wall_seconds(),
+            nd_base::now_s(),
         );
         let mut out = Vec::new();
         write::json(&mut out, JsonKind::StreamPath, json.as_bytes());
@@ -287,11 +282,9 @@ impl Receivers {
         let mut refused = *received.refused.lock();
         refused += live.map_or_else(Default::default, |live| *live.refused.lock());
         Some(Status {
-            reason: match live {
-                // C has the capabilities there; anything above zero reads as "CONNECTED"
-                Some(live) => HandshakeReason(live.capabilities.bits().cast_signed().max(1)),
-                None => HandshakeReason(received.reason.load(Relaxed)),
-            },
+            reason: live
+                .is_none()
+                .then(|| HandshakeReason(received.reason.load(Relaxed))),
             bytes_in: received.bytes_in.load(Relaxed) + bytes(|live| &live.bytes_in),
             bytes_out: received.bytes_out.load(Relaxed) + bytes(|live| &live.bytes_out),
             refused,

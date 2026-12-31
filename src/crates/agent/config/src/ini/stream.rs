@@ -3,7 +3,8 @@
 
 use nd_text::uuid;
 
-use super::{Config, Section, parse_boolean};
+use super::{Config, Section};
+use nd_text::option::boolean;
 
 const STREAM: &str = "stream";
 
@@ -12,7 +13,7 @@ fn value<'a>(section: &'a Section, name: &str) -> Option<&'a str> {
 }
 
 fn enabled(section: &Section) -> bool {
-    value(section, "enabled").is_some_and(parse_boolean)
+    value(section, "enabled").is_some_and(boolean)
 }
 
 /// An API key section that is switched on: a missing `type` means `api`.

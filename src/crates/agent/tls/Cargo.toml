@@ -1,0 +1,19 @@
+[package]
+name = "nd-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What the TLS clients of the agent have in common: the cryptography, the certificates of the system, the checks"
+
+[lints]
+workspace = true
+
+[dependencies]
+openssl-probe = "0.2"
+rustls = { workspace = true, features = ["std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+tracing = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }

@@ -65,7 +65,7 @@ impl Chart {
     pub(crate) fn make_obsolete(&self, now: Seconds, told: &mut Told) {
         // A parent does not wait for the replication of an obsolete chart.
         let before = self.update_flags(
-            ChartFlags::OBSOLETE | ChartFlags::SENDER_REPLICATION_FINISHED,
+            ChartFlags::OBSOLETE,
             ChartFlags::SENDER_REPLICATION_IN_PROGRESS,
         );
         if before.contains(ChartFlags::OBSOLETE) {
@@ -163,10 +163,7 @@ impl Chart {
         hooks: &dyn Hooks,
     ) -> bool {
         let before = self.update_flags(
-            ChartFlags::REMOVED
-                | ChartFlags::COLLECTION_FINISHED
-                | ChartFlags::RECEIVER_REPLICATION_FINISHED
-                | ChartFlags::SENDER_REPLICATION_FINISHED,
+            ChartFlags::REMOVED | ChartFlags::COLLECTION_FINISHED,
             ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS
                 | ChartFlags::SENDER_REPLICATION_IN_PROGRESS,
         );
@@ -267,13 +264,6 @@ impl Chart {
         };
         self.change_locked(collection, |chart, _, told| chart.make_obsolete(now, told));
         true
-    }
-    /// The child that sent old points is gone, or sends new ones now. In C `rrdhost_receiver_replication_release()`.
-    pub(crate) fn end_receiver_replication(&self, also_clear: ChartFlags) {
-        self.update_flags(
-            ChartFlags::RECEIVER_REPLICATION_FINISHED,
-            ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS | also_clear,
-        );
     }
     pub fn set_dimension_obsolete(self: &Arc<Self>, dimension: &Arc<Dimension>) {
         self.change_life(|chart, collection, told| {

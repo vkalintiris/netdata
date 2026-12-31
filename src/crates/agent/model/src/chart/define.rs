@@ -226,8 +226,6 @@ impl Host {
             self.info().update_every.clamp(1, MAX_UPDATE_EVERY)
         };
         let mut flags = ChartFlags::SYNC_CLOCK
-            | ChartFlags::RECEIVER_REPLICATION_FINISHED
-            | ChartFlags::SENDER_REPLICATION_FINISHED
             | ChartFlags::PENDING_HEALTH_INITIALIZATION
             | ChartFlags::METADATA_UPDATE;
         flags.set(ChartFlags::HIDDEN, spec.hidden);
@@ -453,12 +451,6 @@ impl Chart {
             ignore_resets: spec.ignore_resets,
             float: spec.float,
         };
-        if let Some(first) = collection.dimensions.first()
-            && !is_alike(&first.dimension.info(), &info)
-        {
-            self.set_flags(ChartFlags::HETEROGENEOUS);
-        }
-
         let mut flags = DimensionFlags::METADATA_UPDATE;
         flags.set(DimensionFlags::META_HIDDEN, spec.hidden);
         flags.set(DimensionFlags::OBSOLETE, spec.obsolete);
@@ -558,7 +550,6 @@ impl Chart {
 
         if !calculates_alike {
             self.set_flags(ChartFlags::SYNC_CLOCK);
-            self.compare_dimensions(collection);
         }
         dimension.update_flags(
             if hidden {
@@ -573,18 +564,6 @@ impl Chart {
         told.dimensions.push(dimension.clone());
     }
 
-    /// Whether the dimensions can be added to each other. `rrdset_update_heterogeneous_flag()` in C.
-    fn compare_dimensions(&self, collection: &ChartCollection) {
-        let mut infos = collection.dimensions.iter().map(|d| d.dimension.info());
-        let first = infos.next();
-        let alike = first.is_none_or(|first| infos.all(|info| is_alike(&first, &info)));
-        if alike {
-            self.clear_flags(ChartFlags::HETEROGENEOUS);
-        } else {
-            self.set_flags(ChartFlags::HETEROGENEOUS);
-        }
-    }
-
     /// Changes the labels in one step for readers. Returns whether anything changed; subsystems learn of it.
     /// `change` may run more than once when others change the labels too.
     pub fn change_labels(self: &Arc<Self>, change: impl Fn(&mut Labels)) -> bool {
@@ -595,12 +574,6 @@ impl Chart {
         }
         changed
     }
-}
-
-fn is_alike(a: &DimensionInfo, b: &DimensionInfo) -> bool {
-    a.algorithm == b.algorithm
-        && a.multiplier.unsigned_abs() == b.multiplier.unsigned_abs()
-        && a.divisor.unsigned_abs() == b.divisor.unsigned_abs()
 }
 
 impl Host {
@@ -625,13 +598,6 @@ impl Host {
         info.name = name;
         chart.info.store(Arc::new(info));
         drop(charts);
-        // Exporters and parents select by name.
-        chart.clear_flags(
-            ChartFlags::EXPORTING_SEND
-                | ChartFlags::EXPORTING_IGNORE
-                | ChartFlags::UPSTREAM_SEND
-                | ChartFlags::UPSTREAM_IGNORE,
-        );
         true
     }
 }

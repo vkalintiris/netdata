@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 
 use nd_base::Seconds;
 use nd_model::IngestType;
+use nd_stream_proto::handshake::HandshakeReason;
 use nd_system_info::STREAMING_COLUMNS;
 use nd_text::fields::{
     FieldFilter, FieldOptions, FieldSummary, FieldTransform, FieldType, FieldVisual,
@@ -223,7 +224,9 @@ fn inbound_columns<'a>() -> Vec<Column<Row<'a>>> {
                 Cell::text(match r.node.status.ingest_type {
                     IngestType::Localhost => "LOCALHOST",
                     IngestType::Virtual => "VIRTUAL NODE",
-                    IngestType::Child | IngestType::Archived => r.node.inbound.reason.name(),
+                    IngestType::Child | IngestType::Archived => {
+                        HandshakeReason::shown(r.node.inbound.reason)
+                    }
                 })
             },
         )
@@ -333,7 +336,7 @@ fn outbound_columns<'a>() -> Vec<Column<Row<'a>>> {
         .filter(FieldFilter::Range)
         .visible(),
         Column::text("OutReason", "Streaming Status Reason", |r: &Row<'a>| {
-            Cell::text(r.node.outbound.reason.name())
+            Cell::text(HandshakeReason::shown(r.node.outbound.reason))
         })
         .visible(),
         Column::number(

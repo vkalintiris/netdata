@@ -20,6 +20,7 @@ use crate::{
     store::News,
     transition::Transition,
 };
+use nd_base::lock;
 use netdata_alert_rules::{engine::Message, query::Query, settings::Level};
 use netdata_health_engine::answers::{definition, history, list};
 use netdata_promql_engine::{EngineOptions, storage::Cancellation};
@@ -27,7 +28,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -104,10 +105,6 @@ impl Stopper {
 /// Something in the rules is wrong.
 fn tell_problem(text: &str) {
     tracing::error!(source = "health", "ALERT RULES: {text}");
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<T: Daemon> post::Daemon for T {

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use nd_sys::freebsd::network::{self, Counters, Duplex, Family, Link, Media};
-use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+use nd_text::SimplePattern;
 
 use super::freebsd_module;
 use crate::{
@@ -501,7 +501,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     let table = env.table(&CHARTS);
     let pattern = |option, default| {
         let list = options.text(option, default);
-        SimplePattern::new(&list, Separators::Whitespace, PrefixMode::Exact, true)
+        SimplePattern::words(&list)
     };
     let excluded = pattern("disable by default interfaces matching", "lo*");
     let physical = pattern(

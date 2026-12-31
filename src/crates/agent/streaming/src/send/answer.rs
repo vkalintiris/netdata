@@ -19,7 +19,7 @@ use nd_stream_proto::Capabilities;
 
 use super::{
     chart::{ChartStream, DimensionStream},
-    host::{HostStream, Session, wall_seconds},
+    host::{HostStream, Session},
     outbox::Traffic,
     status::LiveCounters,
 };
@@ -46,7 +46,7 @@ struct Range {
 /// The parent asks for a chart that is not there. Without an answer it would wait for one.
 pub(crate) fn send_unknown(chart: &str, host: &HostStream, session: &Session) {
     let mut writer = writer_for(session);
-    writer.unknown_chart(chart.as_bytes(), wall_seconds());
+    writer.unknown_chart(chart.as_bytes(), nd_base::now_s());
     // a short text, which needs no chunk of its own
     let _ = host
         .outbox
@@ -72,7 +72,7 @@ pub(crate) fn send(
         send_unknown(&chart.id, host, session);
         return;
     };
-    let wall_clock = wall_seconds();
+    let wall_clock = nd_base::now_s();
     let mut range = match prepare(chart, asked, wall_clock) {
         HistoryRequest::Range {
             after,
@@ -143,7 +143,7 @@ pub(crate) fn send(
     let collection = chart.lock_collection();
     let mut has_gap = false;
     if has_range {
-        range.before = range.before.max(chart.last_updated().min(wall_seconds()));
+        range.before = range.before.max(chart.last_updated().min(nd_base::now_s()));
         let mut dimensions = dimensions(chart, session, rows.now - 1, range.before);
         match rows.write(&mut writer, &mut dimensions, range.before) {
             End::Full(before) => {
@@ -436,7 +436,7 @@ fn finish(
     mut out: ReplayWriter,
     range: Range,
 ) -> bool {
-    let now = wall_seconds();
+    let now = nd_base::now_s();
     let retention = chart.retention(Some(0), now);
     out.end(&ReplayEndLine {
         update_every: Seconds::from(chart.update_every()),

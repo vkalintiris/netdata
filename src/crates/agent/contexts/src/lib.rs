@@ -67,7 +67,7 @@ pub use merge::merge_texts;
 pub use metric::Metric;
 pub use publish::Cloud;
 pub use select::{
-    InstanceTest, LabelFilter, Role, Selected, SelectedContext, SelectedInstance, SelectedMetric,
+    Chosen, InstanceTest, LabelFilter, Selected, SelectedContext, SelectedInstance, SelectedMetric,
     SelectedNode, Selection,
 };
 pub use span::{Span, Window};

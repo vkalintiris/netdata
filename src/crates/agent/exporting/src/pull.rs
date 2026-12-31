@@ -7,10 +7,10 @@ mod prometheus;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use nd_base::Seconds;
-use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
+use nd_text::SimplePattern;
 
 use crate::config::{DataSource, PullConfig};
 use crate::source::{Host, Source};
@@ -79,7 +79,7 @@ impl AllMetrics {
     fn window(&self, server: &str, host: &str, now: Seconds) -> Window {
         let server = if server.is_empty() { "default" } else { server };
         let key = self.keys.hash_one((server, host));
-        let mut scrapers = self.scrapers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut scrapers = nd_base::lock(&self.scrapers);
         if scrapers.len() >= SCRAPERS_MAX && !scrapers.contains_key(&key) {
             let oldest = scrapers
                 .iter()
@@ -141,7 +141,7 @@ impl AllMetrics {
             }
         }
         options.filter = filter
-            .map(|list| SimplePattern::new(list, Separators::Whitespace, PrefixMode::Exact, true))
+            .map(SimplePattern::words)
             .filter(|pattern| !pattern.is_empty());
 
         let ok = |content_type, body| Response {

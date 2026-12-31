@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use nd_sys::freebsd::disks as devstat;
 use nd_sys::freebsd::disks::{FREE, NO_DATA, READ, WRITE};
-use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
+use nd_text::SimplePattern;
 
 use super::freebsd_module;
 use crate::{
@@ -393,7 +393,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         disks: Devices::default(),
         new_disks,
         pass_devices,
-        excluded: SimplePattern::new(excluded, Separators::Whitespace, PrefixMode::Exact, true),
+        excluded: SimplePattern::words(excluded),
         env: env.clone(),
     }))
 }

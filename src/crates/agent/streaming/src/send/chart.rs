@@ -30,7 +30,7 @@ use nd_text::{PatternMatch, SimplePattern};
 use parking_lot::{Mutex, MutexGuard};
 
 use super::{
-    host::{HostStream, Session, is_receiving_history, wall_seconds},
+    host::{HostStream, Session, is_receiving_history},
     outbox::Traffic,
 };
 
@@ -207,18 +207,12 @@ impl ChartStream {
             if !from {
                 counter.fetch_add(1, Ordering::AcqRel);
             }
-            chart.update_flags(
-                ChartFlags::SENDER_REPLICATION_IN_PROGRESS,
-                ChartFlags::SENDER_REPLICATION_FINISHED,
-            );
+            chart.set_flags(ChartFlags::SENDER_REPLICATION_IN_PROGRESS);
         } else {
             if from {
                 counter.fetch_sub(1, Ordering::AcqRel);
             }
-            chart.update_flags(
-                ChartFlags::SENDER_REPLICATION_FINISHED,
-                ChartFlags::SENDER_REPLICATION_IN_PROGRESS,
-            );
+            chart.clear_flags(ChartFlags::SENDER_REPLICATION_IN_PROGRESS);
         }
     }
     /// The parent has the history. Call it with the collection of the chart locked.
@@ -333,7 +327,7 @@ impl ChartStream {
             );
         }
         variables(chart, out);
-        let now = wall_seconds();
+        let now = nd_base::now_s();
         let retention = chart.retention(Some(0), now);
         if session.has(Capabilities::REPLICATION) {
             let (first, last) = retention.map_or((0, 0), |has| (has.first, has.last));
