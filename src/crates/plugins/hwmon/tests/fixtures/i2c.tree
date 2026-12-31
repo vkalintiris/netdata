@@ -1,0 +1,37 @@
+# Sensors on an SMBus, a memory module, and an NVMe disk (nvme is no bus: its parent is PCI)
+link class/i2c-adapter/i2c-1 ../../devices/pci0000:00/0000:00:1f.4/i2c-1
+link class/hwmon/hwmon0 ../../devices/pci0000:00/0000:00:1f.4/i2c-1/1-0048/hwmon/hwmon0
+link devices/pci0000:00/0000:00:1f.4/i2c-1/1-0048/subsystem ../../../../../bus/i2c
+link devices/pci0000:00/0000:00:1f.4/i2c-1/1-0048/hwmon/hwmon0/device ../../../1-0048
+link class/hwmon/hwmon1 ../../devices/pci0000:00/0000:00:1f.4/i2c-1/1-0050/hwmon/hwmon1
+link devices/pci0000:00/0000:00:1f.4/i2c-1/1-0050/subsystem ../../../../../bus/i2c
+link devices/pci0000:00/0000:00:1f.4/i2c-1/1-0050/hwmon/hwmon1/device ../../../1-0050
+link class/hwmon/hwmon10 ../../devices/pci0000:00/0000:01:00.0/nvme/nvme0/hwmon10
+link devices/pci0000:00/0000:01:00.0/subsystem ../../../bus/pci
+link devices/pci0000:00/0000:01:00.0/nvme/nvme0/subsystem ../../../../../class/nvme
+link devices/pci0000:00/0000:01:00.0/nvme/nvme0/device ../../../0000:01:00.0
+link devices/pci0000:00/0000:01:00.0/nvme/nvme0/hwmon10/device ../../nvme0
+
+[devices/pci0000:00/0000:00:1f.4/i2c-1]
+name SMBus I801 adapter at f040
+
+[devices/pci0000:00/0000:00:1f.4/i2c-1/1-0048/hwmon/hwmon0]
+name lm75
+temp1_input 33500
+temp1_max 80000
+temp1_max_hyst 75000
+temp1_max_alarm 0
+
+[devices/pci0000:00/0000:00:1f.4/i2c-1/1-0050/hwmon/hwmon1]
+name jc42
+temp1_input 36250
+temp1_crit 95000
+
+[devices/pci0000:00/0000:01:00.0/nvme/nvme0/hwmon10]
+name nvme
+temp1_label Composite
+temp1_input 38850
+temp1_max 81850
+temp1_min -273150
+temp1_crit 84850
+temp1_alarm 0

@@ -1,0 +1,19 @@
+# Intel package and core temperatures (Documentation/hwmon/coretemp.rst)
+link class/hwmon/hwmon2 ../../devices/platform/coretemp.0/hwmon/hwmon2
+link devices/platform/coretemp.0/subsystem ../../../bus/platform
+link devices/platform/coretemp.0/hwmon/hwmon2/device ../../../coretemp.0
+
+[devices/platform/coretemp.0/hwmon/hwmon2]
+name coretemp
+temp1_label Package id 0
+temp1_input 45000
+temp1_max 80000
+temp1_crit 100000
+temp1_crit_alarm 0
+temp2_label Core 0
+temp2_input 43000
+temp2_max 80000
+temp2_crit 100000
+temp2_crit_alarm 0
+temp10_label Core 8
+temp10_input 44000

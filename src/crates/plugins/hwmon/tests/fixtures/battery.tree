@@ -1,0 +1,11 @@
+# A laptop battery: the power supply class has no bus of its own, its parent is an ACPI device
+link class/hwmon/hwmon2 ../../devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0/hwmon2
+link devices/LNXSYSTM:00/PNP0C0A:00/subsystem ../../../bus/acpi
+link devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0/subsystem ../../../../../class/power_supply
+link devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0/device ../../../PNP0C0A:00
+link devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0/hwmon2/device ../../BAT0
+
+[devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0/hwmon2]
+name BAT0
+in0_input 12510
+curr1_input 1250

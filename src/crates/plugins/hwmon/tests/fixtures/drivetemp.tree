@@ -1,0 +1,14 @@
+# The temperature of a SATA disk (Documentation/hwmon/drivetemp.rst)
+link class/hwmon/hwmon1 ../../devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/hwmon/hwmon1
+link devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/subsystem ../../../../../../../bus/scsi
+link devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/hwmon/hwmon1/device ../../../0:0:0:0
+
+[devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/hwmon/hwmon1]
+name drivetemp
+temp1_input 31000
+temp1_max 60000
+temp1_min 0
+temp1_crit 70000
+temp1_lcrit -40000
+temp1_lowest 20000
+temp1_highest 40000

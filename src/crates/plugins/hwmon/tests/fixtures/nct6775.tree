@@ -1,0 +1,40 @@
+# A Super-I/O chip of a mainboard (Documentation/hwmon/nct6775.rst)
+link class/hwmon/hwmon3 ../../devices/platform/nct6775.656/hwmon/hwmon3
+link devices/platform/nct6775.656/subsystem ../../../bus/platform
+link devices/platform/nct6775.656/hwmon/hwmon3/device ../../../nct6775.656
+
+[devices/platform/nct6775.656/hwmon/hwmon3]
+name nct6798
+in0_input 888
+in0_min 0
+in0_max 1744
+in0_alarm 0
+in0_beep 0
+in1_input 1000
+in1_min 0
+in1_max 0
+in1_alarm 1
+fan1_input 1180
+fan1_min 0
+fan1_alarm 0
+fan1_beep 0
+fan1_pulses 2
+fan2_input 0
+fan2_min 0
+fan2_alarm 0
+temp1_label SYSTIN
+temp1_input 34000
+temp1_max 80000
+temp1_max_hyst 75000
+temp1_alarm 0
+temp1_type 4
+temp1_offset 0
+temp7_label PCH_CHIP_TEMP
+temp7_input 0
+intrusion0_alarm 1
+intrusion0_beep 0
+intrusion1_alarm 0
+pwm1 128
+pwm1_enable 5
+cpu0_vid 0
+beep_enable 0

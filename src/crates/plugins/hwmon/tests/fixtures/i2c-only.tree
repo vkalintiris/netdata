@@ -1,0 +1,12 @@
+# Kernels before 2.6.14: no hwmon class, only the devices of the i2c bus
+link bus/i2c/devices/0-002d ../../../devices/i2c-0/0-002d
+link bus/i2c/devices/i2c-0 ../../../devices/i2c-0
+
+[devices/i2c-0]
+name SMBus PIIX4 adapter at e800
+
+[devices/i2c-0/0-002d]
+name w83781d
+in0_input 1650
+fan1_input 3000
+fan1_div 4

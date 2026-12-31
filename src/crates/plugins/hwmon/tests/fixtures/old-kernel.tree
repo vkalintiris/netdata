@@ -1,0 +1,13 @@
+# Old drivers: the attributes are in the device, and the bus is named by a `bus` link
+link class/hwmon/hwmon0 ../../devices/platform/it87.552/hwmon/hwmon0
+link devices/platform/it87.552/bus ../../../bus/platform
+link devices/platform/it87.552/hwmon/hwmon0/device ../../../it87.552
+
+[devices/platform/it87.552/hwmon/hwmon0]
+
+[devices/platform/it87.552]
+name it8712
+in8_input 3200
+humidity1_input 41500
+energy1_input 12500000
+power1_input 2500000

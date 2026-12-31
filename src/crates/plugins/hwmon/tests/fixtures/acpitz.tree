@@ -1,0 +1,16 @@
+# Two ACPI thermal zones: one virtual, one tied to its ACPI device
+link class/hwmon/hwmon0 ../../devices/virtual/thermal/thermal_zone0/hwmon0
+link devices/virtual/thermal/thermal_zone0/subsystem ../../../../class/thermal
+link devices/virtual/thermal/thermal_zone0/hwmon0/device ../../thermal_zone0
+link class/hwmon/hwmon1 ../../devices/LNXSYSTM:00/LNXTHERM:00/hwmon/hwmon1
+link devices/LNXSYSTM:00/LNXTHERM:00/subsystem ../../../bus/acpi
+link devices/LNXSYSTM:00/LNXTHERM:00/hwmon/hwmon1/device ../../../LNXTHERM:00
+
+[devices/virtual/thermal/thermal_zone0/hwmon0]
+name acpitz
+temp1_input 27800
+temp1_crit 119000
+
+[devices/LNXSYSTM:00/LNXTHERM:00/hwmon/hwmon1]
+name acpitz
+temp1_input 29800

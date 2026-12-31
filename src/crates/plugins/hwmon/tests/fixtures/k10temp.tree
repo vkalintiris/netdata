@@ -1,0 +1,11 @@
+# AMD processor temperatures (Documentation/hwmon/k10temp.rst)
+link class/hwmon/hwmon0 ../../devices/pci0000:00/0000:00:18.3/hwmon/hwmon0
+link devices/pci0000:00/0000:00:18.3/subsystem ../../../bus/pci
+link devices/pci0000:00/0000:00:18.3/hwmon/hwmon0/device ../../../0000:00:18.3
+
+[devices/pci0000:00/0000:00:18.3/hwmon/hwmon0]
+name k10temp
+temp1_label Tctl
+temp1_input 52125
+temp3_label Tccd1
+temp3_input 49750

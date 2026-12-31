@@ -1,0 +1,5 @@
+Trees of /sys, one file per system. Made from the kernel documentation (Documentation/hwmon) and
+the layouts of sysfs; the values are invented.
+
+[dir]              a directory; the lines below are its files, as `name content`
+link path target   a symbolic link
