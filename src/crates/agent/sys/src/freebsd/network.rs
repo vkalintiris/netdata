@@ -593,7 +593,12 @@ mod tests {
             }
         })
         .unwrap();
-        assert!(found.contains(&(Family::Link, 16384)));
+        // 65535 from release 16 on
+        assert!(
+            found
+                .iter()
+                .any(|(family, mtu)| *family == Family::Link && *mtu >= 16384)
+        );
         assert!(found.iter().any(|(family, _)| *family == Family::Ipv4));
         assert_eq!(Media::open().unwrap().active("lo0"), None);
     }
