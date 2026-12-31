@@ -1,4 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Turns lines of logs into entries of the systemd journal.
+//! `log2journal` reads lines of a log on its standard input and writes entries in the systemd Journal Export Format
+//! on its standard output, usually between `tail -F` and `systemd-cat-native`.
+//!
+//! The way of the data:
+//!
+//! - [`cli`] turns the arguments, and the YAML files that they name ([`config`]), into one [`config::Config`].
+//! - [`input`] cuts the standard input into lines.
+//! - [`job`] takes one line at a time: [`extract`] finds the fields of the line (PCRE2, JSON or logfmt), then the
+//!   injections and the rewrite rules change them, and [`fields`] writes those that the filters let through,
+//!   sorted by name.
+//!
+//! The output is collected and written whenever the program would otherwise wait for input, so a slow log is
+//! delivered line by line and a busy one in blocks.
 
-fn main() {}
+mod cli;
+mod config;
+mod extract;
+mod fields;
+mod help;
+mod input;
+mod job;
+mod pattern;
+mod sigpipe;
+mod template;
+
+use std::io::Write;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    sigpipe::die_on_closed_output();
+
+    let config = match cli::parse(std::env::args_os()) {
+        Ok(cli::Command::Run(config)) => *config,
+        Ok(cli::Command::Help(program)) => {
+            help::print(&program);
+            return ExitCode::SUCCESS;
+        }
+        Err(failure) => {
+            eprintln!("{}", failure.message);
+            if let Some(program) = failure.help_for {
+                help::print(&program);
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if config.show {
+        // on stderr, so that it does not mix with the entries
+        let _ = std::io::stderr().write_all(config::show::yaml(&config).as_bytes());
+    }
+
+    let mut job = match job::Job::new(config) {
+        Ok(job) => job,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match job.run(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("log2journal: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -10,3 +10,14 @@ description = "Turns lines of logs into entries of the systemd journal"
 workspace = true
 
 [dependencies]
+memchr = { workspace = true }
+nix = { workspace = true, features = ["signal"] }
+# Users write their own patterns, so the engine has to be PCRE2 itself. With PCRE2_SYS_STATIC=1 it is built from
+# the sources that the crate carries instead of linking the library of the system.
+pcre2 = "0.2"
+serde = { workspace = true }
+# deprecated by its author, but its parser is a translation of libyaml: files of users mean what they always did
+serde_yaml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
