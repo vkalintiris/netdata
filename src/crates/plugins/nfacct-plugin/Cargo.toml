@@ -10,3 +10,10 @@ description = "Netfilter accounting objects and connection tracking, as charts"
 workspace = true
 
 [dependencies]
+nd-plugin = { workspace = true }
+netlink = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+nd-plugin-test = { workspace = true }
+netlink = { workspace = true, features = ["testing"] }

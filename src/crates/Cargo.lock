@@ -4256,6 +4256,12 @@ version = "0.1.3"
 [[package]]
 name = "nfacct-plugin"
 version = "0.1.3"
+dependencies = [
+ "nd-plugin",
+ "nd-plugin-test",
+ "netlink",
+ "tracing",
+]
 
 [[package]]
 name = "ng-flatten"
