@@ -2,8 +2,8 @@
 //! What is sent about the sensors and the event log: for each sensor a chart of its state and, when its unit has one, a
 //! chart of its value; and one chart of the number of events.
 //!
-//! A chart has the update frequency of the thread that reads its data, and gets one sample for each read that finished.
-//! So a slow controller gives sparse points, and one that hangs none.
+//! A chart has the update frequency of the thread that reads its data. It gets a sample for each read that finished, and
+//! the last one again when the next read is late. So a slow controller gives sparse points, and one that hangs soon none.
 
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use nd_collect_framework::{
 
 use crate::{
     bmc::{State, units},
-    collect::{Events, Health, Sensors},
+    collect::{Events, Feed, Health, Sensors},
     inventory::Sensor,
     sensor::{self, OTHER_PRIORITY},
 };
@@ -142,12 +142,37 @@ fn at_frequency<'a>(cx: &Cx<'a>, every: u32) -> Cx<'a> {
     }
 }
 
+/// What was sent last.
+#[derive(Default)]
+struct Sent {
+    /// The number of the read.
+    read: u64,
+    at: Duration,
+}
+
+impl Sent {
+    /// Whether to send now. The threads that read and the one that sends keep their own time, so a read can finish just after
+    /// the tick that it was meant for. Then the last one is sent again, as long as it is not older than two intervals.
+    fn is_due(&mut self, feed: &Feed, tick: &Tick) -> bool {
+        let every = Duration::from_secs(feed.every.into());
+        // ticks do not come exactly on time
+        let early = Duration::from_secs(tick.update_every.into()) / 2;
+        let is_late = tick.uptime + early >= self.at + every;
+        let is_fresh = tick.uptime.saturating_sub(feed.read_at) < every * 2;
+        let is_due =
+            feed.health == Health::Running && (feed.reads != self.read || (is_late && is_fresh));
+        if is_due {
+            (self.read, self.at) = (feed.reads, tick.uptime);
+        }
+        is_due
+    }
+}
+
 /// The charts of the sensors.
 pub struct SensorCharts {
     table: Table<Sample>,
     charts: Devices<String, Charts<Sample>>,
-    /// The number of the last read that was sent.
-    sent: u64,
+    sent: Sent,
 }
 
 impl SensorCharts {
@@ -155,16 +180,15 @@ impl SensorCharts {
         Self {
             table,
             charts: Devices::default(),
-            sent: 0,
+            sent: Sent::default(),
         }
     }
 
     pub fn update(&mut self, cx: &Cx<'_>, sensors: &Sensors) {
         let Sensors { feed, inventory } = sensors;
-        if feed.health != Health::Running || feed.reads == self.sent {
+        if !self.sent.is_due(feed, &cx.tick) {
             return;
         }
-        self.sent = feed.reads;
         let cx = at_frequency(cx, feed.every);
         let table = &self.table;
         // a sensor that is gone from the inventory has its charts ended
@@ -191,21 +215,20 @@ impl SensorCharts {
 /// The chart of the event log.
 pub struct EventChart {
     chart: Charts<u32>,
-    sent: u64,
+    sent: Sent,
 }
 
 impl EventChart {
     pub fn new(table: &Table<u32>) -> Self {
         Self {
             chart: table.charts(Instance::default()),
-            sent: 0,
+            sent: Sent::default(),
         }
     }
 
     pub fn update(&mut self, cx: &Cx<'_>, events: &Events) {
         let feed = &events.feed;
-        if feed.health == Health::Running && feed.reads != self.sent {
-            self.sent = feed.reads;
+        if self.sent.is_due(feed, &cx.tick) {
             self.chart
                 .update(&at_frequency(cx, feed.every), &events.count);
         }

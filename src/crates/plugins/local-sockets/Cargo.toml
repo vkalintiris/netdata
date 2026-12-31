@@ -15,6 +15,7 @@ thiserror = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 netlink = { workspace = true }
 nix = { workspace = true, features = ["dir", "fs", "sched", "socket"] }
+rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "freebsd")'.dependencies]
 nd-sys = { workspace = true }

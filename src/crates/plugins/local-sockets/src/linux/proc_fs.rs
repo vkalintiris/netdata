@@ -9,13 +9,16 @@
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
 use nix::dir::Dir;
-use nix::fcntl::{OFlag, open, openat, readlinkat};
+use nix::fcntl::{OFlag, open, openat};
 use nix::sys::stat::Mode;
 use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
+use rustix::fs::readlinkat_raw;
+use rustix::path::Arg;
 
 use crate::Error;
 
@@ -76,7 +79,7 @@ impl ProcFs {
 
     /// The number in a link such as `net:[4026531840]`, if the link is of this kind.
     pub fn link_inode(&self, path: &str, kind: &str) -> Option<u64> {
-        inode_in_link(readlinkat(&self.0, path).ok()?.to_str()?, kind)
+        link_inode(&self.0, path, kind)
     }
 
     /// The inodes of the sockets that a process has open.
@@ -88,10 +91,7 @@ impl ProcFs {
         Ok(directory
             .iter()
             .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let target = readlinkat(&links, entry.file_name()).ok()?;
-                inode_in_link(target.to_str()?, "socket")
-            })
+            .filter_map(|entry| link_inode(&links, entry.file_name(), "socket"))
             .collect())
     }
 }
@@ -121,6 +121,14 @@ fn open_without_links(prefix: &Path) -> io::Result<OwnedFd> {
     )?)
 }
 
+/// There is one such link for each open file of the host, so the target is read into a buffer on the stack. A target that
+/// is longer than any with an inode is cut, and then has no `]` at its end.
+fn link_inode(directory: impl AsFd, path: impl Arg, kind: &str) -> Option<u64> {
+    let mut buffer = [MaybeUninit::uninit(); 64];
+    let (target, _) = readlinkat_raw(directory, path, &mut buffer).ok()?;
+    inode_in_link(str::from_utf8(target).ok()?, kind)
+}
+
 fn inode_in_link(target: &str, kind: &str) -> Option<u64> {
     target
         .strip_prefix(kind)?
@@ -140,6 +148,20 @@ mod tests {
         assert_eq!(inode_in_link("pipe:[42]", "socket"), None);
         assert_eq!(inode_in_link("socket:[]", "socket"), None);
         assert_eq!(inode_in_link("/tmp/socket:[42]", "socket"), None);
+    }
+
+    #[test]
+    fn reads_the_inode_of_a_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let long = format!("socket:[42]{}]", "/x".repeat(100));
+        for (name, target) in [("socket", "socket:[18446744073709551615]"), ("long", &long)] {
+            std::os::unix::fs::symlink(target, directory.path().join(name)).unwrap();
+        }
+        let proc = ProcFs::fixture(directory.path());
+        assert_eq!(proc.link_inode("socket", "socket"), Some(u64::MAX));
+        assert_eq!(proc.link_inode("socket", "net"), None);
+        assert_eq!(proc.link_inode("long", "socket"), None);
+        assert_eq!(proc.link_inode("missing", "socket"), None);
     }
 
     #[test]

@@ -2860,6 +2860,7 @@ dependencies = [
  "nd-sys",
  "netlink",
  "nix",
+ "rustix",
  "tempfile",
  "thiserror 2.0.20",
 ]

@@ -21,6 +21,13 @@ impl Bmc for Fake<'_> {
     }
 }
 
+/// The sensors have been read.
+fn store() -> Store {
+    let store = Store::default();
+    store.sensors().feed.health = Health::Running;
+    store
+}
+
 #[derive(Default)]
 struct Clock {
     now: Cell<Duration>,
@@ -53,7 +60,7 @@ fn collect(answers: Vec<Result<u32, String>>, takes_ms: u64, ticks: u32) -> (Hea
         takes: Duration::from_millis(takes_ms),
         answers: answers.into(),
     };
-    let store = Store::default();
+    let store = store();
     events(&mut bmc, &store, &clock, 30, 5);
     let events = store.events();
     (events.feed.health, events.feed.every, events.count)
@@ -130,7 +137,7 @@ fn a_read_is_dated_when_it_finishes() {
         takes: Duration::from_secs(11),
         answers: ok(6).into(),
     };
-    let store = Store::default();
+    let store = store();
     events(&mut bmc, &store, &clock, 30, 5);
     let feed = &store.events().feed;
     assert_eq!((feed.reads, feed.read_at), (6, clock.now.get()));
@@ -138,4 +145,44 @@ fn a_read_is_dated_when_it_finishes() {
         (feed.took, feed.reading_since),
         (Duration::from_secs(11), None)
     );
+}
+
+/// Its sensors have been read after ten seconds.
+struct SensorsFirst<'a> {
+    clock: &'a Clock,
+    store: &'a Store,
+}
+
+impl Timer for SensorsFirst<'_> {
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+    fn sleep(&self, time: Duration) -> bool {
+        if self.now() >= Duration::from_secs(10) {
+            self.store.sensors().feed.health = Health::Running;
+        }
+        self.clock.sleep(time)
+    }
+    fn next_tick(&self, every: u32) -> bool {
+        self.clock.next_tick(every)
+    }
+}
+
+#[test]
+fn the_events_wait_for_the_first_reads_of_the_sensors() {
+    let clock = Clock::default();
+    let store = Store::default();
+    let mut bmc = Fake {
+        clock: &clock,
+        takes: Duration::ZERO,
+        answers: ok(1).into(),
+    };
+    let timer = SensorsFirst {
+        clock: &clock,
+        store: &store,
+    };
+    events(&mut bmc, &store, &timer, 30, 5);
+    let feed = &store.events().feed;
+    assert_eq!((feed.reads, feed.health), (1, Health::Running));
+    assert!(feed.read_at >= Duration::from_secs(10));
 }

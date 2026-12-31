@@ -10,6 +10,8 @@ use std::{
 
 use crate::{bmc::Bmc, inventory::Inventory};
 
+/// How often the thread of the events looks whether the sensors have been read.
+const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// Reads before the start, to see how long one takes.
 const PROBES: u32 = 5;
 /// A thread gives up after more than this many failures in a row.
@@ -227,8 +229,14 @@ pub fn sensors(bmc: &mut dyn Bmc, store: &Store, timer: &impl Timer, every: u32,
     );
 }
 
-/// The body of the thread of the event log.
+/// The body of the thread of the event log. It begins after the first reads of the sensors: both fill a cache with the
+/// controller's records, and two that do so at once disturb each other, so that reads fail or take very long.
 pub fn events(bmc: &mut dyn Bmc, store: &Store, timer: &impl Timer, every: u32, tick: u32) {
+    while store.sensors().feed.health == Health::Starting {
+        if !timer.sleep(LOOK_EVERY) {
+            return;
+        }
+    }
     run(
         "events",
         timer,

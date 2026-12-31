@@ -165,7 +165,7 @@ fn every_unit_has_its_chart() {
 }
 
 #[test]
-fn one_sample_for_each_finished_read_however_long_it_took() {
+fn a_reading_is_repeated_until_it_is_two_intervals_old() {
     let mut test = Test::new();
     let id = "ipmi.sensor_state_i1_n1_t2_u1_a";
     let mut sensors = running(
@@ -185,7 +185,37 @@ fn one_sample_for_each_finished_read_however_long_it_took() {
         test.update(&sensors);
         test.after(5);
     }
-    assert_eq!(test.recorder.chart(id).unwrap().updates, 3);
+    // each once when it is new and once 10 seconds later
+    assert_eq!(test.recorder.chart(id).unwrap().updates, 6);
+}
+
+#[test]
+fn each_round_has_a_sample_when_reads_finish_about_when_the_ticks_come() {
+    let mut test = Test::new();
+    let one = || vec![reading("a", 1, units::CELSIUS, 1.0)];
+    let start = test.tick.uptime;
+    let mut sensors = running(5, one(), start);
+    test.update(&sensors);
+    let finish = |sensors: &mut Sensors, at| {
+        sensors.feed.finished(at, Duration::from_millis(300));
+        sensors.inventory.update(one(), at);
+    };
+    let slip = Duration::from_millis(50);
+    for round in 1..=20 {
+        let tick = start + Duration::from_secs(5) * round;
+        let is_late = round % 3 == 0;
+        if !is_late {
+            finish(&mut sensors, tick - slip);
+        }
+        // the ticks are not exact either
+        test.tick.uptime = tick - Duration::from_millis(u64::from(round % 2));
+        test.update(&sensors);
+        if is_late {
+            finish(&mut sensors, tick + slip);
+        }
+    }
+    let id = "ipmi.sensor_state_i1_n1_t2_u1_a";
+    assert_eq!(test.recorder.chart(id).unwrap().updates, 21);
 }
 
 #[test]
@@ -227,19 +257,19 @@ fn a_replaced_sensor_ends_its_chart_and_nothing_is_sent_unless_running() {
 }
 
 #[test]
-fn the_number_of_events_is_sent_once_for_each_read() {
+fn the_number_of_events_is_repeated_once_when_the_controller_hangs() {
     let mut test = Test::new();
     let mut events = Events {
         feed: Feed {
             health: Health::Running,
             every: 30,
             reads: 1,
+            read_at: test.tick.uptime,
             ..Feed::default()
         },
         count: 3,
     };
     let ticks = |test: &mut Test, events: &Events| {
-        // as long as a controller hangs, nothing is repeated
         for _ in 0..20 {
             let cx = Cx {
                 sink: &*test.recorder,
@@ -255,9 +285,9 @@ fn the_number_of_events_is_sent_once_for_each_read() {
         (chart.context.as_str(), chart.priority, chart.update_every),
         ("ipmi.sel", 99002, 30)
     );
-    assert_eq!((chart.value("events"), chart.updates), (Some(3), 1));
+    assert_eq!((chart.value("events"), chart.updates), (Some(3), 2));
     events.feed.finished(test.tick.uptime, Duration::ZERO);
-    assert_eq!(ticks(&mut test, &events).updates, 2);
+    assert_eq!(ticks(&mut test, &events).updates, 4);
 }
 
 /// What the daemon refuses would disable the plugin.
@@ -273,5 +303,6 @@ fn the_daemon_takes_it() {
         test.update(&sensors);
         test.after(5);
     }
-    assert_eq!(daemon.charts().len(), 4, "{:?}", daemon.charts());
+    // a state and a value of each: the two of the first round, and the fan with its new number
+    assert_eq!(daemon.charts().len(), 6, "{:?}", daemon.charts());
 }
