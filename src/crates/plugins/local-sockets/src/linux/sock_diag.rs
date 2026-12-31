@@ -29,7 +29,8 @@ const IPPROTO_UDP: u8 = 17;
 
 /// The kernel answers at once. If it is silent for this long, no answer will come.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// A dump during which the table changed is asked for again, this many times in all.
+/// A dump during which the table changed is asked for again, this many times in all, if the kernel says so. Kernels up
+/// to 6.18 never do for sockets: one that comes or goes during a dump can be missing until the next one.
 const ATTEMPTS: usize = 3;
 
 /// The sockets of a table, in the network namespace that the calling thread is in.
