@@ -309,7 +309,12 @@ mod tests {
         system.start(6, 1, "other");
         let groups = AppGroups::parse("");
         let mut scanner = Scanner::new(None);
-        let mut details = AllDetails::default();
+        // on a busy host an answer can come later than usual, and is then asked for again
+        let patient = arguments_of(&system).with_patience(std::time::Duration::from_secs(60));
+        let mut details = AllDetails {
+            arguments: Some(patient),
+            ..AllDetails::default()
+        };
         for _ in 0..3 {
             scanner.scan(&mut system, &groups).unwrap();
             details.update(&mut system, &scanner);

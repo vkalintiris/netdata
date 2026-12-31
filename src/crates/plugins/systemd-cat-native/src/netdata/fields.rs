@@ -5,6 +5,8 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
     Plain,
+    /// As it is; JSON has a number.
+    Number,
     /// The name of the priority.
     Priority,
     /// The number with its description.
@@ -19,7 +21,7 @@ pub(super) struct Field(usize);
 
 /// Journal name, key of logfmt and JSON, kind. In the order in which logfmt and JSON write them.
 const TABLE: &[(&str, Option<&str>, Kind)] = {
-    use Kind::{Errno, Plain, Priority, Time};
+    use Kind::{Errno, Number, Plain, Priority, Time};
     &[
         ("SYSLOG_IDENTIFIER", Some("comm"), Plain),
         ("ND_LOG_SOURCE", Some("source"), Plain),
@@ -30,7 +32,7 @@ const TABLE: &[(&str, Option<&str>, Kind)] = {
         ("CODE_LINE", None, Plain),
         ("CODE_FILE", None, Plain),
         ("CODE_FUNC", None, Plain),
-        ("TID", Some("tid"), Plain),
+        ("TID", Some("tid"), Number),
         ("THREAD_TAG", Some("thread"), Plain),
         ("MESSAGE_ID", Some("msg_id"), Plain),
         ("ND_MODULE", Some("module"), Plain),

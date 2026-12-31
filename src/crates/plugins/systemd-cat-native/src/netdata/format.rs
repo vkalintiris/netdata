@@ -87,7 +87,7 @@ pub(super) fn logfmt(record: &Record) -> Vec<u8> {
     out
 }
 
-/// One minified object, without the newline. The time and the level are numbers, as in the logs of the daemon.
+/// One minified object, without the newline. What is not [`Kind::Plain`] is a number, as in the logs of the daemon.
 pub(super) fn json(record: &Record) -> Vec<u8> {
     let mut out = format!("{{\"time\":{}", now_usec()).into_bytes();
     for (key, field, value) in shown(record) {
@@ -142,9 +142,16 @@ mod tests {
     }
 
     #[test]
-    fn json_keeps_the_level_a_number() {
-        let line = json(&record(&[("MESSAGE", "1"), ("PRIORITY", "6")]));
-        assert_eq!(after_time(line, ','), "\"level\":6,\"msg\":\"1\"}");
+    fn json_keeps_level_and_thread_numbers() {
+        let line = json(&record(&[
+            ("MESSAGE", "1"),
+            ("PRIORITY", "6"),
+            ("TID", "7"),
+        ]));
+        assert_eq!(
+            after_time(line, ','),
+            "\"level\":6,\"tid\":7,\"msg\":\"1\"}"
+        );
     }
 
     #[test]

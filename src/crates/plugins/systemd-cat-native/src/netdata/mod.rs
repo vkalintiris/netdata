@@ -146,7 +146,11 @@ fn add_line(logger: &mut Logger, record: &mut Record, line: &[u8], newline: &[u8
     // no field has such a name, and it is not repeated in the log
     let unprintable = |name: &[u8]| name.is_empty() || name.iter().any(u8::is_ascii_control);
     let complaint = match entry::split_field(line) {
-        Some((name, _)) if unprintable(name) && !entry::usable_name(name) => return,
+        Some((name, _)) if unprintable(name) => {
+            // tells the user, once
+            entry::usable_name(name);
+            return;
+        }
         Some((name, value)) => match Field::by_journal_name(name) {
             Some(field) => {
                 record.set(field, entry::with_newlines(value, newline).into_owned());

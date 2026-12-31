@@ -92,7 +92,7 @@ pub(crate) fn parse(
                 if let Some(v) = value_of(&argument, "--namespace=") {
                     namespace = Some(v).filter(|v| !v.is_empty());
                 } else if let Some(v) = value_of(&argument, "--socket=") {
-                    socket = Some(v);
+                    socket = Some(v).filter(|v| !v.is_empty());
                 } else if let Some(v) = value_of(&argument, "--newline=") {
                     newline = v.into_vec();
                 } else if let Some(v) = value_of(&argument, "--url=") {
