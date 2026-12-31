@@ -831,9 +831,9 @@ fn selections() {
             for instance in node.contexts.iter().flat_map(|c| &c.instances) {
                 for m in &instance.metrics {
                     let mark = match m.role {
-                        Role::Selected => "",
-                        Role::Hidden => "~",
-                        Role::Excluded => "-",
+                        Chosen::Selected => "",
+                        Chosen::Hidden => "~",
+                        Chosen::Excluded => "-",
                     };
                     found.push(format!(
                         "{mark}{hostname}/{}/{}",

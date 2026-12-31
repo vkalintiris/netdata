@@ -38,8 +38,6 @@ pub struct Dimension<'a> {
     pub stored_as_rate: bool,
     /// [`Role::Hidden`] ones are the rest of a percentage. [`Role::Excluded`] ones are ignored.
     pub role: Role,
-    /// As [`crate::MetricInput::last_value`].
-    pub last_value: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,7 +138,7 @@ impl Evaluator {
                 &settings,
                 &tiers,
                 dimension.stored_as_rate,
-                dimension.last_value,
+                None, // only tier 0 is read, never the collector
                 &mut self.buffers,
             );
             run(

@@ -9,7 +9,7 @@ use std::{
 
 use nd_base::{STORAGE_TIERS, Seconds};
 use nd_storage::Retention;
-use nd_timegroup::{Aggregator, TimeGrouping, Unit, Window as GroupWindow};
+use nd_timegroup::{Aggregator, RowShape, TimeGrouping, Unit};
 
 use crate::execute::{Buffers, Prepared, Samples, Settings, prepare, run};
 use crate::flags::{DimFlags, Options, ValueFlags};
@@ -66,7 +66,7 @@ pub(crate) fn aggregator(
     Aggregator::new(
         request_grouping,
         options,
-        &GroupWindow {
+        &RowShape {
             points: window.points,
             group: window.group,
             resampling_group: window.resampling_group,

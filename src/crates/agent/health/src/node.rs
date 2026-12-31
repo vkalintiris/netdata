@@ -423,8 +423,6 @@ impl Node for Agent<'_> {
                     metric: dimension.metrics.first()?,
                     stored_as_rate: info.algorithm == Algorithm::Incremental,
                     role,
-                    // only what is stored counts: the reference asks for tier 0
-                    last_value: None,
                 })
             })
             .collect();

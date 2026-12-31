@@ -494,7 +494,6 @@ fn one_value(request: &Request, metrics: &[MetricInput]) -> nd_query::Answer {
                 metric: &m.tiers.first()?.as_ref()?.metric,
                 stored_as_rate: m.stored_as_rate,
                 role: m.role,
-                last_value: m.last_value,
             })
         })
         .collect();

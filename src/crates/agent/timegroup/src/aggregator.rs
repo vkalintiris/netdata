@@ -47,7 +47,7 @@ impl Smoothing {
 
 /// What a method needs to know about the rows of the query.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Window {
+pub struct RowShape {
     /// Rows of the result.
     pub points: usize,
     /// Database points per row.
@@ -58,7 +58,7 @@ pub struct Window {
     pub resampling_divisor: f64,
 }
 
-impl Default for Window {
+impl Default for RowShape {
     fn default() -> Self {
         Self {
             points: 1,
@@ -70,13 +70,13 @@ impl Default for Window {
 }
 
 /// The smoothing factor `2 / (N + 1)` of exponential moving averages.
-fn alpha(window: &Window, max_window: i64) -> f64 {
+fn alpha(rows: &RowShape, max_window: i64) -> f64 {
     let max_window = effective_window(max_window) as f64;
     // one database point per row gives a running average over the rows, else one per row
-    let points = if window.group == 1 {
-        window.points
+    let points = if rows.group == 1 {
+        rows.points
     } else {
-        window.group
+        rows.group
     } as f64;
     let points = if points > max_window {
         max_window
@@ -503,7 +503,7 @@ impl Aggregator {
     pub fn new(
         grouping: TimeGrouping,
         options: impl AsRef<[u8]>,
-        window: &Window,
+        rows: &RowShape,
         smoothing: &Smoothing,
     ) -> Self {
         use Method as M;
@@ -511,7 +511,7 @@ impl Aggregator {
 
         // as many values as a row is expected to have, without trusting a huge group with the memory
         let series = |reduction| State::Series {
-            values: Vec::with_capacity(window.group.clamp(10, 1024)),
+            values: Vec::with_capacity(rows.group.clamp(10, 1024)),
             reduction,
         };
         let condition = |tally| State::Condition {
@@ -527,7 +527,7 @@ impl Aggregator {
             M::Average => State::Average {
                 sum: 0.0,
                 count: 0,
-                divisor: (window.resampling_group != 1).then_some(window.resampling_divisor),
+                divisor: (rows.resampling_group != 1).then_some(rows.resampling_divisor),
             },
             M::Sum => State::Sum { sum: 0.0, count: 0 },
             M::Min => State::Min(None),
@@ -552,12 +552,12 @@ impl Aggregator {
             M::Stddev => stddev(false),
             M::Cv => stddev(true),
             M::Ses => State::Ses {
-                alpha: alpha(window, smoothing.ses_max_window),
+                alpha: alpha(rows, smoothing.ses_max_window),
                 level: 0.0,
                 count: 0,
             },
             M::Des => {
-                let alpha = alpha(window, smoothing.des_max_window);
+                let alpha = alpha(rows, smoothing.des_max_window);
                 State::Des {
                     alpha,
                     beta: alpha,

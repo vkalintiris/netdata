@@ -2,18 +2,16 @@
 //! From the patterns of a request to the input of a query, through the catalogue of contexts. Data, weights, badges and
 //! MCP select through it. C: `query_target.c`, `query_scope.c`.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::rc::Rc;
+use std::cell::Cell;
 use std::sync::Arc;
 
 use nd_base::{Algorithm, ChartType, Seconds};
-use nd_contexts::{Catalogue, LabelFilter, Role as Chosen, SelectedInstance, Selection};
+use nd_contexts::{Catalogue, Chosen, LabelFilter, SelectedInstance, Selection};
 use nd_model::{Chart, HostTier, Hosts as LiveHosts};
 use nd_query::{
     Alert, AlertStatus, Context, Instance, MetricInput, Node, Role, Smoothing, Tier, Timeframe,
 };
-use nd_text::pattern::{PatternMatch, PrefixMode, SimplePattern};
+use nd_text::pattern::{PrefixMode, SimplePattern};
 use uuid::Uuid;
 
 use crate::call::Control;
@@ -174,35 +172,15 @@ impl QueryData {
         // `Selection::instance` takes a closure that borrows nothing
         let health = self.health.clone();
         let alerts = pattern(what.alerts);
-        let by_labels = labels(what.select.labels.as_deref());
-        let by_label_keys = pattern(what.label_key);
-        // The last condition of the selection, so what holds here is selected. Which instances those are has to be
-        // known: their dimensions do not say, when the request leaves all of them out.
-        let chosen = Rc::new(RefCell::new(HashSet::new()));
-        let remember = chosen.clone();
-        let is_selected = move |instance: &nd_contexts::Instance<Chart>| {
-            let has_alert = |alerts: &SimplePattern| {
+        let has_alert = move |instance: &nd_contexts::Instance<Chart>| {
+            alerts.as_ref().is_none_or(|alerts| {
                 instance.chart().is_some_and(|chart| {
                     health.alerts(&chart).iter().any(|a| {
                         alerts.matches(&a.name)
                             || alerts.matches(format!("{}:{}", a.name, a.status))
                     })
                 })
-            };
-            let has_labels = || {
-                by_labels.is_none() && by_label_keys.is_none()
-                    || instance.labels().is_ok_and(|labels| {
-                        by_labels.as_ref().is_none_or(|f| f.matches(&labels))
-                            && by_label_keys
-                                .as_ref()
-                                .is_none_or(|p| labels.match_names(p) == PatternMatch::Positive)
-                    })
-            };
-            let holds = alerts.as_ref().is_none_or(has_alert) && has_labels();
-            if holds {
-                remember.borrow_mut().insert(std::ptr::from_ref(instance));
-            }
-            holds
+            })
         };
         // the clock and the client are not asked for every instance
         let asked = Cell::new(0u32);
@@ -219,6 +197,8 @@ impl QueryData {
         wanted.scope_contexts = pattern(what.scope.contexts.as_deref());
         wanted.scope_instances = pattern(what.scope.instances.as_deref());
         wanted.scope_labels = labels(what.scope.labels.as_deref());
+        wanted.labels = labels(what.select.labels.as_deref());
+        wanted.label_keys = pattern(what.label_key);
         wanted.scope_dimensions = pattern(what.scope.dimensions.as_deref());
         wanted.nodes = pattern(what.select.nodes.as_deref());
         wanted.contexts = pattern(what.select.contexts.as_deref());
@@ -233,7 +213,7 @@ impl QueryData {
             wanted.contexts = None;
             wanted.instances = None;
         }
-        wanted.instance = Some(&is_selected);
+        wanted.instance = Some(&has_alert);
         wanted.stop = Some(&stop);
         let found = self.contexts.select(&wanted);
         control.check()?;
@@ -274,7 +254,7 @@ impl QueryData {
                         filters_dimensions,
                         &mut picked,
                     );
-                    if !chosen.borrow().contains(&Arc::as_ptr(&selected.instance))
+                    if !selected.is_selected
                         && let Some(added) = picked.metrics.get(before)
                         && !added.instance.alerts.is_empty()
                     {
@@ -371,11 +351,7 @@ impl QueryData {
                 id,
                 name,
                 first: chosen.span.first,
-                last: if chosen.span.collected {
-                    0
-                } else {
-                    chosen.span.last
-                },
+                last: (!chosen.span.collected).then_some(chosen.span.last),
                 last_value,
                 alerts: alerts.clone(),
             });

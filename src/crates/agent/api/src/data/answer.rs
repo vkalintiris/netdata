@@ -43,9 +43,9 @@ pub struct MetricInfo {
     pub instance: Arc<Instance>,
     pub id: Arc<str>,
     pub name: Arc<str>,
-    /// The time its data covers; `last` is 0 while it is being collected.
     pub first: Seconds,
-    pub last: Seconds,
+    /// The end of its data. `None` while it is being collected.
+    pub last: Option<Seconds>,
     pub last_value: Option<f64>,
     /// The alerts of its instance with their value and units, for `detailed`.
     pub alerts: Arc<[AlertInfo]>,

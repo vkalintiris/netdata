@@ -12,7 +12,7 @@ use std::{
 use indexmap::IndexMap;
 use nd_base::Seconds;
 use nd_text::JsonWriter;
-use nd_timegroup::{Aggregator, Smoothing, Window};
+use nd_timegroup::{Aggregator, RowShape, Smoothing};
 use parking_lot::Mutex;
 
 use crate::{Counts, MlChart, MlConfig};
@@ -163,9 +163,9 @@ impl MlHost {
         while state.history.front().is_some_and(|&(t, _)| t <= after) {
             state.history.pop_front();
         }
-        let window = Window {
+        let window = RowShape {
             group: state.history.len().max(1),
-            ..Window::default()
+            ..RowShape::default()
         };
         let mut grouping = Aggregator::new(config.grouping, "", &window, &Smoothing::default());
         for &(t, value) in &state.history {

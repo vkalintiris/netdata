@@ -333,11 +333,7 @@ fn detailed(json: &mut JsonWriter, answer: &Answer<'_>) {
         json.member_add_string(keys.name, &*metric.name);
         json.member_add_uint64(keys.queried, queried.into());
         json.member_add_time_t_formatted(keys.first_entry, metric.first, rfc3339);
-        let last = if metric.last == 0 {
-            answer.now
-        } else {
-            metric.last
-        };
+        let last = metric.last.unwrap_or(answer.now);
         json.member_add_time_t_formatted(keys.last_entry, last, rfc3339);
         // a dimension that is only part of a total is shown as nothing
         let column = report

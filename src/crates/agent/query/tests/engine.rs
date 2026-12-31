@@ -231,7 +231,6 @@ fn nonzero_is_as_in_c() {
             metric: &m.tiers[0].as_ref().unwrap().metric,
             stored_as_rate: false,
             role: Role::Selected,
-            last_value: None,
         })
         .collect();
     let lookup = Lookup {
@@ -304,7 +303,6 @@ fn measure_lookups() {
                 metric: &m.tiers.first()?.as_ref()?.metric,
                 stored_as_rate: m.stored_as_rate,
                 role: m.role,
-                last_value: m.last_value,
             })
         })
         .collect();

@@ -4,8 +4,8 @@
 // `time_grouping_flush()`, and parsed the same texts with `tg_expression_parse()`.
 
 use nd_timegroup::{
-    Aggregator, Comparison, Condition, Operand, Point, PointMode, Smoothing, TierFetch,
-    TimeGrouping, Unit, Window,
+    Aggregator, Comparison, Condition, Operand, Point, PointMode, RowShape, Smoothing, TierFetch,
+    TimeGrouping, Unit,
 };
 
 const ROWS: [&[f64]; 4] = [
@@ -15,15 +15,15 @@ const ROWS: [&[f64]; 4] = [
     &[1.0, 1.0],
 ];
 
-fn window(points: usize, group: usize) -> Window {
-    Window {
+fn window(points: usize, group: usize) -> RowShape {
+    RowShape {
         points,
         group,
-        ..Window::default()
+        ..RowShape::default()
     }
 }
 
-fn aggregator(name: &str, options: &str, window: &Window) -> Aggregator {
+fn aggregator(name: &str, options: &str, window: &RowShape) -> Aggregator {
     let grouping = TimeGrouping::from_name(name).unwrap();
     Aggregator::new(grouping, options, window, &Smoothing::default())
 }
@@ -520,7 +520,7 @@ fn condition_methods() {
 #[test]
 fn resampling_and_smoothing_windows() {
     let values = [1.0, 5.0, 2.0, 8.0];
-    let resampled = Window {
+    let resampled = RowShape {
         points: 3,
         group: 8,
         resampling_group: 2,
