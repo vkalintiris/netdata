@@ -8,6 +8,7 @@ notice.
 
 - To go back to an older C daemon, keep a copy of the database from before. The older daemon can show gaps for data that
   the Rust daemon wrote.
+- After you go back to the C daemon, users of the dashboard of an Agent may have to sign in again.
 - TLS needs version 1.2 or newer, and `tls ciphers` only gives a warning. A certificate that is verified needs a subject
   alternative name and X.509 version 3.
 - A number with a leading `0` in a configuration file is decimal. `-p` and `-t` also count after `-c`.

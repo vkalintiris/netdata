@@ -27,9 +27,6 @@ const MAX_FILE: u64 = 1024 * 1024;
 const SWEEP_EVERY: u32 = 1000;
 /// The room for a name in C, with its NUL.
 const NAME_SIZE: usize = 64;
-/// The access in the hash of the C daemons that GCC made, see [`signature`].
-const BUILT_BY_GCC: u32 = 0;
-
 /// Whom a token stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Token {
@@ -74,6 +71,8 @@ pub struct BearerTokens {
     dir: PathBuf,
     machine_guid: Uuid,
     protected: AtomicBool,
+    /// Which of the two signatures C has here, see [`signature`]: as in the last file that was read.
+    signs_access: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -89,9 +88,11 @@ fn fit(name: &str) -> &str {
 /// The hash of the C structure of `bearer_token_signature()`, padding included. It finds damage, not forgery: it has no
 /// secret, and whoever can write the directory is trusted.
 ///
-/// GCC 14 at `-O2` compiles that function without the copy of the access, so daemons made with it hash 0 there, and
-/// those made with Clang hash the access. Both are accepted, and what C has on this system is written.
-fn signature(machine_guid: &Uuid, token: &Uuid, t: &Token, access: u32) -> u64 {
+/// It depends on the compiler of C whether the access is in it: GCC of Debian 12 and 13 leaves it out, GCC of Rocky 9 and
+/// Clang do not. A C daemon deletes what the other kind wrote. Both are read here, and new files are like those that are
+/// there, so that people stay signed in when C comes back.
+fn signature(machine_guid: &Uuid, token: &Uuid, t: &Token, signs_access: bool) -> u64 {
+    let access = if signs_access { t.access } else { 0 };
     let mut raw = Vec::with_capacity(136);
     raw.extend_from_slice(machine_guid.as_bytes());
     raw.extend_from_slice(token.as_bytes());
@@ -114,6 +115,8 @@ impl BearerTokens {
             dir: varlib.join("bearer_tokens"),
             machine_guid,
             protected: AtomicBool::new(protected),
+            // Clang is the compiler of FreeBSD
+            signs_access: AtomicBool::new(cfg!(target_os = "freebsd")),
             state: Mutex::default(),
         };
         if let Err(e) = files::ensure_dir(&this.dir) {
@@ -202,12 +205,11 @@ impl BearerTokens {
         if loaded.created == 0 || loaded.created >= loaded.expires {
             return Err("the dates are invalid".into());
         }
-        let valid = [BUILT_BY_GCC, loaded.access]
-            .iter()
-            .any(|access| signature(&self.machine_guid, token, &loaded, *access) == file.signature);
-        if !valid {
-            return Err("the signature is invalid".into());
-        }
+        let signs_access = [false, true]
+            .into_iter()
+            .find(|signs| signature(&self.machine_guid, token, &loaded, *signs) == file.signature)
+            .ok_or("the signature is invalid")?;
+        self.signs_access.store(signs_access, Ordering::Relaxed);
         Ok(loaded)
     }
 
@@ -226,13 +228,9 @@ impl BearerTokens {
         json.member_add_string("user_role", t.role.name());
         json.member_add_int64("created_s", t.created);
         json.member_add_int64("expires_s", t.expires);
-        // the compiler of FreeBSD is Clang
-        let access = if cfg!(target_os = "freebsd") {
-            t.access
-        } else {
-            BUILT_BY_GCC
-        };
-        json.member_add_uint64("signature", signature(&self.machine_guid, token, t, access));
+        let signs_access = self.signs_access.load(Ordering::Relaxed);
+        let signature = signature(&self.machine_guid, token, t, signs_access);
+        json.member_add_uint64("signature", signature);
         files::write(&self.path(token), &json.finalize(), 0o600)
     }
 

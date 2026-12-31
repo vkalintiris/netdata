@@ -124,7 +124,8 @@ fn a_changed_file_is_not_a_token() {
 }
 
 /// This file was put in the directory of a C daemon that GCC 14 made, which then answered `/api/v3/me` with this
-/// identity. The other signature comes from the same C code compiled with Clang 19, or with GCC at `-O1`.
+/// identity. The other signature comes from the same C code compiled with Clang 19, or with GCC at `-O1`; the RPM of
+/// Rocky 9 has it too.
 #[test]
 fn reads_and_writes_what_c_accepts() {
     const TOKEN: Uuid = Uuid::from_u128(0x0c4d5de1_2d8c_4a55_a5dc_93bc36bf1a11);
@@ -158,5 +159,8 @@ fn reads_and_writes_what_c_accepts() {
     for file in [FILE, &by_clang] {
         fs::write(&path, file).unwrap();
         assert_eq!(tokens.load(&TOKEN).as_ref(), Some(&t));
+        // new ones are like those that are there
+        tokens.save(&TOKEN, &t).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
     }
 }
