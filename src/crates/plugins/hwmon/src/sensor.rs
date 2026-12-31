@@ -4,8 +4,12 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use nix::fcntl::{OFlag, openat};
+use nix::sys::stat::Mode;
 
 use crate::attribute::{Kind, Role};
 use crate::bus::Bus;
@@ -22,8 +26,12 @@ pub struct Chip {
     /// The first part of the id: what the driver calls itself.
     pub driver: String,
     pub bus: Bus,
-    /// The directory of the attributes, as found: `/sys/class/hwmon/hwmon2`.
+    /// The directory of the attributes, as found: `/sys/class/hwmon/hwmon2`. The number in it may
+    /// be given to another chip later, so nothing is read through it after the scan.
     pub path: PathBuf,
+    /// The canonical directory of the device behind the chip. It stays the same between boots,
+    /// unlike the number of `hwmon2`; virtual devices have none.
+    pub device_path: Option<PathBuf>,
     /// The name of the device behind it, e.g. `coretemp.0`; virtual devices have none.
     pub device: Option<String>,
     /// The subsystem of that device, e.g. `platform`.
@@ -81,6 +89,11 @@ pub(crate) type Variables = HashMap<String, Arc<Source>>;
 /// One attribute file and how its number becomes a value.
 #[derive(Debug)]
 pub(crate) struct Source {
+    /// The directory of the chip, held open since the scan: when the chip is gone, reading fails,
+    /// whatever else has taken its path.
+    pub directory: Arc<OwnedFd>,
+    pub name: String,
+    /// For messages.
     pub path: PathBuf,
     pub divisor: f64,
     pub compute: Option<Arc<Expr>>,
@@ -114,8 +127,10 @@ impl Source {
             source,
         };
         let mut buffer = [0_u8; 64];
-        let length = File::open(&self.path)
-            .and_then(|mut file| file.read(&mut buffer))
+        let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+        let length = openat(&*self.directory, self.name.as_str(), flags, Mode::empty())
+            .map_err(io::Error::from)
+            .and_then(|file| File::from(file).read(&mut buffer))
             .map_err(failed)?;
 
         buffer

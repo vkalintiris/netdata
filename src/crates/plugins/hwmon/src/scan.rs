@@ -8,9 +8,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::Mode;
 
 use crate::attribute::{self, Attribute};
 use crate::bus::{self, Bus};
@@ -93,6 +97,14 @@ fn line_of(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The device behind a directory. Only a link counts: an SDIO function has a file `device` with a
+/// number.
+fn device_of(dir: &Path) -> Option<PathBuf> {
+    let link = dir.join("device");
+    fs::read_link(&link).ok()?;
+    fs::canonicalize(link).ok()
+}
+
 /// The last part of what a symbolic link points to.
 fn link_name(path: &Path) -> Option<String> {
     let target = fs::read_link(path).ok()?;
@@ -107,16 +119,18 @@ struct Scanner<'a> {
 
 impl Scanner<'_> {
     fn class_device(&self, path: &Path) -> Option<Chip> {
-        match fs::canonicalize(path.join("device")) {
-            Ok(device) => self
+        match device_of(path) {
+            Some(device) => self
                 .chip(path, Some(&device))
                 .or_else(|| self.chip(&device, Some(&device))),
-            Err(_) => self.chip(path, None),
+            None => self.chip(path, None),
         }
     }
 
     /// The chip whose attributes are in `dir`, if it is one: it has a name and an attribute.
     fn chip(&self, dir: &Path, device: Option<&Path>) -> Option<Chip> {
+        let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+        let directory = Arc::new(open(dir, flags, Mode::empty()).ok()?);
         let driver = line_of(&dir.join("name"))?;
         let files = attribute_files(dir);
         if files.is_empty() {
@@ -129,12 +143,13 @@ impl Scanner<'_> {
             bus,
             adapters: &self.adapters,
         };
-        let sensors = self.sensors(dir, &name, &files);
+        let sensors = self.sensors(dir, &directory, &name, &files);
 
         Some(Chip {
             id: bus.chip_id(&driver),
             bus,
             path: dir.to_owned(),
+            device_path: device.map(Path::to_owned),
             device: link_name(&dir.join("device")),
             subsystem: link_name(&dir.join("device/subsystem")),
             sensors,
@@ -158,12 +173,18 @@ impl Scanner<'_> {
             if found.is_some() {
                 return found;
             }
-            device = fs::canonicalize(device.join("device")).ok()?;
+            device = device_of(&device)?;
         }
         None
     }
 
-    fn sensors(&self, dir: &Path, chip: &ChipName<'_>, files: &[(String, bool)]) -> Vec<Sensor> {
+    fn sensors(
+        &self,
+        dir: &Path,
+        directory: &Arc<OwnedFd>,
+        chip: &ChipName<'_>,
+        files: &[(String, bool)],
+    ) -> Vec<Sensor> {
         let mut variables = Variables::new();
         let mut features = BTreeMap::new();
         let mut computes = HashMap::new();
@@ -191,6 +212,8 @@ impl Scanner<'_> {
                     })
                     .flatten();
                 Arc::new(Source {
+                    directory: Arc::clone(directory),
+                    name: file.clone(),
                     path: dir.join(file),
                     divisor,
                     compute,
@@ -204,7 +227,9 @@ impl Scanner<'_> {
                 let (_, sources) = features
                     .entry((kind, channel))
                     .or_insert_with(|| (feature, Vec::new()));
-                if let (Some(role), Some(source)) = (role, source) {
+                // `ignore temp1_min` takes one attribute away; expressions may still refer to it
+                let wanted = |_: &(_, _)| !self.config.ignores(chip, file);
+                if let Some((role, source)) = role.zip(source).filter(wanted) {
                     sources.push((role, source));
                 }
             }

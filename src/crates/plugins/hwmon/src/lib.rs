@@ -49,7 +49,8 @@
 //! - For charts and tables: a sensor is named by [`Kind::name`], [`Chip::id`], [`Sensor::feature`]
 //!   and, if there is one, [`Sensor::label`]; `driver`, `path`, `device` and `subsystem` of its
 //!   [`Chip`] describe it. Chart ids still have to be made safe for netdata.
-//! - Chips are the ones that existed at [`scan`]. Scan again to see new ones.
+//! - Chips are the ones that existed at [`scan`]. Scan again to see new ones. The sensors of one that
+//!   is gone fail to read, also when another chip got its `hwmonN`.
 //! - [`Chip::id`] is not always unique: two virtual devices of one driver share it (`x-virtual-0`).
 //!   [`Chip::path`] tells them apart.
 //! - `sysfs` is `/sys`; tests give a tree of their own.

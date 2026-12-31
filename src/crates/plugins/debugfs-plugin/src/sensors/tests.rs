@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use nd_plugin::{ChartType, PluginSink, Rig};
@@ -173,6 +174,67 @@ fn two_chips_of_one_name_have_charts_of_their_own() {
     assert_eq!(
         value("sensors.voltage_nct6775-virtual-0_in0_2_input"),
         Some(20_000)
+    );
+}
+
+#[test]
+fn a_faulty_sensor_sends_no_reading_and_is_not_counted() {
+    let dir = host(&[("temp1_input", "45000"), ("temp1_fault", "1")]);
+    let mut rig = started(dir.path());
+    let chart = |rig: &Rig<Shared>, id: &str| rig.recorder.chart(id);
+    let input = "sensors.temperature_nct6775-virtual-0_temp1_input";
+    let alarm = "sensors.temperature_nct6775-virtual-0_temp1_alarm";
+    let histogram = "sensors.temperature_histogram";
+    assert!(chart(&rig, input).is_none());
+    assert_eq!(chart(&rig, alarm).unwrap().value("fault"), Some(1));
+    assert!(chart(&rig, histogram).is_none());
+
+    write(dir.path(), "temp1_fault", "0");
+    rig.after(1).unwrap();
+    assert_eq!(chart(&rig, input).unwrap().value("input"), Some(450_000));
+    assert_eq!(chart(&rig, histogram).unwrap().value("50"), Some(1));
+}
+
+#[test]
+fn the_suffix_follows_the_device_not_the_number_of_this_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = dir.path().join("sys");
+    fs::create_dir_all(sys.join("class/hwmon")).unwrap();
+    fs::create_dir_all(sys.join("bus/platform")).unwrap();
+    // the second device was found first
+    for (number, device, value) in [(0, "second", "2000"), (1, "first", "1000")] {
+        let device = sys.join("devices/platform").join(device);
+        let chip = device.join(format!("hwmon/hwmon{number}"));
+        fs::create_dir_all(&chip).unwrap();
+        fs::write(chip.join("name"), "coretemp\n").unwrap();
+        fs::write(chip.join("in0_input"), format!("{value}\n")).unwrap();
+        symlink("../..", chip.join("device")).unwrap();
+        symlink("../../../bus/platform", device.join("subsystem")).unwrap();
+        symlink(&chip, sys.join(format!("class/hwmon/hwmon{number}"))).unwrap();
+    }
+    let rig = started(dir.path());
+    let value = |id: &str| rig.recorder.chart(id).unwrap().value("input");
+    assert_eq!(
+        value("sensors.voltage_coretemp-isa-0000_in0_input"),
+        Some(10_000)
+    );
+    assert_eq!(
+        value("sensors.voltage_coretemp-isa-0000_in0_2_input"),
+        Some(20_000)
+    );
+}
+
+#[test]
+fn an_empty_label_leaves_the_name_of_the_feature_in_the_table() {
+    let dir = host(&[("curr1_input", "1500"), ("curr1_label", "")]);
+    let rig = started(dir.path());
+    let answer = function::answer(&rig.setup.shared.sensors, "box", Instant::now());
+    let json: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(json["data"][0][1], "curr1");
+    // the id is that of a sensor with an empty label
+    assert_eq!(
+        json["data"][0][0],
+        "sensors.curr_nct6775-virtual-0_curr1__input"
     );
 }
 

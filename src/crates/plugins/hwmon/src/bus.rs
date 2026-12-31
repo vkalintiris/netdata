@@ -14,6 +14,7 @@ pub enum BusKind {
     Hid,
     Mdio,
     Scsi,
+    Sdio,
 }
 
 impl BusKind {
@@ -28,12 +29,13 @@ impl BusKind {
             BusKind::Hid => "hid",
             BusKind::Mdio => "mdio",
             BusKind::Scsi => "scsi",
+            BusKind::Sdio => "sdio",
         }
     }
 
     pub(crate) fn from_name(name: &str) -> Option<BusKind> {
         use BusKind::*;
-        [I2c, Isa, Pci, Spi, Virtual, Acpi, Hid, Mdio, Scsi]
+        [I2c, Isa, Pci, Spi, Virtual, Acpi, Hid, Mdio, Scsi, Sdio]
             .into_iter()
             .find(|kind| kind.name() == name)
     }
@@ -53,6 +55,7 @@ pub struct Bus {
     pub kind: BusKind,
     /// 0 for buses that have no number.
     pub number: u32,
+    /// For SDIO, the card and the function: `card << 16 | function`.
     pub address: u32,
 }
 
@@ -79,6 +82,11 @@ impl Bus {
             BusKind::Virtual | BusKind::Acpi | BusKind::Mdio => {
                 format!("{driver}-{bus}-{address:x}")
             }
+            BusKind::Sdio => format!(
+                "{driver}-{bus}-{number}:{:04x}:{:x}",
+                address >> 16,
+                address & 0xffff
+            ),
         }
     }
 }
@@ -140,6 +148,10 @@ pub(crate) fn classify(
         "scsi" => {
             let (number, address) = scsi_device(device)?;
             at(BusKind::Scsi, number, address)
+        }
+        "sdio" => {
+            let (number, address) = sdio_device(device.strip_prefix("mmc")?)?;
+            at(BusKind::Sdio, number, address)
         }
         _ => None,
     }
@@ -222,6 +234,15 @@ fn scsi_device(name: &str) -> Option<(u32, u32)> {
     Some((host, address))
 }
 
+/// `1:0001:1` of the device `mmc1:0001:1`: host, card, function.
+pub(crate) fn sdio_device(name: &str) -> Option<(u32, u32)> {
+    let (host, rest) = number(name, 10)?;
+    let (card, rest) = after(rest, ':', 16)?;
+    let (function, rest) = after(rest, ':', 16)?;
+    rest.is_empty()
+        .then_some((host, card.wrapping_shl(16) | (function & 0xffff)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +263,7 @@ mod tests {
             ("0003:1B1C:1C05.000A", Some("hid"), "x-hid-3-a"),
             ("stmmac-0:07", Some("mdio_bus"), "x-mdio-7"),
             ("2:1:3:0", Some("scsi"), "x-scsi-2-130"),
+            ("mmc1:0001:1", Some("sdio"), "x-sdio-1:0001:1"),
             ("0000:00:18.3", None, "x-pci-00c3"),
             ("something", None, "x-isa-0000"),
         ];

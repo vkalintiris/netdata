@@ -5,7 +5,10 @@
 //! the driver gives, compared here. The first that is found wins.
 //!
 //! An attribute that cannot be read is given up for good, so that dead attributes are not asked again and again. The reading
-//! itself is given up only while it was never shown: once it has a chart, a failure is a fault of the sensor.
+//! itself is given up only while it was never shown: once it has a chart, a failure is a fault of the sensor. During the trial
+//! passes of the start a reading is given up only if it failed in all of them.
+//!
+//! While the driver reports a fault of the sensor, its reading is not to be trusted: it is neither read nor sent.
 
 use hwmon::Role;
 
@@ -141,19 +144,49 @@ pub struct Judge {
     shown_average: bool,
     /// The state that was last logged.
     logged: State,
+    /// `Some` while the trial passes run.
+    trial: Option<Trial>,
+}
+
+/// The readings that failed or answered in the trial passes so far.
+#[derive(Debug, Default)]
+struct Trial {
+    failed: Vec<Role>,
+    answered: Vec<Role>,
 }
 
 impl Judge {
+    /// A judge before the trial passes.
+    pub fn on_trial() -> Self {
+        Self {
+            trial: Some(Trial::default()),
+            ..Self::default()
+        }
+    }
+
+    /// The trial passes are over.
+    pub fn end_trial(&mut self) {
+        if let Some(mut trial) = self.trial.take() {
+            trial.failed.retain(|role| !trial.answered.contains(role));
+            self.given_up.append(&mut trial.failed);
+        }
+    }
+
     pub fn evaluate(&mut self, mut read: impl FnMut(Role) -> Attribute) -> Sample {
-        let mut sample = Sample {
-            input: self.reading(Role::Input, self.shown_input, &mut read),
-            average: self.reading(Role::Average, self.shown_average, &mut read),
-            ..Sample::default()
-        };
+        let fault = self.reading(Role::Fault, false, &mut read);
+        let mut sample = Sample::default();
+        if !fault.is_some_and(|value| value > 0.0) {
+            sample.input = self.reading(Role::Input, self.shown_input, &mut read);
+            sample.average = self.reading(Role::Average, self.shown_average, &mut read);
+        }
         sample.allow(State::Clear);
 
         for (role, state, name) in ALARMS {
-            if let Some(value) = self.reading(role, false, &mut read) {
+            let value = match role {
+                Role::Fault => fault,
+                _ => self.reading(role, false, &mut read),
+            };
+            if let Some(value) = value {
                 sample.allow(state);
                 if value > 0.0 {
                     sample.raise(state, || {
@@ -197,12 +230,20 @@ impl Judge {
         if self.given_up.contains(&role) {
             return None;
         }
+        let tried = matches!(role, Role::Input | Role::Average);
         match read(role) {
-            Attribute::Is(value) => Some(value),
+            Attribute::Is(value) => {
+                if let Some(trial) = &mut self.trial {
+                    trial.answered.push(role);
+                }
+                Some(value)
+            }
             Attribute::Absent => None,
             Attribute::Unreadable => {
-                if !shown {
-                    self.given_up.push(role);
+                match &mut self.trial {
+                    Some(trial) if tried => trial.failed.push(role),
+                    _ if !shown => self.given_up.push(role),
+                    _ => {}
                 }
                 None
             }
@@ -336,6 +377,34 @@ mod tests {
         judge.evaluate(read(&[(Role::Input, None)]));
         let sample = judge.evaluate(read(&[(Role::Input, Some(1.0))]));
         assert_eq!((sample.input, sample.state), (None, State::Clear));
+    }
+
+    #[test]
+    fn a_reading_is_given_up_after_the_trial_only_if_it_always_failed() {
+        let mut judge = Judge::on_trial();
+        judge.evaluate(read(&[(Role::Input, None), (Role::Average, None)]));
+        judge.evaluate(read(&[(Role::Input, Some(1.0)), (Role::Average, None)]));
+        judge.end_trial();
+        let sample = judge.evaluate(read(&[
+            (Role::Input, Some(2.0)),
+            (Role::Average, Some(3.0)),
+        ]));
+        assert_eq!((sample.input, sample.average), (Some(2.0), None));
+    }
+
+    #[test]
+    fn a_faulty_sensor_has_no_reading() {
+        let mut judge = Judge::default();
+        let faulty = [
+            (Role::Input, None),
+            (Role::Max, Some(1.0)),
+            (Role::Fault, Some(1.0)),
+        ];
+        let sample = judge.evaluate(read(&faulty));
+        assert_eq!((sample.input, sample.state), (None, State::Fault));
+        // the input was not asked, so it is not given up
+        let sample = judge.evaluate(read(&[(Role::Input, Some(5.0)), (Role::Fault, Some(0.0))]));
+        assert_eq!(sample.input, Some(5.0));
     }
 
     #[test]
