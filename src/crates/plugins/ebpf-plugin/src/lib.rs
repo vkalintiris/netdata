@@ -25,6 +25,14 @@
 //! - [`modules`] has one file for each subject. Look at `swap`: a module that only counts is a table.
 //! - [`config`] and [`arguments`] tell which modules run and how.
 //!
+//! # How to add a module
+//!
+//! 1. Say in [`core`] which programs of the CO-RE file go to which functions; a legacy file tells that itself.
+//! 2. Write `modules/<name>.rs` with a `start`. If the programs only count, that is one static `Counted` (as in `swap`): the maps, where the
+//!    counters are in a row, and the charts. Otherwise a `Source` for the maps and a `Module` that draws (as in `mdflush`).
+//! 3. Add a line to the table in [`modules`]. The name is also that of the option in `ebpf.d.conf` and of the file in `ebpf.d/`.
+//! 4. Teach `examples/trial` to do a known number of these things, and compare on an old and a new kernel.
+//!
 //! # Charts for each application
 //!
 //! `process`, `swap`, `vfs` and `shm` count for each process too. This plugin makes the charts of applications, cgroups and services from

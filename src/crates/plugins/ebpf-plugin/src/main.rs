@@ -10,7 +10,7 @@ use ebpf_plugin::{
     Active, Shared,
     arguments::{Arguments, USAGE},
     config::Configuration,
-    kernel::Kernel,
+    kernel::{Kernel, remove_unused_probes},
     modules::{MODULES, about},
     programs::Programs,
     scopes::{
@@ -69,6 +69,7 @@ fn body(mut plugin: Plugin) -> Result<(), End> {
     modules.extend(of_kernel.map(|module| module.definition()));
     modules.push(about::MODULE);
 
+    remove_unused_probes();
     let active = configuration.modules.into_iter();
     let shared = Shared {
         programs: Programs::new(kernel, legacy_directory()?, configuration.types),

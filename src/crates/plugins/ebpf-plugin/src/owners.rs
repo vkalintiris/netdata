@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The applications, cgroups and services that have counters, and their charts. The counters only grow.
+//! The applications, cgroups and services that have counters, and their charts.
 
 use std::collections::BTreeMap;
 
@@ -94,6 +94,13 @@ impl<const N: usize> PerApp<N> {
         })
     }
 
+    /// For counters of one interval.
+    pub fn begin_again(&mut self) {
+        self.owners
+            .values_mut()
+            .for_each(|owner| owner.total = [0; N]);
+    }
+
     /// Applications that did nothing yet have charts too.
     pub fn show(&mut self, cx: &Cx<'_>, apps: &Apps, running: &Processes) {
         for app in running.apps() {
@@ -128,6 +135,13 @@ impl<const N: usize> PerCgroup<N> {
                 )
             }
         })
+    }
+
+    /// For counters of one interval.
+    pub fn begin_again(&mut self) {
+        self.owners
+            .values_mut()
+            .for_each(|owner| owner.total = [0; N]);
     }
 
     /// Those that the daemon does not know any more lose their charts.

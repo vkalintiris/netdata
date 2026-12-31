@@ -80,10 +80,8 @@ impl<const N: usize> PerProcess<N> {
         for (id, row) in rows {
             changes.new += usize::from(!self.processes.contains_key(id));
             let process = self.processes.entry(*id).or_default();
-            if process.counts == row.counts {
-                if !apps.is_running(*id) {
-                    changes.gone.push(*id);
-                }
+            if process.counts == row.counts && !apps.is_running(*id) {
+                changes.gone.push(*id);
                 continue;
             }
             let growth = (self.growth)(&process.counts, &row.counts);

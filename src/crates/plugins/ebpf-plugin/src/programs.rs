@@ -17,7 +17,7 @@ use aya::{
 use nd_plugin::Failure;
 
 use crate::{
-    Loaded, Point,
+    Hook, Loaded, Point,
     choose::{Counts, legacy_file},
     config::{Format, Settings},
     core::Way,
@@ -189,6 +189,7 @@ impl Programs {
             Method::Legacy => {
                 let mut points = object.points()?;
                 points.extend(subject.legacy_extras.iter().cloned());
+                points.retain(|point| !counts_all_reads(point));
                 points
             }
         };
@@ -239,6 +240,13 @@ impl Programs {
             .or_else(|| find(Counts::Calls));
         Ok(self.directory.join(name.ok_or("no file for this kernel")?))
     }
+}
+
+/// Before Linux 5.10 Btrfs read files through a function that all file systems share: the legacy programs there count the reads of
+/// everything as its own.
+fn counts_all_reads(point: &Point<'_>) -> bool {
+    let shared = Hook::Function("generic_file_read_iter");
+    point.one_of.iter().any(|choice| choice.hook == shared)
 }
 
 fn core_file(subject: &str) -> Option<&'static [u8]> {

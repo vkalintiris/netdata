@@ -4,6 +4,15 @@
 //! A program of a tracepoint gets the event as bytes: some fields that all events have, 8 bytes in all, and then its own. The offsets are
 //! fixed when the program is compiled. Red Hat gave the kernels of EL 9 one more common field, so all others moved, and an unchanged
 //! program would read the wrong number. The kernel tells in the file `format` of each tracepoint where the fields are.
+//!
+//! An example, `irq/softirq_entry` with its one field `vec`:
+//!
+//! ```text
+//! the program was compiled for   field:unsigned int vec;  offset:8;   and has   r1 = *(u32 *)(r6 + 8)
+//! EL 9 says in `format`          field:unsigned int vec;  offset:12;  so it gets r1 = *(u32 *)(r6 + 12)
+//! ```
+//!
+//! `moves` finds the pair 8 → 12 from `format`, `reads_of_event` finds the instruction, because `r6` holds the address of the event there.
 
 use object::{
     LittleEndian as LE,

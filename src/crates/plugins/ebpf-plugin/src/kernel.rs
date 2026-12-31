@@ -2,8 +2,8 @@
 //! Which kernel is running, as far as the choice of the programs depends on it.
 
 use std::{
-    fs::{self, File},
-    io::{self, BufRead as _, BufReader},
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead as _, BufReader, Write as _},
 };
 
 use nd_plugin::Environment;
@@ -114,10 +114,37 @@ impl Kernel {
     }
 }
 
+/// Where its file system for tracing can be.
+const TRACING: [&str; 2] = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"];
+
+/// Before Linux 4.17 each probe has an entry in a file, and aya leaves them there. Those that no program uses do nothing, but would become
+/// more with each start. The kernel refuses to remove one that is in use.
+pub fn remove_unused_probes() {
+    let files = TRACING.map(|mount| format!("{mount}/kprobe_events"));
+    let Some((file, entries)) = files
+        .iter()
+        .find_map(|file| Some((file, fs::read_to_string(file).ok()?)))
+    else {
+        return;
+    };
+    for name in probes_of_aya(&entries) {
+        let entry = OpenOptions::new().append(true).open(file);
+        // in one write, which the kernel takes as one command
+        let _ = entry.and_then(|mut entry| entry.write_all(format!("-:{name}\n").as_bytes()));
+    }
+}
+
+/// A line is `p:kprobes/aya_1978_p_vfs_write_0x0_1 vfs_write`.
+fn probes_of_aya(entries: &str) -> impl Iterator<Item = &str> {
+    entries.lines().filter_map(|line| {
+        let (_, name) = line.split_whitespace().next()?.split_once(':')?;
+        name.starts_with("kprobes/aya_").then_some(name)
+    })
+}
+
 /// The kernel's description of the fields of a tracepoint, from wherever its file system is mounted.
 pub fn tracepoint_format(category: &str, name: &str) -> Option<String> {
-    let mounts = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"];
-    mounts.iter().find_map(|mount| {
+    TRACING.iter().find_map(|mount| {
         fs::read_to_string(format!("{mount}/events/{category}/{name}/format")).ok()
     })
 }
@@ -210,6 +237,19 @@ mod tests {
             );
         }
         assert_eq!(Kernel::parse("unknown"), None);
+    }
+
+    #[test]
+    fn entries_of_probes() {
+        let entries = "p:kprobes/aya_1978_p_vfs_write_0x0_1 vfs_write\nr8:kprobes/aya_1_r_x_0x0_2 x\np:kprobes/mine vfs_read\n";
+        let ours: Vec<_> = probes_of_aya(entries).collect();
+        assert_eq!(
+            ours,
+            [
+                "kprobes/aya_1978_p_vfs_write_0x0_1",
+                "kprobes/aya_1_r_x_0x0_2"
+            ]
+        );
     }
 
     #[test]

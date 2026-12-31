@@ -27,7 +27,7 @@ static SUBJECT: Subject<'static> = Subject {
     processes: None,
 };
 
-/// The kills of one application, cgroup or service since the start.
+/// The kills of one application, cgroup or service in one interval.
 type Kills = [u64; 1];
 
 static DEFS: Defs<1> = Defs {
@@ -61,7 +61,8 @@ static DEFS: Defs<1> = Defs {
 const CHART: ChartDef<Kills> = ChartDef {
     family: "mem",
     units: "kills/s",
-    dims: &[dim("kills").incremental(|[kills]| (*kills).into())],
+    // not a rate: an alert waits for the first kill, and one is one at any interval
+    dims: &[dim("kills").absolute(|[kills]| (*kills).into())],
     ..ChartDef::STACKED
 };
 
@@ -156,6 +157,12 @@ impl Module for Running {
         let shared = self.env.shared();
         let now = Seen::now(shared);
         let before = std::mem::replace(&mut self.before, now.clone());
+        if let Some(apps) = &mut self.apps {
+            apps.begin_again();
+        }
+        if let Some(cgroups) = &mut self.cgroups {
+            cgroups.begin_again();
+        }
         for process in &killed {
             if let Some(apps) = &mut self.apps {
                 let app = before.processes.app_of(*process);
@@ -235,9 +242,9 @@ mod tests {
         assert_eq!(service.context, "systemd.oomkills");
         assert_eq!(service.label("service_name"), Some("ssh"));
 
-        // a chart of kills only grows
         rig.after(10).unwrap();
-        assert_eq!(kills(&rig, "app.sql_ebpf_oomkill"), Some(1));
+        assert_eq!(kills(&rig, "app.sql_ebpf_oomkill"), Some(0));
+        assert_eq!(kills(&rig, "cgroup_web._ebpf_oomkill"), Some(0));
         let module = host.shared().module(NAME).unwrap();
         assert_eq!(module.removed.get(), 1);
     }

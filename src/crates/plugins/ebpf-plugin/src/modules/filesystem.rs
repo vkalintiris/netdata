@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! How long reads, writes, opens and syncs of ext4, XFS, NFS, ZFS and Btrfs take. The programs run where the kernel enters and
-//! leaves the function of the file system that does this work.
+//! leaves the function of the file system that does this work. Before Linux 5.10 the reads of Btrfs stay 0 with legacy programs, as in C.
 
 mod kernel;
 
@@ -50,7 +50,7 @@ trait Loader {
 }
 
 pub fn start(env: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
-    let loader = kernel::Kernel::new(env)?;
+    let loader = kernel::Kernel::new(env);
     let mounts = ["/proc/self/mountinfo", "/proc/1/mountinfo"].map(|path| env.host_path(path));
     let running = Running::new(env, Box::new(loader), mounts.into())?;
     Ok(Box::new(running))

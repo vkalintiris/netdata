@@ -80,6 +80,11 @@ impl Configuration {
                 "ebpf-go.plugin shares data with other plugins, this one does not: ignoring [ipc] integration"
             );
         }
+        if !all.get_bool(GLOBAL, "maps per core", true) {
+            tracing::info!(
+                "each processor has its own counters always: ignoring `maps per core = no`"
+            );
+        }
         let types = all.get(GLOBAL, "btf path", "/sys/kernel/btf");
         Self {
             modules,
