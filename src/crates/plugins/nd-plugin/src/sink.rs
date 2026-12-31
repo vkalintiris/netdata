@@ -80,7 +80,6 @@ impl Sink for PluginSink {
             output: self.output.clone(),
             state: State::New,
             dimensions: Vec::new(),
-            removed: Vec::new(),
             variables: Vec::new(),
             restart: false,
             sent: Vec::new(),
@@ -194,6 +193,8 @@ struct PluginDimension {
     hidden: bool,
     /// The daemon has to be told of it, or of a change.
     is_news: bool,
+    /// The daemon was told of it.
+    is_known: bool,
     /// Added to each sample, so that a counter goes on after its source was replaced.
     offset: i64,
     /// As sent.
@@ -217,6 +218,7 @@ impl PluginDimension {
             divisor: spec.divisor,
             hidden: spec.hidden,
             is_news: true,
+            is_known: false,
             offset: 0,
             last: None,
             stored: Arc::new(LastStored(AtomicU64::new(f64::NAN.to_bits()))),
@@ -286,8 +288,6 @@ struct PluginChart {
     begin: Vec<u8>,
     state: State,
     dimensions: Vec<PluginDimension>,
-    /// The daemon knows them and was not told that they are gone.
-    removed: Vec<PluginDimension>,
     variables: Vec<(String, f64)>,
     restart: bool,
     /// The samples of one update. Kept for its memory.
@@ -344,10 +344,7 @@ impl ChartSink for PluginChart {
     }
 
     fn add_dimension(&mut self, spec: &DimensionSpec<'_>) {
-        let new = PluginDimension::new(spec);
-        // it came back before the daemon heard that it was gone
-        self.removed.retain(|gone| gone.id != new.id);
-        self.dimensions.push(new);
+        self.dimensions.push(PluginDimension::new(spec));
     }
 
     fn describe_dimension(&mut self, position: usize, spec: &DimensionSpec<'_>) {
@@ -361,14 +358,25 @@ impl ChartSink for PluginChart {
         }
     }
 
+    /// The daemon hears of it now and not with the next samples: when all that stay have gaps, there may be none for long.
     fn retain_dimensions(&mut self, keep: &[bool]) {
         let mut keep = keep.iter();
-        let gone = self
+        let mut gone = self
             .dimensions
-            .extract_if(.., |_| keep.next() == Some(&false));
-        // the daemon hears only of those that it knows
-        self.removed
-            .extend(gone.filter(|one| one.last.is_some() || !one.is_news));
+            .extract_if(.., |_| keep.next() == Some(&false))
+            .filter(|one| one.is_known)
+            .peekable();
+        if gone.peek().is_none() {
+            return;
+        }
+        self.output.add(|out| {
+            // the lines of dimensions are about the chart above them
+            self.definition.write(out, false);
+            self.state = State::Known;
+            for one in gone {
+                one.write(out, true);
+            }
+        });
     }
 
     fn set_variable(&mut self, name: &str, value: f64) {
@@ -389,19 +397,16 @@ impl ChartSink for PluginChart {
         self.keep(&sent, since.map(|at| (now - at).as_secs_f64()));
 
         self.output.add(|out| {
-            let has_news =
-                !self.removed.is_empty() || self.dimensions.iter().any(|one| one.is_news);
+            let has_news = self.dimensions.iter().any(|one| one.is_news);
             if self.state != State::Known || has_news {
                 // the lines of dimensions are about the chart above them
                 self.definition.write(out, false);
                 self.state = State::Known;
             }
-            for gone in self.removed.drain(..) {
-                gone.write(out, true);
-            }
             for one in self.dimensions.iter_mut().filter(|one| one.is_news) {
                 one.write(out, false);
                 one.is_news = false;
+                one.is_known = true;
             }
             out.extend_from_slice(&self.begin);
             for (name, value) in self.variables.drain(..) {

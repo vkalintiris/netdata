@@ -21,7 +21,7 @@ use nd_base::DbMode;
 use nd_functions::{Definition, Reply, Uuid};
 use nd_ingest::{Outward, Session, Stop};
 use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{Backfill, Chart, Host, HostSpec, HostTier, Hosts, Settings};
+use nd_model::{Backfill, Chart, DimensionFlags, Host, HostSpec, HostTier, Hosts, Settings};
 use nd_plugin_proto::command::Config;
 use nd_system_info::SystemInfo;
 
@@ -120,6 +120,19 @@ impl TestDaemon {
 
     pub fn chart(&self, id: &str) -> Option<Arc<Chart>> {
         self.host.chart_by_id(id)
+    }
+
+    /// The ids of the dimensions of a chart that are not obsolete, sorted.
+    pub fn dimensions(&self, chart: &str) -> Vec<String> {
+        let all = self.chart(chart).map(|chart| chart.dimensions());
+        let mut ids: Vec<String> = all
+            .iter()
+            .flat_map(|all| all.iter())
+            .filter(|one| !one.flags().contains(DimensionFlags::OBSOLETE))
+            .map(|one| one.id.to_string())
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// How often a chart was sent.

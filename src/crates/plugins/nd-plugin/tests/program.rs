@@ -207,7 +207,8 @@ struct Daemon {
     errors: mpsc::Receiver<String>,
 }
 
-const PATIENCE: Duration = Duration::from_secs(20);
+/// What a test waits for anything.
+const LONGEST: Duration = Duration::from_secs(20);
 
 fn spawn(arguments: &[&str]) -> Daemon {
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -255,7 +256,7 @@ impl Daemon {
     }
     /// The lines up to the first one with `text`.
     fn until(&self, text: &str) -> Vec<String> {
-        let end = Instant::now() + PATIENCE;
+        let end = Instant::now() + LONGEST;
         let mut seen = Vec::new();
         loop {
             let line = self
@@ -273,7 +274,7 @@ impl Daemon {
     }
     /// The exit status, the lines that were left, and what it logged.
     fn end(mut self) -> (Option<i32>, Vec<String>, String) {
-        let until = Instant::now() + PATIENCE;
+        let until = Instant::now() + LONGEST;
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
@@ -284,7 +285,7 @@ impl Daemon {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let errors = self.errors.recv_timeout(PATIENCE).unwrap();
+        let errors = self.errors.recv_timeout(LONGEST).unwrap();
         let lines: Vec<String> = self.lines.iter().collect();
         for line in lines.iter().filter(|line| *line != "DISABLE") {
             if status.success() && !line.starts_with("test.plugin v") {
@@ -482,7 +483,7 @@ fn it_ends_when_something_hangs() {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() > PATIENCE {
+            if start.elapsed() > LONGEST {
                 let _ = child.kill();
                 panic!("{role}: it does not end");
             }
@@ -515,7 +516,7 @@ fn it_ends_when_nobody_reads_why() {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed() > PATIENCE {
+        if start.elapsed() > LONGEST {
             let _ = child.kill();
             panic!("it does not end");
         }

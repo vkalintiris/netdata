@@ -124,7 +124,8 @@ impl Function {
 #[derive(Default)]
 pub struct Functions {
     pub all: Vec<Function>,
-    /// How many are answered at a time; the others wait. Zero is one.
+    /// How many are answered at a time; the others wait. Zero is one. A function that goes on for five seconds after its call
+    /// ended does not count any more: so more of them can run at once, and also one of them twice.
     pub workers: usize,
 }
 
@@ -164,7 +165,7 @@ impl Call {
     /// Nobody waits for the answer any more: it was cancelled, its time is over, or the plugin ends.
     pub fn is_over(&self) -> bool {
         self.context.as_ref().is_some_and(|context| {
-            context.cancellation.is_cancelled() || Instant::now() >= deadline(&context.deadline)
+            context.cancellation.is_cancelled() || Instant::now() >= context.deadline.get()
         })
     }
     /// Tells the caller how much of the work is done. It is sent once a second at most.
@@ -225,14 +226,10 @@ fn now() -> u64 {
     now.map_or(0, |now| now.as_secs())
 }
 
-fn deadline(of: &CallDeadline) -> Instant {
-    of.get()
-}
-
 /// Returns when the time of a call is over. The deadline may move meanwhile.
 async fn over(of: CallDeadline) {
     loop {
-        let at = deadline(&of);
+        let at = of.get();
         if Instant::now() >= at {
             return;
         }
@@ -342,6 +339,8 @@ impl Answering {
             let failed = |_| Answer::error(500, "the Function failed");
             work.await.unwrap_or_else(failed)
         };
+        // When the call is over first, this drops `work`. One that still waits for a place then never runs. One that runs
+        // goes on, since nothing can stop its thread; its answer is lost, and `look_after` cares for its place.
         let early = tokio::select! {
             // First whether the call is over: a function that saw it may have returned with half of its work.
             biased;

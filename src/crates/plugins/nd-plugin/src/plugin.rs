@@ -12,17 +12,18 @@ use std::{
 };
 
 use nd_collect_framework::{
-    Ending, IniOptions, Look, MemoryOptions, ModuleDef, Options, Setup, Stop, host_path, start,
+    Ending, IniOptions, MemoryOptions, ModuleDef, Options, Setup, Stop, host_path, start,
 };
 
 use crate::{
     Environment, Functions, Output, PluginSink, Unknown, arguments, functions, input, process,
+    watch::watch,
 };
 
 /// The daemon gives up a plugin that is silent for two minutes.
 const LONGEST_SILENCE: Duration = Duration::from_secs(60);
-/// The daemon waits for three seconds before it sends signals.
-const PATIENCE: Duration = Duration::from_secs(2);
+/// What the threads get to end. The daemon waits for three seconds before it sends signals.
+const TIME_TO_STOP: Duration = Duration::from_secs(2);
 /// What the orderly end may take in all. It hangs when the daemon does not read, or in a library.
 const LAST: Duration = Duration::from_millis(2500);
 /// After this time programs start again that use libraries which may leak.
@@ -70,21 +71,32 @@ impl About {
 ///
 /// The first three are the [`Ending`]s of modules too: `?` makes one of the other. After `Ok` the daemon does what it does
 /// after [`End::Again`].
+///
+/// | End | The daemon reads | Status | It starts the plugin again |
+/// |---|---|---|---|
+/// | [`End::Disable`] | `DISABLE` | [`About::disable_status`], 1 by default | not before its own next start |
+/// | [`End::Failed`] | | 1 | after ten intervals if it ever got something from the plugin, else not |
+/// | [`End::Status`] | | the given one | as after [`End::Failed`], or [`End::Again`] when it is 0 |
+/// | [`End::Again`], `Ok` | | 0 | after an interval; after ten while it never got anything |
+/// | [`End::Usage`] | | 1 with a reason, else 0 | |
+/// | [`End::Answer`] | the text | 0 | |
+///
+/// What counts is what came since the start of the daemon, in all runs of the plugin: samples, but also the declaration of
+/// a Function. After more than ten runs in a row without anything the daemon gives up; not so after status 0 when it ever got
+/// something.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// It cannot work here: the daemon does not start it again before its own next start. Status
-    /// [`About::disable_status`].
+    /// It cannot work here.
     Disable(String),
-    /// The daemon starts it again ten intervals later, when the plugin had sent samples in this run. Otherwise it is
-    /// disabled. Status 1.
+    /// It worked, or should have.
     Failed(String),
-    /// The daemon starts it again, also without samples, but not for ever. Status 0.
+    /// It has to begin anew, and that is no failure.
     Again(String),
-    /// The arguments are wrong: the reason. Status 1. Without a reason somebody asked for the usage: status 0.
+    /// The arguments are wrong: the reason. Without one somebody asked for the usage.
     Usage(String),
     /// [`End::Failed`] with a status of its own.
     Status(u8, String),
-    /// Text that somebody asked for, as the version. Status 0.
+    /// Text that somebody asked for, as the version.
     Answer(String),
 }
 
@@ -402,25 +414,14 @@ impl Plugin {
         let has_functions = serving.is_some();
         let mut end = Ok(());
         while !self.stop.is_set() {
-            if let Some(ending) = running.ending() {
-                end = Err(ending.clone().into());
-                break;
-            }
-            let look = match running.look_for_stuck() {
-                Look::Again(time) => time,
-                // silence would tell the daemon the same, later
-                Look::AllStuck(modules) => {
-                    end = Err(End::failed(format!("nothing works any more: {modules}")));
+            // Functions stay when the modules end
+            let look = match watch(&running, has_functions) {
+                Ok(time) => time,
+                Err(why) => {
+                    end = Err(why);
                     break;
                 }
             };
-            if !has_functions && running.is_over() {
-                end = Err(End::Disable(match running.why_over() {
-                    why if why.is_empty() => "there is nothing to collect here".into(),
-                    why => format!("there is nothing to collect here ({why})"),
-                }));
-                break;
-            }
             let age = self.started.elapsed();
             let left = match self.about.restart_after {
                 Some(after) if age >= after => {
@@ -436,20 +437,19 @@ impl Plugin {
                 continue;
             }
             let pause = left.min(LONGEST_SILENCE - silent).min(look);
-            // Functions stay when the modules end
             running.wait(pause, has_functions);
         }
 
         self.status.store(status(&self.about, &end), Relaxed);
         self.stop.set();
-        let until = Instant::now() + PATIENCE;
-        let busy = running.stop(PATIENCE);
+        let until = Instant::now() + TIME_TO_STOP;
+        let busy = running.stop(TIME_TO_STOP);
         if !busy.is_empty() {
             tracing::warn!("still busy at the end: {}", busy.join(", "));
         }
         if let Some(serving) = serving {
             (serving.finish)();
-            // calls that are under way get their answer
+            // the callers of what is under way hear 499
             let _ = serving
                 .finished
                 .recv_timeout(until.saturating_duration_since(Instant::now()));

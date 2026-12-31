@@ -71,6 +71,29 @@
 //! }
 //! ```
 //!
+//! The crate goes to `src/crates/plugins/pools-plugin`, and its path to `members` in `src/crates/Cargo.toml`:
+//!
+//! ```toml
+//! [package]
+//! name = "pools-plugin"
+//! version.workspace = true
+//! edition.workspace = true
+//! rust-version.workspace = true
+//! license = "GPL-3.0-or-later"
+//!
+//! [lints]
+//! workspace = true
+//!
+//! [dependencies]
+//! nd-plugin = { workspace = true }
+//!
+//! [dev-dependencies]
+//! nd-plugin-test = { workspace = true }
+//! tempfile = { workspace = true }
+//! ```
+//!
+//! To install it, do in `packaging/cmake/Modules` what is there for `slabinfo-plugin`.
+//!
 //! Run it by hand to see the protocol: `cargo run -p pools-plugin -- 1`. End it with Ctrl-C.
 //!
 //! How modules, charts, devices and files work is in the head of [`nd_collect_framework`]. All of that crate is here too, so
@@ -133,31 +156,56 @@
 //! # A Function
 //!
 //! ```no_run
-//! # use nd_plugin::*;
 //! use std::sync::Arc;
+//! use nd_plugin::*;
 //!
-//! # const MODULES: &[ModuleDef<Known>] = &[];
 //! /// What the module writes and the Function reads.
 //! #[derive(Default)]
 //! struct Known {
 //!     pools: Number,
 //! }
 //!
-//! # fn body(plugin: Plugin) -> Result<(), End> {
-//! plugin.collect_and_answer(MODULES, Known::default(), |setup: &Arc<Setup<Known>>| {
-//!     let setup = setup.clone();
-//!     let answer = move |call: &Call| {
-//!         if call.arguments.iter().any(|word| word == "none") {
-//!             return Answer::error(400, "ask for something");
-//!         }
-//!         Answer::json(format!("{{\"pools\":{}}}", setup.shared.pools.get()), 1)
-//!     };
-//!     Functions::new(vec![Function::new("pools", "The pools of the kernel", answer)])
-//! })
-//! # }
+//! const MODULE: ModuleDef<Known> = ModuleDef::new("pools.plugin", "pools", Start::Module(start));
+//!
+//! struct Pools {
+//!     env: Env<Known>,
+//! }
+//!
+//! fn start(env: &Env<Known>) -> Result<Box<dyn Module>, Failure> {
+//!     Ok(Box::new(Pools { env: env.clone() }))
+//! }
+//!
+//! impl Module for Pools {
+//!     fn collect(&mut self, _: &Cx<'_>) -> Result<(), Failure> {
+//!         self.env.shared().pools.set(7);
+//!         Ok(())
+//!     }
+//! }
+//!
+//! fn answer(known: &Known, call: &Call) -> Answer {
+//!     if call.arguments.iter().any(|word| word == "none") {
+//!         return Answer::error(400, "ask for something");
+//!     }
+//!     Answer::json(format!("{{\"pools\":{}}}", known.pools.get()), 1)
+//! }
+//!
+//! /// In place of `plugin.collect(&[MODULE], ())`.
+//! fn work(plugin: Plugin) -> Result<(), End> {
+//!     plugin.collect_and_answer(&[MODULE], Known::default(), |setup: &Arc<Setup<Known>>| {
+//!         let setup = setup.clone();
+//!         let answer = move |call: &Call| answer(&setup.shared, call);
+//!         Functions::new(vec![Function::new("pools", "The pools of the kernel", answer)])
+//!     })
+//! }
 //! ```
 //!
-//! In the modules `Known` is [`Env::shared`]: `env.shared().pools.set(7)`.
+//! To call it by hand, write a line to stdin and leave stdin open: an id, the seconds that the caller waits, the name with its
+//! arguments, the rights and the name of the caller. The answer comes between `FUNCTION_RESULT_BEGIN` and
+//! `FUNCTION_RESULT_END`, among the samples.
+//!
+//! ```text
+//! (echo 'FUNCTION id1 10 "pools none" 0x13 "me"'; sleep 3) | cargo run -p pools-plugin -- 1
+//! ```
 //!
 //! The function that answers is a plain one on a thread of its own, and may block. The caller gets an error at once when the
 //! time is over or the call was cancelled; a function that works for long looks at [`Call::is_over`] and tells
@@ -227,8 +275,8 @@
 //!   ends as failed. One that hangs beside others that work is only logged;
 //! - more than two calls of Functions that still hang a minute after their end, also as failed.
 //!
-//! Then the [`Stop`] is set, the threads have two seconds, and the process ends, also when something hangs. What the daemon
-//! does after it is at [`End`].
+//! Then the [`Stop`] is set, the callers of Functions that are under way get status 499, the threads have two seconds, and
+//! the process ends, also when something hangs. Which line and status the daemon gets, and what it does then, is at [`End`].
 //!
 //! While the daemon does not read an answer that fills the pipe, a program with Functions does not hear `QUIT`: it ends by
 //! the signal that the daemon sends three seconds later.
@@ -241,9 +289,24 @@
 //!
 //! # Tests
 //!
-//! [`Rig`] runs a module over a directory that stands for the host, and records its charts. Give it the reader of the daemon
-//! too: `rig.with_sink(PluginSink::to(TestDaemon::new()))`, from the crate `nd-plugin-test`. What the daemon would refuse, and
-//! then disable the plugin for, panics there.
+//! [`Rig`] runs a module over a directory that stands for the host, and records its charts:
+//!
+//! ```no_run
+//! # use nd_plugin::*;
+//! # const MODULE: ModuleDef = ModuleDef::new("pools.plugin", "pools", Start::Module(|_| Err(Failure::disable(""))));
+//! // files at `host.path()`, as `proc/pools`; the last argument has options: `(section, name, value)`
+//! let host = tempfile::tempdir().unwrap();
+//! let mut rig = Rig::start(&MODULE, host.path(), []).unwrap();
+//! rig.collect().unwrap();
+//! // a second later
+//! rig.after(1).unwrap();
+//! assert_eq!(rig.recorder.chart("mem.pools").unwrap().value("used"), Some(3));
+//! ```
+//!
+//! Give one test the reader of the daemon too: `rig.with_sink(PluginSink::to(TestDaemon::new()))`, from the crate
+//! `nd-plugin-test`. What the daemon would refuse, and then disable the plugin for, panics there.
+//!
+//! What a Function answers needs no program either: `answer(&known, &Call::of("pools", &["none"], None))`.
 //!
 //! # What not to do
 //!
@@ -265,6 +328,7 @@ mod output;
 mod plugin;
 mod process;
 mod sink;
+mod watch;
 
 pub use arguments::Unknown;
 pub use environment::Environment;

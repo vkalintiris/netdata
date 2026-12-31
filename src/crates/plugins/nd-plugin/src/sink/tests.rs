@@ -148,7 +148,6 @@ fn dimensions_and_charts_end() {
     assert!(gone.contains("\"reads\"") && gone.contains("obsolete"));
     assert!(text.contains(&"SET \"free\" = 3".into()));
 
-    // back before the next update: it is only defined again
     chart.add_dimension(&READS);
     chart.update(&[Some(3), Some(9)]).unwrap();
     let text = bench.tick();
@@ -162,6 +161,43 @@ fn dimensions_and_charts_end() {
     // one that the daemon never heard of
     bench.sink.chart(&SPEC).obsolete();
     assert_eq!(bench.tick(), "");
+}
+
+/// `free` never has a sample in between: then a chart is not updated.
+#[test]
+fn a_dimension_that_leaves_twice_is_gone() {
+    const ID: &str = "disk.sda 'x'";
+    let bench = Bench::new();
+    let mut chart = bench.sink.chart(&SPEC);
+    chart.add_dimension(&FREE);
+    chart.add_dimension(&READS);
+    chart.update(&[Some(1), Some(1)]).unwrap();
+    bench.tick();
+    let is_gone = || !bench.daemon.dimensions(ID).contains(&"reads".into());
+    assert!(!is_gone());
+
+    for _ in 0..2 {
+        chart.retain_dimensions(&[true, false]);
+        bench.tick();
+        assert!(is_gone());
+        chart.add_dimension(&READS);
+    }
+    chart.retain_dimensions(&[true, false]);
+    chart.update(&[Some(2)]).unwrap();
+    bench.tick();
+    assert!(is_gone());
+
+    // the daemon heard of it only as a gap, and then it changed
+    let mut chart = bench.sink.chart(&SPEC);
+    chart.add_dimension(&FREE);
+    chart.add_dimension(&READS);
+    chart.update(&[Some(3), None]).unwrap();
+    bench.tick();
+    assert!(!is_gone());
+    chart.describe_dimension(1, &READS);
+    chart.retain_dimensions(&[true, false]);
+    bench.tick();
+    assert!(is_gone());
 }
 
 #[test]
