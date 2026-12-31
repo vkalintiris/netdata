@@ -95,6 +95,7 @@ members = [
     "agent/model",
     "agent/mqtt",
     "agent/netdatad",
+    "agent/perfdata",
     "agent/plugin-proto",
     "agent/process",
     "agent/promql",
@@ -252,6 +253,7 @@ nd-ml-core = { path = "agent/ml-core" }
 nd-ml = { path = "agent/ml" }
 nd-model = { path = "agent/model" }
 nd-mqtt = { path = "agent/mqtt" }
+nd-perfdata = { path = "agent/perfdata" }
 nd-plugin-proto = { path = "agent/plugin-proto" }
 nd-process = { path = "agent/process" }
 nd-promql = { path = "agent/promql" }

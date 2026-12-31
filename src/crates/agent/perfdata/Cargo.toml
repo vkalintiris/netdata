@@ -1,0 +1,13 @@
+[package]
+name = "nd-perfdata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reads the performance data of Windows from the bytes that the registry gives"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true }
