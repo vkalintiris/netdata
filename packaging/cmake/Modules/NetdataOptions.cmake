@@ -190,10 +190,10 @@ set(NETDATA_SENTRY_DSN "" CACHE STRING "Sentry DSN crash events are submitted to
 mark_as_advanced(NETDATA_SENTRY_ENVIRONMENT NETDATA_SENTRY_DIST NETDATA_SENTRY_DSN)
 
 # Only netdata and netdatacli change; ENABLE_RUST_PLUGINS is for the plugins and helpers.
-option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux x86_64)" OFF)
+option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux and FreeBSD, x86_64)" OFF)
 if(ENABLE_RUST_DAEMON)
-  if(NOT OS_LINUX OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux x86_64. Pass -DENABLE_RUST_DAEMON=Off.")
+  if(NOT (OS_LINUX OR OS_FREEBSD) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux and FreeBSD, x86_64. Pass -DENABLE_RUST_DAEMON=Off.")
   endif()
   # Its default "run as user" is fixed, so another account would be silently ignored.
   if(NOT NETDATA_USER STREQUAL "netdata")
@@ -212,14 +212,14 @@ if(ENABLE_RUST_DAEMON)
   endif()
 endif()
 
-option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux x86_64)" OFF)
+option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux and FreeBSD, x86_64)" OFF)
 # The packages of src/crates/plugins that are built. The module of each program asks this list which one to install.
 set(NETDATA_RUST_PROGRAMS "")
 # False when no enabled component is in C, so that libnetdata and the libraries it needs are left out.
 set(NETDATA_BUILD_C TRUE)
 if(ENABLE_RUST_PLUGINS)
-  if(NOT OS_LINUX OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux x86_64. Pass -DENABLE_RUST_PLUGINS=Off.")
+  if(NOT (OS_LINUX OR OS_FREEBSD) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux and FreeBSD, x86_64. Pass -DENABLE_RUST_PLUGINS=Off.")
   endif()
   if(STATIC_BUILD AND (ENABLE_PLUGIN_FREEIPMI OR ENABLE_PLUGIN_XENSTAT))
     message(FATAL_ERROR "The Rust freeipmi and xenstat plugins load their libraries when they start, which a static program cannot. Pass -DENABLE_PLUGIN_FREEIPMI=Off -DENABLE_PLUGIN_XENSTAT=Off.")
