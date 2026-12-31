@@ -10,3 +10,8 @@ description = "Runs a fixed list of commands as root for unprivileged collectors
 workspace = true
 
 [dependencies]
+exec-helpers = { workspace = true }
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Every `unsafe` block of `nd-run` and `ndsudo`: the system calls for which `nix` has no safe function, each behind a
+//! small one. The two programs forbid `unsafe` in their own code.
+
+use std::ffi::{CString, c_char};
+use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::ptr;
+
+use nix::errno::Errno;
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+use nix::sys::stat::{FileStat, fstat};
+use nix::unistd::{self, ForkResult, Pid};
+
+#[cfg(target_os = "freebsd")]
+#[path = "freebsd.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+
+pub use platform::*;
+
+/// What a signal does without a handler. These programs never install one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disposition {
+    Default,
+    Ignore,
+}
+
+/// Sets what `signal` does and returns what it did before.
+pub fn set_disposition(signal: Signal, disposition: Disposition) -> nix::Result<Disposition> {
+    let handler = match disposition {
+        Disposition::Default => SigHandler::SigDfl,
+        Disposition::Ignore => SigHandler::SigIgn,
+    };
+    let action = SigAction::new(handler, SaFlags::empty(), SigSet::empty());
+    // SAFETY: no handler is installed, so no code can run at a moment that is not safe for it.
+    let previous = unsafe { sigaction(signal, &action) }?;
+    Ok(match previous.handler() {
+        SigHandler::SigIgn => Disposition::Ignore,
+        _ => Disposition::Default,
+    })
+}
+
+/// Ends the process at once, without anything that was to run at its exit.
+pub fn exit_now(code: u8) -> ! {
+    // SAFETY: _exit() has no preconditions, does not return and touches no memory of the process.
+    unsafe { libc::_exit(i32::from(code)) }
+}
+
+unsafe extern "C" {
+    /// The environment of the process, which the C library reads: a list that ends with a null pointer.
+    static mut environ: *mut *mut c_char;
+}
+
+/// Forgets the environment, which the caller chose. Libraries look at variables that nobody here thinks of.
+///
+/// `nd_sys` has such a function too. It is not used because a setuid program should not bring in the crate of the
+/// daemon for one line.
+pub fn clear_environment() {
+    static mut EMPTY: [*mut c_char; 1] = [ptr::null_mut()];
+    // SAFETY: there is one thread, so nobody reads `environ` meanwhile. The new list lives for ever and is empty.
+    unsafe { environ = (&raw mut EMPTY).cast() };
+}
+
+/// Runs `child` in a new process, which exits with the code that it returns.
+pub fn fork(child: impl FnOnce() -> u8) -> nix::Result<Pid> {
+    // SAFETY: a fork is a danger only to programs with threads, whose locks the child could find taken for ever. The
+    // programs that use this crate start none.
+    match unsafe { unistd::fork() }? {
+        ForkResult::Parent { child } => Ok(child),
+        ForkResult::Child => exit_now(child()),
+    }
+}
+
+/// Replaces this program by `command`, looked up in the PATH of `environment`. Returns only when that failed.
+pub fn exec_in_path(command: &[CString], environment: &[CString]) -> Errno {
+    let Some(program) = command.first() else {
+        return Errno::EINVAL;
+    };
+    let mut entries: Vec<*mut c_char> = environment
+        .iter()
+        .map(|entry| entry.as_ptr().cast_mut())
+        .chain([ptr::null_mut()])
+        .collect();
+    // SAFETY: there is one thread, so nobody reads `environ` meanwhile. The new list ends with a null pointer, and it
+    // and its strings outlive the call. If that returns, the old list is put back before the new one is freed.
+    unsafe {
+        let previous = environ;
+        environ = entries.as_mut_ptr();
+        let result = unistd::execvp(program, command);
+        environ = previous;
+        match result {
+            Err(error) => error,
+        }
+    }
+}
+
+/// Takes over a descriptor that the caller of this program passed by its number. Take each number once.
+pub fn inherited_descriptor(fd: RawFd) -> nix::Result<OwnedFd> {
+    status_of_descriptor(fd)?;
+    // SAFETY: the descriptor is open, as was just seen, and came from the caller: nothing in this program owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `fstat()` for a number that may not be an open descriptor.
+pub fn status_of_descriptor(fd: RawFd) -> nix::Result<FileStat> {
+    if fd < 0 {
+        return Err(Errno::EBADF);
+    }
+    // SAFETY: the number is not -1, and it is borrowed for one call, which answers EBADF if it is not open.
+    fstat(unsafe { BorrowedFd::borrow_raw(fd) })
+}
