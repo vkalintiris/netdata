@@ -95,19 +95,27 @@ fn docker_id(cgroup: &str) -> Option<&str> {
     hex.then_some(id)
 }
 
-/// What `/proc/PID/status` says of the PID namespaces: how many, and the PID in the innermost.
+/// How many PID namespaces a process is in, and its PID in the innermost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Namespace {
-    pub depth: usize,
-    pub inner_pid: u32,
+struct Namespace {
+    depth: usize,
+    inner_pid: u32,
 }
 
-pub fn role(
-    process: &Process<'_>,
-    namespace: Namespace,
-    parent_namespace: Namespace,
-    launch: Option<LaunchName>,
-) -> Role {
+impl From<&[u32]> for Namespace {
+    fn from(pids: &[u32]) -> Namespace {
+        Namespace {
+            depth: pids.len(),
+            inner_pid: pids.last().copied().unwrap_or(0),
+        }
+    }
+}
+
+pub fn role(process: &Process<'_>, launch: Option<LaunchName>) -> Role {
+    let namespace = Namespace::from(process.namespace_pids);
+    let parent_namespace = process
+        .parent
+        .map_or_else(Namespace::default, |p| p.namespace_pids.into());
     let mut role = Role::default();
     // a parent that started later is not the parent: the PID was reused
     let parent = process

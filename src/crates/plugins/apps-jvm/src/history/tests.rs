@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::identity::Namespace;
 use crate::perfdata::Signal;
 use crate::report::{Parent, Process};
 
@@ -15,6 +14,7 @@ fn owner(pid: u32) -> Owner {
 /// The main process of `unit`, or a process of its own.
 fn jvm(pid: u32, unit: Option<&str>, sightings: u32) -> Candidate {
     let cgroup = unit.map_or_else(|| "/".to_owned(), |u| format!("/system.slice/{u}"));
+    let pids = [pid];
     let process = Process {
         pid,
         ppid: 1,
@@ -24,21 +24,20 @@ fn jvm(pid: u32, unit: Option<&str>, sightings: u32) -> Candidate {
         command: "java",
         cgroup: &cgroup,
         rss_bytes: None,
+        command_line: b"",
+        namespace_pids: &pids,
         parent: Some(Parent {
             pid: 1,
             start_ticks: 1,
             command: "systemd",
             cgroup: "/init.scope",
+            namespace_pids: &[1],
         }),
         container: None,
     };
-    let host = Namespace {
-        depth: 1,
-        inner_pid: pid,
-    };
     Candidate {
         owner: owner(pid),
-        role: crate::identity::role(&process, host, host, None),
+        role: crate::identity::role(&process, None),
         sightings,
     }
 }
