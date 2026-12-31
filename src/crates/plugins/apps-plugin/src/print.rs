@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The processes as a tree with their targets, for those who write `apps_groups.conf`.
+
+use std::{cmp::Reverse, fmt::Write as _};
+
+use crate::{apps::Apps, process::Process, system::System};
+
+pub fn tree<S: System>(apps: &Apps<S>) -> String {
+    let table = &apps.scanner.table;
+    let mut children = vec![Vec::new(); table.len()];
+    let mut roots = Vec::new();
+    for (place, process) in table.iter().enumerate() {
+        let siblings = process.parent.and_then(|parent| children.get_mut(parent));
+        siblings.unwrap_or(&mut roots).push(place);
+    }
+
+    // the last one of a list is shown first
+    let sort = |places: &mut Vec<usize>| {
+        places.sort_by_key(|place| Reverse(table.at(*place).map(|process| process.id)));
+    };
+    sort(&mut roots);
+    let mut waiting = roots;
+    let mut text = String::new();
+    while let Some(place) = waiting.pop() {
+        if let Some(process) = table.at(place) {
+            line(&mut text, apps, process);
+        }
+        if let Some(children) = children.get_mut(place) {
+            sort(children);
+            waiting.append(children);
+        }
+    }
+    text
+}
+
+fn line<S: System>(text: &mut String, apps: &Apps<S>, process: &Process) {
+    if let Some(depth) = process.depth.checked_sub(1) {
+        let _ = write!(text, "{:1$} \\_ ", "", depth as usize * 4);
+    }
+    let targets = &apps.families.apps.targets;
+    let target = process.member.app.and_then(|id| targets.get(id));
+    let _ = writeln!(
+        text,
+        "[{}] orig: '{}' new: '{}' [target: {}]: cmdline: {}",
+        process.id,
+        String::from_utf8_lossy(&process.identity.command),
+        process.name(),
+        target.map_or("-", |target| &target.name),
+        String::from_utf8_lossy(&process.identity.command_line),
+    );
+}

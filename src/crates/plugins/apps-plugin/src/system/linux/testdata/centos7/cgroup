@@ -1,0 +1,11 @@
+11:perf_event:/
+10:cpuset:/
+9:hugetlb:/
+8:blkio:/
+7:net_prio,net_cls:/
+6:memory:/system.slice/chronyd.service
+5:pids:/
+4:devices:/system.slice/chronyd.service
+3:freezer:/
+2:cpuacct,cpu:/system.slice/chronyd.service
+1:name=systemd:/system.slice/chronyd.service

@@ -10,3 +10,20 @@ description = "Resource usage of applications, users and groups"
 workspace = true
 
 [dependencies]
+apps-jvm = { workspace = true }
+itoa = { workspace = true }
+memchr = { workspace = true }
+nd-plugin = { workspace = true }
+nd-sys = { workspace = true }
+nd-text = { workspace = true }
+netipc = { workspace = true }
+nix = { workspace = true, features = ["feature", "resource", "time", "user"] }
+rustc-hash = { workspace = true }
+# reads and lists files of /proc into buffers that are used again, which neither std nor nix can
+rustix = { version = "1.1", features = ["fs"] }
+tracing = { workspace = true }
+twox-hash = { workspace = true, features = ["xxhash3_64"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }

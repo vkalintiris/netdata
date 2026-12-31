@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{scan::Scanner, system::fake::Fake};
+
+struct Rig {
+    system: Fake,
+    scanner: Scanner,
+    groups: Groups,
+    families: Families,
+    names: Names,
+    now: u64,
+}
+
+impl Rig {
+    fn new(config: &str, targets: usize) -> Self {
+        let groups = Groups::parse(config);
+        let limits = Limits {
+            targets,
+            retire_after: 2,
+        };
+        let mut system = Fake::default();
+        system.start(1, 0, "systemd");
+        Self {
+            system,
+            scanner: Scanner::new(Some(OpenFiles::new(0, 1))),
+            families: Families::new(&groups, limits, true, true),
+            groups,
+            names: Names::new(std::path::Path::new("")),
+            now: 0,
+        }
+    }
+
+    fn scan(&mut self) {
+        self.now += 1;
+        self.scanner.scan(&mut self.system, &self.groups).unwrap();
+        let Scanner { table, files, .. } = &mut self.scanner;
+        self.families
+            .update(table, files, &self.groups, &mut self.names, self.now);
+        self.families.retire(self.now);
+    }
+
+    fn app(&self, id: u32) -> &Target {
+        let app = self.scanner.table.get(id).unwrap().member.app.unwrap();
+        self.families.apps.targets.get(app).unwrap()
+    }
+
+    fn name(&self, id: u32) -> &str {
+        &self.app(id).name
+    }
+}
+
+#[test]
+fn helpers_are_counted_with_what_started_them() {
+    let mut rig = Rig::new("sql: mysqld*\n", 100);
+    rig.system.start(10, 1, "server");
+    rig.system.start(11, 10, "helper");
+    rig.system.start(12, 11, "mysqld");
+    rig.system.start(13, 12, "mysql-helper");
+    // a container
+    rig.system.start(20, 1, "containerd-shim-runc-v2");
+    rig.system.start(21, 20, "web");
+    rig.system.start(22, 21, "worker");
+    rig.scan();
+    assert_eq!(rig.name(1), "systemd");
+    for id in [10, 11] {
+        assert_eq!(rig.name(id), "server");
+    }
+    for id in [12, 13] {
+        assert_eq!(rig.name(id), "sql");
+    }
+    assert_eq!(rig.name(20), "containerd-shim-runc-v2");
+    assert_eq!((rig.name(21), rig.name(22)), ("web", "web"));
+    assert_eq!(rig.app(10).usage.processes, 2);
+}
+
+#[test]
+fn threads_of_the_kernel_are_one_target() {
+    let mut rig = Rig::new("", 100);
+    rig.system.start(2, 0, "kthreadd").kernel = true;
+    rig.system.start(3, 2, "kworker/0:0").kernel = true;
+    // the kernel can start programs, and containers have processes whose parent is not to be seen
+    rig.system.start(4, 3, "modprobe");
+    rig.system.start(5, 0, "bash");
+    rig.scan();
+    assert_eq!(
+        [2, 3, 4, 5].map(|id| rig.name(id)),
+        ["kernel", "kernel", "kernel", "bash"]
+    );
+}
+
+#[test]
+fn a_manager_that_a_program_started_has_its_name() {
+    let mut rig = Rig::new("", 100);
+    rig.system.start(10, 1, "conmon");
+    rig.system.start(11, 10, "tini");
+    rig.system.start(12, 11, "app");
+    rig.scan();
+    assert_eq!((rig.name(11), rig.name(12)), ("conmon", "app"));
+}
+
+#[test]
+fn children_stay_when_their_parent_ends() {
+    let mut rig = Rig::new("", 100);
+    rig.system.start(10, 1, "server");
+    rig.system.start(11, 10, "worker");
+    rig.system.start(12, 11, "helper");
+    rig.scan();
+    rig.system.processes.remove(&10);
+    rig.system.at(11).parent = 1;
+    rig.scan();
+    assert_eq!((rig.name(11), rig.name(12)), ("server", "server"));
+    // now it becomes another program
+    rig.system.at(11).command = "other".into();
+    rig.system.at(11).command_line = "other".into();
+    rig.scan();
+    assert_eq!((rig.name(11), rig.name(12)), ("other", "other"));
+}
+
+#[test]
+fn a_group_of_a_user_has_the_processes_of_that_user() {
+    let mut rig = Rig::new("", 100);
+    rig.system.start(10, 1, "server").status.user = 4_000_000_000;
+    rig.scan();
+    let users = &rig.families.users.targets;
+    let user = users
+        .iter()
+        .find(|user| &*user.name == "4000000000")
+        .unwrap();
+    assert_eq!(user.usage.processes, 1);
+}
+
+#[test]
+fn a_file_that_two_have_open_counts_once_for_a_target() {
+    let mut rig = Rig::new("", 100);
+    rig.system.start(10, 1, "server").files = vec!["/a".into(), "/b".into()];
+    rig.system.start(11, 10, "worker").files = vec!["/a".into(), "socket:[1]".into()];
+    rig.system.start(12, 1, "other").files = vec!["/a".into()];
+    rig.scan();
+    let files = rig.app(10).usage.files;
+    assert_eq!((files.files, files.sockets), (2, 1));
+    assert_eq!(rig.app(12).usage.files.files, 1);
+}
+
+#[test]
+fn who_waited_in_other_gets_the_next_free_target() {
+    let mut rig = Rig::new("", 2);
+    rig.system.start(10, 1, "one");
+    rig.system.start(11, 1, "two");
+    rig.scan();
+    assert_eq!((rig.name(10), rig.name(11)), ("one", "other"));
+    rig.system.processes.remove(&10);
+    for _ in 0..3 {
+        rig.scan();
+    }
+    assert_eq!(rig.name(11), "two");
+}
+
+#[test]
+fn a_user_whose_name_comes_late_gets_a_new_target() {
+    static HANGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn slow(id: u32) -> Option<String> {
+        drop(HANGS.lock());
+        Some(format!("user{id}"))
+    }
+    let guard = HANGS.lock().unwrap();
+    let mut rig = Rig::new("", 100);
+    rig.names = Names::with(std::path::Path::new(""), slow, |_| None);
+    let users = |rig: &Rig| {
+        let names = rig
+            .families
+            .users
+            .targets
+            .iter()
+            .map(|user| user.name.to_string());
+        names.collect::<Vec<_>>()
+    };
+    rig.scan();
+    assert_eq!(users(&rig), ["0"]);
+    drop(guard);
+    while users(&rig) != ["user0"] {
+        rig.scan();
+    }
+}
