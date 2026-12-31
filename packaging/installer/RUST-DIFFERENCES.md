@@ -31,6 +31,8 @@ notice.
 - Exporting waits for the answer of an HTTP receiver, so a slow receiver gets fewer batches.
 - After a restart of a parent, its children connect at once.
 - A plugin that writes very much to its log output is slowed down.
+- The charts of a mount point keep their interval when it answers late one time. Two late answers one after the other make
+  them slower, as one does with the C daemon.
 - The monitor process of a Podman container (`conmon`) has no charts. With the C daemon, it can take the place of the
   container.
 - Charts that the kernel does not feed are not made, where the C daemon draws zeros.
@@ -72,7 +74,8 @@ notice.
 
 ## freeipmi.plugin
 
-- The sensor cache is in the cache directory of Netdata. An alert can come one reading later.
+- The sensor cache is in the cache directory of Netdata.
+- The event log is read after the first sensors, so that the two do not disturb each other at the start.
 
 ## log2journal and systemd-cat-native
 
