@@ -145,7 +145,7 @@ fn wanted_oom_score(setting: &str) -> Result<i64, ()> {
 /// `[global] OOM score`, with the default from systemd's `OOMScoreAdjust` or what the process has.
 pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
     let Some(old) = nd_sys::oom_score() else {
-        tracing::error!("Out-Of-Memory (OOM) score setting is not supported on this system.");
+        tracing::info!("Out-Of-Memory (OOM) score setting is not supported on this system.");
         return;
     };
     let current = old.to_string();

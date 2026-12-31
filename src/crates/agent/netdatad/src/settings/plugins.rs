@@ -2,7 +2,6 @@
 //! `[plugins]`: the switches that the daemon asks, and the `[plugin:…]` sections that it reads itself. The modules of
 //! `nd-collect` and the plugins of `nd-process` read theirs. `[statsd]` is read by `nd-statsd`.
 
-use nd_collect::modules::cgroups;
 use nd_config::Config;
 
 use super::Settings;
@@ -12,7 +11,6 @@ pub struct Plugins {
     /// The daemon's own charts.
     pub pulse: bool,
     pub profile: bool,
-    pub proc: bool,
 }
 
 /// The switches of the parts and of the modules that are built in.
@@ -22,16 +20,11 @@ pub fn load(config: &Config) -> Plugins {
     get("idlejitter", true);
     let pulse = get("netdata pulse", true);
     let profile = get("profile", false);
-    get("tc", true);
-    get("diskspace", true);
-    let proc = get("proc", true);
-    get("cgroups", true);
-    get("timex", true);
-    Plugins {
-        pulse,
-        profile,
-        proc,
+    for name in nd_collect::modules::SWITCHES {
+        get(name, true);
     }
+    get("timex", true);
+    Plugins { pulse, profile }
 }
 
 /// `check for new plugins every`, in seconds.
@@ -42,12 +35,6 @@ pub fn check_every(config: &Config) -> i64 {
 /// `[plugin:apps] jvm`.
 pub fn apps_jvm(config: &Config, usual: bool) -> bool {
     config.get_bool("plugin:apps", "jvm", usual)
-}
-
-/// `[plugin:cgroups]`: how long the script that names a cgroup may take, in seconds.
-pub fn cgroup_name_timeout(config: &Config) -> i64 {
-    let (option, default) = cgroups::NAME_TIMEOUT;
-    config.get_duration_seconds("plugin:cgroups", option, default)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

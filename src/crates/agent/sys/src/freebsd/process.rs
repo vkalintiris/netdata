@@ -19,8 +19,7 @@ fn records(more: c_int) -> impl Iterator<Item = libc::kinfo_proc> {
         nix::unistd::getpid().as_raw(),
     ];
     let value = sysctl::bytes_of(&numbers).unwrap_or_default();
-    // SAFETY: the value is an array of `kinfo_proc`, which has numbers, texts and pointers that nobody follows
-    let records: Vec<libc::kinfo_proc> = unsafe { sysctl::structures(&value) }.collect();
+    let records: Vec<libc::kinfo_proc> = sysctl::structures_in(&value).collect();
     let size = c_int::try_from(size_of::<libc::kinfo_proc>()).unwrap_or(0);
     // a kernel with another structure would give nonsense
     records.into_iter().filter(move |r| r.ki_structsize == size)

@@ -64,17 +64,45 @@ pub fn text(name: &CStr) -> Option<String> {
     Some(String::from_utf8_lossy(text).trim().to_owned())
 }
 
-/// The structures of type `T` that a value consists of.
+/// A structure that the kernel fills in.
 ///
 /// # Safety
 ///
-/// The value is an array of `T`, and any bytes of the kernel are a valid `T`.
-pub unsafe fn structures<T>(value: &[u8]) -> impl Iterator<Item = T> {
+/// It is `#[repr(C)]`, and any bytes are a valid value of it: numbers, arrays of them, pointers that nobody follows.
+pub unsafe trait KernelStructure: Sized {}
+
+/// Says it of several structures, each with the same reason.
+macro_rules! kernel_structures {
+    ($($name:ty),+ $(,)?) => {
+        $(
+            // SAFETY: as in C, with numbers, arrays of numbers, and pointers that nobody follows
+            unsafe impl $crate::freebsd::sysctl::KernelStructure for $name {}
+        )+
+    };
+}
+pub(crate) use kernel_structures;
+
+/// The structures that a value consists of. A rest that is shorter than one is left out.
+pub fn structures_in<T: KernelStructure>(value: &[u8]) -> impl Iterator<Item = T> {
     value.chunks_exact(size_of::<T>().max(1)).map(|one| {
-        // SAFETY: there are as many bytes as `T` has, which the caller vouches for, and their alignment does not matter.
+        // SAFETY: there are as many bytes as `T` has, any of them are valid, and their alignment does not matter
         unsafe { ptr::read_unaligned(one.as_ptr().cast::<T>()) }
     })
 }
+
+/// A value that is one structure. Newer kernels may add fields at its end; a shorter one is an error.
+pub fn structure<T: KernelStructure>(name: &CStr) -> io::Result<T> {
+    let value = bytes(name)?;
+    let first = structures_in(&value).next();
+    first.ok_or_else(|| io::Error::other(format!("{name:?} has only {} bytes", value.len())))
+}
+
+/// A value that is an array of numbers of 64 bits, as `u_long` and `uint64_t`.
+pub fn numbers(name: &CStr) -> io::Result<Vec<u64>> {
+    Ok(structures_in(&bytes(name)?).collect())
+}
+
+kernel_structures!(u64, u32, i32, libc::timeval, libc::kinfo_proc);
 
 #[cfg(test)]
 mod tests {
@@ -87,5 +115,7 @@ mod tests {
         assert!(number(c"kern.smp.cpus").is_some_and(|cpus| cpus > 0));
         assert_eq!(number(c"kern.ostype"), None);
         assert!(bytes(c"no.such.value").is_err());
+        assert_eq!(numbers(c"kern.cp_time").map(|n| n.len()).ok(), Some(5));
+        assert!(structure::<libc::kinfo_proc>(c"hw.pagesize").is_err());
     }
 }

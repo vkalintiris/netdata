@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! Network interfaces beyond what a network namespace can show: containers, physical interfaces and the Function.
 
 use std::{fs, path::Path};
 
 use nd_base::Algorithm;
 use nd_collect::{
-    ChartDef, ContainerInterface, Cx, DimensionSpec, DynDim, Instance, Label, ModuleDef, Rig,
-    Value as Sample, modules, register_network_interfaces,
+    ChartDef, Cx, DimensionSpec, DynDim, Instance, Label, ModuleDef, Rig, Value as Sample, modules,
+    modules::linux::ContainerInterface, register_network_interfaces,
 };
 use nd_functions::{Functions, Limits};
 use serde_json::{Value, json};

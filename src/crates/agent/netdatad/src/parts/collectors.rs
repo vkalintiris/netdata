@@ -123,11 +123,7 @@ fn modules_of_this_host(parts: &mut Parts, agent: &Agent) {
     let sink = Arc::new(HostSink::new(localhost.clone()));
     let running = nd_collect::start(modules::ALL, &setup, sink);
     if let Some(functions) = functions_of(localhost) {
-        nd_collect::functions::register(&setup, &functions, &hostname);
-        if settings.plugins.proc {
-            nd_collect::register_network_interfaces(&functions, &setup, hostname);
-            modules::network_protocols::register(&setup, &functions);
-        }
+        modules::register_functions(&setup, &functions, &hostname);
     }
     parts.on_stop_blocking(Step::CollectorsStreaming, "collectors", move || {
         let hanging = running.stop(PATIENCE);

@@ -16,11 +16,12 @@ struct Entry {
     _creator: *const libc::c_void,
 }
 
+sysctl::kernel_structures!(Entry);
+
 /// The arrays of semaphores that exist, and the semaphores in them.
 pub fn semaphores_used() -> io::Result<(u64, u64)> {
     let table = sysctl::bytes(c"kern.ipc.sema")?;
-    // SAFETY: the value is an array of these entries, which have numbers, and pointers that nobody follows
-    let entries = unsafe { sysctl::structures::<Entry>(&table) };
+    let entries = sysctl::structures_in::<Entry>(&table);
     let used = entries.filter(|entry| entry.set.sem_perm.mode & SEM_ALLOC != 0);
     Ok(used.fold((0, 0), |(arrays, semaphores), entry| {
         (arrays + 1, semaphores + u64::from(entry.set.sem_nsems))

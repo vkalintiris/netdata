@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! The modules of the network protocols over files made here. The collected values are those that the C daemon shows for
 //! files of this shape (`tools/compare_charts.py` with the path options).
 

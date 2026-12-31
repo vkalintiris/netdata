@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! Containers that share a network namespace: discovery and `/proc/net/dev` over the same host, in the orders in which
 //! they can see the changes.
 
 use std::{fs, path::Path, sync::Arc};
 
 use nd_collect::{
-    ContainerInterface, ModuleDef, Rig,
+    ModuleDef, Rig,
     modules::{
         self,
-        cgroups::{Discovery, MODULE, Snapshot},
+        linux::{
+            ContainerInterface,
+            cgroups::{Discovery, MODULE, Snapshot},
+        },
     },
 };
 use tempfile::TempDir;

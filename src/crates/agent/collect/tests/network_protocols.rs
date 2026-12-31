@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg(target_os = "linux")]
 //! The Function `network-protocols`. The samples and the table are those of the unit tests of the C daemon
 //! (`proc_net_protocols_unittest()` and `proc_net_protocols_function_unittest()`).
 
@@ -6,7 +7,7 @@ use std::{cell::Cell, fs, os::unix::fs::symlink, time::Duration};
 
 use nd_collect::{
     MemoryOptions, Recorder, Setup,
-    modules::network_protocols::{Family, Reader, Row, Sample, register, reply},
+    modules::linux::network_protocols::{Family, Reader, Row, Sample, register, reply},
     start,
 };
 use nd_functions::{Functions, Limits, Request, access_from_name};
