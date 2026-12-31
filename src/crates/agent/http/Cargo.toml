@@ -17,6 +17,7 @@ nd-files = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }
 rustix = { version = "1", features = ["event"] }
+nd-tls = { workspace = true }
 rustls = { workspace = true, features = ["std", "tls12"] }
 sha1 = "0.10"
 socket2 = { workspace = true, features = ["all"] }

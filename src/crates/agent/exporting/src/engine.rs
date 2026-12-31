@@ -883,7 +883,7 @@ mod tests {
     #[tokio::test]
     async fn https_with_credentials_and_a_certificate_of_its_own() {
         let key = rcgen::generate_simple_self_signed(vec!["elsewhere".to_string()]).expect("key");
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = nd_tls::provider();
         let server = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("versions")

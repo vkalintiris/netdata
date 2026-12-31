@@ -2,15 +2,13 @@
 //! The TLS settings of an upload: who this client says it is, and which servers it believes.
 
 use std::path::Path;
-use std::sync::Arc;
 
-use rustls::client::WebPkiServerVerifier;
-use rustls::crypto::CryptoProvider;
+use nd_tls::{Anyone, Chain};
+use rustls::ClientConfig;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ClientConfig, RootCertStore};
 
-use super::pinned::{AnyServer, Pinned};
+use super::pinned::Pinned;
 use crate::cli::{Remote, Trust};
 use crate::complain;
 
@@ -52,34 +50,18 @@ fn identity(remote: &Remote) -> Result<Option<Identity>, String> {
     }
 }
 
-// rustls calls its `ring` provider deprecated for lack of post-quantum algorithms; it is the one the agent uses
-#[allow(deprecated)]
-fn provider() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
 pub(super) fn config(remote: &Remote) -> Result<ClientConfig, String> {
-    let provider = Arc::new(provider());
     let failed = |e: &dyn std::fmt::Display| format!("Cannot set up TLS: {e}");
-    let builder = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| failed(&e))?;
     let builder = match &remote.trust {
-        Trust::All => builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AnyServer::new(provider))),
+        Trust::All => nd_tls::client(Anyone),
         Trust::File(path) => {
             let trusted = certificates(path)?;
-            let mut roots = RootCertStore::empty();
-            roots.add_parsable_certificates(trusted.iter().cloned());
-            let normal = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
-                .build()
-                .map_err(|e| failed(&e))?;
-            builder
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(Pinned::new(normal, trusted)))
+            let normal = Chain::to(&trusted)
+                .ok_or_else(|| failed(&"no certificate of the trust file can be used"))?;
+            nd_tls::client(Pinned { normal, trusted })
         }
-    };
+    }
+    .map_err(|e| failed(&e))?;
     match identity(remote)? {
         Some((chain, key)) => builder
             .with_client_auth_cert(chain, key)

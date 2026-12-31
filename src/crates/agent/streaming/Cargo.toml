@@ -17,12 +17,12 @@ nd-http = { workspace = true }
 nd-ingest = { workspace = true }
 nd-log = { workspace = true }
 nd-model = { workspace = true }
-nd-mqtt = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-storage = { workspace = true }
 nd-stream-proto = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
+nd-tls = { workspace = true }
 nix = { workspace = true, features = ["net"] }
 parking_lot = "0.12"
 rustls = { workspace = true, features = ["std", "tls12"] }

@@ -518,7 +518,7 @@ impl Claimer {
 /// The roots of every other TLS client of the daemon, without those that would make the whole client fail.
 pub fn system_certificates() -> Vec<reqwest::Certificate> {
     let mut usable = rustls::RootCertStore::empty();
-    nd_mqtt::tls::system_roots()
+    nd_tls::system_roots()
         .into_iter()
         .filter(|der| usable.add(der.clone()).is_ok())
         .filter_map(|der| reqwest::Certificate::from_der(&der).ok())

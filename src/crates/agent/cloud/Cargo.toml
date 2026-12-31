@@ -16,6 +16,7 @@ nd-log = { workspace = true }
 nd-mqtt = { workspace = true }
 nd-text = { workspace = true }
 # RSA key files and the OTP challenge (OAEP with SHA-1), which `ring` does not offer. Already built for
+nd-tls = { workspace = true }
 # tokio-rustls.
 aws-lc-rs = "1"
 base64 = { workspace = true }

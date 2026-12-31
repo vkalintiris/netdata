@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 nd-plugin = { workspace = true }
+nd-tls = { workspace = true }
 nix = { workspace = true, features = ["fs", "user"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 thiserror = { workspace = true }
