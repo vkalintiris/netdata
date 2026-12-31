@@ -18,12 +18,12 @@
 
 mod compat;
 mod facts;
+pub mod host;
 mod ini;
-#[cfg(target_os = "linux")]
-pub mod linux;
 mod netdata_conf;
 pub mod sections;
 
-pub use facts::{BuildPaths, Facts, HostFs, Memory};
+pub use facts::{BuildPaths, Facts, HostFs};
 pub use ini::{Config, OnDemand, parse_boolean};
+pub use nd_sys::Memory;
 pub use netdata_conf::{NetdataConf, Startup};

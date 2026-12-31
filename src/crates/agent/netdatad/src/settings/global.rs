@@ -215,7 +215,7 @@ mod tests {
             }
             let facts = Facts {
                 system_cpus: 8,
-                ..nd_config::linux::gather(built::paths())
+                ..nd_config::host::gather(built::paths())
             };
             let malloc = malloc(&config, &facts, profile);
             (malloc.arena_max, malloc.arena_max_for_plugins)
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_profile_may_be_quoted() {
-        let facts = nd_config::linux::gather(built::paths());
+        let facts = nd_config::host::gather(built::paths());
         for (text, expected) in [
             ("\"parent\"", Profile::Parent),
             ("'child' 'child'", Profile::Child),

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The product name, vendor and type, from the hardware and cloud information.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
+use nd_sys::Hardware;
 
-use crate::hardware::{Dmi, HardwarePaths};
+use crate::hardware::Dmi;
 use crate::status::{Status, cut};
 
 /// Each canonical vendor name with the spellings found in DMI.
@@ -246,39 +244,6 @@ fn chassis_name(kind: &str) -> &'static str {
     }
 }
 
-/// The entries of `dir` named `prefix` and a number.
-fn numbered(dir: &Path, prefix: &str) -> impl Iterator<Item = fs::DirEntry> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(move |e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix(prefix))
-                .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-        })
-}
-
-/// ECC memory, an IPMI device or more than one CPU socket.
-fn is_server_hardware(paths: &HardwarePaths) -> bool {
-    if paths.dev.join("ipmi0").exists() {
-        return true;
-    }
-    let Some(sys) = paths.sys.first() else {
-        return false;
-    };
-    if numbered(&sys.join("devices/system/edac/mc"), "mc")
-        .any(|e| e.path().join("ce_count").exists())
-    {
-        return true;
-    }
-    let sockets: HashSet<String> = numbered(&sys.join("devices/system/cpu"), "cpu")
-        .filter_map(|cpu| fs::read_to_string(cpu.path().join("topology/physical_package_id")).ok())
-        .collect();
-    sockets.len() > 1
-}
-
 /// The first value that is not empty.
 fn first<'a>(values: &[&'a str]) -> Option<&'a str> {
     values.iter().copied().find(|v| !v.is_empty())
@@ -357,7 +322,7 @@ fn name_of(hw: &Dmi) -> String {
 }
 
 /// Fills [`Status::product`] from the hardware, virtualization and cloud fields.
-pub(crate) fn product_name_vendor_type(ds: &mut Status, paths: &HardwarePaths) {
+pub(crate) fn product_name_vendor_type(ds: &mut Status, hardware: &Hardware) {
     let known = |v: &str| !v.is_empty() && !v.eq_ignore_ascii_case("unknown");
 
     let (vendor, mut forced) = if known(&ds.host.cloud_provider) {
@@ -406,7 +371,7 @@ pub(crate) fn product_name_vendor_type(ds: &mut Status, paths: &HardwarePaths) {
         && !hardware_contains(hw, &["MacBook", "notebook", "laptop"])
     {
         "workstation"
-    } else if is_server_hardware(paths) {
+    } else if hardware.is_server() {
         "server"
     } else {
         chassis

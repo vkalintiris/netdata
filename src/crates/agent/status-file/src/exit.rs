@@ -133,9 +133,6 @@ impl<'de> Deserialize<'de> for ExitReason {
     }
 }
 
-/// The files whose presence means the system is shutting down.
-pub const SHUTDOWN_MARKERS: [&str; 3] = ["/etc/nologin", "/etc/halt", "/run/nologin"];
-
 fn size_and_mtime(path: &Path) -> Option<(u64, i64)> {
     fs::metadata(path).ok().map(|m| (m.size(), m.mtime()))
 }
@@ -150,7 +147,7 @@ pub struct ExitTracker {
 
 impl ExitTracker {
     /// `binary` is the running executable: a change of it at exit time means the daemon is being updated.
-    /// `markers` are normally [`SHUTDOWN_MARKERS`].
+    /// `markers` are normally [`nd_sys::SHUTDOWN_MARKERS`].
     pub fn new(binary: Option<&Path>, markers: &[impl AsRef<Path>]) -> Self {
         Self {
             reasons: AtomicU32::new(0),

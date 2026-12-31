@@ -4,11 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
-description = "The system calls that have no safe wrapper to use, each behind a small function"
+description = "What the agent asks the operating system, in one place for all systems"
 
 [lints]
 workspace = true
 
 [dependencies]
 libc = { workspace = true }
-nix = { workspace = true, features = ["fs", "user"] }
+nix = { workspace = true, features = ["feature", "fs", "net", "process", "resource", "socket", "term", "time", "user"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

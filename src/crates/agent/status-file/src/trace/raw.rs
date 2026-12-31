@@ -3,6 +3,11 @@
 
 use std::ffi::{CStr, c_int, c_void};
 
+// of ELF, and so the same everywhere; `libc` has them for some systems only
+const PT_LOAD: u32 = 1;
+const PT_NOTE: u32 = 4;
+const PF_X: u32 = 1;
+
 /// The most of a build id that is kept: that of SHA-1.
 pub(super) const BUILD_ID_MAX: usize = 20;
 
@@ -91,16 +96,16 @@ unsafe extern "C" fn add(
     for header in headers {
         let start = base.wrapping_add(header.p_vaddr as u64);
         let size = header.p_memsz as u64;
-        if header.p_type == libc::PT_LOAD && header.p_flags & libc::PF_X != 0 {
+        if header.p_type == PT_LOAD && header.p_flags & PF_X != 0 {
             module.code.push((start, start.saturating_add(size)));
         }
         // notes are read in memory, so they must be in what was loaded from the file
         let loaded = headers.iter().any(|load| {
-            load.p_type == libc::PT_LOAD
+            load.p_type == PT_LOAD
                 && header.p_vaddr >= load.p_vaddr
                 && header.p_vaddr + header.p_filesz <= load.p_vaddr + load.p_filesz
         });
-        if header.p_type == libc::PT_NOTE && loaded && module.build_id.is_empty() {
+        if header.p_type == PT_NOTE && loaded && module.build_id.is_empty() {
             // SAFETY: the segment is inside a loaded one, which stays mapped while the module is.
             let notes = unsafe {
                 std::slice::from_raw_parts(start as usize as *const u8, header.p_filesz as usize)

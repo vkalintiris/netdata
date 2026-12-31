@@ -196,7 +196,7 @@ impl Aligned {
 
 /// Reads whole blocks at `offset` and returns how many bytes the file had there.
 pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Result<usize> {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     faults::on_read(file, offset)?;
     let out = out.bytes_mut();
     let mut done = 0;
@@ -226,7 +226,7 @@ fn write_blocks(
     progress: &mut dyn FnMut(),
 ) -> io::Result<()> {
     for step in bytes.chunks(STEP) {
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         faults::on_write(file, step.len())?;
         file.write_all_at(step, offset)?;
         offset += step.len() as u64;
@@ -451,10 +451,9 @@ pub(crate) fn remove_unfinished(dir: &TierDir) -> io::Result<Vec<(PathBuf, io::E
 }
 
 /// A disk that fails, for tests. It is looked up by the path of the file, so that nothing of it is in the real code.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) mod faults {
     use std::collections::HashMap;
-    use std::os::fd::AsRawFd;
     use std::sync::{Condvar, Mutex, PoisonError};
 
     use super::*;
@@ -494,7 +493,7 @@ pub(crate) mod faults {
     }
 
     fn wait_while(file: &File, hangs: Fault) -> Option<Fault> {
-        let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        let path = nd_sys::path_of(file)?;
         let dir = path.parent()?;
         let mut faults = FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
@@ -514,7 +513,7 @@ pub(crate) mod faults {
                 Ok(())
             }
             Some(Fault::PanicAbove(most)) if bytes > most => {
-                let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+                let path = nd_sys::path_of(file).unwrap();
                 assert!(
                     path.to_string_lossy().ends_with(UNFINISHED),
                     "a panic for the test"
@@ -523,7 +522,7 @@ pub(crate) mod faults {
             }
             Some(Fault::Write(code)) => Err(io::Error::from_raw_os_error(code)),
             Some(Fault::Panic) => {
-                let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+                let path = nd_sys::path_of(file).unwrap();
                 set(path.parent().unwrap(), None);
                 panic!("a panic for the test");
             }

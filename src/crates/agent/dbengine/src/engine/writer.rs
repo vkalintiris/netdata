@@ -354,7 +354,7 @@ impl Writer {
         let Ok(Some(extent)) = &prepared.extent else {
             return;
         };
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         crate::format::files::faults::on_publish(self.tier.dir.path());
         let size = extent.bytes().len() as u32;
         let pages = &prepared.pages;

@@ -1,12 +1,10 @@
-//! The Linux calls that std does not offer, through safe crates.
+//! The system calls that std does not offer, through safe crates.
 
 use std::net::SocketAddr;
 use std::os::fd::BorrowedFd;
 
 use dns_lookup::{AddrInfoHints, getaddrinfo, getnameinfo};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::process::{Resource, getrlimit};
-use socket2::{Domain, Socket, Type};
 
 /// The name of an address, only when it has one.
 pub(crate) fn reverse_lookup(addr: SocketAddr) -> Option<String> {
@@ -30,26 +28,9 @@ pub(crate) fn peer_closed(fd: BorrowedFd<'_>) -> bool {
 
 /// The soft limit of open files.
 pub(crate) fn open_files_limit() -> usize {
-    getrlimit(Resource::Nofile)
-        .current
-        .map_or(usize::MAX, |limit| {
-            usize::try_from(limit).unwrap_or(usize::MAX)
-        })
-}
-
-/// Bytes of memory that the machine has.
-pub(crate) fn total_memory() -> u64 {
-    let info = rustix::system::sysinfo();
-    (info.totalram as u64).saturating_mul(info.mem_unit.into())
-}
-
-/// The index of a network interface, 0 when there is none of that name.
-pub(crate) fn interface_index(name: &str) -> u32 {
-    // the question is asked through any socket
-    Socket::new(Domain::IPV4, Type::DGRAM, None)
-        .ok()
-        .and_then(|socket| rustix::net::netdevice::name_to_index(&socket, name).ok())
-        .unwrap_or(0)
+    nd_sys::open_files_limits().map_or(usize::MAX, |(soft, _)| {
+        usize::try_from(soft).unwrap_or(usize::MAX)
+    })
 }
 
 /// The port of a service name from the services database.

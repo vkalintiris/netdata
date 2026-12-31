@@ -4,7 +4,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal as _};
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
@@ -45,18 +45,15 @@ fn lock_before<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, 
 /// A non-blocking open file of our own for the terminal `fd`: a blocking write to a terminal can wait for its
 /// reader whatever `poll` said, and `O_NONBLOCK` on `fd` itself would reach every process that shares it.
 fn own_terminal(fd: BorrowedFd<'_>) -> Option<File> {
-    let open = |path: &str| {
-        OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(path)
-            .ok()
-    };
-    open(&format!("/proc/self/fd/{}", fd.as_raw_fd())).or_else(|| {
+    nd_sys::reopen_terminal(fd).ok().or_else(|| {
         // the daemon may have given up the user that owns the terminal; /dev/tty is open to all, and is this
         // terminal when `tcgetpgrp` answers
         nix::unistd::tcgetpgrp(fd).ok()?;
-        open("/dev/tty")
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open("/dev/tty")
+            .ok()
     })
 }
 
@@ -253,8 +250,7 @@ pub(crate) fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<D
 
 /// The file, pipe or terminal behind stderr, for messages.
 pub(crate) fn name_of_stderr() -> String {
-    std::fs::read_link("/proc/self/fd/2")
-        .map_or_else(|_| "stderr".to_owned(), |to| to.display().to_string())
+    nd_sys::path_of(io::stderr()).map_or_else(|| "stderr".to_owned(), |to| to.display().to_string())
 }
 
 pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) -> bool {

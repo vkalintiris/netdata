@@ -222,7 +222,9 @@ pub async fn run(mut ground: Ground) -> bool {
     ground.steps.next("commands liveness support");
     let commands = Arc::new(Commands::default());
     let (exit, mut exits) = mpsc::unbounded_channel();
-    tokio::spawn(logind::run(exit.clone()));
+    if nd_sys::HAS_SYSTEMD {
+        tokio::spawn(logind::run(exit.clone()));
+    }
     let leftovers = ground.leftovers.clone();
     serve_commands(&mut parts, &commands, &ground.socket, &leftovers);
 
@@ -257,7 +259,10 @@ pub async fn run(mut ground: Ground) -> bool {
     };
 
     let status = &agent.status;
-    if reason == ExitReason::SIGTERM && system::is_stopping(&agent.scripts.spawner).await {
+    if nd_sys::HAS_SYSTEMD
+        && reason == ExitReason::SIGTERM
+        && system::is_stopping(&agent.scripts.spawner).await
+    {
         status.exit.add(ExitReason::SYSTEM_SHUTDOWN);
     }
     // `set` also sees the marks of a system that stops, and a binary that was replaced

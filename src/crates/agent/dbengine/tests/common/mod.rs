@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use nd_dbengine::Uuid;
@@ -203,13 +203,8 @@ pub fn same<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T], what: 
 }
 
 /// Runs the test `name` where permissions stop it. Root may ignore them: it runs the test again in a second process
-/// that lost this right. True where the case is to be run.
+/// that lost this right, on Linux. True where the case is to be run.
 pub fn without_rights(name: &str) -> bool {
-    /// Set for the second process.
-    const AGAIN: &str = "ND_TEST_WITHOUT_RIGHTS";
-    const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
-    const CAP_DAC_READ_SEARCH: libc::c_ulong = 2;
-
     let temp = tempfile::tempdir().unwrap();
     let locked = temp.path().join("locked");
     std::fs::write(&locked, "").unwrap();
@@ -217,6 +212,23 @@ pub fn without_rights(name: &str) -> bool {
     if std::fs::File::open(&locked).is_err() {
         return true;
     }
+    #[cfg(target_os = "linux")]
+    run_again(name);
+    #[cfg(not(target_os = "linux"))]
+    eprintln!("{name}: not run, root cannot give up this right here");
+    false
+}
+
+/// A second process with the test `name`, without the right to ignore permissions.
+#[cfg(target_os = "linux")]
+fn run_again(name: &str) {
+    use std::os::unix::process::CommandExt;
+
+    /// Set for the second process.
+    const AGAIN: &str = "ND_TEST_WITHOUT_RIGHTS";
+    const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
+    const CAP_DAC_READ_SEARCH: libc::c_ulong = 2;
+
     assert!(
         std::env::var_os(AGAIN).is_none(),
         "{name}: the right to ignore permissions is still there"
@@ -242,5 +254,4 @@ pub fn without_rights(name: &str) -> bool {
         output.status.success() && text.contains("1 passed"),
         "{name} without the rights of root: {text}{errors}"
     );
-    false
 }

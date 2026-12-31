@@ -7,9 +7,9 @@
 //!   program made of them.
 
 use std::fs;
-use std::path::Path;
 
 use nd_status_file::*;
+use nd_sys::Hardware;
 use serde_json::Value;
 
 const RUNNING: &str = include_str!("fixtures/c-running.json");
@@ -88,11 +88,7 @@ fn exits_are_classified_and_reported_as_c_does() {
             stack_traces: String::new(),
             boot_id: current.host.boot.id.0,
             machine_id: current.host.id.0,
-            hardware: HardwarePaths {
-                sys: vec![],
-                dev: dir.path().join("dev"),
-                device_tree_model: dir.path().join("model"),
-            },
+            hardware: Hardware::unknown(),
         };
         let mut session = Session::start(locations, identity, HostId::default());
         let exit = session.check_last_exit();
@@ -105,6 +101,8 @@ fn exits_are_classified_and_reported_as_c_does() {
     }
 }
 
+// files describe the hardware of Linux only
+#[cfg(target_os = "linux")]
 #[test]
 fn hardware_is_identified_as_c_does() {
     for case in json(include_str!("fixtures/c-hardware.json"))
@@ -137,7 +135,8 @@ fn hardware_is_identified_as_c_does() {
     }
 }
 
-fn identified(root: &Path, system_info: SystemInfo<'_>) -> Status {
+#[cfg(target_os = "linux")]
+fn identified(root: &std::path::Path, system_info: SystemInfo<'_>) -> Status {
     let locations = Locations {
         primary: root.to_path_buf(),
         fallbacks: vec![],
@@ -150,11 +149,11 @@ fn identified(root: &Path, system_info: SystemInfo<'_>) -> Status {
         stack_traces: String::new(),
         boot_id: [0; 16],
         machine_id: [0; 16],
-        hardware: HardwarePaths {
+        hardware: Hardware::at(nd_sys::HardwarePaths {
             sys: vec![root.join("sys")],
             dev: root.join("dev"),
             device_tree_model: root.join("model"),
-        },
+        }),
     };
     let mut session = Session::start(locations, identity, HostId::default());
     session.update(
@@ -167,6 +166,8 @@ fn identified(root: &Path, system_info: SystemInfo<'_>) -> Status {
     session.status().clone()
 }
 
+// the numbers are those of Linux
+#[cfg(target_os = "linux")]
 #[test]
 fn signal_codes_are_named_as_c_does() {
     // from signal_code() and SIGNAL_CODE_2str_h() of C

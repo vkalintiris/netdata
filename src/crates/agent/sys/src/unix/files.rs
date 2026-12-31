@@ -8,14 +8,14 @@ use nix::fcntl::{FcntlArg, fcntl};
 
 /// Closes the descriptors from `first` to `last`.
 ///
-/// Fails on kernels older than 5.9.
+/// Fails on Linux older than 5.9.
 ///
 /// # Safety
 ///
 /// Nothing in this process may own one of them.
 pub unsafe fn close_range(first: u32, last: u32) -> io::Result<()> {
     // SAFETY: the call takes three integers; the caller vouches for what it closes.
-    match unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) } {
+    match unsafe { crate::system::close_range(first, last, 0) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
@@ -31,7 +31,7 @@ pub unsafe fn close_from(first: u32) {
     if unsafe { close_range(first, u32::MAX) }.is_ok() {
         return;
     }
-    let open: Vec<i32> = std::fs::read_dir("/dev/fd")
+    let open: Vec<i32> = std::fs::read_dir(crate::system::DESCRIPTORS)
         .into_iter()
         .flatten()
         .flatten()
@@ -55,11 +55,12 @@ pub fn set_close_on_exec(fd: i32) -> io::Result<()> {
 
 /// Marks the open descriptors from `first` to `last` to be closed by `exec`. Async-signal-safe.
 ///
-/// Fails on kernels older than 5.11.
+/// Fails on Linux older than 5.11.
 pub fn close_range_on_exec(first: u32, last: u32) -> io::Result<()> {
+    // the same on Linux and FreeBSD
     const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
     // SAFETY: the call takes three integers and only changes a flag of descriptors; it closes nothing.
-    match unsafe { libc::syscall(libc::SYS_close_range, first, last, CLOSE_RANGE_CLOEXEC) } {
+    match unsafe { crate::system::close_range(first, last, CLOSE_RANGE_CLOEXEC) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }

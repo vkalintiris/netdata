@@ -28,7 +28,7 @@ pub mod web;
 use std::path::Path;
 use std::sync::Arc;
 
-use nd_config::linux::LinuxHost;
+use nd_config::host::ThisHost;
 use nd_config::sections::directories::Directories;
 use nd_config::sections::global::{Host, Threads};
 use nd_config::sections::logs::Logs;
@@ -74,7 +74,7 @@ impl Settings {
         let license_manager_only = cloud::license_manager_only(&config);
         let profile = global::detect(&config, &facts);
         let defaults = profile.defaults();
-        let host = host_options::host(&config, &facts, &LinuxHost);
+        let host = host_options::host(&config, &facts, &ThisHost);
         let malloc = global::malloc(&config, &facts, profile);
         let db = db::load(&config, &defaults);
         let extended_pulse = pulse::extended(&config);

@@ -286,7 +286,7 @@ fn within(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
 fn a_terminal_that_nobody_reads_does_not_hold_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let pty = nix::pty::openpty(None, None).unwrap();
-    let terminal = std::fs::read_link(format!("/proc/self/fd/{}", pty.slave.as_raw_fd())).unwrap();
+    let terminal = nix::unistd::ttyname(&pty.slave).unwrap();
     let logger = logger();
     let mut s = settings(dir.path(), "");
     s.flood_logs = 0;

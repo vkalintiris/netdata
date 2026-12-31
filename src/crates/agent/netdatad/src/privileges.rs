@@ -3,7 +3,7 @@
 
 use std::ffi::CString;
 use std::fmt::Display;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -14,14 +14,12 @@ use nd_config::sections::directories::Directories;
 use nd_files::Owner;
 use nd_log::{Logger, fatal};
 use nix::errno::Errno;
-use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::stat::{Mode, umask};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Uid, User, getgrouplist, setgroups, setresgid, setresuid, setsid};
 
 use crate::{settings, sys};
 
-const OOM_FILE: &str = "/proc/self/oom_score_adj";
 /// The daemon needs more for the connections and files of even a small host.
 const FEWEST_FILES: u64 = 1024;
 /// How long a look-up of the user that fails is tried again.
@@ -29,7 +27,7 @@ const LOOKUP_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Allows as many open files as the administrator permits.
 pub fn raise_open_files() {
-    let (soft, hard) = match getrlimit(Resource::RLIMIT_NOFILE) {
+    let (soft, hard) = match nd_sys::open_files_limits() {
         Ok(limits) => limits,
         Err(e) => {
             tracing::error!("getrlimit(RLIMIT_NOFILE) failed: {e}");
@@ -38,7 +36,7 @@ pub fn raise_open_files() {
     };
     tracing::info!("resources control: allowed file descriptors: soft = {soft}, max = {hard}");
     let mut now = hard;
-    if let Err(e) = setrlimit(Resource::RLIMIT_NOFILE, hard, hard) {
+    if let Err(e) = nd_sys::set_open_files_limits(hard, hard) {
         tracing::error!("setrlimit(RLIMIT_NOFILE, {{ {hard}, {hard} }}) failed: {e}");
         now = soft;
     }
@@ -111,10 +109,6 @@ pub fn restrict_new_files() {
     umask(Mode::from_bits_truncate(0o007));
 }
 
-fn oom_score() -> Option<i64> {
-    fs::read_to_string(OOM_FILE).ok()?.trim().parse().ok()
-}
-
 /// The leading number of a text, as C's `atoll()`.
 fn leading_number(text: &str) -> i64 {
     let digits = text.trim_start_matches(['+', '-']);
@@ -150,7 +144,7 @@ fn wanted_oom_score(setting: &str) -> Result<i64, ()> {
 
 /// `[global] OOM score`, with the default from systemd's `OOMScoreAdjust` or what the process has.
 pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
-    let Some(old) = oom_score() else {
+    let Some(old) = nd_sys::oom_score() else {
         tracing::error!("Out-Of-Memory (OOM) score setting is not supported on this system.");
         return;
     };
@@ -171,14 +165,14 @@ pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
         tracing::info!("Out-Of-Memory (OOM) score is already set to the wanted value {old}");
         return;
     }
-    if let Err(e) = fs::write(OOM_FILE, wanted.to_string()) {
+    if let Err(e) = nd_sys::set_oom_score(wanted) {
         tracing::error!(
             "Failed to adjust my Out-Of-Memory (OOM) score to {wanted}: {e}. Running with {old}. (systemd systems \
              may change it via netdata.service)"
         );
         return;
     }
-    match oom_score() {
+    match nd_sys::oom_score() {
         Some(now) if now == wanted => {
             tracing::info!("Adjusted my Out-Of-Memory (OOM) score from {old} to {wanted}.");
         }
@@ -192,7 +186,8 @@ pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
 /// A policy of `[global] process scheduling policy`.
 struct Policy {
     name: &'static str,
-    id: i32,
+    /// `None` where the system does not have it.
+    id: Option<i32>,
     has_priority: bool,
     has_nice: bool,
 }
@@ -200,48 +195,48 @@ struct Policy {
 const POLICIES: [Policy; 6] = [
     Policy {
         name: "batch",
-        id: libc::SCHED_BATCH,
+        id: nd_sys::SCHED_BATCH,
         has_priority: false,
         has_nice: true,
     },
     Policy {
         name: "other",
-        id: libc::SCHED_OTHER,
+        id: Some(libc::SCHED_OTHER),
         has_priority: false,
         has_nice: true,
     },
     Policy {
         name: "nice",
-        id: libc::SCHED_OTHER,
+        id: Some(libc::SCHED_OTHER),
         has_priority: false,
         has_nice: true,
     },
     Policy {
         name: "idle",
-        id: libc::SCHED_IDLE,
+        id: nd_sys::SCHED_IDLE,
         has_priority: false,
         has_nice: false,
     },
     Policy {
         name: "rr",
-        id: libc::SCHED_RR,
+        id: Some(libc::SCHED_RR),
         has_priority: true,
         has_nice: false,
     },
     Policy {
         name: "fifo",
-        id: libc::SCHED_FIFO,
+        id: Some(libc::SCHED_FIFO),
         has_priority: true,
         has_nice: false,
     },
 ];
 
 /// Applies a policy; `false` when the nice level has to do instead.
-fn apply_policy(config: &Config, policy: &Policy) -> bool {
+fn apply_policy(config: &Config, policy: &Policy, id: i32) -> bool {
     let mut priority = 0;
     if policy.has_priority {
         let wanted = settings::global::scheduling_priority(config);
-        let (least, most) = sys::priorities(policy.id);
+        let (least, most) = sys::priorities(id);
         let fitted = wanted.clamp(least.into(), most.max(least).into());
         if fitted != wanted {
             tracing::error!(
@@ -251,7 +246,7 @@ fn apply_policy(config: &Config, policy: &Policy) -> bool {
         }
         priority = i32::try_from(fitted).unwrap_or(least);
     }
-    match sys::set_scheduler(policy.id, priority) {
+    match sys::set_scheduler(id, priority) {
         Ok(()) => {
             tracing::info!(
                 "Adjusted netdata scheduling policy to {}, with priority {priority}.",
@@ -274,8 +269,9 @@ fn apply_policy(config: &Config, policy: &Policy) -> bool {
 pub fn set_scheduling(config: &Config) {
     let wanted = settings::global::scheduling_policy(config);
     if wanted != "keep" && wanted != "none" {
-        let done = match POLICIES.iter().find(|p| p.name == wanted) {
-            Some(policy) => apply_policy(config, policy),
+        let policy = POLICIES.iter().find(|p| p.name == wanted);
+        let done = match policy.and_then(|policy| Some((policy, policy.id?))) {
+            Some((policy, id)) => apply_policy(config, policy, id),
             None => {
                 tracing::error!("Unknown scheduling policy '{wanted}' - falling back to nice");
                 false
@@ -290,7 +286,7 @@ pub fn set_scheduling(config: &Config) {
         }
     }
     if let Ok((id, priority)) = sys::scheduler()
-        && let Some(policy) = POLICIES.iter().find(|p| p.id == id)
+        && let Some(policy) = POLICIES.iter().find(|p| p.id == Some(id))
     {
         tracing::info!(
             "Running with process scheduling policy '{}', priority {priority}, nice level {}",
@@ -564,6 +560,8 @@ pub fn home_of_user() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

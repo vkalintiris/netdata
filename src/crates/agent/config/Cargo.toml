@@ -13,8 +13,7 @@ workspace = true
 indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-files = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
+nix = { workspace = true, features = ["hostname", "user"] }
 tracing = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-nix = { workspace = true, features = ["fs", "hostname", "resource", "user"] }

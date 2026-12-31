@@ -12,7 +12,7 @@ use std::{
 use nd_base::Seconds;
 use nd_http::{BindKind, Binding};
 use parking_lot::Mutex;
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     net::{TcpListener, UdpSocket, UnixListener},
@@ -79,7 +79,7 @@ fn open_unix(path: &str, backlog: i32) -> io::Result<Listener> {
     socket.set_nonblocking(true)?;
     // the daemon is who it runs as already
     let place = nd_files::make_place_for_socket(Path::new(path), None)?;
-    socket.bind(&SockAddr::unix(place.path())?)?;
+    place.bind(&socket)?;
     if let Err(e) = place.open_to_all() {
         tracing::error!("STATSD: cannot let all users write to '{path}': {e}");
     }

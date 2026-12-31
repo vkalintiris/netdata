@@ -16,7 +16,6 @@ use nd_promql::{
     },
     stop::Stop,
 };
-use nix::time::{ClockId, clock_gettime};
 use uuid::Uuid;
 
 /// A chart that is silent for longer than two of its intervals and this has ended. It bridges a busy parent, and a child
@@ -201,7 +200,7 @@ impl InstanceHandle {
         };
         let two_intervals = 2 * Seconds::from(chart.update_every());
         let arrival = chart.last_arrival();
-        let since_boot = clock_gettime(ClockId::CLOCK_BOOTTIME).map_or(0, |time| time.tv_sec());
+        let since_boot = Seconds::try_from(nd_sys::since_boot().as_secs()).unwrap_or(0);
         if arrival == 0 || since_boot - arrival > two_intervals + SILENCE_GRACE_S {
             return i64::MAX;
         }

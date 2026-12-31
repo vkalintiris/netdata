@@ -16,7 +16,7 @@ pub(crate) fn close_others_on_exec() {
 
 /// The same, one by one, for the descriptors that are open now.
 fn mark_open_on_exec() {
-    let open = std::fs::read_dir("/proc/self/fd")
+    let open = std::fs::read_dir(nd_sys::DESCRIPTORS)
         .into_iter()
         .flatten()
         .flatten();

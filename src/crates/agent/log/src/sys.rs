@@ -7,15 +7,11 @@ use std::os::unix::net::UnixDatagram;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-pub(crate) use nd_sys::{at_exit, exit_now};
+pub(crate) use nd_sys::{at_exit, exit_now, thread_id};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::socket::{ControlMessage, MsgFlags, send, sendmsg};
-
-pub(crate) fn thread_id() -> u64 {
-    nix::unistd::gettid().as_raw().unsigned_abs().into()
-}
 
 /// The stderr that the process was given, once a log has taken its place.
 enum Given {

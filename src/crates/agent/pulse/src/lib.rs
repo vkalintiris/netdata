@@ -67,21 +67,21 @@ impl Pulse {
     /// `extended` is `[pulse] extended`. The uptime counts from this call, so make it when the daemon starts. `counters` are
     /// those that the web server, the query engine and Cloud have.
     pub fn new(hosts: Arc<Hosts>, extended: bool, counters: Arc<Counters>) -> Self {
-        Self::with_proc(hosts, extended, counters, "/proc/self".into())
+        Self::of(Box::new(process::Own), hosts, extended, counters)
     }
 
-    fn with_proc(
+    fn of(
+        source: Box<dyn process::Source>,
         hosts: Arc<Hosts>,
         extended: bool,
         counters: Arc<Counters>,
-        proc_self: std::path::PathBuf,
     ) -> Self {
         let tables = table::Tables::new();
         Self {
             hosts,
             extended,
             counters,
-            daemon: daemon::Charts::new(&tables, proc_self),
+            daemon: daemon::Charts::new(&tables, source),
             load: load::Charts::new(&tables),
             storage: storage::Charts::new(&tables),
             streaming: streaming::Charts::new(&tables),

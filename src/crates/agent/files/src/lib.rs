@@ -17,7 +17,7 @@ use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _};
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
-use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _, fchown};
+use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _, fchown};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, readlinkat};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::socket::{UnixAddr, bind};
 use nix::sys::stat::{FileStat, Mode, fstat, fstatat, stat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchownat, geteuid, unlinkat};
 
@@ -416,7 +417,7 @@ pub fn open_pid_file(path: &Path, user: Option<u32>) -> io::Result<File> {
 }
 
 fn is_the_null_device(stat: &FileStat) -> bool {
-    is(stat, libc::S_IFCHR) && stat.st_rdev == libc::makedev(1, 3)
+    is(stat, libc::S_IFCHR) && nd_sys::is_null_device(stat.st_rdev)
 }
 
 fn check_regular(stat: &FileStat) -> io::Result<()> {
@@ -576,25 +577,29 @@ fn open_own_dir_as_root(path: &Path, user: Option<u32>) -> io::Result<OwnedFd> {
 
 /// Where a unix socket is to be made.
 pub struct SocketPlace {
+    /// Its directory and its name there. A directory whose meaning is for root alone to decide is not needed.
+    dir: Option<OwnedFd>,
     path: PathBuf,
-    /// The path can lead through it.
-    _dir: Option<OwnedFd>,
 }
 
 impl SocketPlace {
-    /// To be used while this lives.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Gives the socket its name.
+    pub fn bind(&self, socket: impl AsFd) -> io::Result<()> {
+        if let Some(dir) = &self.dir {
+            return nd_sys::bind_in(socket, dir, self.path.as_os_str());
+        }
+        let address = UnixAddr::new(self.path.as_path())?;
+        Ok(bind(socket.as_fd().as_raw_fd(), &address)?)
     }
 
     /// Lets every user connect to the socket that was made here, whatever the umask is.
     pub fn open_to_all(&self) -> io::Result<()> {
-        let (socket, stat) = look(AT_FDCWD, self.path.as_path())?;
+        let dir = self.dir.as_ref().map_or(AT_FDCWD, OwnedFd::as_fd);
+        let (socket, stat) = look(dir, self.path.as_path())?;
         if !is(&stat, libc::S_IFSOCK) || stat.st_uid != geteuid().as_raw() {
             return Err(refused("the new socket was replaced".to_owned()));
         }
-        let opened = format!("/proc/self/fd/{}", socket.as_raw_fd());
-        std::fs::set_permissions(opened, std::fs::Permissions::from_mode(0o666))
+        nd_sys::open_socket_to_all(socket)
     }
 }
 
@@ -609,7 +614,7 @@ fn check_old_socket(path: &Path, is_socket: bool) -> io::Result<()> {
 }
 
 /// Removes the socket that an earlier run left at a path, but nothing else, and tells where to make the new one. Where
-/// others than root decide what the path means, that is a path through the open directory.
+/// others than root decide what the path means, that is a name in the open directory.
 pub fn make_place_for_socket(path: &Path, user: Option<u32>) -> io::Result<SocketPlace> {
     if geteuid().is_root() {
         return make_place_as_root(path, user.filter(|uid| *uid != 0));
@@ -623,8 +628,8 @@ pub fn make_place_for_socket(path: &Path, user: Option<u32>) -> io::Result<Socke
         Err(e) => return Err(e),
     }
     Ok(SocketPlace {
+        dir: None,
         path: path.to_owned(),
-        _dir: None,
     })
 }
 
@@ -646,14 +651,16 @@ fn make_place_as_root(path: &Path, user: Option<u32>) -> io::Result<SocketPlace>
             _ => {}
         }
     }
-    let path = if entry.root_alone {
-        entry.path
+    Ok(if entry.root_alone {
+        SocketPlace {
+            dir: None,
+            path: entry.path,
+        }
     } else {
-        PathBuf::from(format!("/proc/self/fd/{}", entry.dir.as_raw_fd())).join(&entry.name)
-    };
-    Ok(SocketPlace {
-        path,
-        _dir: Some(entry.dir),
+        SocketPlace {
+            dir: Some(entry.dir),
+            path: entry.name.into(),
+        }
     })
 }
 
@@ -907,10 +914,21 @@ fn within(path: &Path, name: &CStr) -> PathBuf {
 mod tests {
     use std::fs;
     use std::io::Write as _;
-    use std::os::unix::fs::{MetadataExt as _, lchown, symlink};
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, lchown, symlink};
+
+    use nix::sys::socket::{AddressFamily, SockFlag, SockType, socket};
 
     use super::*;
+
+    fn unix_socket() -> OwnedFd {
+        socket(
+            AddressFamily::Unix,
+            SockType::Stream,
+            SockFlag::empty(),
+            None,
+        )
+        .unwrap()
+    }
 
     /// A directory with everything in it of one user. As root that is somebody else, as the rules know root.
     struct Place {
@@ -1238,7 +1256,7 @@ mod tests {
     fn a_pipe_with_configuration_is_read_to_its_end() {
         let patience = Duration::from_millis(200);
         let (from, mut to) = io::pipe().unwrap();
-        let path = PathBuf::from(format!("/proc/self/fd/{}", from.as_raw_fd()));
+        let path = PathBuf::from(format!("{}/{}", nd_sys::DESCRIPTORS, from.as_raw_fd()));
         let writer = std::thread::spawn(move || {
             for _ in 0..2 {
                 to.write_all(&[b'x'; 5000]).unwrap();
@@ -1250,7 +1268,7 @@ mod tests {
         assert!(read(&path, 10_000).is_err());
 
         let (from, mut to) = io::pipe().unwrap();
-        let path = PathBuf::from(format!("/proc/self/fd/{}", from.as_raw_fd()));
+        let path = PathBuf::from(format!("{}/{}", nd_sys::DESCRIPTORS, from.as_raw_fd()));
         let failed = |most| read_named(&path, most, patience).unwrap_err().kind();
         assert_eq!(failed(5), io::ErrorKind::TimedOut);
         to.write_all(b"123456").unwrap();
@@ -1292,10 +1310,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let place = make_place_for_socket(&dir.path().join("sock"), None).unwrap();
         assert!(place.open_to_all().is_err());
-        let _socket = UnixListener::bind(place.path()).unwrap();
-        fs::set_permissions(place.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        let path = dir.path().join("sock");
+        place.bind(unix_socket()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         place.open_to_all().unwrap();
-        assert_eq!(place.path().metadata().unwrap().mode() & 0o777, 0o666);
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o666);
     }
 
     #[test]
@@ -1308,7 +1327,7 @@ mod tests {
         let make = |name: &str, user: Owner| make_place_as_root(&place.at(name), Some(user.uid));
         for _ in 0..2 {
             let made = make("to-dir/sock", place.user).unwrap();
-            UnixListener::bind(made.path()).unwrap();
+            made.bind(unix_socket()).unwrap();
             let kind = fs::symlink_metadata(place.at("dir/sock")).unwrap();
             assert!(kind.file_type().is_socket());
         }

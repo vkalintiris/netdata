@@ -46,10 +46,15 @@ fn exit(cause: &'static str, message: &'static str, priorities: Priorities, cras
     }
 }
 
-/// Identifiers made from the boot time may differ by a few seconds.
+/// Where the system has no identifier of a boot, one is made from the second in which it started: zeroes, then the number.
+/// That can move by a few seconds when the clock is set.
 pub(crate) fn same_boot(a: [u8; 16], b: [u8; 16]) -> bool {
-    let (a, b) = (u128::from_ne_bytes(a), u128::from_ne_bytes(b));
-    a == b || (a >> 64 == 0 && b >> 64 == 0 && a.abs_diff(b) <= 3)
+    fn second(id: [u8; 16]) -> Option<u64> {
+        let (zeroes, second) = id.split_first_chunk::<8>()?;
+        (*zeroes == [0; 8]).then_some(u64::from_ne_bytes(second.try_into().ok()?))
+    }
+    let is_near = |(a, b): (u64, u64)| a.abs_diff(b) <= 3;
+    a == b || second(a).zip(second(b)).is_some_and(is_near)
 }
 
 /// Classifies the exit of `last`, seen by the run `current`. An update that was not announced is added to the exit
@@ -283,5 +288,27 @@ fn died_exiting(reason: ExitReason, new_version: bool) -> Exit {
             "Netdata was last killed/crashed while it was instructed to exit",
             KILLED_HARD,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_boot_known_by_its_second() {
+        let made = |second: u64| {
+            let mut id = [0; 16];
+            id[8..].copy_from_slice(&second.to_ne_bytes());
+            id
+        };
+        assert!(same_boot(made(1_700_000_000), made(1_700_000_003)));
+        assert!(!same_boot(made(1_700_000_000), made(1_700_000_004)));
+        // UUIDs have to be the same
+        let mut other = [7; 16];
+        other[15] = 8;
+        assert!(same_boot([7; 16], [7; 16]));
+        assert!(!same_boot([7; 16], other));
+        assert!(!same_boot([7; 16], made(7)));
     }
 }

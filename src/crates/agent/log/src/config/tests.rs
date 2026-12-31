@@ -119,6 +119,11 @@ fn facilities() {
         let f = Facility::from_name(name);
         assert_eq!((f.code(), f.name()), (code, name));
     }
+    for (name, _) in nd_sys::SYSLOG_FACILITIES {
+        let facility = Facility::from_name(name);
+        assert_eq!(Facility::from_name(facility.name()), facility);
+    }
+    #[cfg(target_os = "linux")]
     assert_eq!(Facility::from_name("security").name(), "auth");
     assert_eq!(Facility::from_name("x").name(), "daemon");
 }

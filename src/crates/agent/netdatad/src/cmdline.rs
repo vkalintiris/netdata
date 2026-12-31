@@ -44,7 +44,7 @@ impl CommandLine {
         Self {
             config: Arc::new(Config::new()),
             cloud: Arc::new(Config::new()),
-            facts: nd_config::linux::gather(built::paths()),
+            facts: nd_config::host::gather(built::paths()),
             startup: None,
         }
     }

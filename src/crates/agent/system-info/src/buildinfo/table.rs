@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The table of `daemon/buildinfo.c`, without what only the C daemon or other platforms have: its C libraries, the
-//! collectors of FreeBSD, macOS and Windows, and its tracing of allocations. `tls` and `cryptography` are in place of
+//! collectors of macOS and Windows, and its tracing of allocations. `tls` and `cryptography` are in place of
 //! its `openssl` and `libcrypto`.
 
 use super::Category::{self, *};
@@ -82,6 +82,7 @@ pub enum BuildSlot {
     PluginLinuxProc,
     PluginLinuxTc,
     PluginLinuxDiskspace,
+    PluginFreebsd,
     PluginStatsd,
     PluginTimex,
     PluginIdlejitter,
@@ -148,7 +149,7 @@ const fn entry(
 use BuildSlot as S;
 
 #[rustfmt::skip]
-pub(super) const TABLE: [Entry; 105] = [
+pub(super) const TABLE: [Entry; 106] = [
     entry(S::PackagingNetdataVersion, Packaging, true, None, "Netdata Version", "version"),
     entry(S::PackagingInstallType, Packaging, true, None, "Installation Type", "type"),
     entry(S::PackagingArchitecture, Packaging, true, None, "Package Architecture", "arch"),
@@ -222,6 +223,7 @@ pub(super) const TABLE: [Entry; 105] = [
     entry(S::PluginLinuxProc, Plugins, false, None, "proc (monitor Linux systems)", "proc"),
     entry(S::PluginLinuxTc, Plugins, false, None, "tc (monitor Linux network QoS)", "tc"),
     entry(S::PluginLinuxDiskspace, Plugins, false, None, "diskspace (monitor Linux mount points)", "diskspace"),
+    entry(S::PluginFreebsd, Plugins, false, None, "freebsd (monitor FreeBSD systems)", "freebsd"),
     entry(S::PluginStatsd, Plugins, false, None, "statsd (collect custom application metrics)", "statsd"),
     entry(S::PluginTimex, Plugins, false, None, "timex (check system clock synchronization)", "timex"),
     entry(S::PluginIdlejitter, Plugins, false, None, "idlejitter (check system latency and jitter)", "idlejitter"),

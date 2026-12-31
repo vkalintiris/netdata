@@ -197,7 +197,7 @@ mod tests {
             config.set("directories", name, &dir.to_string_lossy());
         }
         let config = Arc::new(config);
-        let facts = nd_config::linux::gather(crate::built::paths());
+        let facts = nd_config::host::gather(crate::built::paths());
         let startup = NetdataConf::load(&config, &facts, None, false);
         Arc::new(Settings::load(config, Arc::default(), facts, startup))
     }

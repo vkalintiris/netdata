@@ -17,7 +17,7 @@ mod charge;
 mod clock_tests;
 mod collect;
 mod error;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod failures;
 mod file;
 mod guard;
