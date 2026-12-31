@@ -597,40 +597,46 @@ pub(super) static SNMP_CHARTS: [ChartDef<Net>; 16] = [
             dim("IgnoredMulti").incremental(|n| n.udp_ignored_multi.into()),
         ],
     ),
-    chart(
-        "ipv4",
-        "udplite",
-        "udplite",
-        "IPv4 UDPLite Packets",
-        "packets/s",
-        5300,
-        "ipv4 UDPLite packets",
-        &[
-            dim("received").incremental(|n| n.udplite_in_datagrams.into()),
-            dim("sent")
-                .scale(-1, 1)
-                .incremental(|n| n.udplite_out_datagrams.into()),
-        ],
-    ),
-    chart(
-        "ipv4",
-        "udplite_errors",
-        "udplite",
-        "IPv4 UDPLite Errors",
-        "events/s",
-        5305,
-        "ipv4 UDPLite packets",
-        &[
-            dim("RcvbufErrors").incremental(|n| n.udplite_rcvbuf_errors.into()),
-            dim("SndbufErrors")
-                .scale(-1, 1)
-                .incremental(|n| n.udplite_sndbuf_errors.into()),
-            dim("InErrors").incremental(|n| n.udplite_in_errors.into()),
-            dim("NoPorts").incremental(|n| n.udplite_no_ports.into()),
-            dim("InCsumErrors").incremental(|n| n.udplite_in_csum_errors.into()),
-            dim("IgnoredMulti").incremental(|n| n.udplite_ignored_multi.into()),
-        ],
-    ),
+    ChartDef {
+        when: Some(|n| n.udplite),
+        ..chart(
+            "ipv4",
+            "udplite",
+            "udplite",
+            "IPv4 UDPLite Packets",
+            "packets/s",
+            5300,
+            "ipv4 UDPLite packets",
+            &[
+                dim("received").incremental(|n| n.udplite_in_datagrams.into()),
+                dim("sent")
+                    .scale(-1, 1)
+                    .incremental(|n| n.udplite_out_datagrams.into()),
+            ],
+        )
+    },
+    ChartDef {
+        when: Some(|n| n.udplite),
+        ..chart(
+            "ipv4",
+            "udplite_errors",
+            "udplite",
+            "IPv4 UDPLite Errors",
+            "events/s",
+            5305,
+            "ipv4 UDPLite packets",
+            &[
+                dim("RcvbufErrors").incremental(|n| n.udplite_rcvbuf_errors.into()),
+                dim("SndbufErrors")
+                    .scale(-1, 1)
+                    .incremental(|n| n.udplite_sndbuf_errors.into()),
+                dim("InErrors").incremental(|n| n.udplite_in_errors.into()),
+                dim("NoPorts").incremental(|n| n.udplite_no_ports.into()),
+                dim("InCsumErrors").incremental(|n| n.udplite_in_csum_errors.into()),
+                dim("IgnoredMulti").incremental(|n| n.udplite_ignored_multi.into()),
+            ],
+        )
+    },
 ];
 
 pub(super) static SNMP6_CHARTS: [ChartDef<Net>; 22] = [
@@ -777,39 +783,45 @@ pub(super) static SNMP6_CHARTS: [ChartDef<Net>; 22] = [
             dim("IgnoredMulti").incremental(|n| n.udp6_ignored_multi.into()),
         ],
     ),
-    chart(
-        "ipv6",
-        "udplitepackets",
-        "udplite6",
-        "IPv6 UDPlite Packets",
-        "packets/s",
-        6255,
-        "ipv6 UDPlite packets",
-        &[
-            dim("received").incremental(|n| n.udp_lite6_in_datagrams.into()),
-            dim("sent")
-                .scale(-1, 1)
-                .incremental(|n| n.udp_lite6_out_datagrams.into()),
-        ],
-    ),
-    chart(
-        "ipv6",
-        "udpliteerrors",
-        "udplite6",
-        "IPv6 UDP Lite Errors",
-        "events/s",
-        6260,
-        "ipv6 UDPlite errors",
-        &[
-            dim("RcvbufErrors").incremental(|n| n.udp_lite6_rcvbuf_errors.into()),
-            dim("SndbufErrors")
-                .scale(-1, 1)
-                .incremental(|n| n.udp_lite6_sndbuf_errors.into()),
-            dim("InErrors").incremental(|n| n.udp_lite6_in_errors.into()),
-            dim("NoPorts").incremental(|n| n.udp_lite6_no_ports.into()),
-            dim("InCsumErrors").incremental(|n| n.udp_lite6_in_csum_errors.into()),
-        ],
-    ),
+    ChartDef {
+        when: Some(|n| n.udplite6),
+        ..chart(
+            "ipv6",
+            "udplitepackets",
+            "udplite6",
+            "IPv6 UDPlite Packets",
+            "packets/s",
+            6255,
+            "ipv6 UDPlite packets",
+            &[
+                dim("received").incremental(|n| n.udp_lite6_in_datagrams.into()),
+                dim("sent")
+                    .scale(-1, 1)
+                    .incremental(|n| n.udp_lite6_out_datagrams.into()),
+            ],
+        )
+    },
+    ChartDef {
+        when: Some(|n| n.udplite6),
+        ..chart(
+            "ipv6",
+            "udpliteerrors",
+            "udplite6",
+            "IPv6 UDP Lite Errors",
+            "events/s",
+            6260,
+            "ipv6 UDPlite errors",
+            &[
+                dim("RcvbufErrors").incremental(|n| n.udp_lite6_rcvbuf_errors.into()),
+                dim("SndbufErrors")
+                    .scale(-1, 1)
+                    .incremental(|n| n.udp_lite6_sndbuf_errors.into()),
+                dim("InErrors").incremental(|n| n.udp_lite6_in_errors.into()),
+                dim("NoPorts").incremental(|n| n.udp_lite6_no_ports.into()),
+                dim("InCsumErrors").incremental(|n| n.udp_lite6_in_csum_errors.into()),
+            ],
+        )
+    },
     ChartDef {
         kind: ChartType::Area,
         ..chart(

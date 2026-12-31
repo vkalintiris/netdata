@@ -143,8 +143,10 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1037,
         on_demand("zswap i/o"),
         &[
-            page("in", 1, |v| with(v.zswap, v.zswpin)),
-            page("out", -1, |v| with(v.zswap, v.zswpout)),
+            page("in", 1, |v| Value::or_absent(v.zswpin.filter(|_| v.zswap))),
+            page("out", -1, |v| {
+                Value::or_absent(v.zswpout.filter(|_| v.zswap))
+            }),
         ],
     ))),
     pages(chart(

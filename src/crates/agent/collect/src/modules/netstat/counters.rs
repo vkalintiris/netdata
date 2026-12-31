@@ -12,6 +12,9 @@ macro_rules! counters {
             $($(pub(super) $field: u64,)*)*
             /// Negative when there is no limit.
             pub(super) max_conn: i64,
+            /// The files list UDP-Lite; Linux 7.1 removed it.
+            pub(super) udplite: bool,
+            pub(super) udplite6: bool,
         }
 
         $(pub(super) static $table: &[Key<Net>] = &[$(($key, |n, v| n.$field = v),)*];)*

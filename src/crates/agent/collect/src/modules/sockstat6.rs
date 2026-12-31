@@ -15,6 +15,8 @@ struct Sockets {
     tcp: u64,
     udp: u64,
     udp_lite: u64,
+    /// The file lists UDP-Lite; Linux 7.1 removed it.
+    udp_lite_listed: bool,
     raw: u64,
     frag: u64,
 }
@@ -56,6 +58,7 @@ static CHARTS: [ChartDef<Sockets>; 5] = [
         units: "sockets",
         priority: 6265,
         switch: Switch::OnDemand("ipv6 UDPLITE sockets", Toggle::Auto),
+        when: Some(|s| s.udp_lite_listed),
         dims: &[dim("inuse").absolute(|s| s.udp_lite.into())],
         ..ChartDef::LINE
     },
@@ -108,7 +111,9 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
 
 impl Module for Sockstat6 {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        read_sections(&mut self.sections, &mut self.sockets, self.file.read()?);
+        let text = self.file.read()?;
+        self.sockets.udp_lite_listed = text.contains("UDPLITE6:");
+        read_sections(&mut self.sections, &mut self.sockets, text);
         self.charts.update(cx, &self.sockets);
         Ok(())
     }

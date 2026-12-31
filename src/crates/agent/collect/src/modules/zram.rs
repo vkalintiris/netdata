@@ -20,8 +20,8 @@ struct Zram {
 
 impl Zram {
     fn parse(text: &str) -> Option<Self> {
-        let [original, compressed, used, _, _, _, _] =
-            Separators::SPACE.first(text.lines().next()?)?;
+        // newer kernels have more numbers; that of CentOS 7 has six
+        let [original, compressed, used] = Separators::SPACE.first(text.lines().next()?)?;
         Some(Self {
             original: number(original),
             compressed: number(compressed),
@@ -179,5 +179,22 @@ impl Module for Collector {
             zram.is_some()
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_numbers_of_old_and_new_kernels() {
+        // CentOS 7, Ubuntu 18.04
+        for text in [
+            "    4096       78    12288        0    12288        0\n",
+            "4096 78 12288 0 12288 0 0\n",
+        ] {
+            let zram = Zram::parse(text).map(|z| [z.original, z.compressed, z.used]);
+            assert_eq!(zram, Some([4096, 78, 12288]), "{text}");
+        }
     }
 }

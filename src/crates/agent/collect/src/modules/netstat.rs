@@ -48,6 +48,7 @@ fn read_pairs(sections: &mut Sections, net: &mut Net, text: &str) {
         {
             net.max_conn = signed(value);
         }
+        net.udplite |= section == "UdpLite";
         keys.read(net, names.zip(values));
     }
 }
@@ -114,7 +115,9 @@ impl Module for Netstat {
                 .host_variable("tcp_max_connections", net.max_conn as f64);
         }
         if let Some(file) = &mut self.snmp6 {
-            self.mib6.read_lines(net, file.read()?, &WORDS);
+            let text = file.read()?;
+            net.udplite6 |= text.contains("UdpLite6");
+            self.mib6.read_lines(net, text, &WORDS);
             self.charts6.update(cx, net);
         }
         Ok(())

@@ -62,7 +62,8 @@ Udp: 11 12 13
         ("proc/net/snmp6", "Ip6OutOctets \t 4\nIp6InOctets \t 3\n"),
     ]);
     let mut rig = started("/proc/net/netstat", &host, []);
-    assert_eq!(rig.recorder.live().len(), 51);
+    // no charts of UDP-Lite, which the files do not list
+    assert_eq!(rig.recorder.live().len(), 47);
     assert_eq!(value(&rig, "system.ip", "received"), Some(10));
     assert_eq!(value(&rig, "system.ip", "sent"), Some(20));
     assert_eq!(value(&rig, "ipv4.errors", "InNoRoutes"), Some(30));
@@ -136,9 +137,11 @@ fn sockstat_and_the_limits_of_tcp() {
     assert_eq!(tcp.value("timewait"), Some(3));
     assert_eq!(value(&rig, "ipv4.sockstat_udp_mem", "mem"), Some(7));
     assert_eq!(value(&rig, "ipv4.sockstat_frag_mem", "mem"), Some(8));
-    assert_eq!(
-        value(&rig, "ipv4.sockstat_udplite_sockets", "inuse"),
-        Some(0)
+    // Linux 7.1 has no UDP-Lite, and then no chart of it
+    assert!(
+        rig.recorder
+            .chart("ipv4.sockstat_udplite_sockets")
+            .is_none()
     );
 
     let page = f64::from(tcp_page(&rig));
@@ -148,7 +151,7 @@ fn sockstat_and_the_limits_of_tcp() {
     assert_eq!(variable("tcp_max_orphans"), Some(8192.0));
 
     let rig = started("/proc/net/sockstat6", &host, []);
-    assert_eq!(rig.recorder.live().len(), 5);
+    assert_eq!(rig.recorder.live().len(), 4);
     assert_eq!(value(&rig, "ipv6.sockstat6_tcp_sockets", "inuse"), Some(10));
     assert_eq!(
         value(&rig, "ipv6.sockstat6_frag_sockets", "inuse"),

@@ -61,8 +61,9 @@ struct VmStat {
     balloon_migrate: u64,
     ksm_swpin_copy: u64,
     cow_ksm: u64,
-    zswpin: u64,
-    zswpout: u64,
+    /// Counted since Linux 5.19; zswap is older.
+    zswpin: Option<u64>,
+    zswpout: Option<u64>,
     /// Not from the file: what is there, and the size of a page in bytes.
     swap: bool,
     zswap: bool,
@@ -76,6 +77,8 @@ macro_rules! keys {
     ($($field:ident),* $(,)?) => {
         &[
             ("oom_kill", |v: &mut VmStat, n| v.oom_kill = Some(n)),
+            ("zswpin", |v: &mut VmStat, n| v.zswpin = Some(n)),
+            ("zswpout", |v: &mut VmStat, n| v.zswpout = Some(n)),
             $((stringify!($field), |v: &mut VmStat, n| v.$field = n)),*
         ]
     };
@@ -122,8 +125,6 @@ static KEYS: &[Key<VmStat>] = keys!(
     balloon_migrate,
     ksm_swpin_copy,
     cow_ksm,
-    zswpin,
-    zswpout,
 );
 
 impl VmStat {

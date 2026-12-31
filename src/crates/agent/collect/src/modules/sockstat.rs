@@ -25,6 +25,8 @@ struct Sockets {
     udp_in_use: u64,
     udp_pages: u64,
     udp_lite_in_use: u64,
+    /// The file lists UDP-Lite; Linux 7.1 removed it.
+    udp_lite_listed: bool,
     raw_in_use: u64,
     frag_in_use: u64,
     frag_bytes: u64,
@@ -159,16 +161,19 @@ static CHARTS: [ChartDef<Sockets>; 9] = [
             &[pages(|s| s.udp_pages.into())],
         )
     },
-    chart(
-        "ipv4",
-        "sockstat_udplite_sockets",
-        "udplite",
-        "IPv4 UDPLITE Sockets",
-        "sockets",
-        5310,
-        "ipv4 UDPLITE sockets",
-        &[dim("inuse").absolute(|s| s.udp_lite_in_use.into())],
-    ),
+    ChartDef {
+        when: Some(|s| s.udp_lite_listed),
+        ..chart(
+            "ipv4",
+            "sockstat_udplite_sockets",
+            "udplite",
+            "IPv4 UDPLITE Sockets",
+            "sockets",
+            5310,
+            "ipv4 UDPLITE sockets",
+            &[dim("inuse").absolute(|s| s.udp_lite_in_use.into())],
+        )
+    },
     chart(
         "ipv4",
         "sockstat_raw_sockets",
@@ -271,7 +276,9 @@ impl Module for Sockstat {
         if self.limits.every.due(&cx.tick) {
             self.limits.read(cx, self.sockets.page_size);
         }
-        read_sections(&mut self.sections, &mut self.sockets, self.file.read()?);
+        let text = self.file.read()?;
+        self.sockets.udp_lite_listed = text.contains("UDPLITE:");
+        read_sections(&mut self.sections, &mut self.sockets, text);
         self.charts.update(cx, &self.sockets);
         Ok(())
     }
