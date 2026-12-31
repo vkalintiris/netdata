@@ -27,6 +27,7 @@ const MAX_FILE: u64 = 1024 * 1024;
 const SWEEP_EVERY: u32 = 1000;
 /// The room for a name in C, with its NUL.
 const NAME_SIZE: usize = 64;
+
 /// Whom a token stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Token {
