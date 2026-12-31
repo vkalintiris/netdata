@@ -11,9 +11,8 @@ use crate::send::Ends;
 pub struct Status {
     /// None while no child is connected.
     pub connection: Option<Connected>,
-    /// While a child is connected its name is "CONNECTED". Then it is why the last connection ended;
-    /// [`HandshakeReason::NEVER`] when none did.
-    pub reason: HandshakeReason,
+    /// Why the last connection ended, [`HandshakeReason::NEVER`] when there was none. None while a child is connected.
+    pub reason: Option<HandshakeReason>,
     /// Bytes in all connections since the daemon started, compressed as they were.
     pub bytes_in: u64,
     pub bytes_out: u64,

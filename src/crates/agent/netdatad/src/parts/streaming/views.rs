@@ -84,7 +84,7 @@ impl StreamFacts for Streaming {
     }
 
     fn offline_reason(&self, host: &Arc<Host>) -> Option<&'static str> {
-        Some(self.receivers.status(host)?.reason.name())
+        Some(HandshakeReason::shown(self.receivers.status(host)?.reason))
     }
 
     fn sender(&self, host: &Arc<Host>) -> Option<Shown> {

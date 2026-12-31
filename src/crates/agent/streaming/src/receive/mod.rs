@@ -287,11 +287,9 @@ impl Receivers {
         let mut refused = *received.refused.lock();
         refused += live.map_or_else(Default::default, |live| *live.refused.lock());
         Some(Status {
-            reason: match live {
-                // C has the capabilities there; anything above zero reads as "CONNECTED"
-                Some(live) => HandshakeReason(live.capabilities.bits().cast_signed().max(1)),
-                None => HandshakeReason(received.reason.load(Relaxed)),
-            },
+            reason: live
+                .is_none()
+                .then(|| HandshakeReason(received.reason.load(Relaxed))),
             bytes_in: received.bytes_in.load(Relaxed) + bytes(|live| &live.bytes_in),
             bytes_out: received.bytes_out.load(Relaxed) + bytes(|live| &live.bytes_out),
             refused,

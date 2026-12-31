@@ -492,7 +492,7 @@ fn the_reason_is_of_now() {
     let parent = Parent::new(Options::default());
     let status = || {
         let status = parent.receivers.status(&parent.host(RAW).unwrap()).unwrap();
-        (status.reason.name(), status.connection.is_some())
+        (Reason::shown(status.reason), status.connection.is_some())
     };
     for _ in 0..2 {
         let ended = parent.endings().len();

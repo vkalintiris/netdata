@@ -294,7 +294,9 @@ struct Node {
     refused: Refused,
 }
 
-/// The dimensions of the event charts: one for each reason, then `info`, `connect` and `other`.
+/// The dimensions of the event charts: one for each reason, then `info`, `connect` and `other`. The first one,
+/// [`HandshakeReason::NEVER`], ends nothing, so accepted connections have its place.
+const ACCEPTED: usize = 0;
 const REASONS: usize = 42;
 const INFO: usize = REASONS;
 const CONNECT: usize = REASONS + 1;
@@ -305,7 +307,7 @@ struct Events([u64; DIMENSIONS]);
 
 fn reason_name(at: usize) -> String {
     match at {
-        0 => "connected".to_owned(),
+        ACCEPTED => "connected".to_owned(),
         INFO => "info".to_owned(),
         CONNECT => "connect".to_owned(),
         OTHER => "other".to_owned(),
@@ -323,12 +325,12 @@ fn is_disconnect(reason: HandshakeReason) -> bool {
 
 impl Events {
     fn add(&mut self, reason: HandshakeReason, count: u64) {
-        // codes above zero are versions of an accepted connection
-        let at = match usize::try_from(reason.0.saturating_neg()) {
-            Ok(at) if at < REASONS => at,
-            Ok(_) => OTHER,
-            Err(_) => 0,
-        };
+        let at = usize::try_from(reason.0.saturating_neg())
+            .ok()
+            .filter(|at| *at < REASONS);
+        self.add_at(at.unwrap_or(OTHER), count);
+    }
+    fn add_at(&mut self, at: usize, count: u64) {
         if let Some(slot) = self.0.get_mut(at) {
             *slot += count;
         }
@@ -608,7 +610,7 @@ impl Charts {
                 *slot = requests;
             }
             // this chart also has the accepted connections, as `connected`
-            disconnects.add(HandshakeReason(1), connected);
+            disconnects.add_at(ACCEPTED, connected);
             in_rejected.update(cx, &rejections);
             in_left.update(cx, &disconnects);
         }
