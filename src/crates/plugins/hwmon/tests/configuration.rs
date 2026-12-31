@@ -3,7 +3,13 @@
 
 mod common;
 
+use std::fs;
+use std::os::unix::fs::symlink;
+
 use common::{configure, describe, scan, sysfs, write};
+use hwmon::{Config, ConfigDirs};
+use nix::sys::stat::Mode;
+use nix::unistd::mkfifo;
 
 const NCT_CONF: &str = r#"
 chip "nct6798-*"
@@ -155,4 +161,42 @@ fn a_label_of_the_driver_gives_way_to_the_configuration() {
     write(&tree.path().join("class/hwmon/hwmon2/in0_label"), "");
     let chips = hwmon::scan(tree.path(), &Default::default()).unwrap();
     assert_eq!(chips[0].sensors[0].label.as_deref(), Some(""));
+}
+
+#[test]
+fn what_is_no_regular_file_of_a_reasonable_size_is_left_out() {
+    let (_config, _warnings, root) = configure(&[]);
+    let etc = root.path().join("etc");
+    // A FIFO without a writer, a file without an end, and one that is only too large.
+    mkfifo(&etc.join("sensors3.conf"), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    fs::create_dir(etc.join("sensors.d")).unwrap();
+    fs::write(etc.join("sensors.d/large"), vec![b'#'; (1 << 20) + 1]).unwrap();
+    fs::write(etc.join("sensors.d/most"), vec![b'#'; 1 << 20]).unwrap();
+    let dirs = ConfigDirs {
+        system: etc.clone(),
+        netdata_user: root.path().join("user"),
+        netdata_stock: root.path().join("stock"),
+    };
+    let messages = |dirs: &ConfigDirs| -> Vec<String> {
+        let (_, warnings) = Config::load(dirs);
+        warnings.into_iter().map(|w| w.message).collect()
+    };
+
+    assert_eq!(
+        messages(&dirs),
+        [
+            "cannot read: not a regular file",
+            "cannot read: larger than 1048576 bytes"
+        ]
+    );
+
+    fs::remove_file(etc.join("sensors3.conf")).unwrap();
+    symlink("/dev/zero", etc.join("sensors3.conf")).unwrap();
+    assert_eq!(messages(&dirs)[0], "cannot read: not a regular file");
+
+    // The same for netdata's own files.
+    fs::remove_file(etc.join("sensors3.conf")).unwrap();
+    fs::remove_dir_all(etc.join("sensors.d")).unwrap();
+    mkfifo(&root.path().join("user/sensors3.conf"), Mode::S_IRUSR).unwrap();
+    assert_eq!(messages(&dirs), ["cannot read: not a regular file"]);
 }

@@ -5,11 +5,17 @@
 //! `/etc`), that is it, as for `sensors(1)`. Else netdata's `sensors3.conf`: one that the user
 //! made, or the one that ships with netdata.
 
-use std::fs::{self, File};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use nix::fcntl::OFlag;
+
 use super::{Config, Warning};
+
+/// Far above any real configuration; an endless file must not take all memory.
+const MAX_BYTES: u64 = 1 << 20;
 
 /// Where to look.
 #[derive(Debug, Clone)]
@@ -30,7 +36,7 @@ impl Config {
         let mut warnings = Vec::new();
 
         for file in dirs.files(&mut warnings) {
-            match fs::read(&file) {
+            match read(&file) {
                 Ok(text) => config.parse(&file, &text, &mut warnings),
                 Err(error) => warnings.push(unreadable(file, &error)),
             }
@@ -38,6 +44,28 @@ impl Config {
 
         (config, warnings)
     }
+}
+
+/// Opens without waiting: a FIFO without a writer would else block for ever.
+fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlag::O_NONBLOCK.bits())
+        .open(path)
+}
+
+/// The content of a regular file of a reasonable size.
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let file = open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut text = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(io::Error::other(format!("larger than {MAX_BYTES} bytes")));
+    }
+    Ok(text)
 }
 
 fn unreadable(file: PathBuf, error: &io::Error) -> Warning {
@@ -54,13 +82,13 @@ impl ConfigDirs {
         let old = self.system.join("sensors.conf");
         let dir = self.system.join("sensors.d");
 
-        if File::open(&main).is_err() && File::open(&old).is_err() && fs::read_dir(&dir).is_err() {
+        if open(&main).is_err() && open(&old).is_err() && fs::read_dir(&dir).is_err() {
             let netdata = [
                 self.netdata_user.join("../sensors3.conf"),
                 self.netdata_user.join("sensors3.conf"),
                 self.netdata_stock.join("sensors3.conf"),
             ];
-            if let Some(file) = netdata.into_iter().find(|file| File::open(file).is_ok()) {
+            if let Some(file) = netdata.into_iter().find(|file| open(file).is_ok()) {
                 return vec![file];
             }
         }
