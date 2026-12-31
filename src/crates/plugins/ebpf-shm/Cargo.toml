@@ -1,0 +1,18 @@
+[package]
+name = "ebpf-shm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reads what ebpf-go.plugin publishes for the other plugins in shared memory"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nd-sys = { workspace = true }
+nix = { workspace = true, features = ["time", "user"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

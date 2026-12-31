@@ -123,6 +123,7 @@ members = [
     "plugins/cups-plugin",
     "plugins/debugfs-plugin",
     "plugins/ebpf-plugin",
+    "plugins/ebpf-shm",
     "plugins/exec-helpers",
     "plugins/freeipmi-plugin",
     "plugins/hwmon",
@@ -168,6 +169,7 @@ netdata-plugin-types = { path = "netdata-plugin/types" }
 app-groups = { path = "plugins/app-groups" }
 apps-jvm = { path = "plugins/apps-jvm" }
 cgroup-rules = { path = "plugins/cgroup-rules" }
+ebpf-shm = { path = "plugins/ebpf-shm" }
 exec-helpers = { path = "plugins/exec-helpers" }
 hwmon = { path = "plugins/hwmon" }
 local-sockets = { path = "plugins/local-sockets" }

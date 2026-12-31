@@ -10,3 +10,23 @@ description = "What eBPF programs in the kernel count, as charts"
 workspace = true
 
 [dependencies]
+app-groups = { workspace = true }
+aya = "0.14"
+# the maps of a file, before aya loads it
+aya-obj = "0.3"
+nd-config = { workspace = true }
+nd-plugin = { workspace = true }
+nd-text = { workspace = true }
+netipc = { workspace = true }
+nix = { workspace = true, features = ["resource", "user"] }
+object = { version = "0.39", default-features = false, features = ["elf", "read_core", "std"] }
+rustc-hash = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+libc = { workspace = true }
+nd-plugin-test = { workspace = true }
+nix = { workspace = true, features = ["fs", "mount", "resource", "uio", "user"] }
+object = { version = "0.39", default-features = false, features = ["write_core"] }
+tempfile = { workspace = true }
