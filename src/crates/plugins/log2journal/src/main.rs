@@ -21,9 +21,12 @@ mod help;
 mod input;
 mod job;
 mod pattern;
+mod report;
 mod sigpipe;
+mod tail;
 mod template;
 
+use report::report;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -37,7 +40,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(failure) => {
-            eprintln!("{}", failure.message);
+            report(&failure.message);
             if let Some(program) = failure.help_for {
                 help::print(&program);
             }
@@ -53,7 +56,7 @@ fn main() -> ExitCode {
     let mut job = match job::Job::new(config) {
         Ok(job) => job,
         Err(message) => {
-            eprintln!("{message}");
+            report(message);
             return ExitCode::FAILURE;
         }
     };
@@ -61,7 +64,7 @@ fn main() -> ExitCode {
     match job.run(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("log2journal: {error}");
+            report(format_args!("log2journal: {error}"));
             ExitCode::FAILURE
         }
     }

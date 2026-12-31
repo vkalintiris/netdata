@@ -138,6 +138,27 @@ fn a_reader_that_goes_away_ends_the_program_silently() {
 }
 
 #[test]
+fn messages_that_cannot_be_written_stop_nothing() {
+    let Ok(full) = std::fs::OpenOptions::new().write(true).open("/dev/full") else {
+        return;
+    };
+    // a warning of the configuration, one of a key, and a line that does not match
+    let mut child = Command::new(env!("CARGO_BIN_EXE_log2journal"))
+        .args(["^(?<_m>y)$", "--rewrite=A=/a/b/nonsense"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(full)
+        .spawn()
+        .expect("log2journal starts");
+    let mut stdin = child.stdin.take().expect("a pipe");
+    stdin.write_all(b"x\ny\n").expect("written");
+    drop(stdin);
+    let output = child.wait_with_output().expect("ends");
+    assert!(output.status.success(), "{}", output.status);
+    assert_eq!(output.stdout, b"_M=y\n\n");
+}
+
+#[test]
 fn failures_end_with_status_1() {
     for args in [
         &[][..],

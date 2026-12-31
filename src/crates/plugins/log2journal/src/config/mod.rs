@@ -7,6 +7,7 @@ pub mod show;
 mod yaml;
 
 use crate::pattern::Pattern;
+use crate::report::report;
 use crate::template::Template;
 
 /// The most rules of one kind.
@@ -119,12 +120,14 @@ impl Config {
         room(list.len(), "injections")?;
         // journald's limits; it is the journal that cuts, not this program
         if key.len() > 64 {
-            eprintln!("WARNING: injection key '{key}' is too long for journal. Will be truncated.");
+            report(format_args!(
+                "WARNING: injection key '{key}' is too long for journal. Will be truncated."
+            ));
         }
         if value.len() > 48 * 1024 {
-            eprintln!(
+            report(format_args!(
                 "WARNING: injection value of key '{key}' is too long for journal. Will be truncated."
-            );
+            ));
         }
         list.push(Injection {
             key: key.to_owned(),

@@ -7,6 +7,8 @@ use crate::extract::Extractor;
 use crate::fields::{FieldId, Fields, write_field};
 use crate::input::Lines;
 use crate::pattern::Pattern;
+use crate::report::report;
+use crate::tail::Tail;
 use crate::template::{Part, Template};
 use std::io::{self, Read, Write};
 
@@ -94,41 +96,12 @@ struct Rule {
     stop: bool,
 }
 
-/// The file that the lines come from, as `tail` says it when it follows several.
-#[derive(Default)]
-struct FileName {
-    field: Option<FieldId>,
-    current: Vec<u8>,
-    after_empty_line: bool,
-}
-
-impl FileName {
-    /// Whether the line belongs to `tail` and not to the log: an empty line, or `==> name <==` after one.
-    fn takes(&mut self, line: &[u8]) -> bool {
-        if line.is_empty() {
-            self.after_empty_line = true;
-            return true;
-        }
-        if self.after_empty_line
-            && let Some(rest) = line.strip_prefix(b"==> ")
-            && let Some(end) = memchr::memmem::find(rest, b" <==")
-        {
-            let name = rest.get(..end).unwrap_or_default();
-            let from = name.iter().position(|&c| c != b' ').unwrap_or(name.len());
-            self.current.clear();
-            self.current
-                .extend_from_slice(name.get(from..).unwrap_or_default());
-            return true;
-        }
-        self.after_empty_line = false;
-        false
-    }
-}
-
 struct Pipeline {
     fields: Fields,
     extractor: Extractor,
-    file_name: FileName,
+    tail: Tail,
+    /// The field that gets the name of the file.
+    file_name: Option<FieldId>,
     injections: Vec<Injected>,
     unmatched_injections: Vec<Injected>,
     unmatched_key: Option<Vec<u8>>,
@@ -154,10 +127,7 @@ impl Pipeline {
         let prefix = config.prefix.as_deref().unwrap_or_default();
         let extractor = Extractor::new(pattern, prefix, &mut fields)?;
 
-        let file_name = FileName {
-            field: config.filename_key.map(|key| fields.id(key.as_bytes())),
-            ..FileName::default()
-        };
+        let file_name = config.filename_key.map(|key| fields.id(key.as_bytes()));
 
         let mut injections = injected(&config.injections, &mut fields);
         let unmatched_injections = injected(&config.unmatched_injections, &mut fields);
@@ -195,9 +165,13 @@ impl Pipeline {
             })
             .collect();
 
+        // the fields that the configuration names stay; those that the log brings may be forgotten
+        fields.keep();
+
         Ok(Self {
             fields,
             extractor,
+            tail: Tail::new(),
             file_name,
             injections,
             unmatched_injections,
@@ -209,14 +183,14 @@ impl Pipeline {
 
     /// Appends the entry of a trimmed line to `out`, if it gives one.
     fn process(&mut self, line: &[u8], out: &mut Vec<u8>) {
-        if self.file_name.takes(line) {
+        if self.tail.takes(line) {
             return;
         }
 
         let matched = match self.extractor.extract(line, &mut self.fields) {
             Ok(()) => true,
             Err(why) => {
-                eprintln!("{why}");
+                report(why);
                 let Some(key) = &self.unmatched_key else {
                     self.fields.clear();
                     return;
@@ -231,10 +205,10 @@ impl Pipeline {
             }
         };
 
-        if let Some(field) = self.file_name.field
-            && !self.file_name.current.is_empty()
+        if let Some(field) = self.file_name
+            && !self.tail.file_name().is_empty()
         {
-            self.fields.set_from_line(field, &self.file_name.current);
+            self.fields.set_from_line(field, self.tail.file_name());
         }
         for injection in &self.injections {
             if matched || injection.on_unmatched {

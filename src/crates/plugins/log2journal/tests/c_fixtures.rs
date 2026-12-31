@@ -91,9 +91,14 @@ fn check(name: &str) -> Result<(), String> {
 
     let expected =
         String::from_utf8_lossy(&fs::read(file("output")).map_err(|e| e.to_string())?).into_owned();
-    // it injects a field without a name, which we never send
     let expected = match name {
+        // it injects a field without a name, which we never send
         "edge-empty-values" => expected.replacen("=test\n", "", 1),
+        // `tail` puts no empty line before its first header. The C program takes that header for a line of the
+        // log, and the fixture records the mistake: we take it as the name of the file.
+        "integration-filename-detection" => "LOG_FILENAME=/var/log/app.log\n\
+             MESSAGE=test log line for filename detection\n\n"
+            .to_owned(),
         _ => expected,
     };
     let got = if name == "json-long-key-path-errors" {

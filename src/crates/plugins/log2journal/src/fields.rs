@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The fields of the entry that is being built.
 //!
-//! Every name that was ever seen has one [`Field`], which keeps its buffer from line to line. A field with no value
-//! is not part of the entry.
+//! A name has one [`Field`], which keeps its buffer from line to line. A field with no value is not part of the
+//! entry. A line costs what its own fields cost, not what all the names ever seen would: a log can make names
+//! without end, request ids as keys of JSON for instance, so those that the configuration does not name are
+//! forgotten when there are too many.
 
 use crate::config::Rename;
 use crate::pattern::Pattern;
+use crate::report::report;
 use std::collections::HashMap;
 
 pub type FieldId = usize;
+
+/// The most fields that are remembered for the names that only the log has.
+const MOST_FROM_LOG: usize = 4096;
 
 struct Field {
     name: Vec<u8>,
@@ -21,6 +27,8 @@ struct Field {
     renamed_to: FieldId,
     /// What the filters said, once they were asked.
     shown: Option<bool>,
+    /// The line has set it: it is in [`Fields::touched`].
+    touched: bool,
 }
 
 #[derive(Default)]
@@ -33,8 +41,14 @@ struct Filters {
 pub struct Fields {
     fields: Vec<Field>,
     ids: HashMap<Vec<u8>, FieldId>,
-    /// All fields, sorted by name: the order of the output.
-    order: Vec<FieldId>,
+    /// The first fields, which are never forgotten.
+    kept: usize,
+    /// The fields that the line has set.
+    touched: Vec<FieldId>,
+    /// The last line that wrote an entry: its fields, and the same sorted by name, the order of the output. Most
+    /// logs have the same fields in every line, which then are not sorted again.
+    last_touched: Vec<FieldId>,
+    sorted: Vec<FieldId>,
     /// Old name to new name.
     renames: HashMap<Vec<u8>, Vec<u8>>,
     filters: Filters,
@@ -44,29 +58,29 @@ pub struct Fields {
 fn check_name(name: &[u8]) {
     let shown = String::from_utf8_lossy(name);
     if name.len() > 64 {
-        eprintln!(
+        report(format_args!(
             "WARNING: key '{shown}' has length {}, which is more than 64, the max systemd-journal allows",
             name.len()
-        );
+        ));
     }
     if !name
         .iter()
         .all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
     {
-        eprintln!(
+        report(format_args!(
             "WARNING: key '{shown}' contains characters that are not allowed by systemd-journal."
-        );
+        ));
     }
     if name.first().is_some_and(u8::is_ascii_digit) {
-        eprintln!(
+        report(format_args!(
             "WARNING: key '{shown}' starts with a digit and may not be accepted by systemd-journal."
-        );
+        ));
     }
     if name.first() == Some(&b'_') {
-        eprintln!(
+        report(format_args!(
             "WARNING: key '{shown}' starts with an underscore, which makes it a systemd-journal trusted field. \
              Such fields are accepted by systemd-journal-remote, but not by systemd-journald."
-        );
+        ));
     }
 }
 
@@ -126,14 +140,25 @@ impl Fields {
             rewritten: false,
             renamed_to: id,
             shown: None,
+            touched: false,
         });
         self.ids.insert(name.to_vec(), id);
-        let fields = &self.fields;
-        let at = self
-            .order
-            .partition_point(|&other| fields.get(other).is_some_and(|f| f.name.as_slice() < name));
-        self.order.insert(at, id);
         id
+    }
+
+    /// The fields that exist now are never forgotten, and their ids stay good.
+    pub fn keep(&mut self) {
+        self.kept = self.fields.len();
+    }
+
+    /// The field, to set it: what is set belongs to the line.
+    fn touch(&mut self, id: FieldId) -> Option<&mut Field> {
+        let field = self.fields.get_mut(id)?;
+        if !field.touched {
+            field.touched = true;
+            self.touched.push(id);
+        }
+        Some(field)
     }
 
     pub fn value(&self, id: FieldId) -> &[u8] {
@@ -147,7 +172,7 @@ impl Fields {
 
     /// The value of a field that the line has. Renames are already applied to `id`.
     pub fn set_from_line(&mut self, id: FieldId, value: &[u8]) {
-        if let Some(field) = self.fields.get_mut(id) {
+        if let Some(field) = self.touch(id) {
             field.value.clear();
             field.value.extend_from_slice(value);
             field.from_line = true;
@@ -163,7 +188,7 @@ impl Fields {
 
     /// Gives a field the value that was built in `value`, and takes its old buffer in exchange.
     pub fn swap_value(&mut self, id: FieldId, value: &mut Vec<u8>) {
-        if let Some(field) = self.fields.get_mut(id) {
+        if let Some(field) = self.touch(id) {
             std::mem::swap(&mut field.value, value);
         }
     }
@@ -187,7 +212,14 @@ impl Fields {
 
     /// Appends the fields of the entry that pass the filters, and gets ready for the next line.
     pub fn write(&mut self, out: &mut Vec<u8>) {
-        for &id in &self.order {
+        if self.touched != self.last_touched {
+            self.last_touched.clone_from(&self.touched);
+            self.sorted.clone_from(&self.touched);
+            let fields = &self.fields;
+            self.sorted
+                .sort_unstable_by_key(|&id| fields.get(id).map(|f| f.name.as_slice()));
+        }
+        for &id in &self.sorted {
             let Some(field) = self.fields.get_mut(id) else {
                 continue;
             };
@@ -214,12 +246,64 @@ impl Fields {
         self.clear();
     }
 
-    /// Forgets the values of the line.
+    /// Forgets the values of the line, and the names of the log when there are too many.
     pub fn clear(&mut self) {
-        for field in &mut self.fields {
-            field.value.clear();
-            field.from_line = false;
-            field.rewritten = false;
+        for &id in &self.touched {
+            if let Some(field) = self.fields.get_mut(id) {
+                field.value.clear();
+                field.from_line = false;
+                field.rewritten = false;
+                field.touched = false;
+            }
         }
+        self.touched.clear();
+
+        if self.fields.len() > self.kept + MOST_FROM_LOG {
+            self.fields.truncate(self.kept);
+            self.ids.retain(|_, id| *id < self.kept);
+            // the ids are used again, for other names
+            self.last_touched.clear();
+            self.sorted.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(fields: &mut Fields, names: &[&str]) -> String {
+        for name in names {
+            fields.extracted(name.as_bytes(), b"v");
+        }
+        let mut out = Vec::new();
+        fields.write(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn the_fields_of_each_line_are_sorted() {
+        let mut fields = Fields::default();
+        assert_eq!(entry(&mut fields, &["B", "A"]), "A=v\nB=v\n");
+        assert_eq!(entry(&mut fields, &["B", "A"]), "A=v\nB=v\n");
+        assert_eq!(entry(&mut fields, &["C", "B"]), "B=v\nC=v\n");
+        assert_eq!(entry(&mut fields, &[]), "");
+    }
+
+    #[test]
+    fn names_of_the_log_are_forgotten_and_those_of_the_configuration_are_not() {
+        let mut fields = Fields::default();
+        let kept = fields.id(b"KEPT");
+        fields.keep();
+        for i in 0..3 * MOST_FROM_LOG {
+            let name = format!("N{i}");
+            assert_eq!(
+                entry(&mut fields, &[&name, "KEPT"]),
+                format!("KEPT=v\n{name}=v\n")
+            );
+            assert!(fields.fields.len() <= 1 + MOST_FROM_LOG);
+            assert_eq!(fields.ids.len(), fields.fields.len());
+        }
+        assert_eq!(fields.id(b"KEPT"), kept);
     }
 }
