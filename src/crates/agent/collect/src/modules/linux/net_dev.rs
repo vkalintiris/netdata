@@ -562,9 +562,17 @@ impl Interface {
         let last = self.last.as_ref()?;
         Some(Row {
             name: self.name.clone(),
-            is_virtual: self.is_virtual,
+            kind: if self.is_virtual {
+                "virtual"
+            } else {
+                "physical"
+            },
             in_container: self.container.is_some(),
-            carrier_up: last.carrier == Some(true),
+            carrier: if last.carrier == Some(true) {
+                "up"
+            } else {
+                "down"
+            },
             operstate: last.operstate.map_or("unknown", Operstate::word),
             duplex: match last.duplex {
                 Some(b'f') => "full",

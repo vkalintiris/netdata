@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use nd_plugin::Environment;
 
 const DEFAULT_PORT: u16 = 631;
-/// Where `client.conf` is; the FreeBSD port installs under `/usr/local`.
-const CONFIG_DIR: &str = if cfg!(target_os = "freebsd") {
-    "/usr/local/etc/cups"
-} else {
-    "/etc/cups"
-};
+/// Where `client.conf` is.
+#[cfg(target_os = "linux")]
+const CONFIG_DIR: &str = "/etc/cups";
+/// The port installs there.
+#[cfg(target_os = "freebsd")]
+const CONFIG_DIR: &str = "/usr/local/etc/cups";
 const SOCKETS: [&str; 2] = ["/run/cups/cups.sock", "/var/run/cups/cups.sock"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

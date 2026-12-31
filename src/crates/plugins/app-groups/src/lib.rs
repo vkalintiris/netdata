@@ -44,7 +44,7 @@ const MANAGERS: &[&str] = &[
     "netdata",
     "spawn-plugins",
 ];
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "freebsd")]
 const MANAGERS: &[&str] = &["init", "spawn-plugins"];
 
 /// Bytes of the file that are read.

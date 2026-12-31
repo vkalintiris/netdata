@@ -75,12 +75,14 @@ fn queues_in(table: &[u8]) -> MessageQueues {
 
 /// `kern.ipc.shmsegs`.
 pub fn shared_memory() -> io::Result<SharedMemory> {
-    Ok(segments_in(&sysctl::bytes(c"kern.ipc.shmsegs")?))
+    Ok(segments_in(&sysctl::table_of::<Segment>(
+        c"kern.ipc.shmsegs",
+    )?))
 }
 
 /// `kern.ipc.msqids`.
 pub fn message_queues() -> io::Result<MessageQueues> {
-    Ok(queues_in(&sysctl::bytes(c"kern.ipc.msqids")?))
+    Ok(queues_in(&sysctl::table_of::<Queue>(c"kern.ipc.msqids")?))
 }
 
 #[cfg(test)]

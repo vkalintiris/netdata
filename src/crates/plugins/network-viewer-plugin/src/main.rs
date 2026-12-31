@@ -7,8 +7,8 @@
 //! |---|---|---|
 //! | `network-connections` | a table of the sockets | [`connections`] |
 //! | `topology:network-connections` | the same sockets as a graph of processes and their peers | [`topology`] |
-//! | `dns-queries` | the DNS queries of this host; only on Linux | [`dns_queries`] |
-//! | `network-protocols` | what TCP and UDP do; only on FreeBSD | [`network_protocols`] |
+//! | `dns-queries` | the DNS queries of this host; only on Linux | `system::linux` |
+//! | `network-protocols` | what TCP and UDP do; only on FreeBSD | `system::freebsd` |
 //!
 //! The way of the data, for each call:
 //!
@@ -19,8 +19,8 @@
 //! ebpf-go.plugin ──▶ ebpf::dns_queries ──────────────────▶ dns_queries ──▶ table
 //! ```
 //!
-//! [`functions::Sources`] has all sources. What only Linux has is in [`ebpf`] and [`lookup`]: without them, answers say
-//! nothing of cgroups. The only charts are about the lookups themselves.
+//! [`functions::Sources`] has all sources. What only one system has is in [`system`]: without cgroups and eBPF, answers say
+//! nothing of them. The only charts are about the lookups themselves.
 //!
 //! The program has rights that its caller may not have, to see the sockets of all processes and containers. The caller
 //! gives it the environment, the arguments and what comes on stdin; `nd-plugin` takes care of the first.
@@ -37,22 +37,17 @@ mod cell;
 mod cgroup;
 mod command_line;
 mod connections;
-#[cfg(target_os = "linux")]
-mod dns_queries;
 mod ebpf;
 mod functions;
 mod host;
 mod limits;
-#[cfg(target_os = "linux")]
-mod lookup;
-#[cfg(target_os = "freebsd")]
-mod network_protocols;
 mod once;
 #[cfg(test)]
 mod samples;
 #[cfg(test)]
 mod schema;
 mod services;
+mod system;
 mod table;
 mod topology;
 mod words;
@@ -74,11 +69,6 @@ const ABOUT: About = About {
 
 /// Answers that are remembered about the cgroups of processes.
 const KEPT_LOOKUPS: i64 = 8192;
-
-#[cfg(target_os = "linux")]
-const MODULES: &[ModuleDef<Arc<Sources>>] = &[lookup::charts::MODULE];
-#[cfg(not(target_os = "linux"))]
-const MODULES: &[ModuleDef<Arc<Sources>>] = &[];
 
 fn main() {
     let arguments: Vec<String> = std::env::args_os()
@@ -111,7 +101,8 @@ fn main() {
             Task::Debug => once::debug(&plugin, &sources),
             Task::Collect => {
                 plugin.arguments(|_, _| Ok(false))?;
-                plugin.collect_and_answer(MODULES, sources, |setup| setup.shared.functions())
+                plugin
+                    .collect_and_answer(system::MODULES, sources, |setup| setup.shared.functions())
             }
         }
     })

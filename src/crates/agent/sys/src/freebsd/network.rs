@@ -184,7 +184,7 @@ impl Media {
         // the last byte stays zero
         let room = request.ifm_name.len() - 1;
         for (to, from) in request.ifm_name.iter_mut().take(room).zip(name.bytes()) {
-            *to = from.cast_signed();
+            *to = libc::c_char::from_ne_bytes([from]);
         }
         let get = libc::_IOWR::<libc::ifmediareq>(libc::c_ulong::from(b'i'), 56);
         // SAFETY: SIOCGIFMEDIA fills this structure; with no room for a list it writes nothing else

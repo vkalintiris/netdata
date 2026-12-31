@@ -20,7 +20,7 @@ sysctl::kernel_structures!(Entry);
 
 /// The arrays of semaphores that exist, and the semaphores in them.
 pub fn semaphores_used() -> io::Result<(u64, u64)> {
-    let table = sysctl::bytes(c"kern.ipc.sema")?;
+    let table = sysctl::table_of::<Entry>(c"kern.ipc.sema")?;
     let entries = sysctl::structures_in::<Entry>(&table);
     let used = entries.filter(|entry| entry.set.sem_perm.mode & SEM_ALLOC != 0);
     Ok(used.fold((0, 0), |(arrays, semaphores), entry| {

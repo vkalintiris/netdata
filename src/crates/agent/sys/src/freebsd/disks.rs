@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Disks and mounted file systems.
 
-use std::ffi::{OsStr, c_char};
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::{io, ptr};
@@ -96,7 +96,13 @@ impl Device {
             name: format!("{}{}", String::from_utf8_lossy(name), stat.unit_number),
             number: stat.device_number,
             device_type: stat.device_type,
-            queued: stat.start_count.wrapping_sub(stat.end_count),
+            // both wrap; the kernel counts them apart, so that the end can be seen before the start
+            queued: stat
+                .start_count
+                .wrapping_sub(stat.end_count)
+                .cast_signed()
+                .max(0)
+                .cast_unsigned(),
             bytes: stat.bytes,
             operations: stat.operations,
             duration_us: stat.duration.map(Bintime::microseconds),
@@ -134,11 +140,6 @@ pub struct Mount {
     pub read_only: bool,
 }
 
-fn until_zero(text: &[c_char]) -> Vec<u8> {
-    let bytes = text.iter().map(|c| c.cast_unsigned());
-    bytes.take_while(|b| *b != 0).collect()
-}
-
 /// The mounted file systems, in the order in which they were mounted.
 ///
 /// No file system is asked for anything, so a server that is gone does not delay it. The numbers about sizes that the
@@ -161,8 +162,8 @@ pub fn mounts() -> io::Result<Vec<Mount>> {
             return Ok(all
                 .iter()
                 .map(|one| Mount {
-                    point: OsStr::from_bytes(&until_zero(&one.f_mntonname)).into(),
-                    filesystem: String::from_utf8_lossy(&until_zero(&one.f_fstypename))
+                    point: OsStr::from_bytes(&sysctl::text_in(&one.f_mntonname)).into(),
+                    filesystem: String::from_utf8_lossy(&sysctl::text_in(&one.f_fstypename))
                         .into_owned(),
                     read_only: one.f_flags & (libc::MNT_RDONLY as u64) != 0,
                 })
@@ -196,6 +197,9 @@ mod tests {
         assert_eq!(device.queued, 2);
         assert_eq!(device.bytes[READ], 4096);
         assert_eq!(device.duration_us[READ], 2_500_000);
+        // an end that was counted before its start
+        put(&mut value, 12, &8u32.to_ne_bytes());
+        assert_eq!(devices_in(&value).unwrap()[1].queued, 0);
         assert!(devices_in(&value[..100]).is_err());
         assert!(devices_in(&[]).is_err());
     }

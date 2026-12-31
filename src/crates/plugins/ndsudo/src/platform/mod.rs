@@ -7,7 +7,8 @@
 //! - `OWN_SMARTCTL_TYPES`: types of `smartctl --device` that only this system has.
 //! - `is_fuse`: whether a program of a user answers for the filesystem. It can show any owner and mode, so neither is
 //!   believed there.
-//! - `may_have_hidden_rights`: whether a directory can be open to changes by a user although `access()` denies writing.
+//! - `may_have_hidden_rights`: whether a file or directory can be open to changes by others although its mode and
+//!   `access()` deny writing.
 
 #[cfg(target_os = "freebsd")]
 mod freebsd;

@@ -36,9 +36,11 @@ pub(crate) struct Traffic {
 
 pub(crate) struct Row {
     pub name: Arc<str>,
-    pub is_virtual: bool,
+    /// `physical`, `virtual` or `unknown`.
+    pub kind: &'static str,
     pub in_container: bool,
-    pub carrier_up: bool,
+    /// `up`, `down` or `unknown`.
+    pub carrier: &'static str,
     pub operstate: &'static str,
     pub duplex: &'static str,
     /// Megabits per second.
@@ -221,13 +223,9 @@ fn add_row(wb: &mut JsonWriter, row: &Row, maxima: &mut [f64; RATES]) {
     let positive = |value: Option<u64>| value.filter(|v| *v > 0).map_or(f64::NAN, |v| v as f64);
     wb.add_array_item_array();
     wb.add_array_item_string(&*row.name);
-    wb.add_array_item_string(if row.is_virtual {
-        "virtual"
-    } else {
-        "physical"
-    });
+    wb.add_array_item_string(row.kind);
     wb.add_array_item_string(if row.in_container { "cgroup" } else { "host" });
-    wb.add_array_item_string(if row.carrier_up { "up" } else { "down" });
+    wb.add_array_item_string(row.carrier);
     wb.add_array_item_string(row.operstate);
     wb.add_array_item_string(row.duplex);
     wb.add_array_item_double(positive(row.speed));

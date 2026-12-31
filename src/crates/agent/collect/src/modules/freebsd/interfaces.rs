@@ -375,19 +375,16 @@ impl Interface {
         }
     }
 
-    /// The row of the Function. The table knows only physical and virtual interfaces, and a link that is up or not.
+    /// The row of the Function.
     fn row(&self) -> Option<Row> {
         let last = self.last.as_ref()?;
         Some(Row {
             name: self.name.clone(),
-            is_virtual: !self.physical,
+            // what is not in the setting for physical ones need not be virtual
+            kind: if self.physical { "physical" } else { "unknown" },
             in_container: false,
-            carrier_up: last.counters.link == Link::Up,
-            operstate: match last.operstate {
-                Link::Up => "up",
-                Link::Down => "down",
-                Link::Unknown => "unknown",
-            },
+            carrier: word(last.counters.link),
+            operstate: word(last.operstate),
             duplex: match last.duplex {
                 Duplex::Full => "full",
                 Duplex::Half => "half",
@@ -397,6 +394,14 @@ impl Interface {
             mtu: Some(last.counters.mtu.into()),
             traffic: self.traffic.clone(),
         })
+    }
+}
+
+fn word(link: Link) -> &'static str {
+    match link {
+        Link::Up => "up",
+        Link::Down => "down",
+        Link::Unknown => "unknown",
     }
 }
 

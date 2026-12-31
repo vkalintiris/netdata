@@ -2,7 +2,7 @@
 //! Programs at a fixed path of which nobody but root can change any part.
 
 use std::fs::File;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open as open_path, openat};
@@ -28,15 +28,21 @@ pub fn open(path: &str) -> Result<File, Untrusted> {
     if parts.next() != Some(Component::RootDir) {
         return Err(Untrusted::Unsafe);
     }
-    let mut current = open_path("/", flags, Mode::empty()).map_err(|_| Untrusted::Unsafe)?;
+    // The name of what is open. It leads to the same file, since nobody else can change the directories above it.
+    let mut place = PathBuf::from("/");
+    let mut current = open_path(&place, flags, Mode::empty()).map_err(|_| Untrusted::Unsafe)?;
     let mut status = fstat(&current).map_err(|_| Untrusted::Unsafe)?;
     for part in parts {
-        if !is_directory(&status) || !only_root_can_change(&status) {
+        if !is_directory(&status)
+            || !only_root_can_change(&status)
+            || platform::may_have_hidden_rights(&place)
+        {
             return Err(Untrusted::Unsafe);
         }
         let Component::Normal(name) = part else {
             return Err(Untrusted::Unsafe);
         };
+        place.push(name);
         current = openat(&current, name, flags, Mode::empty()).map_err(|error| match error {
             Errno::ENOENT => Untrusted::Missing,
             _ => Untrusted::Unsafe,
@@ -47,7 +53,10 @@ pub fn open(path: &str) -> Result<File, Untrusted> {
         }
     }
 
-    if only_root_can_change(&status) && is_plain_program(&status) {
+    if only_root_can_change(&status)
+        && !platform::may_have_hidden_rights(&place)
+        && is_plain_program(&status)
+    {
         Ok(File::from(current))
     } else {
         Err(Untrusted::Unsafe)

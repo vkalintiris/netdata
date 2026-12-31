@@ -187,7 +187,20 @@ fn is_of_root(path: &Path) -> bool {
         && path.ancestors().all(|part| {
             std::fs::symlink_metadata(part)
                 .is_ok_and(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
+                && !may_have_hidden_rights(part)
         })
+}
+
+/// Whether others may change a directory although its mode says no. On Linux the mode tells it.
+#[cfg(target_os = "linux")]
+fn may_have_hidden_rights(_: &Path) -> bool {
+    false
+}
+
+/// An NFSv4 access control list, as on ZFS, can say more than the mode.
+#[cfg(target_os = "freebsd")]
+fn may_have_hidden_rights(directory: &Path) -> bool {
+    exec_helpers::sys::has_nfs4_acl(directory).unwrap_or(true)
 }
 
 #[derive(Clone, Copy)]
@@ -209,7 +222,7 @@ fn is_mount_of(path: &Path, kind: Kind) -> io::Result<bool> {
                 Kind::Sys => SYSFS_MAGIC,
             })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "freebsd")]
     {
         let _ = kind;
         Ok(matches!(

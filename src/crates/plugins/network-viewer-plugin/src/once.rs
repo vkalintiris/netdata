@@ -10,7 +10,7 @@ use crate::{
     connections,
     functions::Sources,
     limits::Limits,
-    topology,
+    system, topology,
 };
 
 /// How long `debug` waits for its answers.
@@ -24,13 +24,11 @@ pub fn test(plugin: &Plugin, sources: &Sources, test: &Test) -> Result<(), End> 
             let limits = Limits::new(test.timeout);
             topology::answer_within(sources, &test.words, Some(&payload), &limits)
         }
-        #[cfg(target_os = "freebsd")]
-        crate::network_protocols::NAME => {
-            // rates need some time
-            std::thread::sleep(Duration::from_secs(1));
-            crate::network_protocols::answer(&sources.protocols, &Limits::new(test.timeout))
+        name => {
+            let limits = Limits::new(test.timeout);
+            system::test(sources, name, &limits)
+                .unwrap_or_else(|| connections::answer(sources, &test.words, &limits))
         }
-        _ => connections::answer(sources, &test.words, &Limits::new(test.timeout)),
     };
     plugin.output.send(&answer.body);
     plugin.output.send(b"\n");
