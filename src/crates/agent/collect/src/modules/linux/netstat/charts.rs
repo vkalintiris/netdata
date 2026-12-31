@@ -4,7 +4,7 @@
 use nd_base::ChartType;
 
 use super::counters::Net;
-use crate::{ChartDef, Switch, Toggle, dim};
+use crate::{ChartDef, Switch, Toggle, Value, dim};
 
 /// Every chart is a line unless it says otherwise, and `auto` without a test.
 #[allow(clippy::too_many_arguments)]
@@ -205,7 +205,7 @@ pub(super) static NETSTAT_CHARTS: [ChartDef<Net>; 13] = [
                 .incremental(|n| n.tcpext_tcpsack_reorder.into()),
             dim("TCPFACKReorder")
                 .named("fack")
-                .incremental(|n| n.tcpext_tcpfack_reorder.into()),
+                .incremental(|n| Value::or_absent(n.tcpext_tcpfack_reorder)),
             dim("TCPRenoReorder")
                 .named("reno")
                 .incremental(|n| n.tcpext_tcp_reno_reorder.into()),
@@ -594,7 +594,7 @@ pub(super) static SNMP_CHARTS: [ChartDef<Net>; 16] = [
             dim("InErrors").incremental(|n| n.udp_in_errors.into()),
             dim("NoPorts").incremental(|n| n.udp_no_ports.into()),
             dim("InCsumErrors").incremental(|n| n.udp_in_csum_errors.into()),
-            dim("IgnoredMulti").incremental(|n| n.udp_ignored_multi.into()),
+            dim("IgnoredMulti").incremental(|n| Value::or_absent(n.udp_ignored_multi)),
         ],
     ),
     ChartDef {
@@ -633,7 +633,7 @@ pub(super) static SNMP_CHARTS: [ChartDef<Net>; 16] = [
                 dim("InErrors").incremental(|n| n.udplite_in_errors.into()),
                 dim("NoPorts").incremental(|n| n.udplite_no_ports.into()),
                 dim("InCsumErrors").incremental(|n| n.udplite_in_csum_errors.into()),
-                dim("IgnoredMulti").incremental(|n| n.udplite_ignored_multi.into()),
+                dim("IgnoredMulti").incremental(|n| Value::or_absent(n.udplite_ignored_multi)),
             ],
         )
     },
@@ -780,7 +780,7 @@ pub(super) static SNMP6_CHARTS: [ChartDef<Net>; 22] = [
             dim("InErrors").incremental(|n| n.udp6_in_errors.into()),
             dim("NoPorts").incremental(|n| n.udp6_no_ports.into()),
             dim("InCsumErrors").incremental(|n| n.udp6_in_csum_errors.into()),
-            dim("IgnoredMulti").incremental(|n| n.udp6_ignored_multi.into()),
+            dim("IgnoredMulti").incremental(|n| Value::or_absent(n.udp6_ignored_multi)),
         ],
     ),
     ChartDef {

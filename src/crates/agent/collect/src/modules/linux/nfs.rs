@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/net/rpc/nfs`: the NFS client. A section of the file is shown when something in it is not zero.
 
-use nd_base::Algorithm;
-
 use super::proc_module;
 use crate::{
-    ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Value, dim, number,
+    ChartDef, Charts, Cx, DynChart, Env, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, Switch, Value, dim, dyn_dim, number,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/net/rpc/nfs", "nfs", Start::Module(start));
@@ -156,17 +154,9 @@ pub(super) fn counts<'a>(
     {
         return;
     }
-    let dims = names.zip(values).map(|(name, value)| DynDim {
-        spec: DimensionSpec {
-            id: name,
-            name: "",
-            algorithm: Algorithm::Incremental,
-            multiplier: 1,
-            divisor: 1,
-            hidden: false,
-        },
-        value: value.into(),
-    });
+    let dims = names
+        .zip(values)
+        .map(|(name, value)| dyn_dim(name).incremental(value));
     chart.update(cx, dims);
 }
 

@@ -126,5 +126,6 @@ const fn proc_module(name: &'static str, job: &'static str, start: Start) -> Mod
         own_section: "",
         thread: "P[proc]",
         start,
+        on_end: None,
     }
 }

@@ -17,13 +17,10 @@ use crate::{
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
     thread: "P[proc netdev]",
-    ..proc_module(
-        "/proc/net/dev",
-        "netdev",
-        Start::ModuleWithRows(start, |shared| {
-            shared.network_interfaces.publish(&mut Vec::new());
-        }),
-    )
+    on_end: Some(|shared| {
+        shared.network_interfaces.publish(&mut Vec::new());
+    }),
+    ..proc_module("/proc/net/dev", "netdev", Start::Module(start))
 };
 
 /// A counter for each direction.

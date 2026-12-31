@@ -9,7 +9,7 @@ use std::{
 use super::{cgroups, diskspace, diskstats};
 use crate::{
     Body, Cx, Env, Failure, MemoryOptions, Module, ModuleDef, Reading, Recorder, Running, Setup,
-    Shared, Start, modules, network_interfaces::Row, start,
+    Start, modules, network_interfaces::Row, start,
 };
 
 /// A row for each Function of the collectors.
@@ -97,17 +97,12 @@ fn definition(name: &str) -> &'static ModuleDef {
     modules::ALL.iter().find(|def| def.name == name).unwrap()
 }
 
-/// Runs the module `name` of the daemon until `done`, with a start of the test in place of its own. `start_it` gets what
-/// takes the rows of the module away. Returns what has rows after the stop.
-fn rows_after(
-    name: &str,
-    start_it: impl Fn(fn(&Shared)) -> Start,
-    done: impl Fn(&Setup, &Running) -> bool,
-) -> [bool; 4] {
+/// Runs the module `name` of the daemon until `done`, with a start of the test in place of its own. Returns what has rows after the stop.
+fn rows_after(name: &str, start_it: Start, done: impl Fn(&Setup, &Running) -> bool) -> [bool; 4] {
     let setup = Setup::bare(MemoryOptions::new([]), "/nonexistent".into(), 1);
     let def = definition(name);
     let def = ModuleDef {
-        start: start_it(def.start.on_end().unwrap()),
+        start: start_it,
         enabled: true,
         ..*def
     };
@@ -125,7 +120,7 @@ fn rows_after(
 fn each_module_takes_its_own_rows_away_when_it_ends() {
     let with_rows: Vec<&str> = modules::ALL
         .iter()
-        .filter(|def| def.start.on_end().is_some())
+        .filter(|def| def.on_end.is_some())
         .map(|def| def.name)
         .collect();
     let mut expected = WITH_ROWS;
@@ -139,7 +134,7 @@ fn each_module_takes_its_own_rows_away_when_it_ends() {
             scope.spawn(move || {
                 let others = WITH_ROWS.map(|other| other != name);
                 let gone = |setup: &Setup, _: &Running| rows(setup) == others;
-                let start_it = |on_end| Start::ModuleWithRows(module::<1>, on_end);
+                let start_it = Start::Module(module::<1>);
                 assert_eq!(rows_after(name, start_it, gone), others, "{name}");
             });
         }
@@ -154,14 +149,13 @@ fn rows_go_however_a_module_ends_and_stay_at_the_stop() {
     let name = WITH_ROWS[0];
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            let start_it = |on_end| Start::ModuleWithRows(module::<0>, on_end);
+            let start_it = Start::Module(module::<0>);
             assert_eq!(rows_after(name, start_it, ran_twice), [true; 4]);
         });
-        type OfTest = fn(fn(&Shared)) -> Start;
-        let ends: [OfTest; 3] = [
-            |on_end| Start::ModuleWithRows(module::<2>, on_end),
-            |on_end| Start::LoopWithRows(looping::<false>, on_end),
-            |on_end| Start::LoopWithRows(looping::<true>, on_end),
+        let ends = [
+            Start::Module(module::<2>),
+            Start::Loop(looping::<false>),
+            Start::Loop(looping::<true>),
         ];
         for start_it in ends {
             scope.spawn(move || assert_eq!(rows_after(name, start_it, gone), OTHERS));

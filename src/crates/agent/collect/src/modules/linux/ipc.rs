@@ -3,13 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use nd_base::Algorithm;
-
 use super::proc_module;
 use crate::{
-    ChartDef, Charts, Cx, DimensionSpec, DynChart, DynDim, Env, Every, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, common::SEMAPHORES, dim, number,
-    read_once, sys,
+    ChartDef, Charts, Cx, DynChart, Env, Every, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, Switch, Toggle, common::SEMAPHORES, dim, dyn_dim, number, read_once, sys,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("ipc", "ipc", Start::Module(start));
@@ -173,20 +170,9 @@ impl Queues {
             self.bytes.obsolete();
             return Ok(false);
         }
-        let dimension = |id, value: u64| DynDim {
-            spec: DimensionSpec {
-                id,
-                name: "",
-                algorithm: Algorithm::Absolute,
-                multiplier: 1,
-                divisor: 1,
-                hidden: false,
-            },
-            value: Value::from(value),
-        };
-        let messages = queues(text).map(|(id, _, messages)| dimension(id, messages));
+        let messages = queues(text).map(|(id, _, messages)| dyn_dim(id).absolute(messages));
         self.messages.update(cx, messages);
-        let bytes = queues(text).map(|(id, bytes, _)| dimension(id, bytes));
+        let bytes = queues(text).map(|(id, bytes, _)| dyn_dim(id).absolute(bytes));
         self.bytes.update(cx, bytes);
         Ok(true)
     }

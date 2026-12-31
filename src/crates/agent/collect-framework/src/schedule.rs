@@ -10,7 +10,10 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU64, AtomicUsize,
+            Ordering::{Acquire, Relaxed, Release},
+        },
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -166,19 +169,12 @@ pub trait Module {
 /// [`Failure::Skip`] they are called again each minute, since something may be missing only while the host starts; so they
 /// start helpers last. [`Failure::Disable`] is for what will not come.
 ///
-/// A module with rows for a Function also says how to take them away. That is done when it does not run again while the
-/// program goes on: nothing would update them, and they would show their last values for good.
-///
 /// `X` is what the modules share, [`Setup::shared`].
 pub enum Start<X = ()> {
     /// It is called at each tick.
     Module(StartModule<X>),
     /// It has a loop of its own.
     Loop(StartLoop<X>),
-    /// [`Start::Module`], and what takes its rows away.
-    ModuleWithRows(StartModule<X>, fn(&X)),
-    /// [`Start::Loop`], and what takes its rows away.
-    LoopWithRows(StartLoop<X>, fn(&X)),
 }
 
 // derived ones would ask the same of `X`
@@ -198,16 +194,8 @@ impl<X> Start<X> {
     /// What makes the module, when it is called at ticks.
     pub fn module(self) -> Option<StartModule<X>> {
         match self {
-            Self::Module(start) | Self::ModuleWithRows(start, _) => Some(start),
-            Self::Loop(_) | Self::LoopWithRows(..) => None,
-        }
-    }
-
-    /// What takes the rows of the module away, when it has some.
-    pub fn on_end(self) -> Option<fn(&X)> {
-        match self {
-            Self::Module(_) | Self::Loop(_) => None,
-            Self::ModuleWithRows(_, on_end) | Self::LoopWithRows(_, on_end) => Some(on_end),
+            Self::Module(start) => Some(start),
+            Self::Loop(_) => None,
         }
     }
 }
@@ -237,6 +225,9 @@ pub struct ModuleDef<X = ()> {
     /// Modules with the same thread run one after the other, in the order of the list.
     pub thread: &'static str,
     pub start: Start<X>,
+    /// For a module with rows for a Function: what takes them away. That is done when it does not run again while the
+    /// program goes on: nothing would update them, and they would show their last values for good.
+    pub on_end: Option<fn(&X)>,
 }
 
 impl<X> Clone for ModuleDef<X> {
@@ -275,6 +266,7 @@ impl<X> ModuleDef<X> {
             own_section: name,
             thread: THREAD,
             start,
+            on_end: None,
         }
     }
 
@@ -512,7 +504,8 @@ struct Alive {
 
 impl Drop for Alive {
     fn drop(&mut self) {
-        self.count.fetch_sub(1, Relaxed);
+        // who sees that all threads ended sees also what they said
+        self.count.fetch_sub(1, Release);
         self.stop.wake();
     }
 }
@@ -794,8 +787,8 @@ impl<X: Send + Sync + 'static> Waiting<X> {
         let _span =
             tracing::error_span!("collector", source = "collector", module = def.name).entered();
         let start = || match def.start {
-            Start::Module(start) | Start::ModuleWithRows(start, _) => start(&env).map(Some),
-            Start::Loop(start) | Start::LoopWithRows(start, _) => {
+            Start::Module(start) => start(&env).map(Some),
+            Start::Loop(start) => {
                 let body = start(&env)?;
                 start_loop(thread, &def, setup, body);
                 Ok(None)
@@ -821,7 +814,7 @@ impl<X: Send + Sync + 'static> Waiting<X> {
                 return Started::Runs(Slot {
                     module,
                     name: def.name,
-                    on_end: def.start.on_end(),
+                    on_end: def.on_end,
                     every: Every::new(every),
                     update_every,
                     last: None,
@@ -861,7 +854,7 @@ fn start_loop<X: Send + Sync + 'static>(
     body: Body,
 ) {
     let shared = setup.clone();
-    let on_end = def.start.on_end();
+    let on_end = def.on_end;
     let body = move |worker: &Worker| {
         let ended = catch_unwind(AssertUnwindSafe(|| body(worker)));
         // at the stop of the daemon the rows stay
@@ -976,7 +969,8 @@ impl<X> Running<X> {
     }
     /// All threads ended by themselves, because no module can work here any more. So it is too when no module was started.
     pub fn is_over(&self) -> bool {
-        self.setup.threads.alive.load(Relaxed) == 0
+        // as at the drop of `Alive`: what the threads said is seen too
+        self.setup.threads.alive.load(Acquire) == 0
     }
     /// Why modules do not run any more, as `name: reason, name: reason`. Empty when none said a reason.
     pub fn why_over(&self) -> String {

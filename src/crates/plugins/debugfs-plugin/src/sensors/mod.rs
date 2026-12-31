@@ -35,11 +35,8 @@ pub const MODULE: ModuleDef<Shared> = ModuleDef {
     thread: "SENSORS",
     // the start reads all sensors several times, and some buses take seconds for each
     patience: 600,
-    ..ModuleDef::new(
-        "debugfs",
-        "libsensors",
-        Start::ModuleWithRows(start, |shared| shared.sensors.rows.clear()),
-    )
+    on_end: Some(|shared| shared.sensors.rows.clear()),
+    ..ModuleDef::new("debugfs", "libsensors", Start::Module(start))
 };
 
 /// The intervals that sensors may be read at, when they answer too slowly for the one of the host.

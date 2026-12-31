@@ -6,14 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nd_base::Algorithm;
 use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
 
 use super::proc_module;
 use crate::{
-    ChartDef, Charts, Cx, Device, Devices, Dim, DimensionSpec, DynChart, DynDim, DynTable, Env,
-    Every, Factor, Failure, Instance, Module, ModuleDef, Section, Start, Switch, Table, Toggle,
-    Value, Var, dim, number, read_once,
+    ChartDef, Charts, Cx, Device, Devices, Dim, DynChart, DynTable, Env, Every, Factor, Failure,
+    Instance, Module, ModuleDef, Section, Start, Switch, Table, Toggle, Value, Var, dim, dyn_dim,
+    number, read_once,
 };
 
 pub(super) const MODULE: ModuleDef =
@@ -222,16 +221,10 @@ struct Group {
 impl Group {
     fn update(&mut self, cx: &Cx<'_>) {
         let dir = &self.dir;
-        let dims = self.counters.iter().map(|(file, name, direction)| DynDim {
-            spec: DimensionSpec {
-                id: name,
-                name: "",
-                algorithm: Algorithm::Incremental,
-                multiplier: *direction,
-                divisor: 1,
-                hidden: false,
-            },
-            value: Value::or_gap(value(&dir.join(file))),
+        let dims = self.counters.iter().map(|(file, name, direction)| {
+            dyn_dim(name)
+                .scale(*direction, 1)
+                .incremental(Value::or_gap(value(&dir.join(file))))
         });
         self.chart.update(cx, dims);
     }

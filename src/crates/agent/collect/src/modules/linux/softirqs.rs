@@ -3,8 +3,8 @@
 
 use super::proc_module;
 use crate::{
-    ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number,
+    ChartDef, Cx, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, Switch, Toggle, dyn_dim, number,
 };
 
 use super::interrupts::{MAX_NAME, cpu_count, per_core_instance, truncated};
@@ -67,17 +67,9 @@ fn rows<'a>(
 }
 
 fn dimension(id: &str, value: u64) -> DynDim<'_> {
-    DynDim {
-        spec: DimensionSpec {
-            id,
-            name: truncated(id, MAX_NAME),
-            algorithm: nd_base::Algorithm::Incremental,
-            multiplier: 1,
-            divisor: 1,
-            hidden: false,
-        },
-        value: Value::from(value),
-    }
+    dyn_dim(id)
+        .named(truncated(id, MAX_NAME))
+        .incremental(value)
 }
 
 impl Module for Softirqs {

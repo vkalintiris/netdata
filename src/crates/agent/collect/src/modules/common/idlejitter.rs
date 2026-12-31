@@ -17,6 +17,7 @@ pub(in crate::modules) const MODULE: ModuleDef = ModuleDef {
     own_section: "plugin:idlejitter",
     thread: "P[idlejitter]",
     start: Start::Loop(start),
+    on_end: None,
 };
 
 const SLEEP_MS: i64 = 20;

@@ -18,6 +18,7 @@ pub(in crate::modules) const MODULE: ModuleDef = ModuleDef {
     own_section: "plugin:timex",
     thread: "P[timex]",
     start: Start::Loop(start),
+    on_end: None,
 };
 
 const STA_UNSYNC: i32 = libc::STA_UNSYNC;

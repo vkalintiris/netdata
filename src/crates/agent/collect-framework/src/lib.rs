@@ -72,8 +72,8 @@
 //!   another [`ModuleDef::thread`]. The loop returns when [`Worker::next`] says None or the [`Stop`] is set, and does its work
 //!   in [`Worker::work`], so that it is counted and sent. [`Rig`] cannot run it.
 //! - **Rows for a Function.** The module keeps them in what is shared, as [`Reading`]s and not as values, since another
-//!   thread reads them: [`function_table`]. The module starts with [`Start::ModuleWithRows`] or [`Start::LoopWithRows`], which
-//!   say what takes the rows away when it ends.
+//!   thread reads them: [`function_table`]. [`ModuleDef::on_end`] says what takes the rows away when
+//!   the module ends.
 //! - **Documentation.** A new chart or option goes into the `metadata.yaml` of its plugin, under `src/collectors/`.
 //! - **Tests** use [`Rig`] with files in a temporary directory.
 //!

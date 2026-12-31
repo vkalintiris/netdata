@@ -311,3 +311,49 @@ fn helpers_have_the_environment_of_all_children() {
         NameAnswer::Exited(Some(0), Some("/etc/x /host 5000".to_owned()))
     );
 }
+
+#[test]
+fn the_counts_of_the_events_that_centos_7_leaves_at_zero_come_from_the_own_lines() {
+    // memory.stat of a service on Linux 3.10
+    let stat = "cache 0\nrss 1384448\npgpgin 623\npgpgout 285\npgfault 2769\npgmajfault 0\n\
+                total_cache 0\ntotal_rss 1384448\ntotal_pgpgin 0\ntotal_pgpgout 0\ntotal_pgfault 0\n\
+                total_pgmajfault 0\ntotal_inactive_file 0\n";
+    let files = [
+        ("cpuacct/docker/web/cpuacct.stat", "user 6\nsystem 3\n"),
+        ("cpuacct/docker/web/cgroup.procs", ""),
+        ("memory/docker/web/memory.usage_in_bytes", "2097152\n"),
+        ("memory/docker/web/memory.stat", stat),
+        ("memory/docker/web/cgroup.procs", ""),
+    ];
+    let mut f = Fixture::new(false, &files);
+    f.collect();
+    assert_eq!(f.values("web", "pgfaults"), all(&[2769, 0]));
+    assert_eq!(f.values("web", "mem_activity"), all(&[623, 285]));
+    // no lines of writeback and dirty memory, no chart
+    assert!(f.chart("web", "writeback").is_none());
+
+    // a parent without tasks of its own: the totals count
+    f.write(
+        "memory/docker/web/memory.stat",
+        "pgpgin 0\npgfault 0\ntotal_pgpgin 700\ntotal_pgpgout 300\ntotal_pgfault 2800\ntotal_pgmajfault 1\n",
+    );
+    f.collect();
+    assert_eq!(f.values("web", "pgfaults"), all(&[2800, 1]));
+    assert_eq!(f.values("web", "mem_activity"), all(&[700, 300]));
+}
+
+#[test]
+fn a_file_that_is_not_there_at_the_discovery_is_not_read() {
+    // as a cgroup of Linux 7.2 below a parent without the cpu controller
+    let mut files = unified_cgroup("docker/web");
+    files.retain(|(path, _)| !path.ends_with("cpu.max"));
+    let files: Vec<_> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let mut f = Fixture::new(true, &files);
+    // the collector looks for the files at its first update
+    f.collect();
+    f.write("docker/web/cpu.max", "50000 100000\n");
+    f.collect();
+    f.collect();
+    assert!(f.chart("web", "cpu").is_some());
+    assert!(f.chart("web", "cpu_limit").is_none());
+}

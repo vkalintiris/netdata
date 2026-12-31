@@ -53,7 +53,7 @@ fn detail(s: &Sample, value: u64) -> Value {
     Value::or_gap(s.values.detail.updated.then_some(value))
 }
 
-/// Dirty memory and swap of the details exist only where the kernel counts them.
+/// Dirty memory, writeback and swap of the details exist only where the kernel counts them.
 fn if_counted(s: &Sample, value: Option<u64>) -> Value {
     match value {
         None => Value::Absent,
@@ -139,7 +139,7 @@ const WRITEBACK_DIMS: [Dim<Sample>; 2] = [
         .absolute(|s: &Sample| if_counted(s, s.values.detail.dirty)),
     dim("writeback")
         .scale(1, MIB)
-        .absolute(|s: &Sample| detail(s, s.values.detail.writeback)),
+        .absolute(|s: &Sample| if_counted(s, s.values.detail.writeback)),
 ];
 
 /// Version 2 does not count pages that were paged.

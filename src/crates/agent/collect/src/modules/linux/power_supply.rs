@@ -7,12 +7,10 @@ use std::{
     time::Duration,
 };
 
-use nd_base::Algorithm;
-
 use super::proc_module;
 use crate::{
-    Attribute, ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, DynTable,
-    Env, Failure, Instance, Module, ModuleDef, Start, Table, common, dim, number,
+    Attribute, ChartDef, Charts, Cx, Device, Devices, DynChart, DynTable, Env, Failure, Instance,
+    Module, ModuleDef, Start, Table, common, dim, dyn_dim, number,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module(
@@ -167,17 +165,7 @@ impl Values {
             .files
             .iter()
             .zip(&self.read)
-            .map(|((name, _), value)| DynDim {
-                spec: DimensionSpec {
-                    id: name,
-                    name: "",
-                    algorithm: Algorithm::Absolute,
-                    multiplier: 1,
-                    divisor: 1_000_000,
-                    hidden: false,
-                },
-                value: (*value).into(),
-            });
+            .map(|((name, _), value)| dyn_dim(name).scale(1, 1_000_000).absolute(*value));
         self.chart.update(cx, dims);
     }
 }

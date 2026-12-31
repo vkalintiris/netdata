@@ -124,7 +124,7 @@ impl Files {
                 let file = |name: &str| existing(at.join(name));
                 files.cpu = file("cpu.stat");
                 if files.cpu.is_some() && !cgroup.service {
-                    files.quota = Some(at.join("cpu.max"));
+                    files.quota = file("cpu.max");
                 }
                 files.shares = shares.then(|| file("cpu.weight")).flatten();
                 files.usage = file("memory.current");
@@ -154,9 +154,10 @@ impl Files {
                     files.cpu = existing(at.join("cpuacct.stat"));
                     if !cgroup.service {
                         if files.cpu.is_some() {
-                            files.cpuset = Some(directory(cpuset, &cgroup.id).join("cpuset.cpus"));
-                            files.period = Some(at.join("cpu.cfs_period_us"));
-                            files.quota = Some(at.join("cpu.cfs_quota_us"));
+                            files.cpuset =
+                                existing(directory(cpuset, &cgroup.id).join("cpuset.cpus"));
+                            files.period = existing(at.join("cpu.cfs_period_us"));
+                            files.quota = existing(at.join("cpu.cfs_quota_us"));
                         }
                         files.throttling = existing(at.join("cpu.stat"));
                         files.shares = shares.then(|| existing(at.join("cpu.shares"))).flatten();
@@ -255,7 +256,7 @@ pub(super) struct MemoryDetail {
     pub rss_huge: u64,
     /// `file` of version 2.
     pub mapped_file: u64,
-    pub writeback: u64,
+    pub writeback: Option<u64>,
     pub dirty: Option<u64>,
     pub swap: Option<u64>,
     pub pgpgin: u64,
@@ -269,6 +270,9 @@ impl MemoryDetail {
     fn take(&mut self, text: &str, unified: bool) {
         // the first line with a key counts
         let mut taken = 0_u32;
+        // Version 1 also counts the events of the cgroup alone, without its children. Some kernels (CentOS 7) keep the
+        // `total_` lines of these at zero; on others a total is never below its own line.
+        let mut own = [0_u64; 4];
         for [key, value] in text.lines().filter_map(|line| WORDS.first(line)) {
             let value = number(value);
             let (bit, to) = match (unified, key) {
@@ -276,7 +280,9 @@ impl MemoryDetail {
                 (false, "total_rss") => (1, &mut self.rss),
                 (false, "total_rss_huge") => (2, &mut self.rss_huge),
                 (false, "total_mapped_file") | (true, "file") => (3, &mut self.mapped_file),
-                (false, "total_writeback") | (true, "file_writeback") => (4, &mut self.writeback),
+                (false, "total_writeback") | (true, "file_writeback") => {
+                    (4, self.writeback.get_or_insert(0))
+                }
                 (false, "total_dirty") | (true, "file_dirty") => (5, self.dirty.get_or_insert(0)),
                 (false, "total_swap") => (6, self.swap.get_or_insert(0)),
                 (false, "total_pgpgin") => (7, &mut self.pgpgin),
@@ -291,12 +297,25 @@ impl MemoryDetail {
                 (true, "slab") => (14, &mut self.slab),
                 (true, "sock") => (15, &mut self.sock),
                 (true, "anon_thp") => (16, &mut self.anon_thp),
+                (false, "pgpgin") => (17, &mut own[0]),
+                (false, "pgpgout") => (18, &mut own[1]),
+                (false, "pgfault") => (19, &mut own[2]),
+                (false, "pgmajfault") => (20, &mut own[3]),
                 _ => continue,
             };
             if taken & (1 << bit) == 0 {
                 taken |= 1 << bit;
                 *to = value;
             }
+        }
+        let events = [
+            &mut self.pgpgin,
+            &mut self.pgpgout,
+            &mut self.pgfault,
+            &mut self.pgmajfault,
+        ];
+        for (total, own) in events.into_iter().zip(own) {
+            *total = (*total).max(own);
         }
         self.updated = true;
     }

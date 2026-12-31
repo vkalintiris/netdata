@@ -87,6 +87,7 @@ const fn freebsd_module(name: &'static str, job: &'static str, start: Start) -> 
         own_section: "",
         thread: "P[freebsd]",
         start,
+        on_end: None,
     }
 }
 

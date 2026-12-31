@@ -63,6 +63,11 @@ fn with(enabled: bool, value: u64) -> Value {
     Value::or_absent(enabled.then_some(value))
 }
 
+/// With KSM, on a kernel that counts it.
+fn of_ksm(v: &VmStat, value: Option<u64>) -> Value {
+    Value::or_absent(value.filter(|_| v.ksm))
+}
+
 pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
     pages(area(chart(
         "swapio",
@@ -156,8 +161,8 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1303,
         on_demand("kernel same memory"),
         &[
-            page("swapin", 1, |v| with(v.ksm, v.ksm_swpin_copy)),
-            page("write", 1, |v| with(v.ksm, v.cow_ksm)),
+            page("swapin", 1, |v| of_ksm(v, v.ksm_swpin_copy)),
+            page("write", 1, |v| of_ksm(v, v.cow_ksm)),
         ],
     )),
     chart(
@@ -167,13 +172,13 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1252,
         on_demand("transparent huge pages"),
         &[
-            dim("alloc").incremental(|v: &VmStat| v.thp_fault_alloc.into()),
+            dim("alloc").incremental(|v: &VmStat| Value::or_absent(v.thp_fault_alloc)),
             dim("fallback")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_fault_fallback.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_fault_fallback)),
             dim("fallback_charge")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_fault_fallback_charge.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_fault_fallback_charge)),
         ],
     ),
     chart(
@@ -183,14 +188,14 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1253,
         on_demand("transparent huge pages"),
         &[
-            dim("alloc").incremental(|v: &VmStat| v.thp_file_alloc.into()),
+            dim("alloc").incremental(|v: &VmStat| Value::or_absent(v.thp_file_alloc)),
             dim("fallback")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_file_fallback.into()),
-            dim("mapped").incremental(|v: &VmStat| v.thp_file_mapped.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_file_fallback)),
+            dim("mapped").incremental(|v: &VmStat| Value::or_absent(v.thp_file_mapped)),
             dim("fallback_charge")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_file_fallback_charge.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_file_fallback_charge)),
         ],
     ),
     chart(
@@ -200,10 +205,10 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1254,
         on_demand("transparent huge pages"),
         &[
-            dim("alloc").incremental(|v: &VmStat| v.thp_zero_page_alloc.into()),
+            dim("alloc").incremental(|v: &VmStat| Value::or_absent(v.thp_zero_page_alloc)),
             dim("failed")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_zero_page_alloc_failed.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_zero_page_alloc_failed)),
         ],
     ),
     chart(
@@ -213,10 +218,10 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1255,
         on_demand("transparent huge pages"),
         &[
-            dim("alloc").incremental(|v: &VmStat| v.thp_collapse_alloc.into()),
+            dim("alloc").incremental(|v: &VmStat| Value::or_absent(v.thp_collapse_alloc)),
             dim("failed")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_collapse_alloc_failed.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_collapse_alloc_failed)),
         ],
     ),
     chart(
@@ -226,12 +231,13 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1256,
         on_demand("transparent huge pages"),
         &[
-            dim("split").incremental(|v: &VmStat| v.thp_split_page.into()),
+            dim("split").incremental(|v: &VmStat| Value::or_absent(v.thp_split_page)),
             dim("failed")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_split_page_failed.into()),
-            dim("split_pmd").incremental(|v: &VmStat| v.thp_split_pmd.into()),
-            dim("split_deferred").incremental(|v: &VmStat| v.thp_deferred_split_page.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_split_page_failed)),
+            dim("split_pmd").incremental(|v: &VmStat| Value::or_absent(v.thp_split_pmd)),
+            dim("split_deferred")
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_deferred_split_page)),
         ],
     ),
     chart(
@@ -241,10 +247,10 @@ pub(super) static CHARTS: [ChartDef<VmStat>; 14] = [
         1257,
         on_demand("transparent huge pages"),
         &[
-            dim("swapout").incremental(|v: &VmStat| v.thp_swpout.into()),
+            dim("swapout").incremental(|v: &VmStat| Value::or_absent(v.thp_swpout)),
             dim("fallback")
                 .scale(-1, 1)
-                .incremental(|v: &VmStat| v.thp_swpout_fallback.into()),
+                .incremental(|v: &VmStat| Value::or_absent(v.thp_swpout_fallback)),
         ],
     ),
     chart(

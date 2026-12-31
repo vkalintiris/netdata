@@ -40,7 +40,8 @@ pub(crate) const MODULE: ModuleDef = ModuleDef {
     patience: 0,
     own_section: "plugin:proc:diskspace",
     thread: "P[diskspace]",
-    start: Start::ModuleWithRows(start, |shared| shared.mount_points.clear()),
+    start: Start::Module(start),
+    on_end: Some(|shared| shared.mount_points.clear()),
 };
 
 const EXCLUDED_PATHS: &str = "/dev /dev/shm /proc/* /sys/* /var/run/user/* /run/lock /run/user/* /snap/* /var/lib/docker/* /var/lib/containers/storage/* /run/credentials/* /run/containerd/* /rpool /rpool/*";

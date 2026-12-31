@@ -314,3 +314,18 @@ fn conntrack_with_the_number_only() {
         .section("plugin:proc:/proc/net/stat/nf_conntrack");
     assert!(registered.contains(&("netfilter errors".into(), "no".into())));
 }
+
+#[test]
+fn netstat_has_no_dimension_for_a_counter_the_kernel_does_not_have() {
+    let netstat = "TcpExt: TCPSACKReorder TCPRenoReorder\nTcpExt: 1 2\n";
+    let snmp = "Udp: InDatagrams NoPorts\nUdp: 11 12\n";
+    let host = host(&[("proc/net/netstat", netstat), ("proc/net/snmp", snmp)]);
+    let rig = started("/proc/net/netstat", &host, []);
+    let ids = |chart: &str| -> Vec<String> {
+        let chart = rig.recorder.chart(chart).expect(chart);
+        chart.dimensions.iter().map(|d| d.id.clone()).collect()
+    };
+    let has = |chart: &str, id: &str| ids(chart).iter().any(|found| found == id);
+    assert!(!has("ip.tcpreorders", "TCPFACKReorder"));
+    assert!(!has("ipv4.udperrors", "IgnoredMulti"));
+}

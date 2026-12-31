@@ -170,10 +170,10 @@ pub(super) static CHARTS: [ChartDef<Meminfo>; 12] = [
                 .absolute(|m: &Meminfo| m.vmalloc_used.into()),
             dim("Percpu")
                 .scale(1, MIB)
-                .absolute(|m: &Meminfo| m.percpu.into()),
+                .absolute(|m: &Meminfo| Value::or_absent(m.percpu)),
             dim("KReclaimable")
                 .scale(1, MIB)
-                .absolute(|m: &Meminfo| m.reclaimable.into()),
+                .absolute(|m: &Meminfo| Value::or_absent(m.reclaimable)),
         ],
     )),
     stacked(chart(
@@ -224,7 +224,7 @@ pub(super) static CHARTS: [ChartDef<Meminfo>; 12] = [
                 .absolute(|m: &Meminfo| m.anon_huge.into()),
             dim("shmem")
                 .scale(1, MIB)
-                .absolute(|m: &Meminfo| m.shmem_huge.into()),
+                .absolute(|m: &Meminfo| Value::or_absent(m.shmem_huge)),
         ],
     )),
     chart(
@@ -237,15 +237,15 @@ pub(super) static CHARTS: [ChartDef<Meminfo>; 12] = [
             dim("shmem_pmd")
                 .named("ShmemPmdMapped")
                 .scale(1, MIB)
-                .absolute(|m: &Meminfo| m.shmem_pmd.into()),
+                .absolute(|m: &Meminfo| Value::or_absent(m.shmem_pmd)),
             dim("file")
                 .named("FileHugePages")
                 .scale(1, MIB)
-                .absolute(|m: &Meminfo| m.file_huge.into()),
+                .absolute(|m: &Meminfo| Value::or_absent(m.file_huge)),
             dim("file_pmd")
                 .named("FilePmdMapped")
                 .scale(1, MIB)
-                .absolute(|m: &Meminfo| m.file_pmd.into()),
+                .absolute(|m: &Meminfo| Value::or_absent(m.file_pmd)),
         ],
     ),
     chart(

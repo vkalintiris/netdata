@@ -5,11 +5,11 @@ use crate::Key;
 
 /// From each key of a file, the counter that keeps its value: one table for each section, or for the whole file.
 macro_rules! counters {
-    ($($table:ident { $($key:literal => $field:ident,)* })*) => {
-        /// The counters of the three files. A key that a kernel does not have stays zero.
+    ($($table:ident { $($key:literal => $field:ident $($some:ident)?,)* })*) => {
+        /// The counters of the three files. A key that a kernel does not have stays zero, or None for those marked `some`.
         #[derive(Default)]
         pub(super) struct Net {
-            $($(pub(super) $field: u64,)*)*
+            $($(pub(super) $field: counters!(@type $($some)?),)*)*
             /// Negative when there is no limit.
             pub(super) max_conn: i64,
             /// The files list UDP-Lite; Linux 7.1 removed it.
@@ -17,8 +17,13 @@ macro_rules! counters {
             pub(super) udplite6: bool,
         }
 
-        $(pub(super) static $table: &[Key<Net>] = &[$(($key, |n, v| n.$field = v),)*];)*
+        $(pub(super) static $table: &[Key<Net>] =
+            &[$(($key, |n, v| n.$field = counters!(@value v $($some)?)),)*];)*
     };
+    (@type) => { u64 };
+    (@type some) => { Option<u64> };
+    (@value $v:ident) => { $v };
+    (@value $v:ident some) => { Some($v) };
 }
 
 counters! {
@@ -43,7 +48,7 @@ counters! {
     }
 
     TCP_EXT {
-        "TCPFACKReorder" => tcpext_tcpfack_reorder,
+        "TCPFACKReorder" => tcpext_tcpfack_reorder some,
         "TCPSACKReorder" => tcpext_tcpsack_reorder,
         "TCPRenoReorder" => tcpext_tcp_reno_reorder,
         "TCPTSReorder" => tcpext_tcpts_reorder,
@@ -140,7 +145,7 @@ counters! {
         "RcvbufErrors" => udp_rcvbuf_errors,
         "SndbufErrors" => udp_sndbuf_errors,
         "InCsumErrors" => udp_in_csum_errors,
-        "IgnoredMulti" => udp_ignored_multi,
+        "IgnoredMulti" => udp_ignored_multi some,
     }
 
     UDP_LITE {
@@ -151,7 +156,7 @@ counters! {
         "RcvbufErrors" => udplite_rcvbuf_errors,
         "SndbufErrors" => udplite_sndbuf_errors,
         "InCsumErrors" => udplite_in_csum_errors,
-        "IgnoredMulti" => udplite_ignored_multi,
+        "IgnoredMulti" => udplite_ignored_multi some,
     }
 
     SNMP6 {
@@ -239,7 +244,7 @@ counters! {
         "Udp6RcvbufErrors" => udp6_rcvbuf_errors,
         "Udp6SndbufErrors" => udp6_sndbuf_errors,
         "Udp6InCsumErrors" => udp6_in_csum_errors,
-        "Udp6IgnoredMulti" => udp6_ignored_multi,
+        "Udp6IgnoredMulti" => udp6_ignored_multi some,
         "UdpLite6InDatagrams" => udp_lite6_in_datagrams,
         "UdpLite6NoPorts" => udp_lite6_no_ports,
         "UdpLite6InErrors" => udp_lite6_in_errors,

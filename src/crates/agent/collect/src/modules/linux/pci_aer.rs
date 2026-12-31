@@ -7,14 +7,13 @@ use std::{
 };
 
 use indexmap::IndexMap;
-use nd_base::Algorithm;
 
 use nd_text::sanitize;
 
 use super::proc_module;
 use crate::{
-    ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Value, number,
+    ChartDef, Cx, DynChart, DynTable, Env, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, Value, dyn_dim, number,
 };
 
 pub(super) const MODULE: ModuleDef =
@@ -133,17 +132,10 @@ impl Source {
                 }
             }
         }
-        let dims = self.counts.iter().map(|(name, count)| DynDim {
-            spec: DimensionSpec {
-                id: name,
-                name: "",
-                algorithm: Algorithm::Incremental,
-                multiplier: 1,
-                divisor: 1,
-                hidden: false,
-            },
-            value: Value::or_gap(*count),
-        });
+        let dims = self
+            .counts
+            .iter()
+            .map(|(name, count)| dyn_dim(name).incremental(Value::or_gap(*count)));
         self.chart.update(cx, dims);
     }
 }

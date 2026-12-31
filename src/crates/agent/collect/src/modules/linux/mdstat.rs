@@ -5,9 +5,8 @@ use std::path::PathBuf;
 
 use super::proc_module;
 use crate::{
-    ChartDef, Charts, Cx, Device, Devices, DimensionSpec, DynChart, DynDim, Env, Failure, Instance,
-    KeptFile, Module, ModuleDef, Separators, Start, Table, Toggle, Value, decimal, dim, number,
-    read_once,
+    ChartDef, Charts, Cx, Device, Devices, DynChart, Env, Failure, Instance, KeptFile, Module,
+    ModuleDef, Separators, Start, Table, Toggle, Value, decimal, dim, dyn_dim, number, read_once,
 };
 
 pub(super) const MODULE: ModuleDef = proc_module("/proc/mdstat", "mdstat", Start::Module(start));
@@ -315,17 +314,7 @@ impl Mdstat {
         let dims = now
             .map(|(name, failed)| (name, Value::from(failed)))
             .chain(gone)
-            .map(|(name, value)| DynDim {
-                spec: DimensionSpec {
-                    id: name,
-                    name: "",
-                    algorithm: nd_base::Algorithm::Absolute,
-                    multiplier: 1,
-                    divisor: 1,
-                    hidden: false,
-                },
-                value,
-            });
+            .map(|(name, value)| dyn_dim(name).absolute(value));
         self.health.update(cx, dims);
     }
 }

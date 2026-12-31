@@ -24,6 +24,7 @@ pub(super) const MODULE: ModuleDef = ModuleDef {
     own_section: "plugin:tc",
     thread: "P[tc]",
     start: Start::Loop(start),
+    on_end: None,
 };
 
 /// Where the helper is when the daemon did not say where its plugins are.

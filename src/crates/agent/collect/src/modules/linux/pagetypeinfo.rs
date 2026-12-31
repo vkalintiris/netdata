@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `/proc/pagetypeinfo`: the free memory by the size of its blocks. Only root can read it.
 
-use nd_base::Algorithm;
 use nd_text::pattern::{PrefixMode, Separators as PatternSeparators, SimplePattern};
 
 use super::proc_module;
 use crate::{
-    ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number, sys,
+    ChartDef, Cx, DynChart, DynTable, Env, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, Switch, Toggle, Value, dyn_dim, number, sys,
 };
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
@@ -76,21 +75,13 @@ impl Orders {
     }
 
     fn update(&self, chart: &mut DynChart, cx: &Cx<'_>, pages: Option<&[u64]>) {
-        let dims = self
-            .dims
-            .iter()
-            .enumerate()
-            .map(|(order, (id, name))| DynDim {
-                spec: DimensionSpec {
-                    id,
-                    name,
-                    algorithm: Algorithm::Absolute,
-                    multiplier: self.page_size,
-                    divisor: 1,
-                    hidden: false,
-                },
-                value: Value::or_gap(pages.and_then(|pages| pages.get(order).copied())),
-            });
+        let dims = self.dims.iter().enumerate().map(|(order, (id, name))| {
+            let value = Value::or_gap(pages.and_then(|pages| pages.get(order).copied()));
+            dyn_dim(id)
+                .named(name)
+                .scale(self.page_size, 1)
+                .absolute(value)
+        });
         chart.update(cx, dims);
     }
 }

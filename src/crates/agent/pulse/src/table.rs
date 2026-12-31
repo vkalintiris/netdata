@@ -19,6 +19,7 @@ const fn origin(plugin: &'static str, module: &'static str) -> ModuleDef {
         thread: "PULSE",
         // never started: the daemon calls Pulse::collect
         start: Start::Module(|_| Err(Failure::Disable(String::new()))),
+        on_end: None,
     }
 }
 

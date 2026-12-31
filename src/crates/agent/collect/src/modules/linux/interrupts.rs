@@ -3,12 +3,10 @@
 
 use std::{collections::BTreeMap, fmt::Write};
 
-use nd_base::Algorithm;
-
 use super::proc_module;
 use crate::{
-    ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile,
-    Module, ModuleDef, Separators, Start, Switch, Toggle, Value, number,
+    ChartDef, Cx, DynChart, DynDim, DynTable, Env, Failure, Instance, KeptFile, Module, ModuleDef,
+    Separators, Start, Switch, Toggle, dyn_dim, number,
 };
 
 pub(super) const MODULE: ModuleDef =
@@ -197,17 +195,7 @@ impl Parsed {
 }
 
 fn dimension<'a>(id: &'a str, name: &'a str, value: u64) -> DynDim<'a> {
-    DynDim {
-        spec: DimensionSpec {
-            id,
-            name,
-            algorithm: Algorithm::Incremental,
-            multiplier: 1,
-            divisor: 1,
-            hidden: false,
-        },
-        value: Value::from(value),
-    }
+    dyn_dim(id).named(name).incremental(value)
 }
 
 /// The CPUs of the columns of this file. It has only those that are online now, so their numbers may have holes.

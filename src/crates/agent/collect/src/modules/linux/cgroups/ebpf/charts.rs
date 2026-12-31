@@ -6,11 +6,9 @@
 
 use std::collections::HashMap;
 
-use nd_base::Algorithm;
-
 use super::{FD_SCALE, Reader, Round, Values};
 use crate::{
-    ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Instance, ModuleDef, Value,
+    ChartDef, Cx, DynChart, DynTable, Env, Instance, ModuleDef, dyn_dim,
     modules::linux::cgroups::{Cgroup, MODULE, Snapshot, collector::Source},
 };
 
@@ -313,8 +311,12 @@ impl Charted {
             bandwidth.update(
                 cx,
                 [
-                    dimension("received", value(net.bytes_received), 8, bits),
-                    dimension("sent", value(net.bytes_sent), 8, bits),
+                    dyn_dim("received")
+                        .scale(8, bits)
+                        .absolute(value(net.bytes_received)),
+                    dyn_dim("sent")
+                        .scale(8, bits)
+                        .absolute(value(net.bytes_sent)),
                 ],
             );
             one(cx, tcp_recv, "calls", value(net.tcp_received), divisor);
@@ -326,22 +328,8 @@ impl Charted {
     }
 }
 
-fn dimension(id: &'static str, value: i64, multiplier: i32, divisor: i32) -> DynDim<'static> {
-    DynDim {
-        spec: DimensionSpec {
-            id,
-            name: "",
-            algorithm: Algorithm::Absolute,
-            multiplier,
-            divisor,
-            hidden: false,
-        },
-        value: Value::from(value),
-    }
-}
-
 fn one(cx: &Cx<'_>, chart: &mut DynChart, id: &'static str, value: i64, divisor: i32) {
-    chart.update(cx, [dimension(id, value, 1, divisor)]);
+    chart.update(cx, [dyn_dim(id).scale(1, divisor).absolute(value)]);
 }
 
 pub(in crate::modules::linux::cgroups) struct Charts {

@@ -231,3 +231,46 @@ fn the_cache_of_zfs_that_shrinks_is_not_used_memory() {
     assert_eq!(ram.value("used"), Some(250 * 1024));
     assert_eq!(ram.value("cached"), Some(500 * 1024));
 }
+
+#[test]
+fn vmstat_has_only_what_the_kernel_counts() {
+    // lines of /proc/vmstat of Linux 3.10
+    let vmstat = "pgfault 6\npgmajfault 1\nthp_fault_alloc 45\nthp_fault_fallback 0\nthp_split 1\n\
+                  thp_zero_page_alloc 0\n";
+    let host = host(&[("proc/vmstat", vmstat), ("sys/kernel/mm/ksm/run", "1\n")]);
+    let section = "plugin:proc:/proc/vmstat";
+    let options = [
+        (section, "transparent huge pages", "yes"),
+        (section, "kernel same memory", "yes"),
+    ];
+    let rig = start("/proc/vmstat", &host, &options);
+    assert_eq!(values(&rig, "mem.thp_split"), owned(&[("split", 1)]));
+    assert_eq!(
+        values(&rig, "mem.thp_faults"),
+        owned(&[("alloc", 45), ("fallback", 0)])
+    );
+    for chart in ["mem.thp_file", "mem.thp_swapout", "mem.ksm_cow"] {
+        assert!(rig.recorder.chart(chart).is_none(), "{chart}");
+    }
+}
+
+#[test]
+fn meminfo_has_only_what_the_kernel_counts() {
+    // lines of /proc/meminfo of Linux 3.10
+    let meminfo = "MemTotal: 1882236 kB\nMemFree: 200000 kB\nSlab: 100000 kB\nSReclaimable: 60000 kB\n\
+                   SUnreclaim: 40000 kB\nAnonHugePages: 38912 kB\n";
+    let host = host(&[("proc/meminfo", meminfo)]);
+    let options = [("plugin:proc:/proc/meminfo", "transparent hugepages", "yes")];
+    let rig = start("/proc/meminfo", &host, &options);
+    let ids = |chart: &str| -> Vec<String> {
+        values(&rig, chart).into_iter().map(|(id, _)| id).collect()
+    };
+    assert_eq!(ids("mem.thp"), ["anonymous"]);
+    assert!(rig.recorder.chart("mem.thp_details").is_none());
+    let kernel = ids("mem.kernel");
+    assert!(
+        kernel
+            .iter()
+            .all(|id| id != "Percpu" && id != "KReclaimable")
+    );
+}

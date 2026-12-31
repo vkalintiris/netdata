@@ -3,15 +3,14 @@
 
 use std::path::PathBuf;
 
-use nd_base::Algorithm;
 use nix::{
     sched::{CpuSet, sched_getaffinity, sched_setaffinity},
     unistd::Pid,
 };
 
 use crate::{
-    Attribute, ChartDef, Cx, DimensionSpec, DynChart, DynDim, DynTable, Env, Instance, KeptFile,
-    Separators, Switch, Toggle, Value, number, read_once, signed,
+    Attribute, ChartDef, Cx, DynChart, DynTable, Env, Instance, KeptFile, Separators, Switch,
+    Toggle, Value, dyn_dim, number, read_once, signed,
 };
 
 /// A `:` separates words as white space does.
@@ -210,17 +209,8 @@ impl Cpuidle {
             if !(self.any_states || self.table.toggle() == Toggle::Yes) {
                 continue;
             }
-            let dimension = |id, name, value| DynDim {
-                spec: DimensionSpec {
-                    id,
-                    name,
-                    algorithm: Algorithm::PercentOfIncrementalRow,
-                    multiplier: 1,
-                    divisor: 1,
-                    hidden: false,
-                },
-                value,
-            };
+            let dimension =
+                |id, name, value: Value| dyn_dim(id).named(name).percent_of_incremental(value);
             let active = dimension("active", "C0 (active)", Value::from(core.active));
             let states = core
                 .states
