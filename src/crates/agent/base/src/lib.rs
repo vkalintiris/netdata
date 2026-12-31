@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Value types shared by every crate of the daemon, and its clock. No I/O, no locks, no globals.
+//! What every crate of the daemon shares: value types, the clock, and a lock that outlives a panic. No I/O, no globals.
 
 #![forbid(unsafe_code)]
 

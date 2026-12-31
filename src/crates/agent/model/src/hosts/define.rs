@@ -318,7 +318,7 @@ impl Hosts {
         let system = SystemInfo::from_labels(|name| labels.get(name).map(|v| v.to_string()));
         let ephemeral = labels
             .get("_is_ephemeral")
-            .is_some_and(|value| is_true(value));
+            .is_some_and(|value| nd_text::option::boolean(value));
         let spec = HostSpec {
             machine_guid: guid,
             hostname,
@@ -352,13 +352,6 @@ impl Hosts {
         });
         Ok(Arc::clone(&known))
     }
-}
-
-/// How the configuration writes true.
-fn is_true(value: &str) -> bool {
-    ["yes", "true", "on", "auto", "on demand"]
-        .iter()
-        .any(|word| value.eq_ignore_ascii_case(word))
 }
 
 #[cfg(test)]

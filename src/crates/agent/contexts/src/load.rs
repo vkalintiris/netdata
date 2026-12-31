@@ -23,7 +23,7 @@ struct Loading<'a, L: LiveChart> {
     host: &'a Host<L>,
     /// Charts that were hidden when they were dropped from memory.
     hidden: &'a FxHashSet<Uuid>,
-    contexts: FxHashMap<Text, Loaded<L>>,
+    contexts: FxHashMap<Text, LoadedContext<L>>,
     /// The instance of the last dimension: they come chart by chart.
     current: Option<(Text, Arc<Instance<L>>)>,
     /// Two stored charts had the same id in the same context. Their dimensions can have the same ids too: the row that
@@ -32,7 +32,7 @@ struct Loading<'a, L: LiveChart> {
     rows: FxHashMap<(*const Instance<L>, Text), i64>,
 }
 
-struct Loaded<L: LiveChart> {
+struct LoadedContext<L: LiveChart> {
     context: Arc<Context<L>>,
     instances: Vec<Arc<Instance<L>>>,
     by_id: FxHashMap<Text, usize>,
@@ -61,7 +61,7 @@ impl<L: LiveChart> Loading<'_, L> {
                 if is_new {
                     self.host.context_added();
                 }
-                Loaded {
+                LoadedContext {
                     context,
                     instances: Vec::new(),
                     by_id: FxHashMap::default(),

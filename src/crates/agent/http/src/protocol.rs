@@ -1,4 +1,4 @@
-//! Status lines, content types, dates, escaping, URL coding and UUID text forms.
+//! Status lines, content types, escaping and URL coding.
 
 /// The reason phrase C puts after a status code.
 #[allow(clippy::match_overlapping_arm)]

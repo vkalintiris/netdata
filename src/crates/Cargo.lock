@@ -3596,6 +3596,7 @@ dependencies = [
  "nd-process",
  "nd-storage",
  "nd-system-info",
+ "nd-text",
  "rustc-hash",
  "serde_json",
  "tempfile",

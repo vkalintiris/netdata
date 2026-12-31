@@ -73,13 +73,6 @@ impl Vnodes {
     }
 }
 
-/// As the configuration reads a boolean.
-fn is_true(value: &str) -> bool {
-    ["yes", "true", "on", "auto", "on demand"]
-        .iter()
-        .any(|word| value.eq_ignore_ascii_case(word))
-}
-
 impl<O: Outward> Session<O> {
     /// Whether this line of a plugin may have to wait until a child lets a host go. That takes seconds, so such a line is
     /// not for a worker of the runtime.
@@ -288,7 +281,7 @@ impl<O: Outward> Session<O> {
         let ephemeral = host
             .labels()
             .get("_is_ephemeral")
-            .is_some_and(|v| is_true(v));
+            .is_some_and(|v| nd_text::option::boolean(v));
         host.set_ephemeral(ephemeral);
         let info = host.info().clone();
         host.change_labels(|known| {

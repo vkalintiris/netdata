@@ -4,8 +4,7 @@
 
 use std::sync::Arc;
 
-pub use nd_tls::system_roots;
-use nd_tls::{Chain, Rule, Shown};
+use nd_tls::{Chain, Rule, Shown, system_roots};
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{CertificateError, ClientConfig};
