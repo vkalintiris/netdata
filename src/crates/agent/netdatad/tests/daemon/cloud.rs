@@ -15,7 +15,8 @@ use common::{FakeCloud, Order, Seen, field_text, topic};
 const NODE: &str = "99999999-2222-3333-4444-555555555555";
 
 /// What Cloud says of a user who may do everything.
-const ADMIN: &str = "X-Netdata-Role: admin\r\nX-Netdata-Permissions: 0x7ff\r\nX-Netdata-User-Name: somebody\r\n\
+const ADMIN: &str = "X-Netdata-Role: admin\r\nX-Netdata-Permissions: 0xffffffffffffffff\r\n\
+     X-Netdata-User-Name: somebody\r\n\
      X-Netdata-Account-Id: 88888888-2222-3333-4444-555555555555\r\n";
 
 /// The daemon and its tools wait, and the fake Cloud works meanwhile.

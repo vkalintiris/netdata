@@ -705,7 +705,7 @@ fn apply_header(req: &mut Request, rules: &ParseRules, name: &[u8], v: &[u8]) {
             };
         }
         "x-netdata-permissions" if cloud => {
-            req.auth.access = hex_prefix(v) & access::ALL;
+            req.auth.access = permissions(v);
             req.auth.method = AuthMethod::Cloud;
         }
         "x-netdata-user-name" if cloud => req.auth.user_name = lossy(v, 63),
@@ -729,17 +729,17 @@ fn uuid(value: &[u8]) -> Option<Uuid> {
     nd_text::uuid::parse(truncated(value, 72)).map(Uuid::from_bytes)
 }
 
-/// `strtoull` in base 16, as far as it goes. A number that does not fit is 0: it grants nothing.
-fn hex_prefix(v: &[u8]) -> u32 {
+/// The permissions that we know, of a number in base 16 that is read as far as it goes. The others fall out: Cloud sets all
+/// 64 bits for a user who may do everything.
+fn permissions(v: &[u8]) -> u32 {
     let v = v
         .strip_prefix(b"0x")
         .or_else(|| v.strip_prefix(b"0X"))
         .unwrap_or(v);
-    let n = v
-        .iter()
+    v.iter()
         .map_while(|&c| (c as char).to_digit(16))
-        .fold(0u64, |n, d| n.saturating_mul(16).saturating_add(d.into()));
-    u32::try_from(n).unwrap_or(0)
+        .fold(0, |bits, digit| bits << 4 | digit)
+        & access::ALL
 }
 
 fn accept(req: &mut Request, v: &[u8]) {
@@ -866,9 +866,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permissions_that_do_not_fit_are_none() {
-        assert_eq!(hex_prefix(b"0x7ff"), 0x7ff);
-        assert_eq!(hex_prefix(b"ffffffffffffffffff"), 0);
-        assert_eq!(hex_prefix(b"0x100000001"), 0);
+    fn permissions_that_we_do_not_know_fall_out() {
+        assert_eq!(permissions(b"0x7ff"), 0x7ff);
+        assert_eq!(permissions(b"0xffffffffffffffff"), 0x7ff);
+        assert_eq!(permissions(b"0x100000000000000001"), 1);
+        assert_eq!(permissions(b"0x1800"), 0);
+        assert_eq!(permissions(b"none"), 0);
     }
 }
