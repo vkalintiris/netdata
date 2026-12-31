@@ -90,7 +90,7 @@ fn fit(name: &str) -> &str {
 /// secret, and whoever can write the directory is trusted.
 ///
 /// GCC 14 at `-O2` compiles that function without the copy of the access, so daemons made with it hash 0 there, and
-/// those made with Clang hash the access. Both are accepted, and [`BUILT_BY_GCC`] is written.
+/// those made with Clang hash the access. Both are accepted, and what C has on this system is written.
 fn signature(machine_guid: &Uuid, token: &Uuid, t: &Token, access: u32) -> u64 {
     let mut raw = Vec::with_capacity(136);
     raw.extend_from_slice(machine_guid.as_bytes());
@@ -226,10 +226,13 @@ impl BearerTokens {
         json.member_add_string("user_role", t.role.name());
         json.member_add_int64("created_s", t.created);
         json.member_add_int64("expires_s", t.expires);
-        json.member_add_uint64(
-            "signature",
-            signature(&self.machine_guid, token, t, BUILT_BY_GCC),
-        );
+        // the compiler of FreeBSD is Clang
+        let access = if cfg!(target_os = "freebsd") {
+            t.access
+        } else {
+            BUILT_BY_GCC
+        };
+        json.member_add_uint64("signature", signature(&self.machine_guid, token, t, access));
         files::write(&self.path(token), &json.finalize(), 0o600)
     }
 

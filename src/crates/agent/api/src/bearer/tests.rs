@@ -146,13 +146,17 @@ fn reads_and_writes_what_c_accepts() {
         path.file_name().unwrap(),
         "0c4d5de1-2d8c-4a55-a5dc-93bc36bf1a11"
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), FILE);
+    let by_clang = FILE.replace("12644393459822878031", "14072896894964884052");
+    let expected = if cfg!(target_os = "freebsd") {
+        by_clang.as_str()
+    } else {
+        FILE
+    };
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     assert_eq!(tokens.load(&TOKEN), Some(t.clone()));
 
-    fs::write(
-        &path,
-        FILE.replace("12644393459822878031", "14072896894964884052"),
-    )
-    .unwrap();
-    assert_eq!(tokens.load(&TOKEN), Some(t));
+    for file in [FILE, &by_clang] {
+        fs::write(&path, file).unwrap();
+        assert_eq!(tokens.load(&TOKEN).as_ref(), Some(&t));
+    }
 }
