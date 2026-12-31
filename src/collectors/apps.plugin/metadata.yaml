@@ -95,7 +95,7 @@ modules:
                 - name: voluntary
                 - name: involuntary
             - name: app.estimated_mem_usage
-              description: Apps estimated memory usage (RSS with shared scaling). Requires kernel 4.14+. Enabled by default, disable with --pss 0.
+              description: Apps estimated memory usage (RSS with shared scaling). Requires kernel 4.14+. Disabled by default, enable with `--pss 5m` in `command options`.
               unit: MiB
               chart_type: line
               dimensions:
@@ -427,7 +427,7 @@ modules:
                 - name: voluntary
                 - name: involuntary
             - name: usergroup.estimated_mem_usage
-              description: User Groups estimated memory usage (RSS with shared scaling). Requires kernel 4.14+. Enabled by default, disable with --pss 0.
+              description: User Groups estimated memory usage (RSS with shared scaling). Requires kernel 4.14+. Disabled by default, enable with `--pss 5m` in `command options`.
               unit: MiB
               chart_type: area
               dimensions:
@@ -617,7 +617,7 @@ modules:
                 - name: voluntary
                 - name: involuntary
             - name: user.estimated_mem_usage
-              description: User memory estimated usage (RSS with shared scaling). Requires kernel 4.14+. Enabled by default, disable with --pss 0.
+              description: User memory estimated usage (RSS with shared scaling). Requires kernel 4.14+. Disabled by default, enable with `--pss 5m` in `command options`.
               unit: MiB
               chart_type: area
               dimensions:
@@ -927,7 +927,8 @@ modules:
           description: |
             Use a Linux host Agent running as a non-root service account with local procfs. Host prefixes
             and root-owned JVMs are excluded. Renamed launchers can be missed. The reader needs
-            `close_range`, `execveat` and seccomp filter support. Automatic collection has been tested
+            seccomp filter support. The C version also needs `close_range` and `execveat`.
+            Automatic collection has been tested
             on Linux x86-64. On Linux AArch64, collection is experimental and requires `jvm = yes`.
             Other architectures are unsupported.
 
@@ -951,8 +952,9 @@ modules:
             are malformed or mismatched messages. Transport counts other local communication errors.
         performance_impact:
           description: |
-            The plugin reuses its process scan. When JVMs are present it uses up to two worker pairs.
-            Under output pressure it can drop JVM updates. A rising output count indicates lost updates.
+            The plugin reuses its process scan. When JVMs are present it uses up to two reader processes
+            (in the C version, two worker pairs). Under output pressure, the C version can drop JVM updates, and a
+            rising `output` count of `jvm.omissions` shows this. The version in Rust does not drop them.
     setup:
       prerequisites:
         list:

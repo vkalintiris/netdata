@@ -524,7 +524,8 @@ modules:
           `sensors` function lists every discovered sensor with its current reading and state.
         method_description: >
           Reads the hardware monitoring chips under `/sys/class/hwmon`, and applies `sensors.conf`
-          as the `sensors` command does.
+          as the `sensors` command does: `/etc/sensors3.conf`, `/etc/sensors.conf` and `/etc/sensors.d`. When the system has
+          none of these, it uses the `sensors3.conf` of Netdata.
       supported_platforms:
         include:
           - Linux

@@ -118,10 +118,11 @@ and sends them to systemd-journal.
 Usage:
 
    systemd-cat-native
+          [--verbose|-v]
           [--newline=STRING]
           [--log-as-netdata|-N]
           [--namespace=NAMESPACE] [--socket=PATH]
-          [--url=URL [--key=FILENAME] [--cert=FILENAME] [--trust=FILENAME|all]]
+          [--url=URL [--key=FILENAME] [--cert=FILENAME] [--trust=FILENAME|all] [--keep-trying]]
 
 The program has the following modes of logging:
 
@@ -170,15 +171,15 @@ The program has the following modes of logging:
         following additional options are accepted:
 
       --key=FILENAME
-        The filename of the private key of the server.
+        The filename of the private key of this client.
         The default is: /etc/ssl/private/journal-upload.pem
 
       --cert=FILENAME
-        The filename of the public key of the server.
+        The filename of the certificate of this client.
         The default is: /etc/ssl/certs/journal-upload.pem
 
       --trust=FILENAME | all
-        The filename of the trusted CA public key.
+        The filename of the certificate of the trusted CA.
         The default is: /etc/ssl/ca/trusted.pem
         The keyword 'all' can be used to trust all CAs.
 
@@ -210,3 +211,17 @@ The program has the following modes of logging:
     log event to systemd-journal.
 
 ```
+
+## The version in Rust
+
+It takes the same options. You can notice these differences:
+
+- It uses the default key and certificate only when it can read them.
+- With `--url`, it supports TLS 1.2 and 1.3 only. The certificate of the server must have a subject alternative name.
+  It does not accept a key with a passphrase, or a SOCKS proxy.
+- `--trust=all` also skips the check of the name of the server.
+- A bad TLS file stops it at the start.
+- It gives up an upload after 60 seconds without any progress.
+- `--namespace` wins over the environment variable `NETDATA_SYSTEMD_JOURNAL_PATH`.
+- It leaves out, with a message, the lines and field names that a journal does not accept. It also leaves out an entry
+  with more than 1,024 fields.

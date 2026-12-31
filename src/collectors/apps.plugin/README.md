@@ -46,7 +46,7 @@ Each of these sections presents the same number of charts:
     - Total CPU usage
     - User/system CPU usage
 - Memory
-    - Estimated Memory Usage (RSS with PSS scaling, default on Linux 4.14+)
+    - Estimated Memory Usage (RSS with PSS scaling, on Linux 4.14+ when `--pss` is set)
     - Memory RSS Usage
     - Real Memory Used (non-shared)
     - Virtual Memory Allocated

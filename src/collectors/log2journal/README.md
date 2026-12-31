@@ -900,6 +900,12 @@ You can find the most common fields at 'man systemd.journal-fields'.
 
 ````
 
+The version in Rust is stricter in some cases:
+
+- It stops with an error for an option without its value, for a `${` without its `}` in `--inject`, and for arguments
+  that are not UTF-8.
+- It does not send a field with an empty name.
+
 ### Stock YAML configurations
 
 `log2journal` ships with ready-to-use YAML configurations. On a standard Linux installation these stock files are installed on disk at `/usr/lib/netdata/conf.d/log2journal.d/`. The bundled configurations are `nginx-combined.yaml`, `nginx-json.yaml`, and `default.yaml` (you can view their source in the [repository](https://github.com/netdata/netdata/tree/master/src/collectors/log2journal/log2journal.d)).
@@ -922,7 +928,7 @@ tail -F /var/log/nginx/access.log |\
 
 The exact on-disk location depends on the install prefix. When Netdata is installed under `/opt/netdata` (for example, a static build), the stock directory is `/opt/netdata/usr/lib/netdata/conf.d/log2journal.d/`.
 
-`log2journal` and its stock configurations are only installed on builds compiled with PCRE2 support; on a build without PCRE2, `log2journal.d` is absent.
+`log2journal` and its stock configurations are only installed on builds compiled with PCRE2 support; on a build without PCRE2, `log2journal.d` is absent. The version in Rust includes PCRE2, so it is always installed.
 
 ## `systemd-cat-native` options
 

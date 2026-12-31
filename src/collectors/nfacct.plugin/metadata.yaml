@@ -18,16 +18,21 @@ modules:
     overview:
       data_collection:
         metrics_description: 'Monitor Netfilter metrics for optimal packet filtering and manipulation. Keep tabs on packet counts, dropped packets, and error rates to secure network operations.'
-        method_description: 'Netdata uses libmnl (https://www.netfilter.org/projects/libmnl/index.html) to collect information.'
+        method_description: >
+          The plugin asks the kernel over netlink for connection tracking statistics and for nfacct accounting objects.
+          The C version uses the libraries libmnl and libnetfilter-acct for this. The version in Rust needs neither.
       supported_platforms:
-        include: []
+        include:
+          - Linux
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
-        description: 'This plugin needs setuid.'
+        description: 'The plugin needs the `CAP_NET_ADMIN` capability. Netdata installs it setuid root.'
       default_behavior:
         auto_detection:
-          description: 'This plugin uses socket to connect with netfilter to collect data'
+          description: >
+            The plugin starts to collect without any configuration. When the kernel refuses a request, the version in
+            Rust says so in the log and stops that request. It disables itself if the kernel refuses all of them.
         limits:
           description: ''
         performance_impact:
@@ -35,9 +40,16 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Install required packages
+          - title: Install the plugin
             description: |
-              Install `libmnl-dev` and `libnetfilter-acct-dev` using the package manager of your system.
+              With native DEB/RPM packages, the plugin is in the `netdata-plugin-nfacct` package.
+
+              To build the C version from source, install `libmnl-dev` and `libnetfilter-acct-dev` (the names differ
+              between distributions). The version in Rust needs no library.
+          - title: Create accounting objects (optional)
+            description: |
+              The two Netfilter Accounting charts show nfacct objects. They appear only when such objects exist. Create
+              them with the `nfacct` tool and count packets in them with firewall rules.
       configuration:
         file:
           name: 'netdata.conf'
@@ -54,7 +66,7 @@ modules:
               default_value: 1
               required: false
             - name: command options
-              description: Additinal parameters for collector
+              description: Additional parameters for the collector
               default_value: ""
               required: false
         examples:
@@ -110,7 +122,7 @@ modules:
                 - name: drop
                 - name: early_drop
             - name: netfilter.netlink_expect
-              description: Connection Tracker Expectations
+              description: Connection Tracker Expectations. The C version names these dimensions `found`, `new` and `searched`, and shows connection counters in them.
               unit: "expectations/s"
               chart_type: line
               dimensions:
@@ -120,12 +132,12 @@ modules:
             - name: netfilter.nfacct_packets
               description: Netfilter Accounting Packets
               unit: "packets/s"
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per nfacct object
             - name: netfilter.nfacct_bytes
               description: Netfilter Accounting Bandwidth
               unit: "kilobytes/s"
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: a dimension per nfacct object

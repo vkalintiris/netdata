@@ -18,13 +18,21 @@ modules:
     overview:
       data_collection:
         metrics_description: "Monitor CUPS performance for achieving optimal printing system operations. Monitor job statuses, queue lengths, and error rates to ensure smooth printing tasks."
-        method_description: "The plugin uses CUPS shared library to connect and monitor the server."
+        method_description: |
+          The plugin asks one CUPS server for its destinations and active jobs over IPP. The C version uses the CUPS
+          library (libcups) for this. The version in Rust does it itself and does not need libcups.
+
+          It chooses the server as CUPS clients do: from `client.conf` or the `CUPS_SERVER` variable, else the local
+          socket, else `localhost`.
       supported_platforms:
         include: []
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
-        description: "The plugin needs to access the server. Netdata sets permissions during installation time to reach the server through its library."
+        description: |
+          The plugin runs as the `netdata` user. It needs no extra rights when the server lets that user list printers
+          and jobs without a password. The version in Rust cannot log in with a password or Kerberos, and it uses only
+          TLS 1.2 or 1.3.
       default_behavior:
         auto_detection:
           description: "The plugin detects when CUPS server is running and tries to connect to it."
@@ -36,7 +44,14 @@ modules:
       prerequisites:
         list:
           - title: Minimum setup
-            description: "The CUPS server must be installed and running. If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-cups`."
+            description: |
+              The CUPS server must be installed and running. If you installed `netdata` using a package manager, it is
+              also necessary to install the package `netdata-plugin-cups`.
+
+              To build the C version from source, install the CUPS development package (for example `libcups2-dev` or
+              `cups-devel`). The version in Rust needs no CUPS package on the host of the Agent.
+
+              To monitor a server on another host, set `ServerName` in `/etc/cups/client.conf`.
       configuration:
         file:
           name: "netdata.conf"

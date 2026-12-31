@@ -27,9 +27,9 @@ modules:
         include:
           - Linux
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
-        description: "It needs setuid to use the necessary syscall to collect perf events. Netdata sets the permission during installation time."
+        description: "To count the events of all processes, the plugin needs the `CAP_PERFMON` capability. Netdata grants it during installation. Where that is not possible, it grants `CAP_SYS_ADMIN` or makes the plugin setuid root."
       default_behavior:
         auto_detection:
           description: ""
@@ -45,16 +45,16 @@ modules:
               If you are [using our official native DEB/RPM packages](/packaging/installer/UPDATE.md#determine-which-installation-method-you-used), make sure the `netdata-plugin-perf` package is installed.
           - title: Enable the perf plugin
             description: |
-              The plugin is disabled by default because the number of PMUs is usually quite limited and it is not desired to allow Netdata to struggle silently for PMUs, interfering with other performance monitoring software.
+              The plugin collects nothing by default because the number of PMUs is usually quite limited and it is not desired to allow Netdata to struggle silently for PMUs, interfering with other performance monitoring software.
 
-              To enable it, use `edit-config` from the Netdata [config directory](/docs/netdata-agent/configuration/README.md), which is typically at `/etc/netdata`, to edit the `netdata.conf` file.
+              To enable it, select the charts that you want with `command options` in the `[plugin:perf]` section of `netdata.conf`. Use `edit-config` from the Netdata [config directory](/docs/netdata-agent/configuration/README.md), which is typically at `/etc/netdata`.
 
               ```bash
               cd /etc/netdata   # Replace this path with your Netdata config directory, if different
               sudo ./edit-config netdata.conf
               ```
 
-              Change the value of the `perf` setting to `yes` in the `[plugins]` section. Save the file and restart the Netdata Agent with `sudo systemctl restart netdata`, or the [appropriate method](/docs/netdata-agent/start-stop-restart.md) for your system.
+              For example, set `command options = all` under `[plugin:perf]`. Save the file and restart the Netdata Agent with `sudo systemctl restart netdata`, or the [appropriate method](/docs/netdata-agent/start-stop-restart.md) for your system.
       configuration:
         file:
           name: "netdata.conf"
@@ -76,8 +76,8 @@ modules:
               default_value: 1
               required: false
             - name: command options
-              description: Command options that specify charts shown by the plugin. `cycles`, `instructions`, `branch`, `cache`, `bus`, `stalled`, `migrations`, `alignment`, `emulation`, `L1D`, `L1D-prefetch`, `L1I`, `LL`, `DTLB`, `ITLB`, `PBU`.
-              default_value: 1
+              description: Command options that specify charts shown by the plugin. `cycles`, `instructions`, `branch`, `cache`, `bus`, `stalled`, `migrations`, `alignment`, `emulation`, `L1D`, `L1D-prefetch`, `L1I`, `LL`, `DTLB`, `ITLB`, `PBU`, or `all`. Without any of them the plugin disables itself.
+              default_value: ""
               required: true
         examples:
           folding:
@@ -124,7 +124,9 @@ modules:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        With an `update every` above 1 second, the version in Rust shows the charts with a unit per second as rates per
+        second. The C version shows in them the count of the whole interval.
       availability: []
       scopes:
         - name: global

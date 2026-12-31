@@ -18,16 +18,17 @@ modules:
     overview:
       data_collection:
         metrics_description: "This collector monitors XenServer and XCP-ng host and domain statistics."
-        method_description: "Reads host and domain statistics directly from the local Xen hypervisor through the system Xen libraries. The plugin must run on the Xen hypervisor host itself (dom0, on a XenServer or XCP-ng host); it cannot collect from inside guest VMs and there is no option to connect to a remote or network Xen host."
+        method_description: "Reads host and domain statistics directly from the local Xen hypervisor through the system Xen libraries. The version in Rust loads these libraries when it starts. The plugin must run on the Xen hypervisor host itself (dom0, on a XenServer or XCP-ng host); it cannot collect from inside guest VMs and there is no option to connect to a remote or network Xen host."
       supported_platforms:
-        include: []
+        include:
+          - Linux
         exclude: []
-      multi_instance: true
+      multi_instance: false
       additional_permissions:
         description: "The plugin needs setuid."
       default_behavior:
         auto_detection:
-          description: "This plugin requires the `xen-dom0-libs-devel` and `yajl-devel` libraries to be installed."
+          description: "The plugin collects on a Xen host where its libraries can reach the hypervisor. Elsewhere it does not collect."
         limits:
           description: ""
         performance_impact:
@@ -37,11 +38,19 @@ modules:
         list:
           - title: Libraries
             description: |
+              The C version is built only when the Xen and yajl development packages are installed:
+
               1. Install `xen-dom0-libs-devel` and `yajl-devel` using the package manager of your system.
-              
+
                 Note: On Cent-OS systems you will need `centos-release-xen` repository and the required package for xen is `xen-devel`
-              
+
               2. Re-install Netdata from source. The installer will detect that the required libraries are now available and will also build xenstat.plugin.
+
+              The version in Rust needs no development package. On the host it needs `libxenstat` of the running Xen
+              release (on Debian the package `libxenmisc4.N`, on RPM systems `xen-libs`) and `libxenstore`. A static
+              build cannot include it.
+
+              With native DEB packages, the plugin is in the `netdata-plugin-xenstat` package.
           - title: Host placement
             description: |
               Install the Netdata Agent on the Xen hypervisor host (dom0, on a XenServer or XCP-ng host). Installing it inside a guest VM or on a non-Xen host will not expose Xen host or domain metrics, because the plugin reads the local Xen hypervisor only.
