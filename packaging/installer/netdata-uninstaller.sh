@@ -905,6 +905,7 @@ else
   rm_file "${NETDATA_PREFIX}/usr/sbin/netdata-claim.sh"
   rm_file "${NETDATA_PREFIX}/usr/sbin/netdata-support-bundle"
   rm_file "${NETDATA_PREFIX}/usr/sbin/log2journal"
+  rm_file "${NETDATA_PREFIX}/usr/sbin/nd-run"
   rm_file "${NETDATA_PREFIX}/usr/sbin/systemd-cat-native"
   rm_file "/tmp/netdata-ipc"
   rm_file "/tmp/netdata-service-cmds"

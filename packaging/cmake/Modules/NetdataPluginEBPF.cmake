@@ -66,6 +66,9 @@ if(ENABLE_PLUGIN_EBPF)
     if(ebpf-plugin IN_LIST NETDATA_RUST_PROGRAMS)
         netdata_install_rust_program(ebpf-plugin COMPONENT plugin-ebpf DESTINATION ${PLUGINS_DEST}
                 PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE SETUID)
+        # Its build script takes the CO-RE programs out of these headers.
+        list(APPEND NETDATA_RUST_PROGRAMS_ENV "NETDATA_EBPF_CORE_HEADERS=${ebpf-co-re_SOURCE_DIR}")
+        set_property(GLOBAL APPEND PROPERTY NETDATA_RUST_PROGRAMS_DEPENDS ebpf-co-re)
     else()
         add_executable(ebpf.plugin ${EBPF_PLUGIN_FILES} ${INTERCOMMUNICATION_COLLECTORS_FILES})
         target_link_libraries(ebpf.plugin libnetdata)

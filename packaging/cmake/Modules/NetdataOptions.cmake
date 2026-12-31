@@ -231,13 +231,6 @@ if(ENABLE_RUST_PLUGINS)
   if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
     set(NETDATA_BUILD_C FALSE)
   endif()
-
-  # The Rust one is not written yet. Remove this block when it is.
-  list(REMOVE_ITEM NETDATA_RUST_PROGRAMS ebpf-plugin)
-  if(ENABLE_PLUGIN_EBPF)
-    message(STATUS "ebpf.plugin is not written in Rust yet, the C one is built")
-    set(NETDATA_BUILD_C TRUE)
-  endif()
 endif()
 
 # One enum selects the install-tree layout: bundle (self-contained - the static
