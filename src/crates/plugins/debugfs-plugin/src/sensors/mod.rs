@@ -5,16 +5,18 @@
 //! decides what is read and what state it is in, and [`charts`] turns that into its charts. The same readings are published as
 //! the rows of the Function [`function`]. A read that hangs stops the passes, so each pass says until when its rows are good.
 //!
-//! Chips are those that exist at the start; the daemon starts the plugin again every day.
+//! Chips are those that exist at the start; the daemon starts the plugin again every day. One of them that goes and comes back
+//! is taken up again.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hwmon::{Chip, Config, ConfigDirs, Kind};
 use nd_plugin::{
-    Charts, Cx, Environment, Failure, Instance, Module, ModuleDef, Start, function_table::Published,
+    Charts, Cx, Environment, Every, Failure, Instance, Module, ModuleDef, Start,
+    function_table::Published,
 };
 use nd_text::sanitize::fix_chart_name;
 
@@ -45,6 +47,8 @@ const INTERVALS: [u32; 21] = [
 ];
 /// Passes over all sensors that are timed at the start.
 const TRIALS: usize = 5;
+/// Seconds between two looks for a chip that went.
+const SEARCH_EVERY: u32 = 10;
 
 /// The rows are old when no pass ended for so many intervals, and at least for so long.
 const PASSES_MISSED: u32 = 5;
@@ -106,7 +110,11 @@ struct Tracked {
     device: String,
     subsystem: String,
     path: String,
+    device_path: Option<PathBuf>,
     charts: Charts<Sample>,
+    /// Some attribute gave a value once, and none does now: the chip may be gone.
+    has_answered: bool,
+    is_lost: bool,
 }
 
 impl Tracked {
@@ -122,7 +130,22 @@ impl Tracked {
                 Attribute::Is(value)
             }
         });
+        self.is_lost = self.has_answered && !answered;
+        self.has_answered |= answered;
         (sample, answered)
+    }
+
+    /// Where the chip of this sensor is among those found now. The number of `hwmonN` may be another one, and may have
+    /// gone to another chip: the name and the device behind it say which is which.
+    fn chip_among(&self, chips: &[Chip], prefix: &Path) -> Option<usize> {
+        let same = |chip: &Chip| chip.id == self.chip_id && chip.device_path == self.device_path;
+        let at_its_path = |chip: &Chip| same(chip) && path_of(chip, prefix) == self.path;
+        chips.iter().position(at_its_path).or_else(|| {
+            // without a device only the path tells two chips of one name apart
+            self.device_path.as_ref()?;
+            let mut found = chips.iter().enumerate().filter(|(_, chip)| same(chip));
+            found.next().xor(found.next()).map(|(at, _)| at)
+        })
     }
 
     fn label(&self) -> &str {
@@ -152,6 +175,15 @@ fn unique(id: String, taken: &mut HashSet<String>) -> String {
     candidate
 }
 
+/// The path as the host knows it.
+fn path_of(chip: &Chip, prefix: &Path) -> String {
+    let path = match chip.path.strip_prefix(prefix) {
+        Ok(rest) if !prefix.as_os_str().is_empty() => Path::new("/").join(rest),
+        _ => chip.path.clone(),
+    };
+    path.to_string_lossy().into_owned()
+}
+
 fn track(env: &Env, mut chips: Vec<Chip>) -> Vec<Tracked> {
     // which of two chips of one name gets the suffix must not depend on the `hwmonN` of this boot
     chips.sort_by(|a, b| a.device_path.cmp(&b.device_path));
@@ -159,12 +191,7 @@ fn track(env: &Env, mut chips: Vec<Chip>) -> Vec<Tracked> {
     let mut taken = HashSet::new();
     let mut all = Vec::new();
     for chip in chips {
-        // the path as the host knows it
-        let path = match chip.path.strip_prefix(prefix) {
-            Ok(rest) if !prefix.as_os_str().is_empty() => Path::new("/").join(rest),
-            _ => chip.path.clone(),
-        };
-        let path = path.to_string_lossy().into_owned();
+        let path = path_of(&chip, prefix);
         let device = chip.device.clone().unwrap_or_default();
         let subsystem = chip.subsystem.clone().unwrap_or_default();
         let ids: Vec<String> = chip
@@ -189,7 +216,10 @@ fn track(env: &Env, mut chips: Vec<Chip>) -> Vec<Tracked> {
                 device: device.clone(),
                 subsystem: subsystem.clone(),
                 path: path.clone(),
+                device_path: chip.device_path.clone(),
                 sensor,
+                has_answered: false,
+                is_lost: false,
             });
         }
     }
@@ -209,6 +239,33 @@ struct Sensors {
     all: Vec<Tracked>,
     histogram: Charts<Histogram>,
     every: u32,
+    search: Every,
+}
+
+impl Sensors {
+    /// Takes up the sensors of chips that are there again. They are read through the files that are there now.
+    fn find_lost(&mut self) {
+        let (config, _) = self.env.shared().sensors.load();
+        let Ok(mut chips) = hwmon::scan(&self.env.host_path("/sys"), &config) else {
+            return;
+        };
+        let prefix = &self.env.setup.host_prefix;
+        for one in self.all.iter_mut().filter(|one| one.is_lost) {
+            let Some(chip) = one
+                .chip_among(&chips, prefix)
+                .and_then(|at| chips.get_mut(at))
+            else {
+                continue;
+            };
+            let is_it = |new: &hwmon::Sensor| {
+                new.kind == one.sensor.kind && new.feature == one.sensor.feature
+            };
+            if let Some(at) = chip.sensors.iter().position(is_it) {
+                one.sensor = chip.sensors.remove(at);
+                one.judge.ask_again();
+            }
+        }
+    }
 }
 
 fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
@@ -250,6 +307,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         env: env.clone(),
         all,
         every,
+        search: Every::new(SEARCH_EVERY),
     }))
 }
 
@@ -259,6 +317,9 @@ impl Module for Sensors {
     }
 
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
+        if self.all.iter().any(|one| one.is_lost) && self.search.due(&cx.tick) {
+            self.find_lost();
+        }
         let mut histogram = Histogram::default();
         for one in &mut self.all {
             let (sample, _) = one.read();

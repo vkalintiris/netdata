@@ -58,7 +58,7 @@ pub enum Trouble {
 #[derive(Debug, Default)]
 pub struct Sample {
     /// Events counted since the previous collection, over all processors. An event is absent when the sum would not be
-    /// that of all of them: at the first collection, when a processor's counter cannot be read, or when none ran.
+    /// that of all of them: at the first collection, and when a processor's counter cannot be read or did not run.
     pub counts: BTreeMap<Event, u64>,
     pub troubles: Vec<Trouble>,
 }
@@ -101,100 +101,102 @@ impl<C: Counter> Sampler<C> {
         events: &BTreeSet<Event>,
         cpus: &[u32],
     ) -> (Self, Vec<Refusal>) {
-        let mut sampler = Self::default();
+        let mut wanted = events.clone();
         let mut refusals = Vec::new();
 
-        for &event in events {
-            match sampler.add(kernel, event, cpus) {
-                Ok(skipped) => refusals.extend(skipped),
-                Err(refusal) => refusals.push(refusal),
+        // A refusal closes everything, and all begins anew without that event: closing only its counters would break up
+        // the groups that they lead.
+        loop {
+            match Self::open_all(kernel, &wanted, cpus) {
+                Ok((sampler, skipped)) => {
+                    refusals.extend(skipped);
+                    return (sampler, refusals);
+                }
+                Err(refusal) => {
+                    wanted.remove(&refusal.event);
+                    refusals.push(refusal);
+                }
             }
         }
-
-        (sampler, refusals)
     }
 
-    fn add<K: Kernel<Counter = C>>(
-        &mut self,
+    /// Processor by processor: opened event by event over all of them, an idle machine counted noticeably more cycles.
+    fn open_all<K: Kernel<Counter = C>>(
         kernel: &mut K,
-        event: Event,
+        events: &BTreeSet<Event>,
         cpus: &[u32],
-    ) -> Result<Option<Refusal>, Refusal> {
-        let spec = event.spec();
-        // Kept aside until all processors agreed, so that a refusal closes what was opened.
-        let mut opened = Vec::new();
-        let mut skipped = None;
+    ) -> Result<(Self, Vec<Refusal>), Refusal> {
+        let mut sampler = Self::default();
+        let mut skipped = BTreeMap::new();
 
         for &cpu in cpus {
-            let index = self
-                .groups
-                .iter()
-                .position(|group| group.cpu == cpu && group.group == spec.group);
-            let leader = index
-                .and_then(|index| self.groups.get(index))
-                .and_then(|group| group.members.first())
-                .map(|member| &member.counter);
+            let first_of_cpu = sampler.groups.len();
+            for &event in events {
+                let spec = event.spec();
+                let mut joined = sampler
+                    .groups
+                    .iter()
+                    .skip(first_of_cpu)
+                    .position(|group| group.group == spec.group)
+                    .map(|position| first_of_cpu + position);
+                let leader = joined
+                    .and_then(|index| sampler.groups.get(index))
+                    .and_then(|group| group.members.first())
+                    .map(|member| &member.counter);
 
-            let mut joined = index;
-            let mut result = kernel.open(spec, cpu, leader);
-            // A group larger than the processor's counting unit is refused. Alone the counter takes turns with the rest.
-            if leader.is_some()
-                && matches!(&result, Err(e) if e.raw_os_error() == Some(libc::EINVAL))
-            {
-                joined = None;
-                result = kernel.open(spec, cpu, None);
-            }
-
-            match result {
-                Ok(counter) => opened.push((cpu, joined, counter)),
-                Err(error) if error.raw_os_error() == Some(libc::ENODEV) => {
-                    skipped = Some(Refusal {
-                        event,
-                        cpu,
-                        error,
-                        elsewhere: true,
-                    });
+                let mut result = kernel.open(spec, cpu, leader);
+                // A group larger than the processor's counting unit is refused. Alone the counter takes turns with the
+                // rest.
+                if leader.is_some()
+                    && matches!(&result, Err(e) if e.raw_os_error() == Some(libc::EINVAL))
+                {
+                    joined = None;
+                    result = kernel.open(spec, cpu, None);
                 }
-                Err(error) => {
-                    return Err(Refusal {
-                        event,
+
+                let counter = match result {
+                    Ok(counter) => counter,
+                    Err(error) => {
+                        let elsewhere = error.raw_os_error() == Some(libc::ENODEV);
+                        let refusal = Refusal {
+                            event,
+                            cpu,
+                            error,
+                            elsewhere,
+                        };
+                        if !elsewhere {
+                            return Err(refusal);
+                        }
+                        skipped.insert(event, refusal);
+                        continue;
+                    }
+                };
+
+                let member = Member {
+                    event,
+                    counter,
+                    previous: None,
+                    failing: false,
+                };
+                match joined.and_then(|index| sampler.groups.get_mut(index)) {
+                    Some(group) => group.members.push(member),
+                    None => sampler.groups.push(CounterGroup {
                         cpu,
-                        error,
-                        elsewhere: false,
-                    });
+                        group: spec.group,
+                        members: vec![member],
+                        never_ran: 0,
+                        restart_failing: false,
+                    }),
                 }
             }
         }
 
-        if opened.is_empty()
-            && let Some(refusal) = skipped
-        {
-            return Err(Refusal {
-                elsewhere: false,
-                ..refusal
-            });
-        }
-
-        for (cpu, joined, counter) in opened {
-            let member = Member {
-                event,
-                counter,
-                previous: None,
-                failing: false,
-            };
-            match joined.and_then(|index| self.groups.get_mut(index)) {
-                Some(group) => group.members.push(member),
-                None => self.groups.push(CounterGroup {
-                    cpu,
-                    group: spec.group,
-                    members: vec![member],
-                    never_ran: 0,
-                    restart_failing: false,
-                }),
-            }
-        }
-
-        Ok(skipped)
+        let open = sampler.events();
+        let skipped = skipped.into_values().map(|refusal| Refusal {
+            elsewhere: open.contains(&refusal.event),
+            ..refusal
+        });
+        Ok((sampler, skipped.collect()))
     }
 
     /// The events that are open.
@@ -242,10 +244,12 @@ impl<C: Counter> Sampler<C> {
                     continue;
                 };
                 restart |= starved(previous, current);
-                if let Some(count) = scaled(previous, current) {
-                    let total = sample.counts.entry(member.event).or_insert(0);
-                    *total = total.saturating_add(count);
-                }
+                let Some(count) = scaled(previous, current) else {
+                    incomplete.insert(member.event);
+                    continue;
+                };
+                let total = sample.counts.entry(member.event).or_insert(0);
+                *total = total.saturating_add(count);
             }
 
             if ran {

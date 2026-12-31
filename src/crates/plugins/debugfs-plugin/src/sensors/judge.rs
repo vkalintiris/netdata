@@ -250,6 +250,11 @@ impl Judge {
         }
     }
 
+    /// The chip came back: what was given up while it was gone, or before, is asked for again.
+    pub fn ask_again(&mut self) {
+        self.given_up.clear();
+    }
+
     /// Remembers which readings have a chart now.
     pub fn shown(&mut self, sample: &Sample) {
         self.shown_input |= sample.input.is_some();

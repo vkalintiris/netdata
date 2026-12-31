@@ -108,6 +108,72 @@ fn a_sensor_that_stops_answering_is_at_fault() {
 }
 
 #[test]
+fn a_chip_that_comes_back_is_taken_up_again() {
+    let dir = host(&[("temp1_input", "40000"), ("temp1_max", "80000")]);
+    let mut rig = started(dir.path());
+    let alarm = "sensors.temperature_nct6775-virtual-0_temp1_alarm";
+    let input = "sensors.temperature_nct6775-virtual-0_temp1_input";
+    let seen = |rig: &Rig<Shared>| {
+        let fault = rig.recorder.chart(alarm).unwrap().value("fault");
+        (fault, rig.recorder.chart(input).unwrap().value("input"))
+    };
+    let chip = dir.path().join(CHIP);
+    // another chip under the number is not taken for it
+    fs::remove_dir_all(&chip).unwrap();
+    write(dir.path(), "name", "tmp75");
+    write(dir.path(), "temp1_input", "60000");
+    for _ in 0..3 {
+        rig.after(10).unwrap();
+        assert_eq!(seen(&rig), (Some(1), Some(400_000)));
+    }
+
+    fs::remove_dir_all(&chip).unwrap();
+    write(dir.path(), "name", "nct6775");
+    write(dir.path(), "temp1_input", "90000");
+    write(dir.path(), "temp1_max", "80000");
+    rig.after(10).unwrap();
+    assert_eq!(seen(&rig), (Some(0), Some(900_000)));
+    // the limit that could not be read meanwhile counts again
+    assert_eq!(rig.recorder.chart(alarm).unwrap().value("warning"), Some(1));
+}
+
+#[test]
+fn a_chip_that_comes_back_under_another_number_is_known_by_its_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = dir.path().join("sys");
+    fs::create_dir_all(sys.join("class/hwmon")).unwrap();
+    fs::create_dir_all(sys.join("bus/platform")).unwrap();
+    let add = |number: u32, device: &str, value: &str| {
+        let device = sys.join("devices/platform").join(device);
+        let chip = device.join(format!("hwmon/hwmon{number}"));
+        fs::create_dir_all(&chip).unwrap();
+        fs::write(chip.join("name"), "coretemp\n").unwrap();
+        fs::write(chip.join("in0_input"), format!("{value}\n")).unwrap();
+        symlink("../..", chip.join("device")).unwrap();
+        let _ = symlink("../../../bus/platform", device.join("subsystem"));
+        symlink(&chip, sys.join(format!("class/hwmon/hwmon{number}"))).unwrap();
+    };
+    let remove = |number: u32, device: &str| {
+        fs::remove_dir_all(sys.join("devices/platform").join(device)).unwrap();
+        fs::remove_file(sys.join(format!("class/hwmon/hwmon{number}"))).unwrap();
+    };
+    add(0, "first", "1000");
+    let mut rig = started(dir.path());
+    let id = "sensors.voltage_coretemp-isa-0000_in0_input";
+    let value = |rig: &Rig<Shared>| rig.recorder.chart(id).unwrap().value("input");
+
+    remove(0, "first");
+    add(0, "second", "2000");
+    rig.after(10).unwrap();
+    rig.after(10).unwrap();
+    assert_eq!(value(&rig), Some(10_000));
+
+    add(1, "first", "3000");
+    rig.after(10).unwrap();
+    assert_eq!(value(&rig), Some(30_000));
+}
+
+#[test]
 fn averages_and_switches() {
     let dir = host(&[("power1_average", "25000000"), ("intrusion0_alarm", "1")]);
     let rig = started(dir.path());

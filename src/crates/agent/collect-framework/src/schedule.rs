@@ -657,6 +657,8 @@ struct Slot<X> {
     last: Option<Duration>,
     time: Job,
     failing: bool,
+    /// Of its logs. Kept from the start: a new one for each call takes and returns memory each time.
+    span: tracing::Span,
 }
 
 impl<X> Slot<X> {
@@ -674,8 +676,7 @@ impl<X> Slot<X> {
                 ..tick
             },
         };
-        let _span =
-            tracing::error_span!("collector", source = "collector", module = self.name).entered();
+        let _span = self.span.enter();
         let module = &mut self.module;
         let result = self
             .time
@@ -778,8 +779,8 @@ impl<X: Send + Sync + 'static> Waiting<X> {
     fn start(mut self, thread: &str, setup: &Arc<Setup<X>>, now: Duration) -> Started<X> {
         let def = self.def;
         let env = setup.env(&def);
-        let _span =
-            tracing::error_span!("collector", source = "collector", module = def.name).entered();
+        let span = tracing::error_span!("collector", source = "collector", module = def.name);
+        let _entered = span.enter();
         let start = || match def.start {
             Start::Module(start) => start(&env).map(Some),
             Start::Loop(start) => {
@@ -814,6 +815,7 @@ impl<X: Send + Sync + 'static> Waiting<X> {
                     last: None,
                     time: self.time,
                     failing: false,
+                    span: span.clone(),
                 });
             }
             Ok(Ok(None)) => {}

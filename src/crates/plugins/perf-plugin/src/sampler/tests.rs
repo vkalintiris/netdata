@@ -22,10 +22,10 @@ fn counters_of_a_group_follow_the_first_on_each_processor() {
         fake.log.borrow().opened,
         [
             ((CYCLES, 0), None),
-            ((CYCLES, 2), None),
             ((1, 0), None),
-            ((1, 2), None),
             ((BUS, 0), Some((CYCLES, 0))),
+            ((CYCLES, 2), None),
+            ((1, 2), None),
             ((BUS, 2), Some((CYCLES, 2))),
         ]
     );
@@ -41,7 +41,8 @@ fn a_refusal_of_one_processor_closes_the_event_everywhere() {
     assert_eq!(refusals.len(), 1);
     assert_eq!((refusals[0].event, refusals[0].cpu), (Event::CpuCycles, 1));
     assert_eq!(refusals[0].error.raw_os_error(), Some(libc::EACCES));
-    assert_eq!(fake.log.borrow().closed, [(CYCLES, 0)]);
+    // What was open is closed, and opened again without the event.
+    assert_eq!(fake.log.borrow().closed, [(CYCLES, 0), (REF, 0)]);
     assert_eq!(sampler.events(), wanted(&[Event::RefCpuCycles]));
     // The next counter of the group leads in its place.
     assert!(fake.log.borrow().opened.contains(&((REF, 0), None)));
@@ -185,6 +186,29 @@ fn a_sum_that_lacks_a_processor_is_left_out() {
     // The first read after the failure has no interval of that processor either.
     assert!(sampler.collect().counts.is_empty());
     assert_eq!(sampler.collect().counts[&Event::CpuCycles], 11);
+}
+
+#[test]
+fn a_sum_without_a_processor_that_did_not_run_is_left_out() {
+    let mut fake = Fake::default();
+    fake.readings.insert(
+        (CYCLES, 0),
+        [(0, 1, 1), (5, 2, 2), (9, 3, 3)]
+            .map(|(value, enabled, running)| Some(reading(value, enabled, running)))
+            .into(),
+    );
+    // Wanted in the first interval, and not on the processor.
+    fake.readings.insert(
+        (CYCLES, 1),
+        [(0, 1, 1), (0, 2, 1), (7, 3, 2)]
+            .map(|(value, enabled, running)| Some(reading(value, enabled, running)))
+            .into(),
+    );
+    let (mut sampler, _) = Sampler::open(&mut fake, &wanted(&[Event::CpuCycles]), &[0, 1]);
+
+    sampler.collect();
+    assert!(sampler.collect().counts.is_empty());
+    assert_eq!(sampler.collect().counts[&Event::CpuCycles], 4 + 7);
 }
 
 #[test]

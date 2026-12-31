@@ -292,6 +292,7 @@ struct PluginChart {
     restart: bool,
     /// The samples of one update. Kept for its memory.
     sent: Vec<Option<i64>>,
+    /// Of the last update, when somebody reads the values.
     updated_at: Option<Instant>,
 }
 
@@ -387,14 +388,17 @@ impl ChartSink for PluginChart {
     }
 
     fn update(&mut self, values: &[Option<i64>]) -> Result<(), Gone> {
-        let now = Instant::now();
         let restart = std::mem::take(&mut self.restart);
         let mut sent = std::mem::take(&mut self.sent);
         sent.clear();
         let samples = self.dimensions.iter_mut().zip(values);
         sent.extend(samples.map(|(one, value)| value.map(|value| one.shifted(value, restart))));
-        let since = self.updated_at.replace(now);
-        self.keep(&sent, since.map(|at| (now - at).as_secs_f64()));
+        // Only who reads needs the time, and on some machines each look at the clock is a system call.
+        let now = self.dimensions.iter().any(PluginDimension::is_read);
+        let now = now.then(Instant::now);
+        let since = std::mem::replace(&mut self.updated_at, now);
+        let seconds = since.zip(now).map(|(at, now)| (now - at).as_secs_f64());
+        self.keep(&sent, seconds);
 
         self.output.add(|out| {
             let has_news = self.dimensions.iter().any(|one| one.is_news);

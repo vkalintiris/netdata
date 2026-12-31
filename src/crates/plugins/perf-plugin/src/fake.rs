@@ -60,7 +60,7 @@ impl Kernel for Fake {
         Ok(FakeCounter {
             name,
             log: self.log.clone(),
-            readings: self.readings.remove(&name).unwrap_or_default(),
+            readings: self.readings.get(&name).cloned().unwrap_or_default(),
         })
     }
 }

@@ -52,8 +52,10 @@ static WASTE: ChartDef<()> = ChartDef {
 /// The columns of a line up to the statistics.
 const COLUMNS: usize = 14;
 
-struct Slab<'a> {
-    name: &'a str,
+/// `N` is the name: a part of the line that was read, or a text of its own in the list that is kept.
+#[derive(Default)]
+struct Slab<N> {
+    name: N,
     /// Bytes of its pages.
     memory: u64,
     /// The part of its objects that is in use, in percent.
@@ -62,7 +64,7 @@ struct Slab<'a> {
     waste: u64,
 }
 
-impl<'a> Slab<'a> {
+impl<'a> Slab<&'a str> {
     /// None for the two lines of the head, and for a line that is not complete.
     fn parse(line: &'a str, separators: &Separators, page_size: u64) -> Option<Self> {
         let words: [&str; COLUMNS] = separators.first(line)?;
@@ -82,9 +84,18 @@ impl<'a> Slab<'a> {
             waste: memory.saturating_sub(active.saturating_mul(number(object_size))),
         })
     }
+}
 
-    fn dimension(&self, value: u64) -> DynDim<'a> {
-        dyn_dim(self.name).absolute(value)
+impl Slab<String> {
+    fn dimension(&self, value: u64) -> DynDim<'_> {
+        dyn_dim(&self.name).absolute(value)
+    }
+
+    /// Takes over another reading, in the room that the name has already.
+    fn set(&mut self, read: &Slab<&str>) {
+        self.name.clear();
+        self.name.push_str(read.name);
+        (self.memory, self.filling, self.waste) = (read.memory, read.filling, read.waste);
     }
 }
 
@@ -92,6 +103,8 @@ struct Slabs {
     file: KeptFile,
     separators: Separators,
     page_size: u64,
+    /// Those of the last reading. Kept for its memory: some allocators give it back to the kernel each time.
+    slabs: Vec<Slab<String>>,
     memory: DynChart,
     filling: DynChart,
     waste: DynChart,
@@ -103,6 +116,7 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         file: KeptFile::open(env.host_path("/proc/slabinfo")).map_err(Failure::disable)?,
         separators: Separators::new(":"),
         page_size: page_size(),
+        slabs: Vec::new(),
         memory: chart(&MEMORY),
         filling: chart(&FILLING),
         waste: chart(&WASTE),
@@ -112,11 +126,20 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
 impl Module for Slabs {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let text = self.file.read()?;
-        let slabs: Vec<Slab<'_>> = text
-            .lines()
-            .filter_map(|line| Slab::parse(line, &self.separators, self.page_size))
-            .collect();
-        let slabs = || slabs.iter();
+        let lines = text.lines();
+        let read = lines.filter_map(|line| Slab::parse(line, &self.separators, self.page_size));
+        let mut count = 0;
+        for slab in read {
+            if count == self.slabs.len() {
+                self.slabs.push(Slab::default());
+            }
+            if let Some(kept) = self.slabs.get_mut(count) {
+                kept.set(&slab);
+            }
+            count += 1;
+        }
+        self.slabs.truncate(count);
+        let slabs = || self.slabs.iter();
         self.memory
             .update(cx, slabs().map(|slab| slab.dimension(slab.memory)));
         self.filling
