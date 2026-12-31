@@ -62,5 +62,5 @@ cargo test -p slabinfo-plugin
 cargo clippy -p slabinfo-plugin --all-targets
 ```
 
-No test needs root. A few checks of access rights are left out when the tests run as root. To try `ebpf.plugin` against a real
+Run them as an ordinary user: some fail as root, because they check what root may not do or is not held to. To try `ebpf.plugin` against a real
 kernel, `ebpf-plugin/examples/trial` needs root.
