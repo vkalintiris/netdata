@@ -33,10 +33,18 @@ fn require(handle: &OwnedFd, accept: Accept) -> io::Result<()> {
     Ok(())
 }
 
+const DIRECTORY: OFlag = HANDLE.union(OFlag::O_DIRECTORY).union(OFlag::O_NOFOLLOW);
+
 /// A handle of a directory that is not a symbolic link.
 pub fn directory(path: &Path, accept: Accept) -> io::Result<OwnedFd> {
-    let flags = HANDLE | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW;
-    let handle = open(path, flags, Mode::empty())?;
+    let handle = open(path, DIRECTORY, Mode::empty())?;
+    require(&handle, accept)?;
+    Ok(handle)
+}
+
+/// The same for an entry of a directory that is open already.
+pub fn directory_below(base: &OwnedFd, name: &str, accept: Accept) -> io::Result<OwnedFd> {
+    let handle = openat(base, name, DIRECTORY, Mode::empty())?;
     require(&handle, accept)?;
     Ok(handle)
 }

@@ -13,12 +13,15 @@ pub struct Environment {
     /// `NETDATA_INVOCATION_ID`
     pub invocation_id: Option<String>,
     pub on_kubernetes: bool,
+    /// The program has rights that its caller may not have.
+    pub privileged: bool,
 }
 
 impl Environment {
     /// Reads what is needed and empties the environment. To be called first, while there is one thread.
     pub fn take() -> io::Result<Self> {
-        let environment = Self::from_variables(&|name| std::env::var_os(name));
+        let mut environment = Self::from_variables(&|name| std::env::var_os(name));
+        environment.privileged = nd_sys::has_rights_of_its_file();
         nd_sys::clear_environment()?;
         Ok(environment)
     }
@@ -35,6 +38,7 @@ impl Environment {
             invocation_id: text("NETDATA_INVOCATION_ID"),
             on_kubernetes: variable("KUBERNETES_SERVICE_HOST").is_some()
                 && variable("KUBERNETES_SERVICE_PORT").is_some(),
+            privileged: false,
         }
     }
 }

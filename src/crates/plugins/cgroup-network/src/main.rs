@@ -28,7 +28,9 @@
 //! - The helper is at a path fixed when this program was compiled. It gets a new environment of at most five
 //!   variables with a fixed `PATH`, and no stdin.
 //! - A cgroup path is resolved, must be on a cgroup or FUSE file system, and may hold only a few characters, since the
-//!   helper is a shell script. `NETDATA_HOST_PREFIX` must hold a real procfs and sysfs ([`paths`]).
+//!   helper is a shell script.
+//! - `NETDATA_HOST_PREFIX` must hold a real procfs and sysfs. When the caller may have fewer rights than the program,
+//!   only root may be able to change any directory of the path to it, and none may be a symbolic link ([`paths`]).
 //! - A file under a directory of the caller is examined on an open handle before it is read: a regular file, not a
 //!   symbolic link, on the expected file system, never more than a fixed size ([`files`]). A cgroup that has a link
 //!   for its list of processes is not given to the helper.

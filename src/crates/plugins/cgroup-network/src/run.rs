@@ -26,7 +26,7 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let Some(host) = Host::new(environment.host_prefix.clone()) else {
+    let Some(host) = Host::new(environment.host_prefix.clone(), environment.privileged) else {
         tracing::error!(source = "collector", "NETDATA_HOST_PREFIX is refused");
         return 1;
     };
