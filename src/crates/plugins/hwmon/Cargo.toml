@@ -1,0 +1,12 @@
+[package]
+name = "hwmon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The hardware sensors that Linux shows under /sys/class/hwmon"
+
+[lints]
+workspace = true
+
+[dependencies]

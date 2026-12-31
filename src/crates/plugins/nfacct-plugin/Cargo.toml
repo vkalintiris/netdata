@@ -1,0 +1,12 @@
+[package]
+name = "nfacct-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Netfilter accounting objects and connection tracking, as charts"
+
+[lints]
+workspace = true
+
+[dependencies]

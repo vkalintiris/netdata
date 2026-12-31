@@ -1,0 +1,12 @@
+[package]
+name = "debugfs-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Metrics that need root: sensors, power capping, zswap, memory fragmentation, audit"
+
+[lints]
+workspace = true
+
+[dependencies]

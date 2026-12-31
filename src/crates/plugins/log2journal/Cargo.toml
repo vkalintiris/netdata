@@ -1,0 +1,12 @@
+[package]
+name = "log2journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Turns lines of logs into entries of the systemd journal"
+
+[lints]
+workspace = true
+
+[dependencies]

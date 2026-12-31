@@ -1,0 +1,12 @@
+[package]
+name = "ndsudo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Runs a fixed list of commands as root for unprivileged collectors"
+
+[lints]
+workspace = true
+
+[dependencies]

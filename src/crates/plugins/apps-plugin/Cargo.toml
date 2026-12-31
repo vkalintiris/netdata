@@ -1,0 +1,12 @@
+[package]
+name = "apps-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Resource usage of applications, users and groups"
+
+[lints]
+workspace = true
+
+[dependencies]

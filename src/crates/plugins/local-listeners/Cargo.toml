@@ -1,0 +1,12 @@
+[package]
+name = "local-listeners"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Prints the programs that listen on this host, for service discovery"
+
+[lints]
+workspace = true
+
+[dependencies]

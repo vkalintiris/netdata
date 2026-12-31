@@ -1,0 +1,12 @@
+[package]
+name = "xenstat-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Domains of a Xen host, as charts"
+
+[lints]
+workspace = true
+
+[dependencies]

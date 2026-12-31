@@ -1,0 +1,12 @@
+[package]
+name = "freeipmi-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Sensors and events of the management controller (IPMI), as charts"
+
+[lints]
+workspace = true
+
+[dependencies]

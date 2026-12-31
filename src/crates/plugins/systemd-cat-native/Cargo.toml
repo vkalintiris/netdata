@@ -1,0 +1,12 @@
+[package]
+name = "systemd-cat-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Sends entries in the native format to a local or remote systemd journal"
+
+[lints]
+workspace = true
+
+[dependencies]

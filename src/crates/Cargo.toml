@@ -113,6 +113,29 @@ members = [
     "agent/text",
     "agent/timegroup",
 
+    # The external plugins and helper programs.
+    "plugins/apps-jvm",
+    "plugins/apps-plugin",
+    "plugins/cgroup-network",
+    "plugins/cups-plugin",
+    "plugins/debugfs-plugin",
+    "plugins/ebpf-plugin",
+    "plugins/exec-helpers",
+    "plugins/freeipmi-plugin",
+    "plugins/hwmon",
+    "plugins/local-listeners",
+    "plugins/local-sockets",
+    "plugins/log2journal",
+    "plugins/nd-run",
+    "plugins/ndsudo",
+    "plugins/network-viewer-plugin",
+    "plugins/nfacct-plugin",
+    "plugins/perf-plugin",
+    "plugins/slabinfo-plugin",
+    "plugins/systemd-cat-native",
+    "plugins/systemd-units-plugin",
+    "plugins/xenstat-plugin",
+
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
 ]
@@ -133,6 +156,12 @@ netdata-plugin-metrics = { path = "netdata-plugin/metrics" }
 netdata-plugin-protocol = { path = "netdata-plugin/protocol" }
 netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
+
+# Internal crates: what the external plugins and helpers share.
+apps-jvm = { path = "plugins/apps-jvm" }
+exec-helpers = { path = "plugins/exec-helpers" }
+hwmon = { path = "plugins/hwmon" }
+local-sockets = { path = "plugins/local-sockets" }
 
 # Internal crates: systemd journal files.
 journal = { path = "journal/journal" }

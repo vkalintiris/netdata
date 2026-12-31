@@ -1,0 +1,12 @@
+[package]
+name = "cups-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Printers and jobs of a CUPS server, as charts"
+
+[lints]
+workspace = true
+
+[dependencies]

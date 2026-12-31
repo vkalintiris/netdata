@@ -1,0 +1,12 @@
+[package]
+name = "apps-jvm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What running Java virtual machines tell about themselves, and the helper that reads it"
+
+[lints]
+workspace = true
+
+[dependencies]

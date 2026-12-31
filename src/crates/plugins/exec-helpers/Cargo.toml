@@ -1,0 +1,12 @@
+[package]
+name = "exec-helpers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What nd-run and ndsudo share: signals, supervision of process trees"
+
+[lints]
+workspace = true
+
+[dependencies]
