@@ -13,18 +13,27 @@
 //! people go to the standard error output.
 //!
 //! It is installed setuid root, since only root sees the files of all processes. So the user who runs it is not trusted:
-//! arguments only choose what is printed, and the library checks the one path that the environment may give.
+//!
+//! - Arguments only choose what is printed.
+//! - Of the environment one variable is read, and all are removed before anything else runs (`environment`).
+//! - That variable is a path. The library follows no link in it, and takes it only if the kernel's `/proc` is there.
+//! - No other program is started, so descriptors that the caller left open go nowhere.
 
+mod environment;
 mod options;
 mod output;
 
-use std::ffi::OsString;
 use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
 
 use options::{Action, Options};
 
 fn main() -> ExitCode {
+    // for a container that has the root directory of its host mounted
+    let Some(host_prefix) = environment::take("NETDATA_HOST_PREFIX") else {
+        eprintln!("local-listeners: cannot clear the environment");
+        return ExitCode::FAILURE;
+    };
     let arguments = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned());
@@ -38,9 +47,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Action::Run(mut options) => {
-            // for a container that has the root directory of its host mounted
-            let prefix: Option<OsString> = std::env::var_os("NETDATA_HOST_PREFIX");
-            options.query.host_prefix = prefix.unwrap_or_default().into();
+            options.query.host_prefix = host_prefix.into();
             run(&options)
         }
     }

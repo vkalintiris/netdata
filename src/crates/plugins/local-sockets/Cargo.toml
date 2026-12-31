@@ -13,7 +13,7 @@ workspace = true
 thiserror = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { workspace = true, features = ["dir", "fs", "sched", "socket"] }
+nix = { workspace = true, features = ["dir", "fs", "sched", "socket", "time", "uio"] }
 
 [dev-dependencies]
 libc = { workspace = true }

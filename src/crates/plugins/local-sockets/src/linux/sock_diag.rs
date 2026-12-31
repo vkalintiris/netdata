@@ -4,14 +4,17 @@
 //! One request is sent, and the kernel answers with many messages: a header of 16 bytes, a `struct inet_diag_msg` of 72,
 //! and attributes. Numbers are in the byte order of the machine, except for ports and addresses.
 
-use std::io;
+use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::sys::socket::{
-    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recv, sendto, socket,
+    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recvmsg, sendto,
+    setsockopt, socket, sockopt,
 };
+use nix::sys::time::TimeVal;
 
 use super::tables::{Request, Table};
 use crate::{Entry, Protocol, Queues, State, TcpInfo};
@@ -35,6 +38,8 @@ const IPPROTO_UDP: u8 = 17;
 
 /// The kernel never makes a larger message for a dump.
 const RECEIVE_BUFFER: usize = 64 * 1024;
+/// The kernel answers at once. If it is silent for so long, no answer will come.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 pub fn read(table: Table, request: &Request, namespace: u64) -> io::Result<Vec<Entry>> {
     let netlink = socket(
@@ -43,6 +48,8 @@ pub fn read(table: Table, request: &Request, namespace: u64) -> io::Result<Vec<E
         SockFlag::SOCK_CLOEXEC,
         SockProtocol::NetlinkSockDiag,
     )?;
+    let patience = TimeVal::new(PATIENCE.as_secs() as _, 0);
+    setsockopt(&netlink, sockopt::ReceiveTimeout, &patience)?;
     let kernel = NetlinkAddr::new(0, 0);
     let message = encode(table, request);
     sendto(netlink.as_raw_fd(), &message, &kernel, MsgFlags::empty())?;
@@ -57,17 +64,26 @@ pub fn read(table: Table, request: &Request, namespace: u64) -> io::Result<Vec<E
     }
 }
 
+/// The next message of the kernel. In the namespace of a container its administrator can send to our socket too, and must
+/// neither make up sockets nor hold us up.
 fn receive<'a>(netlink: &OwnedFd, buffer: &'a mut [u8]) -> io::Result<&'a [u8]> {
+    let deadline = Instant::now() + PATIENCE;
     let len = loop {
-        // with MSG_TRUNC the length is that of the message, also if it did not fit
-        match recv(netlink.as_raw_fd(), buffer, MsgFlags::MSG_TRUNC) {
+        if Instant::now() > deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let mut slices = [IoSliceMut::new(buffer)];
+        match recvmsg::<NetlinkAddr>(netlink.as_raw_fd(), &mut slices, None, MsgFlags::empty()) {
+            Ok(message) if message.address.is_none_or(|sender| sender.pid() != 0) => {}
+            Ok(message) if message.flags.contains(MsgFlags::MSG_TRUNC) => return Err(damaged()),
+            Ok(message) if message.bytes == 0 => {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            Ok(message) => break message.bytes,
             Err(Errno::EINTR) => {}
-            other => break other?,
+            Err(error) => return Err(error.into()),
         }
     };
-    if len == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
     buffer.get(..len).ok_or_else(damaged)
 }
 

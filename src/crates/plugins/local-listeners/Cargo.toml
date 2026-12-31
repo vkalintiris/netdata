@@ -11,4 +11,4 @@ workspace = true
 
 [dependencies]
 local-sockets = { workspace = true }
-nix = { workspace = true, features = ["resource"] }
+nix = { workspace = true, features = ["env", "resource"] }

@@ -2,12 +2,15 @@
 //! Access to `/proc`, by default the one of this host.
 //!
 //! `local-listeners` runs as root for users who are not, and they choose the prefix. So the directory is opened once, it is
-//! checked that the kernel made it, and everything is read relative to it: nobody can put other files there in between.
+//! checked that the kernel made it, and everything is read relative to it.
+//!
+//! No link is followed on the way there. Through `/proc/<pid>/root` a user could lead us into a mount namespace of his own,
+//! where he may put any file of the host in the place of one in a real `/proc`, and have us print it.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use nix::dir::Dir;
 use nix::fcntl::{OFlag, open, openat, readlinkat};
@@ -23,24 +26,14 @@ impl ProcFs {
         let mut path = PathBuf::from(host_prefix);
         // not `join`, which would drop the prefix
         path.as_mut_os_string().push("/proc");
-        // with O_DIRECTORY, a device or a pipe under this name is not touched
-        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
-        let directory = match open(&path, flags, Mode::empty()) {
-            Ok(directory) => directory,
-            Err(error) => {
-                return Err(Error::Proc {
-                    path,
-                    source: error.into(),
-                });
-            }
-        };
-        match fstatfs(&directory) {
-            Ok(stat) if stat.filesystem_type() == PROC_SUPER_MAGIC => Ok(Self(directory)),
-            Ok(_) => Err(Error::NotProc { path }),
-            Err(error) => Err(Error::Proc {
-                path,
-                source: error.into(),
-            }),
+        let checked = open_without_links(host_prefix).and_then(|directory| {
+            let kind = fstatfs(&directory)?.filesystem_type();
+            Ok((kind == PROC_SUPER_MAGIC).then_some(directory))
+        });
+        match checked {
+            Ok(Some(directory)) => Ok(Self(directory)),
+            Ok(None) => Err(Error::NotProc { path }),
+            Err(source) => Err(Error::Proc { path, source }),
         }
     }
 
@@ -103,6 +96,31 @@ impl ProcFs {
     }
 }
 
+/// Opens `<prefix>/proc`. With `O_DIRECTORY`, a device or a pipe under one of the names is not touched.
+fn open_without_links(prefix: &Path) -> io::Result<OwnedFd> {
+    let refused = |reason| Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
+    if !prefix.as_os_str().is_empty() && !prefix.is_absolute() {
+        return refused("the path is not absolute");
+    }
+    let step = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let mut directory = open("/", step | OFlag::O_PATH, Mode::empty())?;
+    for component in prefix.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) => {
+                directory = openat(&directory, name, step | OFlag::O_PATH, Mode::empty())?;
+            }
+            Component::ParentDir | Component::Prefix(_) => return refused("the path has '..'"),
+        }
+    }
+    Ok(openat(
+        &directory,
+        "proc",
+        step | OFlag::O_RDONLY,
+        Mode::empty(),
+    )?)
+}
+
 fn inode_in_link(target: &str, kind: &str) -> Option<u64> {
     target
         .strip_prefix(kind)?
@@ -134,5 +152,25 @@ mod tests {
             ProcFs::open(fake.path()),
             Err(Error::NotProc { .. })
         ));
+    }
+
+    #[test]
+    fn a_prefix_is_a_plain_path() {
+        assert!(ProcFs::open(Path::new("/")).is_ok());
+        let directory = tempfile::tempdir().unwrap();
+        let link = directory.path().join("host");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        // a link of a user, the way into the mounts of a process, and what could lead to either
+        for prefix in [
+            link.as_path(),
+            Path::new("/proc/self/root"),
+            Path::new("/tmp/.."),
+            Path::new("."),
+        ] {
+            assert!(
+                matches!(ProcFs::open(prefix), Err(Error::Proc { .. })),
+                "{prefix:?}"
+            );
+        }
     }
 }
