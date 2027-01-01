@@ -81,6 +81,7 @@ nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 windows-service = "0.8"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",

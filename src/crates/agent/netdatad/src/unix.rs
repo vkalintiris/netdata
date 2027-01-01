@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nd_config::sections::directories::Directories;
-use nd_status_file::{DiskSpace, Locations};
+use nd_status_file::{DiskSpace, ExitReason, Locations};
 use nix::sys::signal::Signal;
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{AccessFlags, ForkResult, access};
@@ -78,6 +78,11 @@ pub fn close_stdin() {
 /// What a stop may take, whoever asked for it.
 pub fn time_to_stop() -> Duration {
     DEADLINE
+}
+
+/// Ends the process after a fatal error. Its exit code says no more than that.
+pub fn fail(_: ExitReason) -> ! {
+    exit_now(1)
 }
 
 /// Nobody waits to hear how far the daemon is.

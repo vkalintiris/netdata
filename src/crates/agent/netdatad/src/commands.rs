@@ -340,9 +340,6 @@ mod tests {
     async fn clients_get_answers() {
         let dir = tempfile::tempdir().unwrap();
         let path = nd_cli::channel(None, dir.path());
-        #[cfg(unix)]
-        // left by a run that crashed
-        std::fs::write(&path, "").unwrap();
         let commands = Arc::new(Commands::default());
         commands.set_ready();
         commands.on(Command::AclkState, |arguments| Answer::ok(arguments));
@@ -379,6 +376,5 @@ mod tests {
         );
         stopping.cancel();
         serving.await.unwrap();
-        assert!(!path.exists());
     }
 }

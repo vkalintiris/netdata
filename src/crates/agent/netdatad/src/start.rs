@@ -253,7 +253,7 @@ fn prepare(
             status.record_fatal(fatal);
             leftovers.remove();
             // the other threads still run: nothing they use may be torn down
-            system::exit_now(1)
+            system::fail(status.exit.get())
         }
     });
 

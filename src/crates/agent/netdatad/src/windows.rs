@@ -19,7 +19,9 @@ use std::sync::Arc;
 use nd_config::Config;
 use nd_config::sections::directories::Directories;
 use nd_files::Links;
-use nd_status_file::{CrashWriter, ExitTracker, Locations, windows as crashes};
+use nd_status_file::{CrashWriter, ExitReason, ExitTracker, Locations, windows as crashes};
+use windows_sys::Win32::Foundation::ERROR_PROCESS_ABORTED;
+use windows_sys::Win32::Networking::WinSock::WSAEADDRINUSE;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode,
 };
@@ -80,21 +82,15 @@ impl Account {
     pub fn check_links(&self, _: &Directories, _run_dir: &Path, _others: &[PathBuf]) {}
 }
 
-/// Keeps ordinary users away from files with secrets, which those below the install directory can read otherwise, also when
-/// the agent of C or an installer made them.
+/// Keeps ordinary users away from the directories with secrets, which those below the install directory can read otherwise,
+/// also when the agent of C or an installer made them.
 pub fn restrict(directories: &Directories) {
-    let Directories { lib, config, .. } = directories;
-    for path in [
-        lib.clone(),
-        config.join("claim.conf"),
-        config.join("stream.conf"),
-    ] {
-        match nd_sys::windows::make_private(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => tracing::error!(
+    for path in [&directories.lib, &directories.config] {
+        if let Err(e) = nd_sys::windows::make_private(path) {
+            tracing::error!(
                 "Every user of this machine may be able to read the secrets in '{}': cannot restrict it: {e}",
                 path.display()
-            ),
-            _ => {}
+            );
         }
     }
 }
@@ -150,11 +146,22 @@ pub fn set_environment(name: &str, value: &OsStr) -> bool {
     true
 }
 
-/// Ends the process at once, and tells the service manager why.
+/// Ends the process at once, after a stop that was asked for.
 pub fn exit_now(code: i32) -> ! {
     nd_log::flush();
-    service::stopped(code.unsigned_abs());
+    service::stopped(0);
     nd_sys::exit_now(code)
+}
+
+/// Ends the process after a fatal error. The service manager shows the reason to who starts the service, and starts it again.
+pub fn fail(reason: ExitReason) -> ! {
+    nd_log::flush();
+    service::stopped(if reason | ExitReason::ALREADY_RUNNING == reason {
+        WSAEADDRINUSE.cast_unsigned()
+    } else {
+        ERROR_PROCESS_ABORTED
+    });
+    nd_sys::exit_now(1)
 }
 
 /// Ends a stop that hangs. The caller made the record of it. Somebody wanted the stop, so for the service manager it is one,

@@ -24,7 +24,7 @@ pub struct Report {
     pub checkpoint: u32,
     /// When to expect the next report.
     pub hint: Duration,
-    /// Of a stopped service.
+    /// Of a stopped service: 0, or an error of Windows.
     pub code: u32,
 }
 

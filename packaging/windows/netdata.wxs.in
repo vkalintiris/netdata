@@ -390,10 +390,19 @@
                                 ErrorControl="normal"
                                 Vital="yes">
 
+                    <?if $(var.RustAgent) = 1 ?>
+                    <!-- The time in ms to store what is in memory when Windows shuts down. Without it that is 10 s -->
+                    <ServiceConfig
+                        DelayedAutoStart="yes"
+                        PreShutdownDelay="60000"
+                        OnInstall="yes"
+                        OnReinstall="yes" />
+                    <?else?>
                     <ServiceConfig
                         DelayedAutoStart="yes"
                         OnInstall="yes"
                         OnReinstall="yes" />
+                    <?endif?>
 
                     <util:ServiceConfig
                             ResetPeriodInDays="0"

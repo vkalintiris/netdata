@@ -78,6 +78,8 @@ mod tests {
     async fn a_command_that_is_too_long_is_cut_and_a_silent_client_does_not_hold_up_the_end() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("socket");
+        // left by a run that crashed
+        std::fs::write(&path, "").unwrap();
         let commands = Arc::new(Commands::default());
         commands.set_ready();
         commands.on(Command::AclkState, |arguments| Answer::ok(arguments));

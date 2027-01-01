@@ -19,6 +19,7 @@ use windows_service::service_control_handler::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
+use windows_sys::Win32::Foundation::ERROR_PROCESS_ABORTED;
 use windows_sys::Win32::System::Services::{
     QueryServiceConfig2W, SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_PRESHUTDOWN_INFO,
 };
@@ -80,7 +81,7 @@ fn serve(given: Vec<OsString>) {
         tracing::error!("The service manager did not take the first report of this service: {e}");
     }
     nd_log::flush();
-    stopped(code.into());
+    stopped(if code == 0 { 0 } else { ERROR_PROCESS_ABORTED });
 }
 
 /// Whether the service manager started this process.
@@ -127,10 +128,7 @@ fn send(running: &Running, report: Report) -> windows_service::Result<()> {
                     | ServiceControlAccept::SHUTDOWN
             }
         },
-        exit_code: match report.code {
-            0 => ServiceExitCode::NO_ERROR,
-            code => ServiceExitCode::ServiceSpecific(code),
-        },
+        exit_code: ServiceExitCode::Win32(report.code),
         checkpoint: report.checkpoint,
         wait_hint: report.hint.min(DEADLINE),
         process_id: None,
@@ -154,7 +152,8 @@ pub(super) fn report(change: impl FnOnce(&mut Progress) -> Option<Report>) {
     }
 }
 
-/// The last report: Windows may end the process at any moment after it.
+/// The last report: Windows may end the process at any moment after it. `code` is an error of Windows, whose text is what
+/// people read where they start the service, and in the event log.
 pub(super) fn stopped(code: u32) {
     report(|progress| progress.stopped(code));
 }
