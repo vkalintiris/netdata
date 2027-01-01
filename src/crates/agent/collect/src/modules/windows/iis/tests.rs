@@ -53,8 +53,8 @@ fn value(rig: &Rig, chart: &str, dimension: &str) -> Option<i64> {
 #[test]
 fn a_server_has_every_chart_of_the_tables() {
     let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
-    // the times of a pool are in units of 100 ns from 1601
-    let started = 116_444_736_000_000_000 + 1_699_999_000 * 10_000_000;
+    // in units of 100 ns from 1601; about a thousand seconds before the clock of the fake machine
+    let started = pools::TO_1970 + 1_699_999_000 * 10_000_000;
     let sites = [("_Total", 9), ("Default Web Site", 2)];
     set(&rig, &sites, &[("pool", started)], &[("7_pool", 3)]);
     rig.collect().unwrap();

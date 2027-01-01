@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Microsoft Exchange: its web services, RPC and transport queues.
 //!
-//! **Not verified against a server**: no Exchange was at hand. The objects, counters and types are those that the C
-//! collector expects, and the tests give it counters that are made up.
+//! **Not verified against a server.** The objects, counters and types are those that the C collector expects, and the tests
+//! give it counters that are made up.
 
 mod tables;
 #[cfg(test)]
@@ -127,7 +127,7 @@ struct Instances {
 }
 
 impl Instances {
-    /// `exchange_<group>_<instance>_<metric>_<hash of the instance>`, as the ids were made ever since.
+    /// `exchange_<group>_<instance>_<metric>_<hash of the instance>`, as in C.
     fn charts(kind: &Kind, tables: &[Table<Row>], name: &str) -> Charted {
         let hashed = names::with_hash(name);
         let hash = hashed.rsplit_once('_').map_or("", |(_, hash)| hash);

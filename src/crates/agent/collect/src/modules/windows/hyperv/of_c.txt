@@ -28,11 +28,11 @@ root_partition|root_partition_virtual_tlb_flush_entries 20610 line [flushes/s] f
 storage_device|vm_storage_device_operations 20160 line [operations/s] read=100*1/1+ write=101*-1/1+ | VM storage device IOPS
 storage_device|vm_storage_device_bytes 20140 area [bytes/s] read=102*1/1+ write=103*-1/1+ | VM storage device IO
 storage_device|vm_storage_device_errors 20150 line [errors/s] errors=104*1/1+ | VM storage device errors
-storage_device|vm_storage_device_queue_length 20161 line [requests] device=105*1/1 lower=106*1/1 | VM storage device queue length
+storage_device|vm_storage_device_queue_length 20161 line [requests] device=105000*1/1000 lower=106000*1/1000 | VM storage device queue length
 storage_device|vm_storage_device_latency 20162 line [seconds] device=107*1/1000000 lower=108*1/1000000 | VM storage device latency
 storage_device|vm_storage_device_throughput 20163 line [transfers/s] throughput=109*1/1+ | VM storage device throughput
-storage_device|vm_storage_device_normalized_throughput 20164 line [transfers] normalized=110*1/1 | VM storage device normalized throughput
-storage_device|vm_storage_device_io_quota_replenishment_rate 20165 line [quota] replenishment=111*1/1 | VM storage device IO quota replenishment rate
+storage_device|vm_storage_device_normalized_throughput 20164 line [transfers/s] normalized=110*1/1+ | VM storage device normalized throughput
+storage_device|vm_storage_device_io_quota_replenishment_rate 20165 line [quota/s] replenishment=111*1/1+ | VM storage device IO quota replenishment rate
 switch|vswitch_total_traffic 20390 line [kilobits/s] total=100*8/1000+ | Virtual switch total traffic
 switch|vswitch_traffic 20400 area [kilobits/s] received=101*8/1000+ sent=102*-8/1000+ | Virtual switch traffic
 switch|vswitch_total_packets 20395 line [packets/s] total=103*1/1+ | Virtual switch total packets

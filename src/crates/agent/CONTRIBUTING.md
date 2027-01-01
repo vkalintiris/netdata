@@ -90,7 +90,9 @@ Follow one chart, here `system.cpu` on Linux, from the kernel to the answer.
 4. **Is it stored and answered correctly?** Ask for the raw tier with `&tier=0`. If the stored values are right and the
    answer is wrong, look in `query/` and `api/src/data`.
 
-For a chart of a child or a plugin, start at `ARCHITECTURE.md`, "The way of a sample".
+For a chart of Windows, see "A new chart, or a wrong value" at the head of
+[`modules/windows/mod.rs`](collect/src/modules/windows/mod.rs). For a chart of a child or a plugin, start at
+`ARCHITECTURE.md`, "The way of a sample".
 
 ## A collector and a chart
 

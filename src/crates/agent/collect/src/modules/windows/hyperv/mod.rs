@@ -108,7 +108,7 @@ static KINDS: [Kind; 6] = [
                 "Lower Latency",
                 "Throughput",
                 "Normalized Throughput",
-                "IO Quota Replenishment Rate",
+                "Io Quota Replenishment Rate",
             ],
         },
         charts: &tables::STORAGE_DEVICE,

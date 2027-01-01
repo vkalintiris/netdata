@@ -112,6 +112,7 @@ const fn kind(
     }
 }
 
+/// Places in [`KINDS`] of the kinds that are treated on their own.
 const TEMPERATURE: usize = 0;
 const COLOR: usize = 5;
 const CUSTOM_KIND: usize = 19;

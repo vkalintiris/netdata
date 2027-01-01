@@ -10,10 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_text::{
-    SimplePattern,
-    pattern::{PrefixMode, Separators},
-};
+use nd_text::SimplePattern;
 
 #[cfg(windows)]
 use super::ModuleDef;
@@ -349,12 +346,7 @@ impl Printers {
         let max = options.number("max monitored printers", DEFAULT_MAX);
         let asked = Asked {
             spooler,
-            monitored: SimplePattern::new(
-                monitored,
-                Separators::Set(",|"),
-                PrefixMode::Exact,
-                false,
-            ),
+            monitored,
             max: usize::try_from(max).unwrap_or(DEFAULT_MAX as usize),
         };
         Self {

@@ -5,7 +5,7 @@ use nd_collect_framework::perf::{Object, Row};
 
 use super::tables::counter_charts;
 use super::{Collector, Env, ModuleDef, OneRow, windows_module};
-use crate::{ChartDef, Charts, Cx, Failure, Instance, Module, dim};
+use crate::{ChartDef, Charts, Cx, Failure, Instance, Module, Value, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<Federation>("PerflibADFS");
 
@@ -14,8 +14,13 @@ static OBJECT: Object = Object {
     counters: COUNTERS,
 };
 
+/// The time of one query on average since the last sample, in microseconds. The number in the block is the sum of all.
+fn average_time(row: &Row, counter: &str) -> Value {
+    row.scaled(counter, 1e6)
+}
+
 counter_charts! {
-    type_id: "adfs", contexts: "adfs.", rates: Row::raw, gauges: Row::raw,
+    type_id: "adfs", contexts: "adfs.", rates: Row::raw, gauges: average_time,
     static CHARTS, COUNTERS;
     rate "ad_login_connection_failures", "ad", 21198, "failures/s", "Connection failures":
         "connection" = "AD Login Connection Failures";
@@ -23,12 +28,12 @@ counter_charts! {
         "authentications" = "Certificate Authentications";
     rate "db_artifact_failures", "db artifact", 21200, "failures/s", "Connection failures to the artifact database":
         "connection" = "Artifact Database Connection Failures";
-    rate "db_artifact_query_time_seconds", "db artifact", 21201, "seconds/s", "Time taken for an artifact database query":
-        "query_time" = "Average Artifact Database Query Time" * 1 / 1000;
+    gauge "db_artifact_query_time_seconds", "db artifact", 21201, "seconds", "Time taken for an artifact database query":
+        "query_time" = "Average Artifact Database Query Time" * 1 / 1000000;
     rate "db_config_failures", "db config", 21202, "failures/s", "Connection failures to the configuration database":
         "connection" = "Configuration Database Connection Failures";
-    rate "db_config_query_time_seconds", "db config", 21203, "seconds/s", "Time taken for a configuration database query":
-        "query_time" = "Average Config Database Query Time" * 1 / 1000;
+    gauge "db_config_query_time_seconds", "db config", 21203, "seconds", "Time taken for a configuration database query":
+        "query_time" = "Average Config Database Query Time" * 1 / 1000000;
     rate "device_authentications", "auth", 21204, "authentications/s", "Device authentications":
         "authentications" = "Device Authentications";
     rate "extranet_account_lockouts", "auth", 21205, "lockouts/s", "Extranet account lockouts":
@@ -153,7 +158,27 @@ mod tests {
         }
         let tokens = &charts["adfs.oauth_token_requests_success"];
         assert_eq!(tokens.context, "adfs.oauth_token_requests");
-        let query = &charts["adfs.db_config_query_time_seconds"];
-        assert_eq!(query.dimension("query_time").unwrap().divisor, 1000);
+    }
+
+    /// Two samples of a real server, which `Get-Counter` showed as 80 ms for the one query between them.
+    #[test]
+    fn a_query_takes_the_time_that_windows_shows() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perfdata/tests/recorded");
+        let file = |name: &str| std::fs::read(folder.join(name)).unwrap();
+        let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
+        for block in ["adfs.1.perf", "adfs.2.perf"] {
+            let machine = &rig.setup.shared.machine;
+            machine.replay(file(block), file("names-3778d682.names"));
+            rig.after(10).unwrap();
+        }
+
+        let chart = rig
+            .recorder
+            .chart("adfs.db_config_query_time_seconds")
+            .unwrap();
+        let query = chart.dimension("query_time").unwrap();
+        assert_eq!(query.divisor, 1_000_000);
+        let microseconds = query.value.unwrap();
+        assert!((75_000..=85_000).contains(&microseconds), "{microseconds}");
     }
 }

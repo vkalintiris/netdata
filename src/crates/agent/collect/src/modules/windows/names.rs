@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Names of instances in the ids of charts, and in options of the user.
 
+use nd_text::{
+    SimplePattern,
+    pattern::{PrefixMode, Separators},
+};
+
 /// What stands for an instance in the ids of its charts when it may have any name, as a printer, a queue or a paging file:
 /// the hash tells apart two names that are the same after the change of characters that ids cannot have. Use it as
 /// `Instance::new(with_hash(name)).sanitized()`, in a table with ids like `printer_{}_jobs`.
@@ -9,9 +14,19 @@ pub fn with_hash(name: &str) -> String {
     format!("{name}_{hash:016x}")
 }
 
-/// The simple patterns in an option about names with backslashes. The user writes a name as it is; a backslash only
-/// escapes a separator, or a `!` that begins a pattern.
-pub fn patterns(option: &str) -> String {
+/// The simple patterns of an option about names with backslashes, separated by `,` or `|`. The user writes a name as it
+/// is; a backslash only escapes a separator, or a `!` that begins a pattern.
+pub fn patterns(option: &str) -> SimplePattern {
+    SimplePattern::new(
+        doubled(option),
+        Separators::Set(",|"),
+        PrefixMode::Exact,
+        false,
+    )
+}
+
+/// The patterns as [`SimplePattern`] reads them: each backslash that is part of a name twice, and `,` between them.
+fn doubled(option: &str) -> String {
     let mut is_escaped = false;
     let separates = |c| {
         let was_escaped = is_escaped;
@@ -65,7 +80,7 @@ mod tests {
             ),
             (r"host\\,b", r"host\\\\,b"),
         ] {
-            assert_eq!(patterns(option), expected, "{option}");
+            assert_eq!(doubled(option), expected, "{option}");
         }
     }
 }

@@ -19,7 +19,7 @@ use pools::Pool;
 pub(super) const MODULE: ModuleDef = windows_module::<Iis>("PerflibWebService");
 
 /// The instance that Windows adds up by itself is not charted: the Cloud adds up.
-fn own(rows: &[Row]) -> impl Iterator<Item = &Row> {
+fn without_total(rows: &[Row]) -> impl Iterator<Item = &Row> {
     rows.iter().filter(|row| !row.is_total())
 }
 
@@ -45,7 +45,7 @@ struct Iis {
     pools: Reader,
     workers: Reader,
     cache: Reader,
-    /// Of each of the four.
+    /// For how long each of the four objects is missing, in the order of the readers.
     absences: [Absence; 4],
 
     site_table: Table<Row>,
@@ -105,7 +105,7 @@ impl Module for Iis {
         if let Some(rows) = no_sites.rows(self.sites.read(&snapshot)?) {
             let table = &self.site_table;
             self.site_charts.scan(|found| {
-                for row in own(rows) {
+                for row in without_total(rows) {
                     charts_of(found, table, row, "website").update(cx, row);
                 }
                 Ok::<_, Failure>(())
@@ -116,7 +116,7 @@ impl Module for Iis {
         if let Some(rows) = pools {
             let table = &self.pool_table;
             self.pool_charts.scan(|found| {
-                for row in own(rows) {
+                for row in without_total(rows) {
                     let pool = Pool {
                         row: row.clone(),
                         now: cx.tick.now,
@@ -130,7 +130,7 @@ impl Module for Iis {
         if let Some(rows) = no_workers.rows(self.workers.read(&snapshot)?) {
             let is_pool = |name: &str| pools.into_iter().flatten().any(|row| row.name() == name);
             let mut of_pool: IndexMap<&str, Vec<&Row>> = IndexMap::new();
-            for row in own(rows).filter(|row| row.nth() == 0) {
+            for row in without_total(rows).filter(|row| row.nth() == 0) {
                 if let Some(pool) = workers::pool_of(row.name(), is_pool, rows) {
                     of_pool.entry(pool).or_default().push(row);
                 }
@@ -150,6 +150,7 @@ impl Module for Iis {
             })?;
         }
 
+        // the charts are of the server: its only row, or `_Total` among several
         match no_cache.rows(self.cache.read(&snapshot)?) {
             Some([]) => self.cache_charts.obsolete(),
             Some([only]) => self.cache_charts.update(cx, only),

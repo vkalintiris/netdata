@@ -42,15 +42,13 @@ trait Query {
 type Open = Box<dyn FnMut() -> io::Result<Box<dyn Query>>>;
 
 /// The values of one share.
-struct Values([Option<u64>; 8]);
+struct Values([Option<u64>; COUNTERS.len()]);
 
 impl Values {
     fn of(row: &[Option<u64>]) -> Self {
         Self(std::array::from_fn(|at| row.get(at).copied().flatten()))
     }
-}
 
-impl Values {
     fn get(&self, at: usize) -> Value {
         Value::or_absent(self.0.get(at).copied().flatten())
     }

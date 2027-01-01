@@ -25,7 +25,7 @@ pub(super) static POOLS: Object = Object {
 };
 
 /// Units of 100 ns from 1601, where the clock of Windows begins, to 1970.
-const TO_1970: u64 = 116_444_736_000_000_000;
+pub(super) const TO_1970: u64 = 116_444_736_000_000_000;
 
 pub(super) struct Pool {
     pub row: Row,

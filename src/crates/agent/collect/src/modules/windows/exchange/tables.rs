@@ -220,6 +220,7 @@ counter_charts! {
         "users" = "User Count";
 }
 
+/// Two entries of one name are one chart, for two types that its counter can have: only one of them finds its type.
 pub(super) static AD_ACCESS: [Metric; 10] = [
     metric!(
         "ldap_read_time_sec",

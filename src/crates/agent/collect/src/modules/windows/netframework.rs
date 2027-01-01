@@ -717,10 +717,10 @@ impl Program {
             .map(|row| row.sample("Process ID").map(|id| id.value));
         let ids: Option<Vec<u64>> = ids.collect();
         // another process under the same name is not the one that the totals were counted from
-        let mut others = false;
+        let mut is_replaced = false;
         if let Some(mut ids) = ids.filter(|ids| !ids.is_empty()) {
             ids.sort_unstable();
-            others = !self.pids.is_empty() && self.pids != ids;
+            is_replaced = !self.pids.is_empty() && self.pids != ids;
             self.pids = ids;
         }
         // the label says which process it is, so there is none for several
@@ -742,7 +742,7 @@ impl Program {
             }
             let changed = part.processes != 0 && part.processes != rows.len();
             part.processes = rows.len();
-            let hold = changed || others;
+            let hold = changed || is_replaced;
             if hold {
                 part.charts.restart_rates();
             }

@@ -3,10 +3,7 @@
 //! others are added up.
 
 use nd_collect_framework::perf::{Object, Row};
-use nd_text::{
-    SimplePattern,
-    pattern::{PrefixMode, Separators},
-};
+use nd_text::SimplePattern;
 
 use super::{AllRows, Collector, Env, ModuleDef, names, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Section, Table, Value, dim};
@@ -129,8 +126,7 @@ static OTHER_CHARTS: [ChartDef<Others>; 4] = [
 ];
 
 fn pattern(options: &Section, name: &str, default: &str) -> SimplePattern {
-    let patterns = names::patterns(&options.text(name, default));
-    SimplePattern::new(patterns, Separators::Set(",|"), PrefixMode::Exact, false)
+    names::patterns(&options.text(name, default))
 }
 
 struct Msmq {

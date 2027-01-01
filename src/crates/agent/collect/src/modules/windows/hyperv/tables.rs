@@ -15,14 +15,22 @@ macro_rules! raw {
     };
 }
 
-/// An average time, in microseconds.
-macro_rules! microseconds {
-    ($counter:literal) => {
-        |row: &Row| {
-            let seconds = row.value($counter);
-            seconds.map_or(Value::Gap, |seconds| Value::scaled(seconds, 1e6))
-        }
+/// A counter that means something only by its type, such as an average since the last sample: what Windows shows, that
+/// many times larger.
+macro_rules! shown {
+    ($counter:literal, $scale:literal) => {
+        |row: &Row| row.scaled($counter, $scale)
     };
+}
+
+/// Nanoseconds for each flush since the last sample: the type is that of a percentage, which makes 100 of each unit of
+/// 100 ns. Without a flush it is no number, and Windows shows 0.
+fn flush_cost(row: &Row) -> Value {
+    let counter = "I/O TLB Flush Cost";
+    match row.before(counter) {
+        Some(_) => Value::scaled(row.value(counter).unwrap_or(0.0), 1.0),
+        None => Value::Gap,
+    }
 }
 
 /// A chart of one instance: its type is also its context.
@@ -130,7 +138,7 @@ pub(super) static ROOT_PARTITION: [ChartDef<Row>; 17] = [
         dim("gpa").absolute(raw!("GPA Pages")),
     ]),
     chart!(LINE "root_partition_io_tlb_flush_cost", 20740, "ns", "Root partition I/O TLB flush cost", [
-        dim("cost").absolute(raw!("I/O TLB Flush Cost")),
+        dim("cost").absolute(flush_cost),
     ]),
     chart!(LINE "root_partition_io_tlb_flush", 20600, "flushes/s", "Root partition flushes of I/O TLBs", [
         dim("gpa").incremental(raw!("I/O TLB Flushes/sec")),
@@ -165,21 +173,21 @@ pub(super) static STORAGE_DEVICE: [ChartDef<Row>; 8] = [
         dim("errors").incremental(raw!("Error Count")),
     ]),
     chart!(LINE "vm_storage_device_queue_length", 20161, "requests", "VM storage device queue length", [
-        dim("device").absolute(raw!("Queue Length")),
-        dim("lower").absolute(raw!("Lower Queue Length")),
+        dim("device").scale(1, 1000).absolute(shown!("Queue Length", 1e3)),
+        dim("lower").scale(1, 1000).absolute(shown!("Lower Queue Length", 1e3)),
     ]),
     chart!(LINE "vm_storage_device_latency", 20162, "seconds", "VM storage device latency", [
-        dim("device").scale(1, 1000000).absolute(microseconds!("Latency")),
-        dim("lower").scale(1, 1000000).absolute(microseconds!("Lower Latency")),
+        dim("device").scale(1, 1000000).absolute(shown!("Latency", 1e6)),
+        dim("lower").scale(1, 1000000).absolute(shown!("Lower Latency", 1e6)),
     ]),
     chart!(LINE "vm_storage_device_throughput", 20163, "transfers/s", "VM storage device throughput", [
         dim("throughput").incremental(raw!("Throughput")),
     ]),
-    chart!(LINE "vm_storage_device_normalized_throughput", 20164, "transfers", "VM storage device normalized throughput", [
-        dim("normalized").absolute(raw!("Normalized Throughput")),
+    chart!(LINE "vm_storage_device_normalized_throughput", 20164, "transfers/s", "VM storage device normalized throughput", [
+        dim("normalized").incremental(raw!("Normalized Throughput")),
     ]),
-    chart!(LINE "vm_storage_device_io_quota_replenishment_rate", 20165, "quota", "VM storage device IO quota replenishment rate", [
-        dim("replenishment").absolute(raw!("IO Quota Replenishment Rate")),
+    chart!(LINE "vm_storage_device_io_quota_replenishment_rate", 20165, "quota/s", "VM storage device IO quota replenishment rate", [
+        dim("replenishment").incremental(raw!("Io Quota Replenishment Rate")),
     ]),
 ];
 

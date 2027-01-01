@@ -3,15 +3,18 @@
 //!
 //! # How to add a module
 //!
-//! Take `objects.rs` as the model, with its tests. One file, or one folder, and one line in [`ALL`]:
+//! Take `objects.rs` as the model, with its tests; `numa.rs` for an object with instances. One file, or one folder, and one
+//! line in [`ALL`]:
 //!
 //! - `windows_module::<YourType>("PerflibObjects")` makes the entry. The name is that of C: the option in
 //!   `[plugin:windows]`, and its section is `[plugin:windows:PerflibObjects]`. The test of [`ALL`] has the names, the order
-//!   and the defaults of C; where the charts have another name of the module, change the entry with
-//!   `ModuleDef { module: "GetSystemRam", ..windows_module::<Ram>("GetSystemRAM") }`.
+//!   and the defaults of C, so a module that C does not have needs a place there too; where the charts have another name
+//!   of the module, change the entry with `ModuleDef { module: "GetSystemRam", ..windows_module::<Ram>("GetSystemRAM") }`.
 //! - [`Collector`] says how it starts and how often it collects. The option `update every` is read here, for all.
 //! - [`OneRow`] reads an object without instances, [`AllRows`] one with instances. A module with several objects reads them
 //!   at once, with one `perf::Query` and a `perf::Reader` for each, as `network`.
+//! - A role of Windows may be installed or removed while the agent runs. Decide what its charts do without the object: get
+//!   a gap (return early, as `numa`) or end after a while ([`Absence`], as `iis`).
 //! - Use `Env`, `ModuleDef` and [`Shared`] of this module and not those of the crate, so that it compiles for the tests on
 //!   other systems.
 //! - **Charts that other systems have too** are in [`crate::common`]. Contexts, dimensions and labels are those of C.
@@ -31,6 +34,15 @@
 //! own, which the tests reach everywhere, and the calls with the `Collector` and the entry into `windows.rs` beside them,
 //! behind `#[cfg(windows)]`; its line in [`ALL`] gets the same attribute. `power_supply` is the model; `tests::rig` starts
 //! such a module with a machine that the test makes up. What may hang gets a thread: [`Env::spawn`], or another `thread` in the entry.
+//!
+//! # A new chart, or a wrong value
+//!
+//! - A counter that a chart reads is also listed in the `counters` of its [`Object`]; `counter_charts!` does both.
+//! - The field `module` of a chart is the name in `windows_module`, but for `GetSystemRAM` and `PerflibServices`.
+//! - In a table, `raw` with `incremental` is a counter of which the daemon makes the rate; the module then calls
+//!   `restart_rates` for an instance that is new. `value` and `scaled` are already made from two reads, by
+//!   [`nd_collect_framework::perf`].
+//! - SQL Server is not collected here: that is the module `mssql` of `go.d.plugin`.
 
 mod ad;
 mod adcs;

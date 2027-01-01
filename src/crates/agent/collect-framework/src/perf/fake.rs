@@ -65,6 +65,12 @@ struct Machine {
     names: Vec<String>,
     objects: Vec<FakeObject>,
     seconds: u64,
+    recorded: Option<Recorded>,
+}
+
+struct Recorded {
+    block: Vec<u8>,
+    names: Vec<u8>,
 }
 
 /// The counters of a made-up machine. A clone is the same machine: keep one to change what the module reads.
@@ -89,6 +95,11 @@ impl Fake {
                 names.push(name);
             }
         }
+    }
+
+    /// From now on a block that a real machine gave, with its table of names, in place of the objects.
+    pub fn replay(&self, block: Vec<u8>, names: Vec<u8>) {
+        self.machine().recorded = Some(Recorded { block, names });
     }
 
     fn machine(&self) -> MutexGuard<'_, Machine> {
@@ -164,6 +175,10 @@ impl FakeObject {
 impl Source for Fake {
     fn data(&self, objects: &[u32], into: &mut Vec<u8>) -> io::Result<()> {
         let machine = self.machine();
+        if let Some(recorded) = &machine.recorded {
+            into.clone_from(&recorded.block);
+            return Ok(());
+        }
         let clock = machine.seconds * SECOND;
         let asked: Vec<_> = machine
             .objects
@@ -190,6 +205,9 @@ impl Source for Fake {
 
     fn names(&self) -> io::Result<Vec<u8>> {
         let machine = self.machine();
+        if let Some(recorded) = &machine.recorded {
+            return Ok(recorded.names.clone());
+        }
         let mut bytes = Vec::new();
         for (at, name) in machine.names.iter().enumerate() {
             bytes.extend(utf16(&(at * 2 + 2).to_string()));

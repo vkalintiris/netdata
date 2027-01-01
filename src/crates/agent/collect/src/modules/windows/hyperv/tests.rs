@@ -57,6 +57,8 @@ fn one_of_each(second: bool) -> Vec<FakeObject> {
 }
 
 /// The charts of C: `table|type priority kind [units] dimension=value*multiplier/divisor`, with `+` for a rate.
+/// Three charts of the storage differ, where C shows the running sum of an average or a rate: the queue length, the
+/// normalized throughput and the replenishment of the quota.
 const OF_C: &str = include_str!("of_c.txt");
 
 #[test]
@@ -126,6 +128,33 @@ fn charts_are_those_of_c() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+/// Two samples of a disk that a machine reads from, while `Get-Counter` showed these numbers.
+#[test]
+fn the_storage_of_a_real_machine_is_as_windows_shows_it() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perfdata/tests/recorded");
+    let file = |name: &str| std::fs::read(folder.join(name)).unwrap();
+    let mut rig = start();
+    for block in ["hyperv-storage.1.perf", "hyperv-storage.2.perf"] {
+        let machine = &rig.setup.shared.machine;
+        machine.replay(file(block), file("names-d1dd4e2d.names"));
+        rig.after(5).unwrap();
+    }
+
+    let charts = rig.recorder.charts();
+    let disk = |kind: &str, dimension: &str| {
+        let id = format!("vm_storage_device_{kind}.C:-us-lab-guest.vhdx");
+        let chart = charts.get(&id).expect(&id);
+        chart.value(dimension).unwrap()
+    };
+    // Get-Counter, a moment earlier: 0.0229 and 0.0204 requests on average, each of 3.4 and 3.0 ms
+    assert!((22..=24).contains(&disk("queue_length", "device")));
+    assert!((20..=22).contains(&disk("queue_length", "lower")));
+    assert_eq!(disk("latency", "device"), 3_360);
+    assert_eq!(disk("latency", "lower"), 3_000);
+    // there is no quota, but the counter is there, and its name is found
+    assert_eq!(disk("io_quota_replenishment_rate", "replenishment"), 0);
 }
 
 fn memory(names: &[&str]) -> FakeObject {

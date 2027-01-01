@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What real machines gave. The recording script of the Windows laboratory writes a recording as `REC.json`, two data
-//! blocks and a table of names, all of which go into `tests/recorded/`. Names of computers and users must be replaced
-//! before that.
+//! What real machines gave. A recording in `tests/recorded/` is `NAME.json`, two data blocks as the registry gave them,
+//! and a table of names; the JSON names those three files and the objects. Names of computers and users must be replaced
+//! in all of them before they are added.
 //!
-//! The JSON has what `Get-Counter` showed when the second block was read: Microsoft's own arithmetic, to check ours.
-//! It reads a moment earlier, so values agree only roughly, and single ones may not. A counter fails when more than
-//! half of its values differ, which is how a wrong type, width or formula shows.
+//! The JSON also has in `values` what `Get-Counter` showed: Microsoft's own arithmetic, to check ours. Those with 2 as
+//! `sample`, read when the second block was, are compared. It reads a moment earlier, so values agree only roughly, and
+//! single ones may not. A counter fails when more than half of its values differ, which is how a wrong type, width or
+//! formula shows.
 
 mod support;
 
