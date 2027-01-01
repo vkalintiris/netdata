@@ -80,7 +80,7 @@ other files, whose tests run everywhere.
 Follow one chart, here `system.cpu` on Linux, from the kernel to the answer.
 
 1. **Who makes it?** `/api/v1/chart?chart=system.cpu` names the plugin and the module: `proc.plugin`, `/proc/stat`.
-   That is a built-in collector, `collect/src/modules/linux/stat/mod.rs` (FreeBSD: `freebsd/processor.rs`). A chart id is
+   That is a built-in collector, `collect/src/modules/linux/stat/mod.rs` (FreeBSD and macOS: `processor.rs` in their directories). A chart id is
    written as two fields, `type_id: "system"` and `id: "cpu"`, so search for the title or the context, not for
    `system.cpu`.
 2. **Is it read correctly?** The same file has the parser (`Cpu::parse`) and the dimensions. To see what the collectors
@@ -103,13 +103,16 @@ For a collector inside the daemon:
 
 1. Read the head of `collect-framework/src/lib.rs`: a whole module, with a static table of charts (`ChartDef`) and their
    dimensions. A new chart in a module that exists is one more entry in its table.
-2. Read the head of `collect/src/lib.rs` for what is different inside the daemon (`proc_module`, `freebsd_module`).
-3. Put the file into `collect/src/modules/linux/` or `freebsd/`, or into `common/` when both use it. Add it to `ALL` in
+2. Read the head of `collect/src/lib.rs` for what is different inside the daemon (`proc_module`, `freebsd_module`, `macos_module`).
+3. Put the file into `collect/src/modules/linux/`, `freebsd/` or `macos/`, or into `common/` when several use it. Add it to `ALL` in
    the `mod.rs` of each system that has it.
 4. Test it with `Rig` and files in a temporary directory, as the tests in the modules do. Try it on this machine with
    `cargo run -p nd-collect --example record -- 5`.
 5. A new module or option changes `netdata.conf`: see step 4 of "An option of `netdata.conf`".
 6. Describe the charts for users in the `metadata.yaml` of the C plugin whose name they have (`src/collectors/`).
+
+The sensors of a Mac are found, not listed: which name is of which part and unit is in
+`collect/src/modules/macos/sensors/kind.rs`.
 
 A collector of Windows goes into `collect/src/modules/windows`. For performance counters, follow the head of its
 [`mod.rs`](collect/src/modules/windows/mod.rs), with `objects.rs` as the model.
@@ -253,6 +256,15 @@ cargo fmt --check
 
 Tests need no root, no network and no C daemon. What C does is recorded in fixtures. `netdatad/tests/as-root.sh` runs in a
 container and tests what the daemon does as root.
+
+They run on Linux, FreeBSD and macOS. Run them on each system whose modules you changed: SQLite and other C code is compiled
+too, so a check for another system needs its compiler and headers.
+
+On macOS there are three more:
+
+- `packaging/installer/tests/test_macos_service.py`: the launchd service, with a pretended launchd.
+- `tests/install-macos.sh`: install, update, crash, restart and removal. Only in a virtual machine that is thrown away.
+- `plugins/exec-helpers/tests/as-root-macos.sh`: `nd-run` and `ndsudo` as root. Only in such a machine too.
 
 To compare with a C daemon: `api/examples/compare.rs` sends the same requests to two daemons, `collect/tools/compare_charts.py`
 compares the charts of the collectors, and `tests/query-corpus` tests the answers of queries. Give each daemon its own

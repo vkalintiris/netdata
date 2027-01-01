@@ -46,7 +46,7 @@ Some engines come from crates outside this directory: `netdata-health-engine` (`
 - **Paths** of Windows and of MSYS (`/c/dir`, `/etc/netdata`) are both read from the configuration (`config/src/paths.rs`):
   the C agent runs on MSYS, and its users have such paths in their files. We ship nothing of MSYS.
 
-### Service and console
+### Windows: service and console
 
 One program is both (`netdatad/src/windows.rs`). The service manager runs it as the service `Netdata`
 (`netdatad/src/windows/service.rs`); started at a prompt, it runs in the console, and Ctrl-C stops it. The service reports
@@ -55,24 +55,35 @@ manager or the console (`requests.rs`). There are no signals, so reloading and n
 which talks to a named pipe that only SYSTEM and administrators may open (`netdatad/src/windows/channel.rs`,
 `cli/src/windows.rs`).
 
-### Event log
+### Windows: event log
 
 The logs go to the event log by default (`log/src/windows`), under the publisher `Netdata`, to the channels `Netdata/Daemon`,
 `Netdata/Collectors`, `Netdata/Access` and `Netdata/Health`. The manifest and the messages are in `log/event-log`, and the
 installer registers them. Lines that the event log does not take go to files.
 
-### Record of a crash
+### Windows: record of a crash
 
 There are no signals. `status-file/src/windows/crash.rs` has a thread of its own that waits for a crash, writes the record with
 the stack, and lets the process die of its exception. A panic that ends the process, and `abort()` of C, go the same way.
 The names of the frames need the PDB files of the build.
+
+### Unix: record of a crash
+
+The handlers of the deadly signals are in `netdatad/src/unix/sys.rs`. They write the record with the stack
+(`status-file/src/unix`), which the next start reads, and let the process die of its signal. What they read from the registers
+differs by system: `sys/src/*/signals.rs`. systemd or launchd then starts the daemon again.
 
 ### macOS
 
 It is a Unix, and uses the modules `unix`. Apple Silicon only, macOS 14 or newer. What is different:
 
 - **Calls of macOS** are in `sys/src/macos` (`nd-sys`), or, for what only one crate asks, in the `macos` module of that crate.
-- **Collectors** are modules of the daemon in `collect/src/modules/macos`.
+- **Collectors** are modules of the daemon in `collect/src/modules/macos`. The list `ALL` of its `mod.rs` has all of them;
+  `disk.io` is in `disks.rs`.
+- **Rights.** launchd starts the daemon as root, and it becomes the user `netdata` (`netdatad/src/unix/privileges.rs`). What
+  needs root is in plugins that are setuid: see the table of [the plugins](../plugins/README.md).
+- **The service** is `system/launchd/netdata.plist.in`. `system/install-service.sh.in` installs it, and
+  `packaging/installer/netdata-uninstaller.sh` removes it.
 - **No copies of the process.** The frameworks of Apple do not work after a `fork()` without an `exec()`. A start without `-D`
   starts the program again, and that process is the daemon from the beginning (`netdatad/src/unix/background.rs`).
 - **Some calls start threads**, such as the one for the groups of a user. They come after the last step that needs a process with

@@ -127,6 +127,21 @@ The `netdatacli` tool is available on Windows at the Netdata installation path (
 | `netdatacli aclk-state`            | Show current ACLK/Cloud connection state                |
 | `netdatacli version`               | Display the Agent version                               |
 
+## macOS (kickstart or source)
+
+The kickstart script and the source installer make a system service of `launchd`. It starts at boot, and it starts again after a crash.
+
+| Action  | Command                                                   |
+|---------|-----------------------------------------------------------|
+| start   | `sudo launchctl kickstart system/com.github.netdata`      |
+| stop    | `sudo launchctl kill SIGTERM system/com.github.netdata`   |
+| restart | `sudo launchctl kickstart -k system/com.github.netdata`   |
+| status  | `sudo launchctl print system/com.github.netdata`          |
+
+- After a stop, the Agent stays stopped until you start it or restart the Mac.
+- A stop can take some time, because the Agent saves its metrics.
+- If `launchctl` cannot find the service, load it: `sudo launchctl bootstrap system /Library/LaunchDaemons/com.github.netdata.plist`.
+
 ## macOS (Homebrew)
 
 :::note

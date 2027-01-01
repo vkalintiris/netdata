@@ -8,7 +8,7 @@
 //! # How to add a module
 //!
 //! ```ignore
-//! use super::proc_module; // `freebsd_module` for FreeBSD
+//! use super::proc_module; // `freebsd_module` for FreeBSD, `macos_module` for macOS
 //! use crate::{Env, Failure, Module, ModuleDef, Start};
 //!
 //! // the name of the switch in `[plugin:proc]` and of its section, and the name in the charts of the daemon about itself

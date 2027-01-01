@@ -134,7 +134,7 @@ We don't recommend installing Netdata from source on macOS, as it can be difficu
    ```
 
 2. Click **Install** on the Software Update popup window that appears.
-3. Use the same terminal session to install some of Netdata's prerequisites using Homebrew. If you don't want to use [Netdata Cloud](/docs/netdata-cloud/README.md), you can omit `cmake`.
+3. Use the same terminal session to install some of Netdata's prerequisites using Homebrew.
 
    ```bash
    brew install ossp-uuid autoconf automake pkg-config libuv lz4 json-c openssl libtool cmake
@@ -159,11 +159,25 @@ We don't recommend installing Netdata from source on macOS, as it can be difficu
 
 :::info
 
-- Your Netdata configuration directory will be at `/usr/local/netdata/`.
-- Your stock configuration directory will be at `/usr/local/lib/netdata/conf.d/`.
+- Your Netdata configuration directory will be at `/usr/local/netdata/etc/netdata/`.
+- Your stock configuration directory will be at `/usr/local/netdata/usr/lib/netdata/conf.d/`.
 - The installer will also install a startup plist to start Netdata when your macOS system boots.
 
 :::
+
+## Control, logs and removal
+
+This section is for an Agent that you installed with the kickstart script or from source. The paths are for the default prefix.
+
+- To start, stop or restart the Agent, see [macOS (kickstart or source)](/docs/netdata-agent/start-stop-restart.md#macos-kickstart-or-source).
+- The logs are in `/usr/local/netdata/var/log/netdata/`.
+- To remove the Agent, run its uninstaller. It asks before it deletes data:
+
+  ```bash
+  sudo /usr/local/netdata/usr/libexec/netdata/netdata-uninstaller.sh --yes --env /usr/local/netdata/etc/netdata/.environment
+  ```
+
+## Limitations
 
 Netdata works on macOS, albeit with some limitations.
 
