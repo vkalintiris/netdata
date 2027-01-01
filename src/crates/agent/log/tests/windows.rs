@@ -109,6 +109,20 @@ fn without_the_event_log_the_lines_are_in_files() {
     // plugins write to the daemon, and do not look for the event log themselves
     let env = logger.child_env();
     assert!(env.contains(&("NETDATA_LOG_METHOD", "stderr".to_owned())));
+
+    // a full one makes place for a new one, also in the place of an older one
+    for token in ["first", "second"] {
+        let path = dir.path().join("access.log");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(20 << 20).unwrap();
+        drop(file);
+        tracing::subscriber::with_default(logger.subscriber(), || say_one_line_to_each_log(token));
+        let log = lines(path);
+        assert!(log.len() == 1 && log[0].contains(token), "{log:?}");
+        let old = dir.path().join("access.log.old").metadata().unwrap();
+        assert_eq!(old.len(), 20 << 20);
+    }
+    assert!(!dir.path().join("daemon.log.old").exists());
 }
 
 /// The newest events of a channel, as XML with the text of their messages.

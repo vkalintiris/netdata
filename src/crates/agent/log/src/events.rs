@@ -179,8 +179,9 @@ fn level(priority: Priority) -> u8 {
     }
 }
 
-/// The compiler of manifests, `mc.exe`, numbers the channels from 16 on, and gives each a bit of the keywords from the
-/// highest down. Windows finds the channel of an event by that bit.
+/// The manifest leaves the numbers of the channels to its compiler, `mc.exe`, which counts from 16 on and gives each a bit
+/// of the keywords from the highest down: the `wevt_netdata.dll` of release 2.13.2 has these. Windows finds the channel of
+/// an event by that bit.
 fn channel(source: Source) -> (u8, u64) {
     let place = CHANNELS.iter().position(|(of, _)| *of == source);
     let place = place.unwrap_or_default() as u8;

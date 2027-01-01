@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::calls;
@@ -40,7 +40,7 @@ fn write_line(output: &mut impl Write, state: &Mutex<StreamState>, line: &[u8]) 
 /// The stderr of the process, as its logs have replaced it.
 struct Stderr {
     /// The one that the process was given.
-    given: Option<File>,
+    given: Option<Arc<File>>,
     /// Those that took its place: the one in use and the one before, to which a thread may still be writing.
     used: [Option<File>; 2],
 }
@@ -65,7 +65,7 @@ pub(crate) fn redirect_stderr(to: &LogFile) -> io::Result<()> {
     } = &mut *stderr;
     if now.is_none() && has_stderr() {
         // without a copy the redirection still counts for more
-        *given = copy_of_stderr().ok();
+        *given = copy_of_stderr().ok().map(Arc::new);
     }
     calls::set_stderr(&new)?;
     *before = now.replace(new);
@@ -145,7 +145,9 @@ pub(crate) fn write_given_stderr(
     line: &[u8],
     deadline: Instant,
 ) -> bool {
-    match &nd_base::lock(&STDERR).given {
+    // without the lock: a pipe that nobody reads would hold whoever opens the logs again
+    let given = nd_base::lock(&STDERR).given.clone();
+    match given {
         Some(file) => write_line(&mut &*file, state, line),
         None => write_stderr(state, line, deadline),
     }

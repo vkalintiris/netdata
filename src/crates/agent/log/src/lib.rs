@@ -81,7 +81,8 @@
 //! By default every log goes to the event log, as events of the publisher `Netdata` in the channels `Netdata/Daemon`,
 //! `Collectors`, `Access`, `Health` and `Aclk` (`events.rs`). In netdata.conf this output is `etw`; `wel`, the older kind of
 //! C, means the same, and so do `journal` and `syslog`. The installer registers the publisher. When that is missing, or
-//! Windows refuses an event, the lines go to files in the log directory, and say why; those of a plugin go to its stderr.
+//! Windows refuses an event, the lines go to files in the log directory, and say why; those of a plugin go to its
+//! stderr. At 20 MiB such a file becomes `<name>.log.old` and a new one begins.
 //! `errno` is a number of Windows there, and its key is `winerror`. [`std::process::exit`] runs no exit handlers: call
 //! [`flush`] before it.
 //!

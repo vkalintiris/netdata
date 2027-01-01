@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The event log, and the files that take the lines when it does not.
 
-use std::io;
-use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+use std::{fs, io};
 
 use nd_sys::windows::registry;
 
@@ -16,8 +16,9 @@ use crate::field::{Field, Record};
 use crate::format;
 use crate::types::{Priority, Source};
 
-/// How long Windows may take to connect a new publisher to its channels. It is there at once as a rule.
-const CONNECTED: Duration = Duration::from_secs(5);
+/// How large a file beside the event log gets. Then it becomes `<name>.log.old` and a new one begins: Windows has nothing
+/// that rotates logs, and a machine without the publisher would fill its disk.
+const FILE_SIZE: u64 = 20 << 20;
 
 /// A service of the system that takes logs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,8 +37,9 @@ impl Service {
     pub(crate) fn plugin_method(self, connection: Option<&Connection>) -> &'static str {
         match connection {
             Some(Connection {
-                publisher: Some(_), ..
-            }) => "etw",
+                publisher: Some(publisher),
+                ..
+            }) if publisher.is_heard() => "etw",
             _ => "stderr",
         }
     }
@@ -50,15 +52,15 @@ pub(crate) fn early_service() -> Option<Service> {
 
 /// An open way to the event log, and the files beside it.
 pub(crate) struct Connection {
-    /// `None` when Windows takes no events from Netdata.
+    /// `None` when Windows does not know Netdata.
     publisher: Option<Publisher>,
     program: String,
     directory: Option<PathBuf>,
-    /// Opened with the first line that needs them.
-    files: [OnceLock<Option<LogFile>>; 5],
+    /// One for each source, opened with the first line that needs it.
+    files: [Mutex<Option<LogFile>>; 5],
 }
 
-/// Registers the process as the publisher, and waits until a channel takes its events.
+/// Registers the process as the publisher `Netdata`, if the installer has made that known to Windows.
 fn publisher() -> Result<Publisher, String> {
     let id = publisher_id();
     let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers\{id}");
@@ -66,23 +68,21 @@ fn publisher() -> Result<Publisher, String> {
     if registry::text(&key, "").is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
         return Err(
             "its publisher 'Netdata' is not registered. Install Netdata again, or register it as an administrator \
-             with 'wevtutil im' and the file wevt_netdata_manifest.xml"
+             with 'wevtutil im' and the file wevt_netdata_manifest.xml, and restart Netdata"
                 .to_owned(),
         );
     }
-    let publisher = Publisher::new().map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    while !publisher.is_heard() {
-        if start.elapsed() > CONNECTED {
-            return Err(
-                "all channels of its publisher 'Netdata' are off. An administrator switches them on with \
-                 'wevtutil sl Netdata/Daemon /e:true', and so the others"
-                    .to_owned(),
-            );
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(publisher)
+    Publisher::new().map_err(|e| e.to_string())
+}
+
+fn is_full(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|file| file.len() >= FILE_SIZE)
+}
+
+fn line(record: &Record) -> Vec<u8> {
+    let mut line = format::logfmt(record);
+    line.push(b'\n');
+    line
 }
 
 impl Connection {
@@ -96,13 +96,23 @@ impl Connection {
         let Service::EventLog = service;
         let directory = config.settings.log_dir.clone();
         let publisher = publisher();
-        if let Err(why) = &publisher {
+        let why_not = match &publisher {
+            // Windows connects the channels while it registers the process, so there is nothing to wait for. One that is
+            // switched on later gets its events from then on
+            Ok(publisher) if !publisher.is_heard() => Some(
+                "all channels of its publisher 'Netdata' are off. An administrator switches them on with \
+                 'wevtutil sl Netdata/Daemon /e:true', and so the others",
+            ),
+            Ok(_) => None,
+            Err(why) => Some(why.as_str()),
+        };
+        if let Some(why) = why_not {
             let instead = match &directory {
                 Some(directory) => format!("files in '{}'", directory.display()),
                 None => "stderr".to_owned(),
             };
             errors.push(format!(
-                "The event log of Windows takes no logs of Netdata: {why}. Until the next start they go to {instead}."
+                "The event log of Windows takes no logs of Netdata: {why}. Until then they go to {instead}."
             ));
         }
         let publisher = publisher.ok();
@@ -129,43 +139,52 @@ impl Connection {
             },
             None => None,
         };
-        let Some(file) = self.file(source, refused.as_ref(), deadline) else {
-            return false;
-        };
-        let mut line = format::logfmt(record);
-        line.push(b'\n');
-        file.write(&line, deadline)
+        self.write_to_file(source, refused.as_ref(), record, deadline)
     }
 
-    /// The file of a source. A new one starts with the reason, if Windows `refused` a line: nobody else says it.
-    fn file(
+    /// A new file starts with the reason, if Windows `refused` a line: nobody else says it.
+    fn write_to_file(
         &self,
         source: Source,
         refused: Option<&io::Error>,
+        record: &Record,
         deadline: Instant,
-    ) -> Option<&LogFile> {
-        let file = self.files.get(source as usize)?;
-        let file = file.get_or_init(|| {
-            let directory = self.directory.as_ref()?;
-            let path = directory.join(format!("{}.log", source.name()));
-            let file = LogFile::open(&path, None, None).ok()?;
+    ) -> bool {
+        let (Some(directory), Some(file)) = (&self.directory, self.files.get(source as usize))
+        else {
+            return false;
+        };
+        let path = directory.join(format!("{}.log", source.name()));
+        let mut file = nd_base::lock(file);
+        // an open file can be renamed. If it cannot, it grows: better than a lost line
+        if is_full(&path) && fs::rename(&path, path.with_extension("log.old")).is_ok() {
+            *file = None;
+        }
+        if file.is_none() {
+            // tried again with the next line
+            let Ok(new) = LogFile::open(&path, None, None) else {
+                return false;
+            };
             if let Some(why) = refused {
-                let mut record = Record::default();
-                record.number(Field::Time, nd_base::now_us());
-                record.text(Field::Comm, self.program.as_str());
-                record.text(Field::Source, source.name());
-                record.number(Field::Level, Priority::Warning.number().into());
-                record.text(
-                    Field::Msg,
-                    format!("The event log of Windows did not take what follows: {why}"),
-                );
-                let mut line = format::logfmt(&record);
-                line.push(b'\n');
-                file.write(&line, deadline);
+                new.write(&self.reason(source, why), deadline);
             }
-            Some(file)
-        });
+            *file = Some(new);
+        }
         file.as_ref()
+            .is_some_and(|file| file.write(&line(record), deadline))
+    }
+
+    fn reason(&self, source: Source, refused: &io::Error) -> Vec<u8> {
+        let mut record = Record::default();
+        record.number(Field::Time, nd_base::now_us());
+        record.text(Field::Comm, self.program.as_str());
+        record.text(Field::Source, source.name());
+        record.number(Field::Level, Priority::Warning.number().into());
+        record.text(
+            Field::Msg,
+            format!("The event log of Windows did not take what follows: {refused}"),
+        );
+        line(&record)
     }
 
     /// The variable that leads plugins to the same place.
