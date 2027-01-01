@@ -26,7 +26,9 @@ pub mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
 mod replace;
-// these two read bytes, so their tests run everywhere
+// these ask nothing of Windows, so their tests run everywhere
+#[cfg(any(windows, test))]
+mod install;
 #[cfg(any(windows, test))]
 mod sid;
 #[cfg(any(windows, test))]

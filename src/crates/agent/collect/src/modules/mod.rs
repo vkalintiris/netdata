@@ -9,10 +9,15 @@ mod common;
 pub mod freebsd;
 #[cfg(target_os = "linux")]
 pub mod linux;
+// most of its modules ask no system, so their tests run everywhere
+#[cfg(any(windows, test))]
+pub mod windows;
 
 #[cfg(target_os = "freebsd")]
 use freebsd as system;
 #[cfg(target_os = "linux")]
 use linux as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use system::{ALL, SWITCHES, Shared, register_functions, variables_of_children};

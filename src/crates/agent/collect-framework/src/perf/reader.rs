@@ -60,6 +60,12 @@ impl Row {
     pub fn sample(&self, counter: &str) -> Option<Sample> {
         self.now.get(self.at(counter)?).copied().flatten()
     }
+    /// The reading before, None for a new instance. For a module that adds up instances: each wraps and starts again by
+    /// itself, so only their [increases](Sample::increase) can be added.
+    pub fn before(&self, counter: &str) -> Option<Sample> {
+        let before = self.before.as_ref()?;
+        before.get(self.at(counter)?).copied().flatten()
+    }
     /// The number as it is in the block.
     pub fn raw(&self, counter: &str) -> Value {
         Value::or_gap(self.sample(counter).map(|sample| sample.value))

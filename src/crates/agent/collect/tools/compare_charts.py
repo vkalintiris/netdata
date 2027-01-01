@@ -18,6 +18,10 @@ Use 0.05 as TOLERANCE. On a busy host it leaves a few differences of bursty seri
 of idlejitter are expected: each program measures its own delays), and it shows almost every factor of 2, most factors of
 1.5 and half of those of 1.1. With 0.2, most factors of 1.1 pass.
 
+With --recorded it starts nothing and compares a file that `record` wrote with a C daemon that ran at the same time and still
+runs, also in another machine: --port is its port here and --database a copy of its `cache/netdata-meta.db`, with the
+`-wal` beside it. So it is done for Windows. The clocks of the two machines do not matter.
+
 The host prefix cannot point to a tree of fixtures: C takes a prefix only when its `proc` and `sys` are those of a kernel.
 For fixtures use the options of the files, as below.
 
@@ -49,7 +53,8 @@ ALGORITHMS = ["absolute", "incremental", "percentage-of-incremental-row", "perce
 OFF = ["statsd", "profile", "enable running new plugins", "apps", "go.d", "netdata pulse"]
 # the charts of C that are compared: those that collectors make
 # C gives some charts of diskstats the plugin `proc`
-PLUGINS = {"proc", "proc.plugin", "diskspace.plugin", "tc.plugin", "cgroups.plugin", "timex.plugin", "idlejitter.plugin"}
+PLUGINS = {"proc", "proc.plugin", "diskspace.plugin", "tc.plugin", "cgroups.plugin", "timex.plugin", "idlejitter.plugin",
+           "windows.plugin"}
 # as long as `record` takes them
 SNAPSHOTS = 45
 FIELDS = ["name", "context", "family", "title", "units", "plugin", "module", "priority", "type", "update_every"]
@@ -171,11 +176,11 @@ def watch(process, port, where, seconds, functions):
     return tables
 
 
-def charts_of_c(port, where):
+def charts_of_c(port, path):
     charts = json.loads(get(port, "/api/v1/charts"))["charts"]
     configured = parse_configuration(get(port, "/netdata.conf"))
     # algorithms and factors are only in the database
-    database = sqlite3.connect(f"file:{where}/cache/netdata-meta.db?mode=ro", uri=True)
+    database = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     rows = database.execute(
         "SELECT c.type || '.' || c.id, d.id, d.name, d.multiplier, d.divisor, d.algorithm, d.options"
         " FROM dimension d JOIN chart c USING (chart_id)").fetchall()
@@ -314,11 +319,17 @@ def same_option(theirs, ours):
     return bool(duration) and ours == str(int(duration[1]) * units[duration[2]])
 
 
-def differences(ours, theirs, options, configured, off, tolerance, stored):
+def last_time(charts):
+    """The time of the last point that `record` stored."""
+    return max((d["points"][-1][0] for chart in charts.values() for d in chart["dimensions"] if d["points"]), default=0)
+
+
+def differences(ours, theirs, options, configured, off, only, tolerance, stored):
     """`stored` gives what C stored of a chart. The answers are the lines, the charts of C that were compared, and those it
     has of other plugins."""
     lines, compared, nonzero = [], 0, 0
-    wanted = lambda chart: chart["module"] not in off and chart["plugin"] not in off
+    wanted = lambda chart: (chart["module"] not in off and chart["plugin"] not in off
+                            and (not only or chart["module"] in only))
     other_plugins = sorted({chart["plugin"] for chart in theirs.values() if chart["plugin"] not in PLUGINS})
     ours = {name: chart for name, chart in ours.items() if wanted(chart)}
     theirs = {name: chart for name, chart in theirs.items() if wanted(chart) and chart["plugin"] in PLUGINS}
@@ -359,7 +370,7 @@ def differences(ours, theirs, options, configured, off, tolerance, stored):
         elif not same_option(configured[section, name], value):
             lines.append(f"option [{section}] {name}: C has {configured[section, name]!r}, this has {value!r}")
     # the other modules of C are not here yet
-    sections = {section for section, _, _ in options if section not in ("plugin:proc", "plugins")}
+    sections = {section for section, _, _ in options if section not in ("plugin:proc", "plugin:windows", "plugins")}
     known = {(section, name) for section, name, _ in options}
     lines += [f"option [{section}] {name}: only in C" for section, name in configured
               if section in sections and (section, name) not in known]
@@ -370,12 +381,16 @@ def differences(ours, theirs, options, configured, off, tolerance, stored):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--netdata", required=True, help="the C daemon")
-    parser.add_argument("--record", required=True, help="the example `record` of this crate")
+    parser.add_argument("--netdata", help="the C daemon")
+    parser.add_argument("--record", help="the example `record` of this crate")
+    parser.add_argument("--recorded", help="what `record` printed already, in place of these two")
+    parser.add_argument("--port", type=int, help="with --recorded: the port of the C daemon")
+    parser.add_argument("--database", help="with --recorded: a copy of its netdata-meta.db")
     parser.add_argument("--seconds", type=int, default=90, help="virtual interfaces appear after 40")
     parser.add_argument("--window", type=int, default=30, help="the last seconds in which values are compared")
     parser.add_argument("--option", action="append", default=[], help="section|name|value, for both")
     parser.add_argument("--off", action="append", default=[], help="a module or plugin whose charts are not compared")
+    parser.add_argument("--only", action="append", default=[], help="a module whose charts are compared, and no others")
     parser.add_argument("--values", type=float, metavar="TOLERANCE", help="compare the values too")
     parser.add_argument("--function", action="append", default=[], help="compare its responses")
     arguments = parser.parse_args()
@@ -384,6 +399,17 @@ def main():
         parser.error("an option is section|name|value")
     if arguments.values is not None and arguments.seconds < arguments.window + 15:
         parser.error("--seconds must be at least --window and 15 for the start")
+
+    if arguments.recorded:
+        if not arguments.port or not arguments.database or arguments.function or arguments.netdata or arguments.record:
+            parser.error("--recorded needs --port and --database, and goes without --netdata, --record and --function")
+        with open(arguments.recorded, encoding="utf-8") as file:
+            recorded = json.load(file)
+        theirs, configured = charts_of_c(arguments.port, arguments.database)
+        report(arguments, recorded, theirs, configured, {}, arguments.port, last_time(recorded["charts"]) - 3)
+        return
+    if not arguments.netdata or not arguments.record:
+        parser.error("--netdata and --record, or --recorded")
 
     # tc runs a helper of the daemon
     helpers = os.path.abspath(os.path.join(os.path.dirname(arguments.netdata), "../libexec/netdata/plugins.d"))
@@ -396,16 +422,20 @@ def main():
           daemon(arguments.netdata, options) as running):
         process, port, where = running
         tables = watch(process, port, where, arguments.seconds, arguments.function)
-        theirs, configured = charts_of_c(port, where)
+        theirs, configured = charts_of_c(port, f"{where}/cache/netdata-meta.db")
         before = int(time.time()) - 3
         recorded = json.loads(record.communicate()[0])
+        report(arguments, recorded, theirs, configured, tables, port, before)
 
-        def stored(chart, every):
-            window = window_of(before, arguments.window, every)
-            return window, stored_by_c(port, chart, *window, every)
 
-        lines, compared, others = differences(recorded["charts"], theirs, recorded["options"], configured,
-                                              set(arguments.off), arguments.values, stored)
+def report(arguments, recorded, theirs, configured, tables, port, before):
+    """Compares and prints; the values up to the time `before`. The program ends with 1 when there are differences."""
+    def stored(chart, every):
+        window = window_of(before, arguments.window, every)
+        return window, stored_by_c(port, chart, *window, every)
+
+    lines, compared, others = differences(recorded["charts"], theirs, recorded["options"], configured,
+                                          set(arguments.off), set(arguments.only), arguments.values, stored)
     for name in arguments.function:
         ours = recorded["functions"].get(name)
         if not ours:

@@ -23,6 +23,7 @@
 //! - Put it into the folder of its system in [`modules`], or into `common`, and into the list `ALL` of each such system, at
 //!   its place in the order of C. Its options have the names and defaults of C, and are only set where C asks whether they
 //!   exist: [`Section::only_if_set`].
+//!   For Windows see the head of `modules/windows/mod.rs`: its modules are written and tested on any system.
 //! - **Charts that others make too** are in [`common`].
 //! - **Rows for a Function** are in [`Shared`]; their registration is in [`modules::register_functions`].
 //! - `tools/compare_charts.py` compares with the C daemon.
@@ -34,18 +35,21 @@ mod model;
 pub mod modules;
 mod network_interfaces;
 mod shared;
+#[cfg(unix)]
 mod sys;
 
 pub use model::HostSink;
 pub use modules::Shared;
 pub use nd_collect_framework::{
     Attribute, Body, ChartDef, ChartSink, ChartSpec, Charts, Clock, Cx, Device, Devices, Dim,
-    DimBuilder, DimensionSpec, DynChart, DynDim, DynTable, Every, Factor, Failure, Gone, Helper,
-    IniOptions, Instance, JobTime, KeptFile, Key, Keys, Label, Line, MemoryOptions, Module, Number,
+    DimBuilder, DimensionSpec, DynChart, DynDim, DynTable, Every, Factor, Failure, Gone,
+    IniOptions, Instance, JobTime, KeptFile, Key, Keys, Label, MemoryOptions, Module, Number,
     Options, Reading, Recorded, RecordedDimension, Recorder, Scan, Section, Separators, Sink, Stop,
     Stored, Switch, Table, Tick, Toggle, Value, Var, Words, Worker, decimal, dim, dyn_dim,
     function_table, hex, number, read_once, signed, start,
 };
+#[cfg(unix)]
+pub use nd_collect_framework::{Helper, Line};
 pub use network_interfaces::{NetworkInterfaces, register_network_interfaces};
 pub use shared::setup;
 

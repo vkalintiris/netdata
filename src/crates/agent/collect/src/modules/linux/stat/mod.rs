@@ -216,7 +216,7 @@ impl Module for Stat {
                 "ctxt" => system.context_switches = words.next().map_or(0, number),
                 "processes" => first(&mut started, words.next()),
                 "procs_running" => first(&mut system.running, words.next()),
-                "procs_blocked" => first(&mut system.blocked, words.next()),
+                "procs_blocked" => first(system.blocked.get_or_insert_default(), words.next()),
                 _ => {}
             }
         }

@@ -90,6 +90,9 @@ fn computed_values_need_the_sample_of_the_same_instance_before() {
         Value::Is(2000)
     );
     assert!(!next[0].is_new());
+    let idle = next[0].sample("% Idle Time").unwrap();
+    let before = next[0].before("% Idle Time").unwrap();
+    assert_eq!(idle.increase(&before), Some(2_500_000));
     assert_eq!(next[0].raw("% Idle Time"), Value::Is(2_500_000));
 
     // another order, one that came and one that went
@@ -97,6 +100,7 @@ fn computed_values_need_the_sample_of_the_same_instance_before() {
     assert_eq!(names(&last), [("b", 0), ("a", 0)]);
     assert!(last[0].is_new() && !last[1].is_new());
     assert_eq!(last[1].value("% Idle Time"), Some(50.0));
+    assert!(last[0].before("% Idle Time").is_none());
 
     // one that went and came back starts again
     assert!(read(&[("a", 0, 0, 0), ("_Total", 0, 0, 0)])[1].is_new());

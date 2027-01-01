@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What users have in `netdata.conf` of the modules.
+
+use std::path::Path;
+
+use super::*;
+use crate::MemoryOptions;
+
+/// The modules of C in their order: the option, whether it is on by default, and its `update every`.
+const OF_C: &[(&str, bool, u32)] = &[
+    ("GetSystemUptime", true, 1),
+    ("GetSystemRAM", true, 1),
+    ("GetPowerSupply", true, 1),
+    ("GetSensors", true, 1),
+    ("GetHardwareInfo", true, 10),
+    ("PerflibServices", true, 30),
+    ("GetPrinters", false, 10),
+    ("PerflibProcesses", true, 1),
+    ("PerflibProcessor", true, 1),
+    ("PerflibMemory", true, 1),
+    ("PerflibStorage", true, 1),
+    ("PerflibNetwork", true, 1),
+    ("PerflibSMB", true, 1),
+    ("PerflibSMBClient", true, 1),
+    ("PerflibTerminalServices", true, 1),
+    ("PerflibDNS", true, 1),
+    ("PerflibObjects", true, 1),
+    ("PerflibHyperV", true, 5),
+    ("PerflibThermalZone", false, 5),
+    ("PerflibWebService", true, 1),
+    ("PerflibHttpService", true, 1),
+    ("PerflibNetFramework", true, 1),
+    ("PerflibAD", true, 10),
+    ("PerflibADCS", true, 10),
+    ("PerflibADFS", true, 10),
+    ("PerflibExchange", true, 10),
+    ("PerflibMSMQ", true, 1),
+    ("PerflibNUMA", true, 1),
+    ("PerflibASP", true, 1),
+    ("PerflibPagingFile", true, 1),
+    ("PerflibNPS", true, 1),
+    ("GetFSRMQuota", false, 10),
+];
+
+#[test]
+fn modules_have_the_options_of_c_in_its_order() {
+    let mut of_c = OF_C.iter();
+    for module in ALL.iter().filter(|m| m.plugin == "windows.plugin") {
+        let name = module.name;
+        let Some((_, enabled, every)) = of_c.find(|(of_c, ..)| *of_c == name) else {
+            panic!("{name} is no module of C, or not at its place");
+        };
+        assert_eq!(module.enabled, *enabled, "{name}");
+
+        let rig = Rig::start(module, Path::new(""), []).unwrap();
+        assert!(module.is_on(&*rig.options) == *enabled);
+        let options = rig.options.section(&format!("plugin:windows:{name}"));
+        assert_eq!(
+            options[0],
+            ("update every".into(), every.to_string()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_module_is_as_slow_as_the_user_wants_but_no_faster_than_the_host() {
+    for (given, host, expected) in [("7", 1, 7), ("1", 5, 5)] {
+        let options =
+            MemoryOptions::new([("plugin:windows:PerflibObjects", "update every", given)]);
+        let env = Setup::bare(options, "".into(), host).env(&objects::MODULE);
+        let module = objects::MODULE.start.module().unwrap()(&env).unwrap();
+        assert_eq!(module.every(), expected);
+    }
+}

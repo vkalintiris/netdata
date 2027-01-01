@@ -151,6 +151,24 @@ fn charts_appear_when_there_is_something_to_show() {
 }
 
 #[test]
+fn an_id_from_any_name_is_sanitized_as_a_whole() {
+    let bench = Bench::new(&[("all:test", "faults", "yes")]);
+    let pool = Pool {
+        faults: Some(1),
+        ..Pool::default()
+    };
+    for (name, id) in [(r"!a b\c?", "_a_b/c_"), ("Büro 1", "Büro_1")] {
+        let instance = Instance::new(name).sanitized();
+        let mut charts = bench.env.table(&POOL).charts(instance);
+        charts.update(&bench.cx(), &pool);
+        for type_id in ["pool", "pool_faults"] {
+            let id = format!("{type_id}.{id}");
+            assert!(bench.recorder.chart(&id).is_some(), "{id}");
+        }
+    }
+}
+
+#[test]
 fn an_explicit_yes_does_not_wait() {
     let bench = Bench::new(&[("all:test", "faults", "yes")]);
     let pool = Pool {

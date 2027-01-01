@@ -43,6 +43,14 @@ pub fn memory_in_reach() -> Option<Memory> {
     })
 }
 
+/// What Windows promises to programs: the commit limit, which is memory and page files together, and what is left of it.
+pub fn commit() -> Option<Memory> {
+    memory_status().map(|status| Memory {
+        total: status.ullTotalPageFile,
+        available: status.ullAvailPageFile,
+    })
+}
+
 /// Bytes of memory that the system can use.
 pub fn physical_memory() -> u64 {
     memory_status().map_or(0, |status| status.ullTotalPhys)
@@ -148,9 +156,20 @@ mod tests {
         assert!(started.abs_diff(next().parse().unwrap()) <= 3, "{text}");
 
         let hardware = Hardware::new("");
-        let value = |value| String::from_utf8(hardware.value(value).unwrap()).unwrap();
+        let value = |value| {
+            let value = hardware.value(value).unwrap_or_default();
+            String::from_utf8(value).unwrap()
+        };
         assert_eq!(value(HardwareValue::ProductName).trim(), next());
-        assert_eq!(value(HardwareValue::SystemUuid), next().to_lowercase());
+        let uuid = next().to_lowercase();
+        // of zeros where the firmware was not given one, which is none for us
+        let uuid = uuid.as_str();
+        let uuid = if uuid.trim_matches(['0', '-']).is_empty() {
+            ""
+        } else {
+            uuid
+        };
+        assert_eq!(value(HardwareValue::SystemUuid), uuid);
         assert_eq!(value(HardwareValue::BiosVersion).trim(), next());
     }
 

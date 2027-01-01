@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The collectors of Windows. Most read performance counters: see [`nd_collect_framework::perf`].
+//!
+//! # How to add a module
+//!
+//! Take `objects.rs` as the model, with its tests. One file, or one folder, and one line in [`ALL`]:
+//!
+//! - `windows_module::<YourType>("PerflibObjects")` makes the entry. The name is that of C: the option in
+//!   `[plugin:windows]`, and its section is `[plugin:windows:PerflibObjects]`. The test of [`ALL`] has the names, the order
+//!   and the defaults of C; where the charts have another name of the module, change the entry with
+//!   `ModuleDef { module: "GetSystemRam", ..windows_module::<Ram>("GetSystemRAM") }`.
+//! - [`Collector`] says how it starts and how often it collects. The option `update every` is read here, for all.
+//! - An object without instances is read by [`OneRow`], others by `perf::Query` and `perf::Reader`.
+//! - Use `Env`, `ModuleDef` and [`Shared`] of this module and not those of the crate, so that it compiles for the tests on
+//!   other systems.
+//! - **Charts that other systems have too** are in [`crate::common`]. Contexts, dimensions and labels are those of C.
+//! - **Ids.** C replaces characters in the ids of its instances, so say `Instance::new(name).sanitized()`, and where C adds
+//!   a hash to the name, [`names::with_hash`]. Labels get the name as it is.
+//! - **Priorities** are written into the tables. All numbers of C are in `all.h` and in `windows_plugin.h`, where an enum
+//!   counts on through the modules:
+//!
+//! | From | Charts |
+//! |---|---|
+//! | 20000 | Hyper-V |
+//! | 21000 | IIS, .NET, services, Active Directory, AD CS, AD FS, Exchange, MSMQ, ASP.NET, SMB, terminal services, DNS, FSRM, NPS |
+//! | 25000, 25100, 25200, 25300, 25400 | IIS: sites, workers, queues of `http.sys`, cache, application pools |
+//! | 25500 | printers |
+//!
+//! **What asks Windows itself** is only compiled there. Put what decides, calculates and describes charts into files of its
+//! own, which the tests reach everywhere, and the calls with the `Collector` into one file behind `#[cfg(windows)]`; its
+//! line in [`ALL`] gets the same attribute. What may hang gets a thread: [`Env::spawn`], or another `thread` in the entry.
+
+// for printers, queues and paging files; take the attribute away with the first of them
+#[cfg_attr(windows, allow(dead_code))]
+mod names;
+mod objects;
+mod processes;
+#[cfg(windows)]
+mod ram;
+#[cfg(test)]
+mod tests;
+mod uptime;
+
+use std::sync::Arc;
+
+use nd_collect_framework::perf::{Object, Perflib, Query, Reader, Row};
+#[cfg(windows)]
+use nd_functions::HostFunctions;
+
+#[cfg(windows)]
+use super::common::idlejitter;
+use crate::{Cx, Failure, Module, NetworkInterfaces, Options};
+
+// of this system, whichever one the crate is compiled for
+pub type Env = nd_collect_framework::Env<Shared>;
+pub type ModuleDef = nd_collect_framework::ModuleDef<Shared>;
+#[cfg(test)]
+type Rig = nd_collect_framework::Rig<Shared>;
+type Setup = nd_collect_framework::Setup<Shared>;
+type Start = nd_collect_framework::Start<Shared>;
+
+/// All of them, in the order in which they run.
+pub const ALL: &[ModuleDef] = &[
+    uptime::MODULE,
+    #[cfg(windows)]
+    ram::MODULE,
+    processes::MODULE,
+    objects::MODULE,
+    #[cfg(windows)]
+    idlejitter::MODULE,
+];
+
+/// The options of `[plugins]` that switch the modules which only this system has.
+pub const SWITCHES: &[&str] = &["windows"];
+
+/// How a module of this folder starts.
+trait Collector {
+    /// Seconds between its samples, unless the option `update every` says otherwise.
+    const EVERY: u32 = 1;
+
+    fn start(env: &Env) -> Result<Box<dyn Module>, Failure>;
+}
+
+/// A module of `windows.plugin`, on the thread they share. `name` is its option in `[plugin:windows]`, below `[plugins]
+/// windows`, and its section is `[plugin:windows:NAME]`.
+const fn windows_module<C: Collector>(name: &'static str) -> ModuleDef {
+    ModuleDef {
+        name,
+        job: name,
+        plugin: "windows.plugin",
+        module: name,
+        master_switch: Some(("plugins", "windows")),
+        switch_section: "plugin:windows",
+        enabled: true,
+        patience: 0,
+        own_section: "",
+        thread: "P[windows]",
+        start: Start::Module(start::<C>),
+        on_end: None,
+    }
+}
+
+fn start<C: Collector>(env: &Env) -> Result<Box<dyn Module>, Failure> {
+    let host = env.setup.update_every;
+    let every = env
+        .options()
+        .interval("update every", C::EVERY.max(host), host);
+    let module = C::start(env)?;
+    Ok(Box::new(Paced { every, module }))
+}
+
+/// A module as often as the user wants it.
+struct Paced {
+    every: u32,
+    module: Box<dyn Module>,
+}
+
+impl Module for Paced {
+    fn every(&self) -> u32 {
+        self.every
+    }
+    fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
+        self.module.collect(cx)
+    }
+}
+
+/// An object that has no instances, such as `Memory`.
+struct OneRow {
+    query: Query,
+    reader: Reader,
+}
+
+impl OneRow {
+    fn new(env: &Env, object: &'static Object) -> Self {
+        Self {
+            query: env.shared().perflib.query(&[object]),
+            reader: Reader::new(object),
+        }
+    }
+    /// None when this machine does not have the object.
+    fn read(&mut self, cx: &Cx<'_>) -> Result<Option<&Row>, Failure> {
+        let snapshot = self.query.read(cx.tick.uptime)?;
+        Ok(self.reader.read(&snapshot)?.and_then(<[Row]>::first))
+    }
+}
+
+/// What the modules know together, and what one offers to another.
+pub struct Shared {
+    /// The performance counters.
+    perflib: Arc<Perflib>,
+    /// The rows of the Function `network-interfaces`.
+    pub network_interfaces: NetworkInterfaces,
+    /// What the counters are in a test, on every system.
+    #[cfg(test)]
+    machine: nd_collect_framework::perf::Fake,
+}
+
+#[cfg(not(test))]
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            perflib: Perflib::of_this_machine(),
+            network_interfaces: NetworkInterfaces::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for Shared {
+    fn default() -> Self {
+        let machine = nd_collect_framework::perf::Fake::default();
+        // it has the names of counters from the beginning, but none of the objects
+        machine.set([]);
+        Self {
+            perflib: Perflib::new(machine.clone()),
+            network_interfaces: NetworkInterfaces::default(),
+            machine,
+        }
+    }
+}
+
+impl Shared {
+    /// `virtualization` is the label `_virtualization` of the host. Nothing here depends on it.
+    #[cfg(windows)]
+    pub(crate) fn of_this_host(_virtualization: String) -> Self {
+        Self::default()
+    }
+}
+
+/// The variables that a collector needs in the children of the daemon.
+pub fn variables_of_children(_: &dyn Options) -> Vec<(String, String)> {
+    Vec::new()
+}
+
+/// Registers the Functions of the modules that are not switched off.
+#[cfg(windows)]
+pub fn register_functions(_setup: &Arc<Setup>, _host: &HostFunctions, _hostname: &str) {}

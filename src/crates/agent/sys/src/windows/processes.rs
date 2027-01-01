@@ -211,7 +211,8 @@ pub fn processes() -> io::Result<Vec<Process>> {
     Ok(processes)
 }
 
-fn open(process: u32) -> io::Result<OwnedHandle> {
+/// A process with the right to ask about it.
+pub(super) fn open(process: u32) -> io::Result<OwnedHandle> {
     // SAFETY: the call makes a new handle, which nobody else has
     let handle = unsafe {
         HandleOrNull::from_raw_handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process))

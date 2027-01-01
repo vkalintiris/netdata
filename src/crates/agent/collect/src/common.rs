@@ -238,8 +238,9 @@ pub static SYSTEM_IO: [ChartDef<SystemIo>; 1] = [ChartDef {
 pub struct Memory {
     pub free: u64,
     pub used: u64,
-    pub cached: u64,
-    pub buffers: u64,
+    /// Windows has neither of these.
+    pub cached: Option<u64>,
+    pub buffers: Option<u64>,
     /// Old kernels do not say.
     pub available: Option<u64>,
 }
@@ -256,8 +257,12 @@ pub static MEMORY: [ChartDef<Memory>; 2] = [
         dims: &[
             dim("free").scale(1, MIB).absolute(|m| m.free.into()),
             dim("used").scale(1, MIB).absolute(|m| m.used.into()),
-            dim("cached").scale(1, MIB).absolute(|m| m.cached.into()),
-            dim("buffers").scale(1, MIB).absolute(|m| m.buffers.into()),
+            dim("cached")
+                .scale(1, MIB)
+                .absolute(|m| Value::or_absent(m.cached)),
+            dim("buffers")
+                .scale(1, MIB)
+                .absolute(|m| Value::or_absent(m.buffers)),
         ],
         ..ChartDef::STACKED
     },
@@ -324,7 +329,8 @@ pub struct Processes {
     pub interrupts: u64,
     pub context_switches: u64,
     pub running: u64,
-    pub blocked: u64,
+    /// Windows does not count them.
+    pub blocked: Option<u64>,
 }
 
 /// The common charts of `/proc/stat`.
@@ -361,7 +367,9 @@ pub static PROCESSES: [ChartDef<Processes>; 3] = [
         switch: Switch::YesNo("processes running", true),
         dims: &[
             dim("running").absolute(|p| p.running.into()),
-            dim("blocked").scale(-1, 1).absolute(|p| p.blocked.into()),
+            dim("blocked")
+                .scale(-1, 1)
+                .absolute(|p| Value::or_absent(p.blocked)),
         ],
         ..ChartDef::LINE
     },

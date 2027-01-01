@@ -166,8 +166,8 @@ impl Meminfo {
         Memory {
             free: bytes(self.free),
             used: bytes(used - arc),
-            cached: bytes(cached.wrapping_add(arc)),
-            buffers: bytes(self.buffers),
+            cached: Some(bytes(cached.wrapping_add(arc))),
+            buffers: Some(bytes(self.buffers)),
             available: self
                 .available
                 .map(|available| bytes(available.wrapping_add(arc))),

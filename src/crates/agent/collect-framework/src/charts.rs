@@ -3,6 +3,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use nd_text::sanitize::fix_chart_name;
+
 use crate::{
     Algorithm, ChartDef, ChartSink, ChartSpec, Cx, DimensionSpec, Every, Label, Reading, Section,
     Switch, Toggle, Value,
@@ -19,6 +21,7 @@ pub struct Instance {
     title: String,
     priority: i32,
     labels: Vec<Label>,
+    sanitizes_id: bool,
 }
 
 impl Instance {
@@ -35,6 +38,14 @@ impl Instance {
     pub fn type_id(self, type_id: impl Into<String>) -> Self {
         Self {
             type_id: type_id.into(),
+            ..self
+        }
+    }
+    /// The id comes from a name that may have any characters, as that of a printer: those that ids cannot have are replaced
+    /// when the id is complete. The ids of the charts of Windows have always been made so.
+    pub fn sanitized(self) -> Self {
+        Self {
+            sanitizes_id: true,
             ..self
         }
     }
@@ -96,9 +107,13 @@ struct Texts {
 impl Texts {
     fn new<S>(def: &ChartDef<S>, instance: &Instance) -> Self {
         let fill = |text: &str, with: &str| text.replace("{}", with);
+        let mut id = fill(def.id, &instance.id);
+        if instance.sanitizes_id {
+            id = String::from_utf8_lossy(&fix_chart_name(id)).into_owned();
+        }
         Self {
             type_id: fill(def.type_id, &instance.type_id),
-            id: fill(def.id, &instance.id),
+            id,
             name: if instance.name.is_empty() {
                 String::new()
             } else {

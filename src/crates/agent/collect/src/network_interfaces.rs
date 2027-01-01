@@ -281,6 +281,8 @@ fn presentation(wb: &mut JsonWriter) {
 
 impl NetworkInterfaces {
     /// Replaces the rows. The old ones come back in `rows`, for their memory.
+    // take the attribute away with the module of the interfaces of Windows
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn publish(&self, rows: &mut Vec<Row>) {
         let mut all = nd_base::lock(&self.0);
         std::mem::swap(&mut *all, rows);

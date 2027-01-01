@@ -80,16 +80,9 @@ pub fn perf_names() -> io::Result<Vec<u8>> {
         unsafe { RegCloseKey(HKEY_PERFORMANCE_DATA) };
     }
     let _english = EnglishThread::start();
-    // an installation has the one or the other
-    names("Counter").or_else(|error| match error.kind() {
-        io::ErrorKind::NotFound => names("CounterDefinition"),
-        _ => Err(error),
-    })
-}
-
-fn names(value: &str) -> io::Result<Vec<u8>> {
     let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Perflib\009")?;
-    let value = wide(value)?;
+    // `CounterDefinition`, which C reads, is another name for it that is in no list of the values
+    let value = wide("Counter")?;
     let mut buffer: Vec<u8> = Vec::new();
     loop {
         let mut size = u32::try_from(buffer.len()).unwrap_or(u32::MAX);

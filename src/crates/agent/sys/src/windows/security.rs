@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Files that are made with an access list, so that they have it before anything is in them.
 
+use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{HandleOrInvalid, OwnedHandle};
@@ -112,6 +113,18 @@ impl Descriptor {
         let handle = OwnedHandle::try_from(handle).map_err(|_| io::Error::last_os_error())?;
         Ok(handle.into())
     }
+}
+
+/// Calls `make` with the `SECURITY_ATTRIBUTES` for something new that only SYSTEM, the administrators and its owner may use,
+/// such as a named pipe. They are gone after the call.
+pub fn with_private_access<T>(make: impl FnOnce(*mut c_void) -> io::Result<T>) -> io::Result<T> {
+    let descriptor = Descriptor::private()?;
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.as_ptr(),
+        bInheritHandle: 0,
+    };
+    make((&raw mut attributes).cast())
 }
 
 impl Drop for Descriptor {

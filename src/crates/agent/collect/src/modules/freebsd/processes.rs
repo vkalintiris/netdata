@@ -107,7 +107,7 @@ impl Module for Totals {
         self.active.update(cx, &all);
         let processes = Processes {
             running: total.runnable.into(),
-            blocked: u64::from(total.disk_wait) + u64::from(total.page_wait),
+            blocked: Some(u64::from(total.disk_wait) + u64::from(total.page_wait)),
             ..Processes::default()
         };
         self.processes.update(cx, &processes);
