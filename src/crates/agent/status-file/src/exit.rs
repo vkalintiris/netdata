@@ -3,9 +3,9 @@
 
 use std::fs;
 use std::ops::{BitOr, BitOrAssign};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -133,8 +133,9 @@ impl<'de> Deserialize<'de> for ExitReason {
     }
 }
 
-fn size_and_mtime(path: &Path) -> Option<(u64, i64)> {
-    fs::metadata(path).ok().map(|m| (m.size(), m.mtime()))
+fn size_and_mtime(path: &Path) -> Option<(u64, SystemTime)> {
+    let file = fs::metadata(path).ok()?;
+    Some((file.len(), file.modified().ok()?))
 }
 
 /// The exit reasons of this run. [`ExitTracker::get`] and [`ExitTracker::add`] are async-signal-safe.
@@ -142,7 +143,7 @@ fn size_and_mtime(path: &Path) -> Option<(u64, i64)> {
 pub struct ExitTracker {
     reasons: AtomicU32,
     system_is_shutting_down: fn() -> bool,
-    binary: Option<(PathBuf, (u64, i64))>,
+    binary: Option<(PathBuf, (u64, SystemTime))>,
 }
 
 impl ExitTracker {

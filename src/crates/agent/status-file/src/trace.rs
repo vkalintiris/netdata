@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stack traces, as text in the form of the C daemon: `#0 function [netdata+1a2b] (file.rs:12)`.
 //!
-//! A signal handler cannot look up names: that reads the debug information, with memory and locks. It writes
-//! addresses, relative to their module, and the build id of each module ([`Tracer::of_signal`]). The next start adds
+//! A dying process cannot look up names: that reads the debug information, with memory and locks. It writes
+//! addresses, relative to their module, and the build id of each module ([`Tracer`]). The next start adds
 //! the names where its modules are the same builds (`resolve`). Elsewhere, such as for a panic, the names are
 //! looked up at once ([`here`]).
+//!
+//! On Windows the build id is that of the PDB file, as the directories of a symbol store have it, and the names need that
+//! file beside the program. Without it a trace keeps its addresses, and whoever has the PDB of the release names them:
+//! `llvm-symbolizer --relative-address --obj=netdata.exe 0x1a2b`, or `ln netdata+1a2b` in WinDbg.
 //!
 //! Addresses are written without `0x`: what has it does not count when reports are compared, and here they are what
 //! tells two crashes of one build apart.
 
 use std::fmt::{self, Write as _};
-use std::path::Path;
 
 use crate::status::{TRACE_MAX, cut};
-
-mod raw;
+use crate::system::{modules, walk};
 
 /// The most frames of a trace, as in C.
-const FRAMES_MAX: usize = 50;
-/// The most frames of the handler itself, above the one that the signal interrupted.
-const HANDLER_MAX: usize = 16;
+pub(crate) const FRAMES_MAX: usize = 50;
 /// The longest function name kept: names of generic code can be longer than the whole trace.
 const NAME_MAX: usize = 160;
 const TRUNCATED: &str = "... (truncated)";
@@ -62,9 +62,21 @@ impl<'a> Buffer<'a> {
     }
 }
 
-/// What a signal handler needs to write a trace: the modules of the process, listed before any crash.
+/// A program or a shared library, as it is in memory.
+pub(crate) struct Module {
+    /// Without directories, which may tell who built or installed it. The program is `netdata`.
+    pub(crate) name: String,
+    /// What the addresses of its file are shifted by.
+    pub(crate) base: u64,
+    /// Its code, as addresses in memory.
+    pub(crate) code: Vec<(u64, u64)>,
+    /// In hexadecimal, empty when it has none.
+    pub(crate) build_id: String,
+}
+
+/// What the writer of a crash needs for a trace: the modules of the process, listed before any crash.
 pub struct Tracer {
-    modules: Vec<raw::Module>,
+    modules: Vec<Module>,
 }
 
 impl Default for Tracer {
@@ -76,15 +88,13 @@ impl Default for Tracer {
 impl Tracer {
     /// Lists the modules and walks the stack once, so that what the unwinder sets up at its first use is done.
     pub fn new() -> Self {
-        let tracer = Self {
-            modules: raw::modules(),
-        };
-        raw::walk(|_| true);
+        let tracer = Self { modules: modules() };
+        walk(|_| true);
         tracer
     }
 
     /// The module of an address, its index and the address within it.
-    fn place(&self, address: u64) -> Option<(usize, &raw::Module, u64)> {
+    fn place(&self, address: u64) -> Option<(usize, &Module, u64)> {
         self.modules.iter().enumerate().find_map(|(i, module)| {
             let inside = |(start, end): &(u64, u64)| (*start..*end).contains(&address);
             module
@@ -95,31 +105,9 @@ impl Tracer {
         })
     }
 
-    /// The trace of the thread that a signal interrupted at `pc`, from inside its handler, as addresses.
-    /// Async-signal-safe.
-    pub fn of_signal<'a>(&self, pc: u64, out: &'a mut [u8]) -> &'a str {
-        let mut frames = [0u64; HANDLER_MAX + FRAMES_MAX];
-        let mut count = 0;
-        raw::walk(|address| {
-            let Some(slot) = frames.get_mut(count) else {
-                return false;
-            };
-            *slot = address;
-            count += 1;
-            address != 0
-        });
-        let frames = frames.get(..count).unwrap_or_default();
-        // what is above the interrupted frame is the handler; when the walk did not get there, `pc` is all there is. On
-        // FreeBSD the walk is told of the byte after it: see `nd_sys::unix::below_signal`
-        let below = frames
-            .iter()
-            .position(|address| *address == pc || *address == pc.wrapping_add(1))
-            .and_then(|at| frames.get(at + 1..))
-            .unwrap_or_default();
-        self.write_raw(pc, below, out)
-    }
-
-    fn write_raw<'a>(&self, pc: u64, below: &[u64], out: &'a mut [u8]) -> &'a str {
+    /// The trace of a thread that was stopped at `pc`, with the addresses that its calls `below` return to. It makes only
+    /// system calls and takes no memory.
+    pub(crate) fn write_raw<'a>(&self, pc: u64, below: &[u64], out: &'a mut [u8]) -> &'a str {
         let mut buffer = Buffer { out, used: 0 };
         // the modules of the frames, one bit each
         let mut used: u64 = 1;
@@ -195,6 +183,8 @@ fn symbols(address: u64, mut symbol: impl FnMut(Option<String>, Option<String>, 
 
 /// The path of a source file, from the part that does not tell where it was built.
 fn source(path: &str) -> String {
+    // a path of Windows can have both separators
+    let path = &path.replace('\\', "/");
     // of a dependency: `name-version/src/...`
     if let Some((_, rest)) = path.split_once("/registry/src/") {
         return rest
@@ -206,16 +196,21 @@ fn source(path: &str) -> String {
     if let Some(at) = path.find("/library/") {
         return path.get(at + 1..).unwrap_or(path).to_owned();
     }
+    // of the C runtime of Windows, whose paths some linkers put below the directory of the build
+    if let Some(at) = path.find("/minkernel/") {
+        return path.get(at + 1..).unwrap_or(path).to_owned();
+    }
     if let Some((_, rest)) = path.split_once("/src/crates/") {
         return format!("src/crates/{rest}");
     }
     if let Some(at) = path.rfind("/src/") {
         return path.get(at + 1..).unwrap_or(path).to_owned();
     }
-    let whole = Path::new(path);
-    match whole.file_name() {
-        Some(name) if whole.is_absolute() => name.to_string_lossy().into_owned(),
-        _ => path.to_owned(),
+    // of other absolute paths, those of Windows too, the name of the file
+    let is_absolute = path.starts_with('/') || path.get(1..3) == Some(":/");
+    match path.rsplit_once('/') {
+        Some((_, name)) if is_absolute => name.to_owned(),
+        _ => path.clone(),
     }
 }
 
@@ -260,7 +255,7 @@ pub(crate) fn resolve(trace: &str) -> Option<String> {
     if ids.is_empty() {
         return None;
     }
-    let loaded = raw::modules();
+    let loaded = modules();
     // the address in memory of `module+offset`, if this process has that build
     let address = |place: &str| {
         let (name, offset) = place.rsplit_once('+')?;
@@ -322,17 +317,20 @@ const MACHINERY_FILES: [&str; 4] = [
 
 /// Where the sources of the daemon are, as [`source`] writes them.
 const OWN_SOURCES: &str = "(src/crates/";
+/// Those that only bring an error to where it is recorded.
+const RECORDING: [&str; 2] = [
+    "(src/crates/agent/log/",
+    "(src/crates/agent/status-file/src/windows/",
+];
 
 /// The stack trace of the calling thread, from where a panic or a fatal error came. Not for signal handlers.
 pub fn here() -> String {
     let mut addresses = Vec::new();
-    raw::walk(|address| {
+    walk(|address| {
         addresses.push(address);
         address != 0 && addresses.len() < 2 * FRAMES_MAX
     });
-    let loaded = Tracer {
-        modules: raw::modules(),
-    };
+    let loaded = Tracer { modules: modules() };
     let places: Vec<String> = addresses
         .iter()
         .map(|address| match loaded.place(*address) {
@@ -383,16 +381,24 @@ pub fn here() -> String {
     )
 }
 
-/// The first function of the daemon in a trace with names, below the logger; empty when there is none.
+/// The name of the function in a line of a trace.
+fn name_in(line: &str) -> Option<&str> {
+    let (number, rest) = line.split_once(' ')?;
+    let (name, _) = rest.split_once(" [")?;
+    number.starts_with('#').then_some(name)
+}
+
+/// The first function of the daemon in a trace with names, below the logger and the hook of panics; empty when there is none.
 pub fn root_function(trace: &str) -> &str {
+    let panicked = |line: &&str| {
+        name_in(line).is_some_and(|name| MACHINERY_NAMES.iter().any(|m| name.starts_with(m)))
+    };
+    let after_panic = trace.lines().rfind(panicked);
     trace
         .lines()
-        .filter(|line| line.contains(OWN_SOURCES) && !line.contains("(src/crates/agent/log/"))
-        .find_map(|line| {
-            let (number, rest) = line.split_once(' ')?;
-            let (name, _) = rest.split_once(" [")?;
-            number.starts_with('#').then_some(name)
-        })
+        .skip_while(|line| after_panic.is_some_and(|last| *line != last))
+        .filter(|line| line.contains(OWN_SOURCES) && !RECORDING.iter().any(|r| line.contains(r)))
+        .find_map(name_in)
         .unwrap_or("")
 }
 
@@ -404,7 +410,7 @@ mod tests {
     fn outer(out: &mut [u8], tracer: &Tracer) -> String {
         // as if a signal had interrupted the walk at its caller
         let mut frames = Vec::new();
-        raw::walk(|address| {
+        walk(|address| {
             frames.push(address);
             true
         });
@@ -429,7 +435,11 @@ mod tests {
             // test programs may be linked without one
             return;
         }
-        let named = resolve(&text).unwrap();
+        let named = resolve(&text).unwrap_or_default();
+        if cfg!(windows) && !named.contains("outer [") {
+            // the PDB is not beside the program
+            return;
+        }
         // builds with line tables only have names without the module
         assert!(named.contains("outer [netdata+"), "{named}");
         assert!(
@@ -484,7 +494,13 @@ mod tests {
                 "/home/u/netdata/src/crates/agent/a/src/x.rs",
                 "src/crates/agent/a/src/x.rs",
             ),
+            (
+                r"D:\u\.cargo\registry\src\index-1\tokio-1.2.0\src\rt.rs",
+                "tokio-1.2.0/src/rt.rs",
+            ),
+            (r"/rustc/abc\library\std\src\rt.rs", "library/std/src/rt.rs"),
             ("/build/glibc/nptl/x.c", "x.c"),
+            (r"D:\a\zstd\x.c", "x.c"),
             ("./signal/raise.c", "./signal/raise.c"),
         ] {
             assert_eq!(source(path), short);
@@ -497,6 +513,12 @@ mod tests {
                      #2 netdata+3\n#3 drop [netdata+4] (src/crates/agent/sqlite/src/db.rs:1)";
         assert_eq!(root_function(trace), "drop");
         assert_eq!(root_function("nothing"), "");
+        // an abort of a panic that cannot unwind, on Windows
+        let trace = "#0 on_abort [netdata+1] (src/crates/agent/status-file/src/windows/crash.rs:1)\n\
+                     #1 hook [netdata+2] (src/crates/agent/netdatad/src/start.rs:1)\n\
+                     #2 core::panicking::panic_nounwind [netdata+3] (library/core/src/panicking.rs:1)\n\
+                     #3 run [netdata+4] (src/crates/agent/sqlite/src/db.rs:1)";
+        assert_eq!(root_function(trace), "run");
     }
 
     #[test]

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The unsafe part of stack traces: the walk over the frames and the list of the loaded modules.
+//! Stack traces: the walk over the frames, and the list of the loaded modules.
 
 use std::ffi::{CStr, c_int, c_void};
+
+use crate::trace::{FRAMES_MAX, Module, Tracer};
 
 // of ELF, and so the same everywhere; `libc` has them for some systems only
 const PT_LOAD: u32 = 1;
@@ -9,27 +11,45 @@ const PT_NOTE: u32 = 4;
 const PF_X: u32 = 1;
 
 /// The most of a build id that is kept: that of SHA-1.
-pub(super) const BUILD_ID_MAX: usize = 20;
+const BUILD_ID_MAX: usize = 20;
 
-/// The most executable segments of one module that are looked at.
+/// The most notes of one module that are looked at.
 const NOTES_MAX: usize = 1024;
 
-/// An executable or a shared library, as it is in memory.
-pub(super) struct Module {
-    pub(crate) name: String,
-    /// What the addresses of its file are shifted by.
-    pub(crate) base: u64,
-    /// Its code, as addresses in memory.
-    pub(crate) code: Vec<(u64, u64)>,
-    /// In hexadecimal, empty when it has none.
-    pub(crate) build_id: String,
+/// The most frames of the handler itself, above the one that the signal interrupted.
+const HANDLER_MAX: usize = 16;
+
+impl Tracer {
+    /// The trace of the thread that a signal interrupted at `pc`, from inside its handler, as addresses.
+    /// Async-signal-safe.
+    pub fn of_signal<'a>(&self, pc: u64, out: &'a mut [u8]) -> &'a str {
+        let mut frames = [0u64; HANDLER_MAX + FRAMES_MAX];
+        let mut count = 0;
+        walk(|address| {
+            let Some(slot) = frames.get_mut(count) else {
+                return false;
+            };
+            *slot = address;
+            count += 1;
+            address != 0
+        });
+        let frames = frames.get(..count).unwrap_or_default();
+        // what is above the interrupted frame is the handler; when the walk did not get there, `pc` is all there is. On
+        // FreeBSD the walk is told of the byte after it: see `nd_sys::unix::below_signal`
+        let below = frames
+            .iter()
+            .position(|address| *address == pc || *address == pc.wrapping_add(1))
+            .and_then(|at| frames.get(at + 1..))
+            .unwrap_or_default();
+        self.write_raw(pc, below, out)
+    }
 }
 
 /// Gives the instruction pointers of the calling thread to `frame`, innermost first, until it returns `false`.
 ///
 /// Async-signal-safe after one first call, when the unwinder finds the frame tables of a module without a lock
 /// (`_dl_find_object()` of glibc 2.35, static musl). Older libraries take the lock of the loader.
-pub(super) fn walk(mut frame: impl FnMut(u64) -> bool) {
+pub(crate) fn walk(mut frame: impl FnMut(u64) -> bool) {
     // SAFETY: what "unsynchronized" leaves out is a lock of the `backtrace` crate, which guards its symbolizer and
     // the Windows debug library; the walk itself is that of the unwinder of the platform, which is thread-safe.
     unsafe { backtrace::trace_unsynchronized(|f| frame(f.ip() as u64)) };
@@ -74,7 +94,6 @@ unsafe extern "C" fn add(
             .to_str()
             .unwrap_or("")
     };
-    // without directories, which may tell who built or installed it
     let name = name.rsplit('/').next().unwrap_or_default();
     let mut module = Module {
         // the program comes first: glibc gives it no name, musl that of its file
@@ -118,7 +137,7 @@ unsafe extern "C" fn add(
 }
 
 /// The modules loaded now, the program first. It allocates and takes the lock of the loader: not for signal handlers.
-pub(super) fn modules() -> Vec<Module> {
+pub(crate) fn modules() -> Vec<Module> {
     let mut found: Vec<Module> = Vec::new();
     // SAFETY: the callback gets the pointer to `found`, which lives longer than the call.
     unsafe { libc::dl_iterate_phdr(Some(add), (&raw mut found).cast()) };

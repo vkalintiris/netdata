@@ -3,13 +3,13 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use nd_sys::{Access, NewFile};
 
 use crate::crash::CrashWriter;
+use crate::system::open_copy;
 
 pub const STATUS_FILENAME: &str = "status-netdata.json";
 /// The shutdown progress records. They are not synced, so that a slow disk does not delay the shutdown, and they
@@ -27,42 +27,25 @@ pub struct Locations {
     pub primary: PathBuf,
     /// In the order they are tried.
     pub fallbacks: Vec<PathBuf>,
-    /// Who the daemon runs as. In a directory of others only files of this user and of root are ours.
+    /// Who the daemon runs as. In a directory of others only files of this user and of root are ours. Windows does not use it.
     pub user: u32,
 }
 
 impl Locations {
-    /// The directories where the C daemon keeps its files.
-    pub fn new(varlib_dir: impl Into<PathBuf>, cache_dir: impl Into<PathBuf>, user: u32) -> Self {
-        Self {
-            primary: varlib_dir.into(),
-            fallbacks: vec![cache_dir.into(), "/tmp".into(), "/run".into()],
-            user,
-        }
-    }
-
     pub(crate) fn all(&self) -> impl Iterator<Item = &PathBuf> {
         std::iter::once(&self.primary).chain(&self.fallbacks)
     }
 
-    /// Opens a copy, if it is one: a save makes regular files only. `/tmp` is for everybody, so the owner of a file
-    /// there is asked.
+    /// Opens a copy, if it is one: a save makes regular files only.
     fn open(&self, dir: &Path, filename: &str) -> Option<(fs::File, SystemTime)> {
-        let path = dir.join(filename);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
+        // asked before too, because opening something else can have effects
+        if !fs::symlink_metadata(dir.join(filename)).ok()?.is_file() {
             return None;
         }
-        // O_NONBLOCK keeps a FIFO that replaced the file from blocking the open
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW)
-            .open(path)
-            .ok()?;
+        let file = open_copy(dir, filename, self.user)?;
         let found = file.metadata().ok()?;
-        let ours = [0, self.user].contains(&found.uid())
-            || fs::metadata(dir).is_ok_and(|dir| dir.uid() == found.uid());
         let modified = found.modified().ok()?;
-        (found.is_file() && found.len() > 0 && ours).then_some((file, modified))
+        (found.is_file() && found.len() > 0).then_some((file, modified))
     }
 
     /// The content of the newest non-empty copy; the primary directory wins a tie.

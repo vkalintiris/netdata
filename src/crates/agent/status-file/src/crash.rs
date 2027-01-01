@@ -1,28 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Saving the status from a signal handler after a crash.
+//! Saving the status while the process dies of a crash.
 //!
-//! A handler may not allocate or lock. So every save of the session also renders the parts of the status that a
-//! crash does not change, and publishes them in a [`Slot`]. The handler takes them out and writes the file with
-//! system calls, formatting only the members of the crash in between.
+//! What runs then, a signal handler for example, may not allocate or lock. So every save of the session also renders the
+//! parts of the status that a crash does not change, and publishes them in a [`Slot`]. The handler takes them out and
+//! writes the file with system calls, formatting only the members of the crash in between.
 
-use std::ffi::{CStr, CString};
 use std::fmt::{self, Write as _};
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-
-use nix::errno::Errno;
-use nix::fcntl::{AT_FDCWD, OFlag, open, renameat};
-use nix::poll::{PollTimeout, poll};
-use nix::sys::stat::{FileStat, Mode, SFlag, fchmod, fstat, lstat};
-use nix::unistd::{fsync, ftruncate, write};
 
 use crate::exit::ExitReason;
 use crate::status::{SHORT_MAX, Status, TRACE_MAX, cut};
 use crate::store::{Locations, STATUS_FILENAME};
+use crate::system::{CrashFile, NewCrashFile, SignalCode, pause};
 use slot::Slot;
 
-/// The `unsafe` of this module; stack traces have theirs in `trace/raw.rs`.
+/// The `unsafe` of this module; that of each system is in `unix` and `windows`.
 mod slot {
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicPtr, Ordering};
@@ -73,40 +65,13 @@ pub(crate) const WILL_CAPTURE: &str =
 pub(crate) const NO_BACKEND: &str = "info: no stack trace backend available";
 const NOT_SAFE: &str = "info: not safe to get a stack trace for this signal using this backend";
 
-/// A signal number and its `si_code`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct SignalCode {
-    pub signo: i32,
-    pub code: i32,
-}
-
-impl fmt::Display for SignalCode {
-    /// Such as `SIGSEGV/SEGV_MAPERR`, with numbers for what has no name. Does not allocate.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use nix::sys::signal::Signal;
-
-        match Signal::try_from(self.signo) {
-            // C's name of SIGIO
-            Ok(Signal::SIGIO) => f.write_str("SIGPOLL")?,
-            Ok(signal) => f.write_str(signal.as_str())?,
-            Err(_) => write!(f, "{}", self.signo)?,
-        }
-        f.write_str("/")?;
-
-        match nd_sys::unix::signal_code_name(self.signo, self.code) {
-            Some(name) => f.write_str(name),
-            None => write!(f, "{}", self.code),
-        }
-    }
-}
-
 /// What a signal handler knows about a crash. Building it must not allocate. `reason` is added to the reasons of
 /// the last save; include the ones set since.
 #[derive(Clone, Copy, Debug)]
 pub struct Crash<'a> {
     pub reason: ExitReason,
     pub signal: Option<SignalCode>,
-    /// `si_addr` for SIGSEGV, SIGBUS, SIGILL and SIGFPE, else zero.
+    /// What could not be accessed, or the instruction that failed; zero when neither is known.
     pub fault_address: u64,
     pub thread_id: u64,
     pub thread_name: &'a str,
@@ -126,6 +91,7 @@ struct Snapshot {
     thread: String,
     thread_id: u64,
     function: String,
+    message: String,
     signal_code: String,
     fault_address: String,
     worker_job_id: u64,
@@ -134,10 +100,11 @@ struct Snapshot {
 }
 
 /// The `fatal` members that the handler writes.
-const CHANGED: [&str; 7] = [
+const CHANGED: [&str; 8] = [
     "thread",
     "thread_id",
     "function",
+    "message",
     "signal_code",
     "fault_address",
     "worker_job_id",
@@ -184,6 +151,7 @@ impl Snapshot {
                 !f.function.starts_with("startup(") && !f.function.starts_with("shutdown("),
                 &f.function,
             ),
+            message: f.message.clone(),
             signal_code: f.signal_code.clone(),
             fault_address: f.fault_address.clone(),
             worker_job_id: f.worker_job_id,
@@ -193,33 +161,26 @@ impl Snapshot {
     }
 }
 
-/// Writes to a descriptor, and remembers a failure.
-struct Sink {
-    fd: OwnedFd,
+/// Writes to the file, and remembers a failure.
+struct Sink<'a> {
+    file: NewCrashFile<'a>,
     failed: bool,
 }
 
-impl fmt::Write for Sink {
+impl fmt::Write for Sink<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let mut data = text.as_bytes();
-        while !data.is_empty() {
-            match write(self.fd.as_fd(), data) {
-                Ok(n) if n > 0 => data = data.get(n..).unwrap_or_default(),
-                Err(nix::errno::Errno::EINTR) => {}
-                _ => {
-                    self.failed = true;
-                    return Err(fmt::Error);
-                }
-            }
+        if self.file.write(text.as_bytes()) {
+            return Ok(());
         }
-        Ok(())
+        self.failed = true;
+        Err(fmt::Error)
     }
 }
 
 /// Writes text escaped for the inside of a JSON string.
-struct Escaped<'a>(&'a mut Sink);
+struct Escaped<'a, 'f>(&'a mut Sink<'f>);
 
-impl fmt::Write for Escaped<'_> {
+impl fmt::Write for Escaped<'_, '_> {
     fn write_str(&mut self, mut text: &str) -> fmt::Result {
         while let Some(at) = text.find(|c: char| c < ' ' || c == '"' || c == '\\') {
             let (plain, rest) = text.split_at(at);
@@ -251,7 +212,12 @@ struct Trace<'a> {
     root_function: &'a str,
 }
 
-fn render(sink: &mut Sink, s: &Snapshot, c: &Crash<'_>, trace: Option<&Trace<'_>>) -> fmt::Result {
+fn render(
+    sink: &mut Sink<'_>,
+    s: &Snapshot,
+    c: &Crash<'_>,
+    trace: Option<&Trace<'_>>,
+) -> fmt::Result {
     sink.write_str(&s.head)?;
     sink.write_str("[")?;
     for (i, name) in (s.exit_reason | c.reason).names().enumerate() {
@@ -291,6 +257,13 @@ fn render(sink: &mut Sink, s: &Snapshot, c: &Crash<'_>, trace: Option<&Trace<'_>
         write!(sink, ":{job}")?;
     }
 
+    sink.write_str("\",\"message\":\"")?;
+    match c.signal {
+        // that of a fatal error says more
+        Some(signal) if s.message.is_empty() => signal.describe(&mut Escaped(sink))?,
+        _ => Escaped(sink).write_str(&s.message)?,
+    }
+
     sink.write_str("\",\"signal_code\":\"")?;
     match c.signal {
         Some(signal) => write!(Escaped(sink), "{signal}")?,
@@ -315,11 +288,6 @@ fn render(sink: &mut Sink, s: &Snapshot, c: &Crash<'_>, trace: Option<&Trace<'_>
     sink.write_str("\"}}\n")
 }
 
-struct Target {
-    temp: CString,
-    path: CString,
-}
-
 /// How far the thread that records the crash is.
 const WRITING: u8 = 0;
 /// The record is on disk; a stack trace may still be added.
@@ -339,36 +307,8 @@ fn wait_for(ms: u32, done: impl Fn() -> bool) {
         if done() {
             return;
         }
-        // with nothing to watch it is a sleep, one that a handler may call
-        let _ = poll(&mut [], PollTimeout::from(TICK_MS));
+        pause(TICK_MS);
     }
-}
-
-/// Opens the temporary file: a regular file left by an interrupted save is reused if it has no other name, an absent
-/// one is created, and nothing else is opened, so that a FIFO cannot block the handler. Async-signal-safe.
-fn open_temp(path: &CStr, mode: Mode) -> Option<OwnedFd> {
-    let regular = |s: &FileStat| {
-        SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG && s.st_nlink == 1
-    };
-    let before = match lstat(path) {
-        Ok(found) if regular(&found) => Some(found),
-        Err(Errno::ENOENT) => None,
-        _ => return None,
-    };
-    let mut flags = OFlag::O_WRONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW;
-    if before.is_none() {
-        flags |= OFlag::O_CREAT | OFlag::O_EXCL;
-    }
-    let fd = open(path, flags, mode).ok()?;
-    let after = fstat(&fd).ok()?;
-    let replaced = before.is_some_and(|b| (b.st_dev, b.st_ino) != (after.st_dev, after.st_ino));
-    if !regular(&after) || replaced {
-        return None;
-    }
-    if before.is_some() {
-        ftruncate(&fd, 0).ok()?;
-    }
-    Some(fd)
 }
 
 /// What [`CrashWriter::record`] tells the handler.
@@ -381,9 +321,10 @@ pub enum Recorded<'a> {
     Failed,
 }
 
-/// Writes the status after a crash, from a signal handler or an allocation failure hook.
+/// Writes the status after a crash, from a signal handler or an allocation failure hook. On Windows
+/// `windows::watch_crashes` does all of what follows.
 ///
-/// The daemon must:
+/// On Unix the daemon must:
 /// 1. get it from [`crate::Session::crash_writer`] before it installs the handlers, and keep it where they can
 ///    reach it, such as a `static OnceLock`;
 /// 2. in the handler, fill a [`Crash`] from values that need no allocation or lock (`siginfo`, the cached thread
@@ -402,7 +343,7 @@ pub enum Recorded<'a> {
 ///
 /// An allocation failure hook calls it with [`ExitReason::OUT_OF_MEMORY`] and no signal.
 pub struct CrashWriter {
-    targets: Vec<Target>,
+    files: Vec<CrashFile>,
     slot: Slot<Snapshot>,
     crashed: AtomicBool,
     /// The saves of the session that are renaming their file now.
@@ -414,21 +355,12 @@ pub struct CrashWriter {
 
 impl CrashWriter {
     pub(crate) fn new(locations: &Locations) -> Self {
-        let c_string = |bytes: &[u8]| CString::new(bytes).ok();
-        let targets = locations
+        let files = locations
             .all()
-            .filter_map(|dir| {
-                let path = dir.join(STATUS_FILENAME);
-                let mut temp = path.clone().into_os_string();
-                temp.push("-crash");
-                Some(Target {
-                    temp: c_string(temp.as_bytes())?,
-                    path: c_string(path.as_os_str().as_bytes())?,
-                })
-            })
+            .filter_map(|dir| CrashFile::new(&dir.join(STATUS_FILENAME)))
             .collect();
         Self {
-            targets,
+            files,
             slot: Slot::new(),
             crashed: AtomicBool::new(false),
             saving: AtomicUsize::new(0),
@@ -496,30 +428,16 @@ impl CrashWriter {
 
     /// Whether one of the locations took it.
     fn write(&self, snapshot: &Snapshot, crash: &Crash<'_>, trace: Option<&Trace<'_>>) -> bool {
-        let mode = Mode::from_bits_truncate(0o664);
-        for target in &self.targets {
-            let Some(fd) = open_temp(&target.temp, mode) else {
-                continue;
+        self.files.iter().any(|file| {
+            let Some(file) = file.create() else {
+                return false;
             };
-            let mut sink = Sink { fd, failed: false };
-            if render(&mut sink, snapshot, crash, trace).is_err() || sink.failed {
-                continue;
-            }
-            // readable by the group whatever the umask is, and an unsynced file is better than none
-            let _ = fchmod(&sink.fd, mode);
-            let _ = fsync(sink.fd.as_fd());
-            drop(sink);
-            let renamed = renameat(
-                AT_FDCWD,
-                target.temp.as_c_str(),
-                AT_FDCWD,
-                target.path.as_c_str(),
-            );
-            if renamed.is_ok() {
-                return true;
-            }
-        }
-        false
+            let mut sink = Sink {
+                file,
+                failed: false,
+            };
+            render(&mut sink, snapshot, crash, trace).is_ok() && !sink.failed && sink.file.replace()
+        })
     }
 }
 
@@ -564,21 +482,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    #[test]
-    fn a_temporary_file_with_another_name_is_not_emptied() {
-        let dir = tempfile::tempdir().unwrap();
-        let (file, temp) = (dir.path().join("file"), dir.path().join("temp"));
-        std::fs::write(&file, "keep").unwrap();
-        std::fs::hard_link(&file, &temp).unwrap();
-        let path = CString::new(temp.as_os_str().as_bytes()).unwrap();
-        assert!(open_temp(&path, Mode::S_IRUSR).is_none());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
-        // the one name that is left is reused
-        std::fs::remove_file(&file).unwrap();
-        assert!(open_temp(&path, Mode::S_IRUSR).is_some());
-        assert_eq!(std::fs::read_to_string(&temp).unwrap(), "");
-    }
 
     #[test]
     fn a_crash_is_written_after_a_save_that_is_renaming() {

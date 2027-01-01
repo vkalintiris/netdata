@@ -200,10 +200,20 @@ fn saved_record<'a>(writer: &'a CrashWriter, crash: &Crash<'a>) -> CrashRecord<'
     }
 }
 
+#[cfg(unix)]
+fn bad_address() -> SignalCode {
+    SignalCode { signo: 11, code: 1 }
+}
+
+#[cfg(windows)]
+fn bad_address() -> SignalCode {
+    SignalCode::of_exception(0xC000_0005, false)
+}
+
 fn crash(thread_name: &str) -> Crash<'_> {
     Crash {
         reason: ExitReason::SIGSEGV,
-        signal: Some(SignalCode { signo: 11, code: 1 }),
+        signal: Some(bad_address()),
         fault_address: 0xdead,
         thread_id: 77,
         thread_name,
@@ -273,17 +283,20 @@ fn a_signal_keeps_what_a_fatal_error_recorded() {
     let mut session = start(root);
     session.fatal(&Fatal {
         function: "first",
+        message: "why \"it\" ended",
         thread_id: 5,
         thread_name: "MAIN",
         worker_job_id: 2,
         ..Fatal::default()
     });
     session.stack_trace("#0 first", "");
+    let before = saved(root).fatal.message;
     let writer = session.crash_writer();
     drop(saved_record(&writer, &crash("OTHER")));
     let f = saved(root).fatal;
     assert_eq!((f.function.as_str(), f.thread.as_str()), ("first", "MAIN"));
     assert_eq!((f.thread_id, f.worker_job_id), (5, 2));
+    assert_eq!(f.message, before);
     assert_eq!(f.stack_trace, "#0 first");
 }
 
@@ -324,6 +337,7 @@ fn a_crash_that_cannot_be_saved_is_said_to_have_failed() {
     assert!(matches!(writer.record(&second), Recorded::Failed));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_fifo_in_place_of_the_temporary_file_does_not_block_the_crash() {
     let dir = tempfile::tempdir().unwrap();

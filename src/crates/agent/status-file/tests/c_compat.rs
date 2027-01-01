@@ -1,6 +1,7 @@
 //! Against the C daemon. The fixtures:
 //! - `c-*.json` status files: written by a C daemon that was started, stopped by SIGTERM, killed and crashed by
-//!   SIGSEGV; its identifiers are replaced by invented ones.
+//!   SIGSEGV; its identifiers are replaced by invented ones. `c-windows.json` is of its release 2.13.2 on Windows,
+//!   stopped as a service.
 //! - `c-classify.json`: changes to `c-running.json`, and what `daemon_status_file_check_crash()` posted for them,
 //!   from a program linked with the C objects.
 //! - `c-hardware.json`: invented DMI trees, and the `hw` and `product` objects that `fill_dmi_info()` of the same
@@ -26,6 +27,7 @@ fn files_of_c_are_read_and_written_with_the_same_members() {
         include_str!("fixtures/c-exited-again.json"),
         include_str!("fixtures/c-killed.json"),
         include_str!("fixtures/c-crashed.json"),
+        include_str!("fixtures/c-windows.json"),
     ] {
         let status = Status::parse(text.as_bytes()).unwrap();
         assert_eq!(serde_json::to_value(&status).unwrap(), json(text));
@@ -98,6 +100,46 @@ fn exits_are_classified_and_reported_as_c_does() {
         for (name, value) in expected {
             assert_eq!(&body[name], value, "{name} of {}", case["last"]);
         }
+    }
+}
+
+#[test]
+fn a_run_of_c_on_windows_that_crashed_left_no_reason() {
+    // it has no identifier of the boot, but the second in which the system started, and saves nothing when it crashes
+    let boot = |second: u64| {
+        let mut id = [0; 16];
+        id[8..].copy_from_slice(&second.to_ne_bytes());
+        id
+    };
+    let mut last = Status::parse(RUNNING.as_bytes()).unwrap();
+    last.host.boot.id = Id(boot(1_800_000_000));
+    let text = serde_json::to_string(&last)
+        .unwrap()
+        .replace("\"type\":\"linux\"", "\"type\":\"windows\"");
+    for (now, cause) in [
+        (1_800_000_002, "killed hard"),
+        (1_800_000_900, "abnormal power off"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(STATUS_FILENAME), &text).unwrap();
+        let locations = Locations {
+            primary: dir.path().to_path_buf(),
+            fallbacks: vec![],
+            user: 0,
+        };
+        let identity = Identity {
+            version: last.agent.version.clone(),
+            install_type: String::new(),
+            sentry_available: false,
+            stack_traces: String::new(),
+            boot_id: boot(now),
+            machine_id: last.host.id.0,
+            hardware: Hardware::unknown(),
+        };
+        let mut session = Session::start(locations, identity, HostId::default());
+        assert_eq!(session.check_last_exit().exit.cause, cause);
+        assert_eq!(session.status().agent.restarts, last.agent.restarts + 1);
+        assert_eq!(session.status().agent.node_id, last.agent.node_id);
     }
 }
 
