@@ -229,7 +229,10 @@ fn check_program(status: &FileStat, origin: Origin) -> Result<(), Why> {
     }
 }
 
-/// Opens an installed program. If it is a script, the program that reads it must be as good: that one runs as root.
+/// Opens an installed program. If it is a script, the program that reads it must be as good: that one runs as root. One
+/// step is enough, since the kernel of macOS takes no script for that.
+///
+/// The libraries that a program loads are not checked. Who installs it must see to them, see `Refusal`.
 pub fn open_installed(path: &Path) -> Result<Trusted, Untrusted> {
     let program = open(path, Origin::Installation)?;
     let mut start = [0; 512];
@@ -397,6 +400,45 @@ mod tests {
         ] {
             assert_eq!(name(none), None, "{none:?}");
         }
+    }
+
+    /// If the kernel read a first line in another way, it could run a program that was not checked.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_kernel_finds_the_same_interpreter() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("script");
+        // Whether /bin/echo ran. A file that the kernel does not take may go to a shell, for which this is a comment.
+        let echoes = |line: &str| {
+            fs::write(&path, line).expect("a script");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("a mode");
+            let output = Command::new(&path).output();
+            output.is_ok_and(|output| !output.stdout.is_empty())
+        };
+        let (near, far) = (" ".repeat(480), " ".repeat(600));
+        for (line, expected) in [
+            ("#!/bin/echo\n", true),
+            ("#! \t/bin/echo x\n", true),
+            ("#!/bin/echo#x\n", true),
+            (&format!("#!{near}/bin/echo\n"), true),
+            (&format!("#!{far}/bin/echo\n"), false),
+            ("#!\n#/bin/echo\n", false),
+            ("#!#/bin/echo\n", false),
+            ("#!/bin/echo\r\n", false),
+        ] {
+            let start = line.as_bytes().get(..512).unwrap_or(line.as_bytes());
+            let is_echo = interpreter_in(start) == Some("/bin/echo".into());
+            assert_eq!((is_echo, echoes(line)), (expected, expected), "{line:?}");
+        }
+
+        let inner = directory.path().join("inner");
+        fs::write(&inner, "#!/bin/echo\n").expect("a script");
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o755)).expect("a mode");
+        assert!(!echoes(&format!("#!{}\n", inner.display())));
     }
 
     #[test]

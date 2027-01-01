@@ -40,13 +40,15 @@ fn text() -> String {
         ""
     };
     let registry = if cfg!(target_os = "macos") {
-        " It may also be a path of up to 511 bytes that starts with IOService:/, and then include @, ( and )."
+        "\nIt may also be a path of up to 511 bytes that starts with IOService:/, and then include @, ( and )."
     } else {
         ""
     };
     let trusted = if platform::ONLY_TRUSTED_PROGRAMS {
         "\nThey, and every directory and link on the way to them, must belong to root, be writable by nobody else, and have \
-         no\naccess control list. So programs of Homebrew, which belong to the user that installed it, do not run."
+         no\naccess control list. So programs of Homebrew, which belong to the user that installed it, do not run. Install \
+         them\nfrom a package whose files belong to root. A copy of Homebrew's program that is given to root is no way out: \
+         it may\nstill load libraries that a user can change."
     } else {
         ""
     };
@@ -84,8 +86,8 @@ For nvme, --device is /dev/nvmeN or /dev/nvmeNnN. For intel_gpu_top, --interval 
 For varnishstat-stats, --instanceName is an instance name without '/' (not '.' or '..'), or an absolute path to
 a directory that neither it nor any of its parents is owned by or writable by the calling user, whose parents
 are searchable by the calling user (on macOS, none may have an access control list; on FreeBSD, none may have an NFSv4
-access control list beyond the permission bits). Its parents must belong to root or to the owner of the directory and be writable by nobody else. The resolved
-path is passed to varnishstat.
+access control list beyond the permission bits). Its parents must belong to root or to the owner of the directory and
+be writable by nobody else. The resolved path is passed to varnishstat.
 
 ",
         IGT_INTERVAL.start(),

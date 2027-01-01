@@ -86,7 +86,8 @@ impl fmt::Display for Refusal {
                 f,
                 "{} : not available in PATH. '{}' is there, but it is not run as root: '{}' {why}. The program, and every \
                  directory and link on the way to it, must belong to root, be writable by nobody else, and have no \
-                 access control list.",
+                 access control list. Install it from a package whose files belong to root. Do not copy it or change its \
+                 owner: it may still load libraries that a user can change.",
                 names.join(" "),
                 path.display(),
                 place.display(),
@@ -134,7 +135,9 @@ mod tests {
             refused.to_string(),
             "smartctl : not available in PATH. '/opt/homebrew/bin/smartctl' is there, but it is not run as root: \
              '/opt/homebrew' belongs to the user with id 501, not to root. The program, and every directory and link \
-             on the way to it, must belong to root, be writable by nobody else, and have no access control list."
+             on the way to it, must belong to root, be writable by nobody else, and have no access control list. \
+             Install it from a package whose files belong to root. Do not copy it or change its owner: it may still \
+             load libraries that a user can change."
         );
     }
 }

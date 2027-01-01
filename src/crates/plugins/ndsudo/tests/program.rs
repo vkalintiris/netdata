@@ -141,6 +141,8 @@ fn help_shows_the_table() {
     assert!(text.contains("  May start with '-': {{devname}}\n"));
     assert!(text.contains("milliseconds from\n900 to 2500.\n"));
     assert!(text.contains("For varnishstat-stats, --instanceName"));
+    #[cfg(target_os = "macos")]
+    assert!(text.contains("A copy of Homebrew's program that is given to root is no way out"));
 }
 
 #[cfg(target_os = "linux")]
