@@ -497,8 +497,8 @@ impl EventLog for WindowsLog {
         Ok(buffer_text(&buffer))
     }
 
-    fn message(&self, publisher: Option<&Handle>, event: &Handle) -> io::Result<String> {
-        let message = format(publisher, Some(event), 0, EvtFormatMessageEvent)?;
+    fn message(&self, publisher: &Handle, event: &Handle) -> io::Result<String> {
+        let message = format(Some(publisher), Some(event), 0, EvtFormatMessageEvent)?;
         Ok(message.trim_end().replace("\r\n", "\n"))
     }
 

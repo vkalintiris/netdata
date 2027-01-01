@@ -72,18 +72,16 @@ pub struct RowClock {
     direction: Direction,
     after: Option<u64>,
     before: Option<u64>,
-    newer_than: Option<u64>,
     /// Range of times given since the last row that had a timestamp of its own.
     used: Option<(u64, u64)>,
 }
 
 impl RowClock {
-    pub fn new(direction: Direction, after: Option<u64>, before: Option<u64>, page: &Page) -> Self {
+    pub fn new(direction: Direction, after: Option<u64>, before: Option<u64>) -> Self {
         Self {
             direction,
             after,
             before,
-            newer_than: page.newer_than_usec,
             used: None,
         }
     }
@@ -104,16 +102,11 @@ impl RowClock {
                 realtime_usec
             }
         };
-        // A row must not leave the query window, nor fall behind a bound that its own timestamp is
-        // past: a time outside the window is not a valid anchor for the next page.
+        // A row must not leave the query window: a time outside is not a valid anchor for the next page.
+        // It may fall behind the anchor of a live view. That is how the rows that the view already has
+        // are known, when it began in the middle of many with one timestamp.
         match self.direction {
-            Direction::Backward => {
-                let past_bound = self
-                    .newer_than
-                    .filter(|bound| realtime_usec > *bound)
-                    .map(|bound| bound + 1);
-                time.max(self.after.max(past_bound).unwrap_or(0))
-            }
+            Direction::Backward => time.max(self.after.unwrap_or(0)),
             Direction::Forward => time.min(self.before.unwrap_or(u64::MAX)),
         }
     }
@@ -172,8 +165,8 @@ mod tests {
         }
     }
 
-    fn times(direction: Direction, page: Page, realtimes: &[u64]) -> Vec<u64> {
-        let mut clock = RowClock::new(direction, Some(50), Some(150), &page);
+    fn times(direction: Direction, realtimes: &[u64]) -> Vec<u64> {
+        let mut clock = RowClock::new(direction, Some(50), Some(150));
         realtimes
             .iter()
             .map(|realtime| clock.page_time(*realtime))
@@ -197,36 +190,20 @@ mod tests {
 
     #[test]
     fn repeated_timestamps_become_unique_in_scan_direction() {
-        let page = Page::default();
         assert_eq!(
-            times(Direction::Backward, page, &[100, 100, 100, 99, 90]),
+            times(Direction::Backward, &[100, 100, 100, 99, 90]),
             [100, 99, 98, 97, 90]
         );
         assert_eq!(
-            times(Direction::Forward, page, &[90, 100, 100, 100, 101]),
+            times(Direction::Forward, &[90, 100, 100, 100, 101]),
             [90, 100, 101, 102, 103]
         );
     }
 
     #[test]
-    fn row_times_stay_inside_the_window_and_past_the_tail_bound() {
-        let page = Page::default();
-        assert_eq!(
-            times(Direction::Backward, page, &[51, 51, 51]),
-            [51, 50, 50]
-        );
-        assert_eq!(
-            times(Direction::Forward, page, &[149, 149, 149]),
-            [149, 150, 150]
-        );
-        let tail = Page {
-            newer_than_usec: Some(100),
-            ..Page::default()
-        };
-        // Three new rows, then the row the previous poll ended with, which stays out.
-        let polled = times(Direction::Backward, tail, &[101, 101, 101, 100]);
-        assert_eq!(polled[..3], [101, 101, 101]);
-        assert!(!tail.contains(polled[3]));
+    fn row_times_stay_inside_the_window() {
+        assert_eq!(times(Direction::Backward, &[51, 51, 51]), [51, 50, 50]);
+        assert_eq!(times(Direction::Forward, &[149, 149, 149]), [149, 150, 150]);
     }
 
     #[test]

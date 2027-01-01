@@ -66,7 +66,7 @@ fn events_have_texts() {
         if let Ok(publisher) = log.publisher(&event.provider) {
             let xml = log.xml(Some(&publisher), &handle).unwrap();
             assert!(xml.starts_with("<Event") && xml.ends_with("</Event>"));
-            if let Ok(message) = log.message(Some(&publisher), &handle) {
+            if let Ok(message) = log.message(&publisher, &handle) {
                 assert_eq!(xml::rendered_message(&xml).unwrap_or_default(), message);
                 messages += usize::from(!message.is_empty());
             }

@@ -3013,7 +3013,6 @@ fn row_clock(query: &ExplorerQuery) -> RowClock {
         page_direction(query.direction),
         query.after_realtime_usec,
         query.before_realtime_usec,
-        &query.page,
     )
 }
 

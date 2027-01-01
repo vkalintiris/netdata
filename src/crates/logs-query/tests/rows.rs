@@ -400,6 +400,29 @@ fn a_tail_request_gets_what_is_new() {
     );
 }
 
+/// With a filter, the newest row of a live view can be in the middle of many with one timestamp.
+#[test]
+fn a_live_view_gets_no_row_twice() {
+    let levels = ["Error", "Error", "Information", "Information"];
+    let burst = levels.map(|level| row(3, level, "app", level)).into();
+    let mut log = Log {
+        sources: vec![("System", burst)],
+        ..Log::default()
+    };
+    let errors = json!({"selections": {"Level": ["Error"]}});
+    let first = ask(&log, errors.clone());
+    assert_eq!(first["data"].as_array().unwrap().len(), 2);
+
+    let mut request = errors;
+    request["data_only"] = json!(true);
+    request["tail"] = json!(true);
+    request["if_modified_since"] = json!(START);
+    request["anchor"] = first["data"][0][0].clone();
+    assert_eq!(ask(&log, request.clone())["status"], 304);
+    log.sources[0].1.push(row(4, "Error", "app", "new"));
+    assert_eq!(column(&ask(&log, request), "Message"), ["new"]);
+}
+
 /// The values of the histogram of an answer, and the events of each in all its slots.
 fn histogram(answer: &Value, name: &str) -> Vec<(String, u64)> {
     let chart = &answer[name]["chart"];

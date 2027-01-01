@@ -46,7 +46,7 @@ impl EventLog for NoEventLog {
     fn xml(&self, _: Option<&NoEventLog>, _: &NoEventLog) -> io::Result<String> {
         match *self {}
     }
-    fn message(&self, _: Option<&NoEventLog>, _: &NoEventLog) -> io::Result<String> {
+    fn message(&self, _: &NoEventLog, _: &NoEventLog) -> io::Result<String> {
         match *self {}
     }
     fn sid_text(&self, _: &[u8]) -> Option<String> {

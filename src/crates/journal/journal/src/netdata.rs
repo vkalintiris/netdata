@@ -5015,32 +5015,35 @@ mod tests {
         }
     }
 
+    /// With a filter, the newest row of a live view can be in the middle of many with one timestamp.
     #[test]
-    fn tail_returns_all_new_rows_that_share_a_timestamp() {
+    fn tail_does_not_repeat_rows_that_share_a_timestamp() {
         let directory = TempDir::new().unwrap();
-        let entries: Vec<_> = [(0, "old"), (1, "new0"), (1, "new1"), (1, "new2")]
-            .into_iter()
-            .map(|(offset, message)| {
-                let realtime = PAGING_START_USEC + offset;
-                (realtime, realtime, message.to_string())
-            })
-            .collect();
-        write_timed_test_journal(directory.path(), "tail.journal", &entries);
-        let response = run_netdata_contract_request(
-            directory.path(),
-            json!({
-                "after": 1_700_000_000,
-                "before": 1_800_000_000,
-                "data_only": true,
-                "tail": true,
-                "if_modified_since": PAGING_START_USEC,
-                "anchor": PAGING_START_USEC,
-            }),
-        );
+        let mut entries: Vec<_> = ["wanted 0", "wanted 1", "other 2", "other 3"]
+            .map(|message| (PAGING_START_USEC, PAGING_START_USEC, message.to_string()))
+            .into();
+        write_timed_test_journal(directory.path(), "first.journal", &entries);
+        let window = json!({
+            "after": 1_700_000_000, "before": 1_800_000_000, "query": "wanted",
+        });
+        let first = run_netdata_contract_request(directory.path(), window.clone());
         assert_eq!(
-            response_column_strings(&response, "MESSAGE"),
-            ["new2", "new1", "new0"]
+            response_column_strings(&first, "MESSAGE"),
+            ["wanted 1", "wanted 0"]
         );
+        let mut tail = window;
+        tail["data_only"] = json!(true);
+        tail["tail"] = json!(true);
+        tail["if_modified_since"] = first["last_modified"].clone();
+        tail["anchor"] = first["data"][0][0].clone();
+        let nothing = run_netdata_contract_request(directory.path(), tail.clone());
+        assert_eq!(nothing["status"], 304);
+
+        let new = PAGING_START_USEC + 1000;
+        entries = vec![(new, new, "wanted 4".to_string())];
+        write_timed_test_journal(directory.path(), "second.journal", &entries);
+        let news = run_netdata_contract_request(directory.path(), tail);
+        assert_eq!(response_column_strings(&news, "MESSAGE"), ["wanted 4"]);
     }
 
     #[test]

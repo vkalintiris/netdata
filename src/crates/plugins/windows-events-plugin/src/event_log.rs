@@ -32,11 +32,8 @@ pub trait EventLog: Send + Sync + 'static {
     ) -> Option<String>;
     /// The event as XML, with its message when the publisher is given.
     fn xml(&self, publisher: Option<&Self::Publisher>, event: &Self::Handle) -> io::Result<String>;
-    fn message(
-        &self,
-        publisher: Option<&Self::Publisher>,
-        event: &Self::Handle,
-    ) -> io::Result<String>;
+    /// It needs the publisher: without one Windows takes the id of the event for the number of an error of its own.
+    fn message(&self, publisher: &Self::Publisher, event: &Self::Handle) -> io::Result<String>;
 
     /// The id of a user as `S-1-5-18`, from its bytes.
     fn sid_text(&self, sid: &[u8]) -> Option<String>;

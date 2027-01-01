@@ -224,9 +224,8 @@ impl EventLog for FakeLog {
             event.record
         ))
     }
-    fn message(&self, publisher: Option<&String>, event: &Event) -> io::Result<String> {
-        let name = publisher.ok_or(io::ErrorKind::NotFound)?;
-        Ok(format!("{name} says \"{}\"", event.record))
+    fn message(&self, publisher: &String, event: &Event) -> io::Result<String> {
+        Ok(format!("{publisher} says \"{}\"", event.record))
     }
 
     fn sid_text(&self, sid: &[u8]) -> Option<String> {

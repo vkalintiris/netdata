@@ -175,7 +175,6 @@ impl<H> Scan<H> {
                 self.request.direction,
                 self.request.after_realtime_usec,
                 self.request.before_realtime_usec,
-                &self.page,
             ),
             scan: self,
             disorder_usec,

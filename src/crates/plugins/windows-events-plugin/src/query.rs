@@ -168,7 +168,7 @@ impl<'a, L: EventLog> Query<'a, L> {
     fn texts(&self, handle: &L::Handle, publisher: &OpenPublisher<L>) -> String {
         let xml = self.event_log.xml(None, handle).unwrap_or_default();
         let files = publisher.files.get(self.event_log);
-        let message = self.event_log.message(files, handle).ok();
+        let message = files.and_then(|files| self.event_log.message(files, handle).ok());
         let message = message.or_else(|| xml::rendered_message(&xml));
         let mut texts = message.unwrap_or_default();
         texts.push('\n');
@@ -280,7 +280,7 @@ impl<L: EventLog> LogSource for Query<'_, L> {
             String::from_utf8_lossy(value).into_owned()
         };
         let text = xml::rendered_message(&xml).or_else(|| {
-            let message = self.event_log.message(files, &event.handle).ok()?;
+            let message = self.event_log.message(files?, &event.handle).ok()?;
             (!message.is_empty()).then_some(message)
         });
         let (id, provider) = (value(Column::EventId), value(Column::Provider));
@@ -296,6 +296,9 @@ impl<L: EventLog> LogSource for Query<'_, L> {
 ///
 /// Windows could select by time too, but then it compares every event of the channel, which takes a second for each
 /// 100,000, and it does so again each time that somebody waits for new ones.
+///
+/// Where the clock was set back in the middle of a channel, the same times are there twice. A window in them may get the
+/// events of one side only: the other is not found by this search, or it is behind the events that end the reading.
 fn go_to_start(
     reader: &mut impl Reader,
     window: &ReadWindow,
