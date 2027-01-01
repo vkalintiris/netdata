@@ -3,9 +3,6 @@
 
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
-
 use crate::cpu::CpuTime;
 
 /// The database of the names of services.
@@ -16,30 +13,6 @@ pub(crate) fn services_file() -> PathBuf {
 
 /// The processor time of this thread. Windows counts it in steps of its clock, about 16 ms.
 pub(crate) fn thread_time() -> CpuTime {
-    let zero = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-    // SAFETY: the handle stands for this thread, and the four places live through the call
-    let read = unsafe {
-        GetThreadTimes(
-            GetCurrentThread(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )
-    };
-    if read == 0 {
-        return CpuTime::default();
-    }
-    // steps of 100 ns
-    let microseconds = |time: FILETIME| {
-        (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) / 10
-    };
-    CpuTime {
-        user: microseconds(user),
-        system: microseconds(kernel),
-    }
+    nd_sys::windows::thread_processor_time()
+        .map_or_else(CpuTime::default, |(user, system)| CpuTime { user, system })
 }

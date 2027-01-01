@@ -16,3 +16,8 @@ pub(crate) fn process_time() -> Option<(u64, u64)> {
         microseconds(usage.system_time()),
     ))
 }
+
+/// How many files the process may open.
+pub(crate) fn files_limit() -> Option<u64> {
+    nd_sys::open_files_limits().ok().map(|(soft, _)| soft)
+}

@@ -25,9 +25,7 @@
 //!
 //! To read the code, begin with [`Pulse::collect`].
 
-#![cfg_attr(not(windows), forbid(unsafe_code))]
-// the calls of Windows, in the module `windows` alone
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod counters;
 mod daemon;
@@ -46,7 +44,6 @@ mod unix;
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]
-#[allow(unsafe_code)]
 mod windows;
 #[cfg(windows)]
 use windows as system;

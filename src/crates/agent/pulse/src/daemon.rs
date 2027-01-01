@@ -319,7 +319,7 @@ impl Charts {
         if self.files_due.due(&cx.tick) {
             let files = Files {
                 open: self.process.open_files(),
-                limit: nd_sys::open_files_limits().ok().map(|(soft, _)| soft),
+                limit: system::files_limit(),
             };
             self.files.update(cx, &files);
         }
