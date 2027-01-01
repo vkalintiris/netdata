@@ -61,7 +61,9 @@ project(netdata
         LANGUAGES C CXX)
 include(CMakeDependentOption)
 include(NetdataUtil)
-netdata_fixup_system_processor()
+if(NOT MSVC)
+  netdata_fixup_system_processor()
+endif()
 
 # Platform detection and then every build option, before anything reads either.
 #
@@ -89,7 +91,9 @@ if(STATIC_BUILD)
   set(CMAKE_FIND_LIBRARY_SUFFIXES "${CMAKE_STATIC_LIBRARY_SUFFIX}")
 endif()
 
-find_package(PkgConfig REQUIRED)
+if(NOT NETDATA_WINDOWS_NATIVE) # nothing in C
+  find_package(PkgConfig REQUIRED)
+endif()
 
 # Looked up here, not in NetdataPlatform, so that every find_library in the tree runs
 # after the static-build prefix override above. OSLOG and FOUNDATION are read a few
@@ -112,7 +116,9 @@ set(SIZEOF_VOID_P ${CMAKE_SIZEOF_VOID_P})
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS On)
 
-include(NetdataCompilerFlags)
+if(NOT NETDATA_WINDOWS_NATIVE)
+  include(NetdataCompilerFlags)
+endif()
 
 if(OS_MACOS)
   enable_language(OBJC)
@@ -143,7 +149,9 @@ endif()
 # our probes first means our HAVE_* macros are answered by our own probes rather than
 # inherited from whichever vendor happened to configure earlier.
 #
-include(NetdataPlatformChecks)
+if(NOT NETDATA_WINDOWS_NATIVE)
+  include(NetdataPlatformChecks)
+endif()
 
 # Stack-trace flags for EVERY target, ours and bundled alike. Placed here -
 # before any bundled subproject exists - because add_compile_options sets a
@@ -182,7 +190,9 @@ endif()
 include(NetdataInstallLayout)
 include(NetdataRust)
 include(NetdataGo)
-include(NetdataDependencies)
+if(NOT NETDATA_WINDOWS_NATIVE)
+  include(NetdataDependencies)
+endif()
 include(NetdataProtobuf)
 
 if(NETDATA_BUILD_C AND ENABLE_BUNDLED_PROTOBUF)

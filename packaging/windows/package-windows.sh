@@ -7,15 +7,6 @@ repo_root="$(dirname "$(dirname "$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/nu
 
 set -eu -o pipefail
 
-# The Rust agent needs nothing of MSYS2, and CMake wrote this file when it is built.
-rust_agent=
-# shellcheck disable=SC2154  # build is assigned by win-build-dir.sh
-if [ -f "${build}/rust-programs.ps1" ]; then
-    rust_agent=1
-    # Nothing of a C agent that was packaged here before, whose whole MSYS2 would be shipped.
-    rm -rf /opt/netdata
-fi
-
 # Regenerate keys everytime there is an update
 if [ -d /opt/netdata/etc/pki/ ]; then
     rm -rf /opt/netdata/etc/pki/
@@ -112,43 +103,6 @@ HOOK
     pacman -Qkk "${pacman_root[@]}" "${!pinned[@]}"
 }
 
-# What the Rust agent ships of MSYS2, as tools beside it: bash with what alarm-notify.sh, scripts of users, edit-config
-# and update-ca-trust call, and msys2.exe, the window with a shell of the documentation. With all that these packages
-# depend on, and without pacman, so nothing can be added to the installation.
-msys2_tools=(bash ca-certificates coreutils curl filesystem findutils gawk grep gzip mintty msys2-launcher msys2-runtime
-             nano sed util-linux which)
-
-# Move those packages from the MSYS2 tree to the place of the agent.
-move_msys2_tools() {
-    local root=/opt/netdata/msys64 licenses=/opt/netdata/usr/share/licenses/msys2 name
-    local -a pacman_root=(--root "${root}" --dbpath "${root}/var/lib/pacman") packages
-
-    for name in "${msys2_tools[@]}"; do
-        pactree --dbpath "${root}/var/lib/pacman" --linear --unique "${name}"
-    done | sort -u > /tmp/netdata-msys2-packages
-    mapfile -t packages < /tmp/netdata-msys2-packages
-
-    # Their licences ask to name them and to say where the sources are. The packages themselves have no text of the GPL.
-    mkdir -p "${licenses}"
-    LC_ALL=C pacman -Qi "${pacman_root[@]}" "${packages[@]}" |
-        grep -E '^(Name|Version|URL|Licenses) |^$' > "${licenses}/packages.txt"
-    echo "Sources: https://repo.msys2.org/msys/sources/" >> "${licenses}/packages.txt"
-    cp "${repo_root}/LICENSE" "${licenses}/GPL-3.0.txt"
-
-    # Without documentation, translations, what starts the other environments of MSYS2, and all but a few terminals.
-    # What the scripts of ca-certificates have made is in no package.
-    {
-        LC_ALL=C pacman -Qlq "${pacman_root[@]}" "${packages[@]}" | sed "s|^${root}/||" | grep -v '/$'
-        (cd "${root}" && find etc/pki usr/ssl ! -type d)
-    } | sort -u | grep -Ev \
-        -e '^usr/share/(doc|info|locale|man)/' -e '^(clang|mingw|ucrt)[^/]*[.](exe|ico|ini)$' |
-        awk '!/^usr\/(share|lib)\/terminfo\// || /\/(cygwin|dumb|ms-terminal|xterm|xterm-256color)$/' \
-        > /tmp/netdata-msys2-files
-
-    tar -C "${root}" -cf - -T /tmp/netdata-msys2-files | tar -C /opt/netdata -xf -
-    rm /tmp/netdata-msys2-packages /tmp/netdata-msys2-files
-}
-
 # netdata is built against the newest MSYS2 packages while the base is a snapshot, so a library that changes its DLL
 # name upstream (OpenSSL 3 -> 4) leaves the MSI without a DLL it needs, or strands base tools on the old name.
 # Fail the build when an MSYS DLL that a shipped executable or DLL imports is not in the tree.
@@ -183,12 +137,8 @@ ${GITHUB_ACTIONS+echo "::group::Copy Files"}
 rm -rf /opt/netdata/msys64/
 tar -xf /msys2-base.tar.zst -C /opt/netdata/ || exit 1
 install_msys2_packages
-if [ -n "${rust_agent}" ]; then
-    move_msys2_tools
-else
-    rm -rf /opt/netdata/var/lib/pacman/local/
-    cp -R /opt/netdata/msys64/* /opt/netdata/ || exit 1
-fi
+rm -rf /opt/netdata/var/lib/pacman/local/
+cp -R /opt/netdata/msys64/* /opt/netdata/ || exit 1
 cp "${repo_root}/packaging/windows/copy_files.ps1" /opt/netdata/usr/libexec/netdata/ || exit 1
 rm -rf /opt/netdata/msys64/
 check_msys_dll_imports

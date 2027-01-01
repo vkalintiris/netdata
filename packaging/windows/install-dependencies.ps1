@@ -1,6 +1,7 @@
 # Set up Windows build dependencies.
 #
 # This script first sees if msys is installed. If so, it just uses it. If not, it tries to bootstrap it with chocolatey or winget.
+# When EXTRA_CMAKE_OPTIONS asks for the Rust agent it installs only WiX. Visual Studio, Rust and Go come from elsewhere.
 
 #Requires -Version 4.0
 
@@ -63,23 +64,25 @@ function Install-MSYS2 {
     return "C:\msys64"
 }
 
-if (-Not ($msysprefix)) {
-    Write-Host "Could not find MSYS2, attempting to install it"
-    $msysprefix = Install-MSYS2
-}
+if (-Not (Test-RustAgent)) {
+    if (-Not ($msysprefix)) {
+        Write-Host "Could not find MSYS2, attempting to install it"
+        $msysprefix = Install-MSYS2
+    }
 
-$msysbash = Get-MSYS2Bash "$msysprefix"
-$env:CHERE_INVOKING = 'yes'
-
-& $msysbash -l "$PSScriptRoot\msys2-dependencies.sh"
-
-if ($LastExitcode -ne 0) {
-    Write-Host "First update attempt failed. This is expected if the msys-runtime package needed updated, trying again."
+    $msysbash = Get-MSYS2Bash "$msysprefix"
+    $env:CHERE_INVOKING = 'yes'
 
     & $msysbash -l "$PSScriptRoot\msys2-dependencies.sh"
 
     if ($LastExitcode -ne 0) {
-        exit 1
+        Write-Host "First update attempt failed. This is expected if the msys-runtime package needed updated, trying again."
+
+        & $msysbash -l "$PSScriptRoot\msys2-dependencies.sh"
+
+        if ($LastExitcode -ne 0) {
+            exit 1
+        }
     }
 }
 

@@ -75,25 +75,30 @@
                 Impersonate="no"
             />
 
+            <!-- When an upgrade fails, Windows brings the old service back, but not when it starts, what follows a crash and how
+                 long a shutdown waits for it. A rollback runs in reverse order, so this comes after that. -->
+            <SetProperty
+                Id="NDRestoreService"
+                Value="&quot;[System64Folder]cmd.exe&quot; /c sc.exe config Netdata start= delayed-auto &amp; sc.exe failure Netdata reset= 0 actions= restart/60000/restart/60000/restart/60000 &amp; sc.exe failureflag Netdata 1 &amp; reg.exe add HKLM\SYSTEM\CurrentControlSet\Services\Netdata /v PreshutdownTimeout /t REG_DWORD /d 60000 /f"
+                Before="NDRestoreService"
+                Sequence="execute"
+            />
+            <CustomAction
+                Id="NDRestoreService"
+                BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                DllEntry="WixQuietExec"
+                Execute="rollback"
+                Return="ignore"
+                Impersonate="no"
+            />
+
             <InstallExecuteSequence>
+                <!-- The old version can be removed only when nothing that was scheduled before is still to be done. -->
+                <Custom Action="NDRestoreService" Before="InstallExecute" Condition="WIX_UPGRADE_DETECTED" />
+                <InstallExecute Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
                 <Custom Action="NDProtectState" After="CreateFolders" Condition="NOT REMOVE" />
                 <Custom Action="NDProtectConfig" After="NDProtectState" Condition="NOT REMOVE" />
                 <Custom Action="NDSizeChannels" After="InstallManifest" Condition="NOT REMOVE AND (NOT NDCHANNELSIZE OR NDCHANNELSIZE = &quot;#1052672&quot;)" />
                 <Custom Action="NDRemoveManifest" After="NDKillProcess" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
             </InstallExecuteSequence>
-
-            <!-- An upgrade that does not say NDDRVINST keeps the driver if it is there. NDDRVINST=0 removes it. In the
-                 first sequence only, so that the box of the dialog has the last word. -->
-            <Property Id="NDDRIVERFOUND">
-                <DirectorySearch Id="NetdataDriverDirectory" Path="[System64Folder]drivers">
-                    <FileSearch Id="NetdataDriverFile" Name="netdata_driver.sys" />
-                </DirectorySearch>
-            </Property>
-            <SetProperty
-                Id="NDDRVINST"
-                Value="1"
-                After="AppSearch"
-                Sequence="first"
-                Condition="NDDRIVERFOUND AND NOT NDDRVINST"
-            />
 </Include>

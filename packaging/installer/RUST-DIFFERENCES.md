@@ -138,7 +138,8 @@ For Windows, the Rust agent is an installer that you
 daemon and the plugins together: you cannot take one without the other. It uses the directories, the service name, the
 configuration files, the database and the Cloud identity of the C agent, and needs Windows 10, Windows Server 2016 or newer.
 [Your stored data](#your-stored-data) applies too; on Windows, copy `var\cache\netdata` and `var\lib\netdata` below the
-installation directory. Switching between the two installers is not verified yet.
+installation directory. Installing one over the other works in both directions and keeps your files. A failed upgrade to the
+Rust agent keeps the old one. Removal leaves only your configuration and data.
 
 What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say applies as far as it is not about Linux.
 
@@ -149,7 +150,9 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 - A file with a byte order mark, as Notepad can save it, is read whole. A UTF-16 file is refused with an error.
 - `etc\netdata` and `var\lib\netdata` are private: only SYSTEM, administrators and the owner can read them. To read or
   edit them by hand, use an elevated prompt.
-- The MSYS2 shell and `edit-config` are still there, without `pacman`: you cannot add packages to it.
+- Nothing of MSYS2 is installed: no `msys2.exe`, no bash and no `curl`. `edit-config` is a PowerShell script with the same
+  arguments, which opens Notepad; `edit-config.cmd` starts it from any prompt, which must be elevated.
+- `alarm-notify.sh` is not there, so the agent itself sends no alert notifications. Netdata Cloud does.
 - After you go back to the C agent, it logs one "Unknown file" for each database tier (the `.lock` file).
 
 ### Service, commands and logs
@@ -158,15 +161,14 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 - The service shows "Running" only when the API answers. `-d` and `-u` have no effect.
 - The event log has the same publisher, channels and event ids. `wel` in `netdata.conf` means `etw`. The installer sets the
   channels to 100 MiB, unless you set a size.
-- In events, `UnixErrno` is empty and the error is in `WindowsLastError`. Lines of plugins keep their level, and the log
-  lines of alert notifications are in `Netdata/Health` with all fields.
+- In events, `UnixErrno` is empty and the error is in `WindowsLastError`. Lines of plugins keep their level.
 - If the event log does not take lines, they go to files in the log directory, each at most 20 MiB with one old copy.
 - After a crash, the status file names the cause, the function and the stack.
 
 ### Plugins, scripts and environment
 
 - `command options` of a plugin are plain options, not shell text: `$NAME`, `*` and `;` have no meaning.
-- For plugins, and for scripts that bash does not run, `PATH` has the programs of Windows first and those of Netdata last, so
+- For plugins and scripts, `PATH` has the programs of Windows first and those of Netdata last, so
   `curl`, `find` and `sort` are those of Windows. Change it in `[environment variables] PATH`.
 - `HOME` of a plugin is that of the account of the service.
 - `nd-run.exe` and `ndsudo.exe` are not installed. A script of yours that calls them no longer works.
@@ -175,8 +177,7 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 
 - The web server and statsd have no Unix sockets: they refuse them with a message. A child cannot reach a parent by `unix:`.
 - `web server max sockets` is 16384 by default.
-- Trusted certificates are those of the Windows store, those in the `anchors` directories of the installation, and those of
-  the bundled MSYS2.
+- Trusted certificates are those of the Windows store and those in the `anchors` directories of the installation.
 
 ### Charts and Functions
 

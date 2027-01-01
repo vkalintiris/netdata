@@ -217,9 +217,17 @@ option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and help
 set(NETDATA_RUST_PROGRAMS "")
 # False when no enabled component is in C, so that libnetdata and the libraries it needs are left out.
 set(NETDATA_BUILD_C TRUE)
-# On Windows a C program runs on MSYS2 and a Rust one does not: they write paths differently, so they cannot be mixed.
-if(OS_WINDOWS AND ((ENABLE_RUST_DAEMON AND NOT ENABLE_RUST_PLUGINS) OR (ENABLE_RUST_PLUGINS AND NOT ENABLE_RUST_DAEMON)))
-  message(FATAL_ERROR "On Windows ENABLE_RUST_DAEMON and ENABLE_RUST_PLUGINS are both On or both Off.")
+# True when the agent is the Rust one on Windows: neither its build nor its installation uses MSYS2 or anything in C.
+set(NETDATA_WINDOWS_NATIVE FALSE)
+if(OS_WINDOWS AND (ENABLE_RUST_DAEMON OR ENABLE_RUST_PLUGINS))
+  # A C program runs on MSYS2 and a Rust one does not: they write paths differently, so they cannot be mixed.
+  if(NOT ENABLE_RUST_DAEMON OR NOT ENABLE_RUST_PLUGINS)
+    message(FATAL_ERROR "On Windows ENABLE_RUST_DAEMON and ENABLE_RUST_PLUGINS are both On or both Off.")
+  endif()
+  if(NOT MSVC)
+    message(FATAL_ERROR "The Rust agent is built with the tools of Visual Studio on Windows: see packaging/windows/build-rust.ps1")
+  endif()
+  set(NETDATA_WINDOWS_NATIVE TRUE)
 endif()
 if(ENABLE_RUST_PLUGINS)
   if(NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)

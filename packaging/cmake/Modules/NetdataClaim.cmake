@@ -17,7 +17,7 @@ set(CLAIM_WINDOWS_FILES
 set(NETDATA_CLAIM_RES_FILES "packaging/windows/resources/netdata_claim.rc")
 
 if(NetdataClaim IN_LIST NETDATA_RUST_PROGRAMS)
-        netdata_add_rust_program(NetdataClaim PACKAGE netdata-claim) # NetdataSystemFiles installs it
+        netdata_install_rust_program(NetdataClaim PACKAGE netdata-claim COMPONENT netdata DESTINATION "${BINDIR}")
 elseif(OS_WINDOWS)
         configure_file(packaging/windows/resources/netdata_claim.manifest.in ${CMAKE_SOURCE_DIR}/packaging/windows/resources/netdata_claim.manifest @ONLY)
 

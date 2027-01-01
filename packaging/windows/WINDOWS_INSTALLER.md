@@ -283,6 +283,8 @@ Instead of daily updates, you might prefer:
 ## Working with Netdata on Windows
 
 Netdata on Windows includes a bundled MSYS2 environment for working with Netdata configuration files and other internals.
+This section is about the C agent, which the published installers have. An installer with the
+[Rust daemon](#the-rust-daemon-and-plugins) has no MSYS2, and its `edit-config` runs in PowerShell.
 
 ### Open the MSYS2 environment
 
@@ -346,43 +348,46 @@ these differences:
 - **Private files**: only SYSTEM, administrators and the owner can read `etc\netdata` and `var\lib\netdata`. Open them from
   an elevated prompt.
 - **`netdatacli`** needs an elevated prompt.
-- **Environment**: for plugins, and for scripts that bash does not run, `PATH` has the programs of Windows first and those
-  of Netdata last. `HOME` is that of the account of the service. `command options` of a plugin are not shell text.
-- **MSYS2** is there for `edit-config` and for scripts, without `pacman`.
+- **Environment**: for plugins and scripts, `PATH` has the programs of Windows first and those of Netdata last. `HOME` is that of the account of the service. `command options` of a plugin are not shell text.
+- **MSYS2** is not there: no `msys2.exe`, no bash and no `alarm-notify.sh`. Netdata runs no shell scripts, also when you
+  install a bash: plugins and scripts are `.exe`, `.com`, `.ps1`, `.bat` or `.cmd`.
+- **`edit-config`** is a PowerShell script with the same arguments, and opens Notepad unless `EDITOR` or `--editor` names
+  another program. In an elevated prompt, in `cmd` or PowerShell:
+
+  ```cmd
+  cd "C:\Program Files\Netdata\etc\netdata"
+  .\edit-config.cmd health.d/disks.conf
+  ```
 
 For everything else that you can notice, see
 [How the Rust agent differs from the C agent](/packaging/installer/RUST-DIFFERENCES.md#windows).
 
 ### Build the installer with the Rust daemon and plugins
 
-:::caution
-
-These steps follow the build scripts. They have not yet been run from start to end.
-
-:::
-
 You need 64-bit Windows with:
 
 - Visual Studio or its Build Tools, with the C++ tools for x64 (`Microsoft.VisualStudio.Component.VC.Tools.x86.x64`) and
   a Windows SDK.
 - Rust for `x86_64-pc-windows-msvc`, version 1.91 or newer, with `cargo` in `PATH`.
-- The .NET SDK, for the WiX toolset.
-- [MSYS2](https://www.msys2.org/) in `C:\msys64`. `install-dependencies.ps1` is meant to install it, its packages and WiX
-  5.0.2; if it cannot install MSYS2, install MSYS2 yourself first.
+- Go, in `C:\Program Files\Go` or where `GOROOT` says, in the version that `src/go/go.mod` asks for or newer.
+- Git, with `git config --global core.longpaths true`: a source of Cargo has longer paths than Windows takes by default.
+- The .NET SDK, for the WiX toolset. `install-dependencies.ps1` installs WiX 5.0.2 with it.
+
+MSYS2 is not needed.
 
 In PowerShell, at the root of the source tree:
 
 ```powershell
-packaging\windows\install-dependencies.ps1
 $env:EXTRA_CMAKE_OPTIONS = '-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On'
+packaging\windows\install-dependencies.ps1
 packaging\windows\build.ps1
 packaging\windows\package.ps1
 ```
 
 - Set both options or neither: CMake refuses one of the two on Windows.
-- `build.ps1` removes the build directory, builds the parts that are not Rust in MSYS2, and then runs `build-rust.ps1`,
-  which builds the Rust programs with the tools of Microsoft.
-- `package.ps1` writes `packaging\windows\netdata-x64.msi` and `netdata-x64-pdb.zip`. Keep the ZIP file of each build that
+- `build.ps1` removes the build directory and runs `build-rust.ps1`, which builds all with the CMake, the compiler and the SDK
+  of Visual Studio.
+- `package.ps1` puts the files into `stage` in the build directory and writes `packaging\windows\netdata-x64.msi` and `netdata-x64-pdb.zip`. Keep the ZIP file of each build that
   you give out: without it nobody can name the functions in a crash report.
 - Optional variables: `BUILD_DIR` for the build directory, `CMAKE_BUILD_TYPE`, and `NETDATA_RUST_LTO=off` for a faster
   build.

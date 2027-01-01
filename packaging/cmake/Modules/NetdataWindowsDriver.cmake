@@ -11,7 +11,8 @@ set(WINDOWS_DRIVER_FILES
         src/collectors/windows.plugin/driver/netdata_driver.h
 )
 
-if(OS_WINDOWS)
+# Windows refuses to load the driver, and no Rust program uses it.
+if(OS_WINDOWS AND NETDATA_BUILD_C)
         configure_file(src/collectors/windows.plugin/driver/netdata_driver.inf netdata_driver.inf COPYONLY)
 
         set(NETDATA_DRIVER_FILE "${CMAKE_BINARY_DIR}/netdata_driver.sys")

@@ -64,7 +64,7 @@ if(ENABLE_RUST_DAEMON)
     # A semicolon would split the value into two arguments.
     string(REPLACE ";" " " _nd_rust_configure "${CONFIGURE_COMMAND}")
     if(OS_WINDOWS)
-        netdata_set_rust_env(NETDATA_BUILD_CONFIGURE "${_nd_rust_configure}")
+        set_property(GLOBAL APPEND PROPERTY NETDATA_RUST_PROGRAMS_ENV "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
     else()
         corrosion_set_env_vars(netdata "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
     endif()
@@ -127,7 +127,7 @@ if(NOT OS_WINDOWS)
                 ${CMAKE_BINARY_DIR}/src/claim/netdata-claim.sh
                 COMPONENT netdata
                 DESTINATION "${BINDIR}")
-else()
+elseif(NETDATA_BUILD_C)
         install(PROGRAMS
                 ${CMAKE_BINARY_DIR}/NetdataClaim.exe
                 COMPONENT netdata
@@ -138,12 +138,14 @@ endif()
 # We don't check ENABLE_PLUGIN_CGROUP_NETWORK because rpm builds assume
 # the file exists unconditionally.
 #
-configure_file(src/collectors/cgroups.plugin/cgroup-network-helper.sh.in
-               src/collectors/cgroups.plugin/cgroup-network-helper.sh @ONLY)
-install(PROGRAMS
-        ${CMAKE_BINARY_DIR}/src/collectors/cgroups.plugin/cgroup-network-helper.sh
-        COMPONENT netdata
-        DESTINATION ${PLUGINS_DEST})
+if(NOT NETDATA_WINDOWS_NATIVE) # which has no shell
+  configure_file(src/collectors/cgroups.plugin/cgroup-network-helper.sh.in
+                 src/collectors/cgroups.plugin/cgroup-network-helper.sh @ONLY)
+  install(PROGRAMS
+          ${CMAKE_BINARY_DIR}/src/collectors/cgroups.plugin/cgroup-network-helper.sh
+          COMPONENT netdata
+          DESTINATION ${PLUGINS_DEST})
+endif()
 
 if(ENABLE_CGROUP_NAME)
     add_go_target(cgroup-name-target cgroup-name
@@ -379,10 +381,18 @@ install(FILES
         COMPONENT netdata
         DESTINATION ${CONFIG_DEST})
 
-install(PROGRAMS
-        system/edit-config
-        COMPONENT netdata
-        DESTINATION ${CONFIG_DEST})
+if(NETDATA_WINDOWS_NATIVE)
+  install(PROGRAMS
+          system/edit-config.ps1
+          system/edit-config.cmd
+          COMPONENT netdata
+          DESTINATION ${CONFIG_DEST})
+else()
+  install(PROGRAMS
+          system/edit-config
+          COMPONENT netdata
+          DESTINATION ${CONFIG_DEST})
+endif()
 
 if(NETDATA_NATIVE_PACKAGE)
         set(NETDATA_CONF_DEST "${CONFIG_DEST}")
@@ -498,16 +508,18 @@ endif()
 #
 # TODO: check the following files for correct substitutions
 #
-configure_file(src/daemon/get-kubernetes-labels.sh.in src/daemon/get-kubernetes-labels.sh @ONLY)
-install(PROGRAMS
-        ${CMAKE_BINARY_DIR}/src/daemon/get-kubernetes-labels.sh
-        COMPONENT netdata
-        DESTINATION ${PLUGINS_DEST})
+if(NOT NETDATA_WINDOWS_NATIVE)
+  configure_file(src/daemon/get-kubernetes-labels.sh.in src/daemon/get-kubernetes-labels.sh @ONLY)
+  install(PROGRAMS
+          ${CMAKE_BINARY_DIR}/src/daemon/get-kubernetes-labels.sh
+          COMPONENT netdata
+          DESTINATION ${PLUGINS_DEST})
 
-install(PROGRAMS
-        src/daemon/system-info.sh
-        COMPONENT netdata
-        DESTINATION ${PLUGINS_DEST})
+  install(PROGRAMS
+          src/daemon/system-info.sh
+          COMPONENT netdata
+          DESTINATION ${PLUGINS_DEST})
+endif()
 
 #
 # health files
@@ -519,17 +531,19 @@ install(FILES
         COMPONENT netdata
         DESTINATION ${LIBCONFIG_DEST}/health.d)
 
-configure_file(src/health/notifications/alarm-notify.sh.in src/health/notifications/alarm-notify.sh @ONLY)
-install(PROGRAMS
-        ${CMAKE_BINARY_DIR}/src/health/notifications/alarm-notify.sh
-        COMPONENT netdata
-        DESTINATION ${PLUGINS_DEST})
+if(NOT NETDATA_WINDOWS_NATIVE)
+  configure_file(src/health/notifications/alarm-notify.sh.in src/health/notifications/alarm-notify.sh @ONLY)
+  install(PROGRAMS
+          ${CMAKE_BINARY_DIR}/src/health/notifications/alarm-notify.sh
+          COMPONENT netdata
+          DESTINATION ${PLUGINS_DEST})
 
-install(FILES
-        src/health/notifications/health_alarm_notify.conf
-        src/health/notifications/health_email_recipients.conf
-        COMPONENT netdata
-        DESTINATION ${LIBCONFIG_DEST})
+  install(FILES
+          src/health/notifications/health_alarm_notify.conf
+          src/health/notifications/health_email_recipients.conf
+          COMPONENT netdata
+          DESTINATION ${LIBCONFIG_DEST})
+endif()
 #
 # charts.d plugin
 #
@@ -809,7 +823,16 @@ endif()
 #
 
 # CMakeCache.txt is full of absolute paths of the build host.
-if(RECORD_BUILD_ENVIRONMENT)
+if(RECORD_BUILD_ENVIRONMENT AND NETDATA_WINDOWS_NATIVE) # no gzip there
+        install(CODE "
+                file(ARCHIVE_CREATE OUTPUT \"${CMAKE_BINARY_DIR}/${BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME}\"
+                     PATHS \"${CMAKE_BINARY_DIR}/CMakeCache.txt\"
+                     FORMAT raw
+                     COMPRESSION GZip)
+                file(INSTALL \"${CMAKE_BINARY_DIR}/${BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME}\"
+                     DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${BUILD_INFO_CMAKE_CACHE_ARCHIVE_PATH}\")
+        ")
+elseif(RECORD_BUILD_ENVIRONMENT)
         install(CODE "
                 execute_process(COMMAND gzip -nc \"${CMAKE_BINARY_DIR}/CMakeCache.txt\"
                                 OUTPUT_FILE \"${BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME}\"
@@ -829,17 +852,25 @@ endif()
 #
 
 if(OS_WINDOWS)
-        if(NETDATA_BUILD_C)
-                install(FILES /usr/bin/msys-protobuf-32.dll
-                              /usr/bin/msys-yaml-0-2.dll
-                              /usr/bin/msys-uv-1.dll
-                              DESTINATION "${BINDIR}")
-        endif()
-
         # user-facing support-bundle tool (Windows PowerShell implementation)
         install(PROGRAMS packaging/installer/netdata-support-bundle.ps1
                 COMPONENT netdata
                 DESTINATION ${LIBEXEC_DEST})
+endif()
+
+if(NETDATA_WINDOWS_NATIVE)
+        # the installer runs it
+        install(FILES packaging/windows/copy_files.ps1
+                COMPONENT netdata
+                DESTINATION ${LIBEXEC_DEST})
+        install(FILES LICENSE
+                COMPONENT netdata
+                DESTINATION ${STOCK_DATA_DEST})
+elseif(OS_WINDOWS)
+        install(FILES /usr/bin/msys-protobuf-32.dll
+                      /usr/bin/msys-yaml-0-2.dll
+                      /usr/bin/msys-uv-1.dll
+                      DESTINATION "${BINDIR}")
 
         # Make bash & netdata happy
         install(DIRECTORY DESTINATION tmp)

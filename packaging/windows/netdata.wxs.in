@@ -2,17 +2,22 @@
 
 <?define HAPlugin = @NETDATA_MSI_HA_PLUGIN@ ?>
 
-<!-- 1 when the agent in it is the Rust one. What is corrected only there: when the old version is removed, two actions
-     that get their command line too late to run, and the contents of netdata-rust.wxi. -->
+<!-- 1 when the agent in it is the Rust one. What differs there: no driver and no directories of MSYS2, when the old version
+     is removed, two actions that get their command line too late to run, and the contents of netdata-rust.wxi. -->
 <?define RustAgent = @NETDATA_MSI_RUST@ ?>
+<?define Files = "@NETDATA_MSI_FILES@" ?>
 <?if $(var.RustAgent) = 1 ?>
 <?define RemoveOldVersion = afterInstallInitialize ?>
 <?define SetStopDriverBefore = NDStopDriverSrv ?>
 <?define SetRemoveDriverBefore = NDRemoveDriverSrv ?>
+<?define DialogAfterLicense = NDConfigDialog ?>
+<?define DialogBeforeClaim = ViewLicenseDlg ?>
 <?else?>
 <?define RemoveOldVersion = afterInstallValidate ?>
 <?define SetStopDriverBefore = NDConfigureServiceRecovery ?>
 <?define SetRemoveDriverBefore = NDConfigureServiceRecovery ?>
+<?define DialogAfterLicense = NDComponentSelection ?>
+<?define DialogBeforeClaim = NDComponentSelection ?>
 <?endif?>
 
 <Wix
@@ -55,7 +60,9 @@
             <Property Id="GPLLICENSE" Value="0" />
             <Property Id="CLOUDUILICENSE" Value="0" />
 
+            <?if $(var.RustAgent) = 0 ?>
             <Property Id="NDDRVINST" Secure="yes" />
+            <?endif?>
 
             <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
 
@@ -70,18 +77,26 @@
             <Feature Id="Main">
                 <ComponentGroupRef Id="NetdataComponents" />
                 <ComponentRef Id="NetdataVarCache" />
+                <?if $(var.RustAgent) = 0 ?>
                 <ComponentRef Id="NetdataDevShm" />
                 <ComponentRef Id="NetdataDevMqueue" />
+                <?endif?>
                 <ComponentRef Id="NetdataTmp" />
+                <?if $(var.RustAgent) = 0 ?>
                 <ComponentRef Id="NetdataHome" />
                 <ComponentRef Id="NetdataRoot" />
+                <?else?>
+                <ComponentRef Id="NetdataVarLogNetdata" />
+                <?endif?>
                 <ComponentRef Id="NetdataVarLib" />
                 <ComponentRef Id="NetdataVarLibNetdata" />
                 <ComponentRef Id="NetdataEtcGo" />
                 <ComponentRef Id="NetdataEtcHealth" />
                 <ComponentRef Id="NetdataEtcStatsd" />
                 <ComponentGroupRef Id="WevtComponents" />
+                <?if $(var.RustAgent) = 0 ?>
                 <FeatureGroupRef Id="NetdataDriver" />
+                <?endif?>
                 <ComponentRef Id="NetdataService" />
                 <?if $(var.HAPlugin) = 1 ?>
                 <ComponentRef Id="NetdataHAPluginFirewall" />
@@ -101,6 +116,11 @@
                         <Directory Id="VARLIBDIR" Name="lib">
                             <Directory Id="VARLIBDIRNETDATA" Name="netdata" />
                         </Directory>
+                        <?if $(var.RustAgent) = 1 ?>
+                        <Directory Id="VARLOGDIR" Name="log">
+                            <Directory Id="VARLOGDIRNETDATA" Name="netdata" />
+                        </Directory>
+                        <?endif?>
                     </Directory>
                     <Directory Id="ETCDIR" Name="etc">
                         <Directory Id="ETCDIRNETDATA" Name="netdata">
@@ -221,12 +241,12 @@
 
             <!-- All the files except for the ones we need to handle specially -->
             <ComponentGroup Id="NetdataComponents" Directory="INSTALLFOLDER">
-                <Files Include="C:\msys64\opt\netdata\**">
-                    <Exclude Files="C:\msys64\opt\netdata\usr\bin\netdata.exe" />
-                    <Exclude Files="C:\msys64\opt\netdata\usr\bin\wevt_netdata_manifest.xml" />
-                    <Exclude Files="C:\msys64\opt\netdata\usr\bin\wevt_netdata.dll" />
-                    <Exclude Files="C:\msys64\opt\netdata\usr\bin\netdata_driver.sys" />
-                    <Exclude Files="C:\msys64\opt\netdata\usr\bin\netdata_driver.inf" />
+                <Files Include="$(var.Files)\**">
+                    <Exclude Files="$(var.Files)\usr\bin\netdata.exe" />
+                    <Exclude Files="$(var.Files)\usr\bin\wevt_netdata_manifest.xml" />
+                    <Exclude Files="$(var.Files)\usr\bin\wevt_netdata.dll" />
+                    <Exclude Files="$(var.Files)\usr\bin\netdata_driver.sys" />
+                    <Exclude Files="$(var.Files)\usr\bin\netdata_driver.inf" />
                 </Files>
             </ComponentGroup>
 
@@ -242,6 +262,14 @@
                 <CreateFolder />
             </Component>
 
+            <?if $(var.RustAgent) = 1 ?>
+            <!-- C has the directory above it from MSYS2. -->
+            <Component Id="NetdataVarLogNetdata" Directory="VARLOGDIRNETDATA" Guid="558ee659-2adb-4dbc-916c-dc27997469f6">
+                <CreateFolder />
+            </Component>
+            <?endif?>
+
+            <?if $(var.RustAgent) = 0 ?>
             <Component Id="NetdataDevShm" Directory="DEVSHMDIR" Guid="cbe39d53-a5c8-4375-9b25-e24df4d411be">
                 <CreateFolder />
             </Component>
@@ -249,14 +277,17 @@
             <Component Id="NetdataDevMqueue" Directory="DEVMQUEUEDIR" Guid="f119d45f-b4d4-4918-bf05-89ee88be951a">
                 <CreateFolder />
             </Component>
+            <?endif?>
 
             <Component Id="NetdataTmp" Directory="TMPDIR" Guid="19247d2f-0f9d-4891-a3b0-ffc208d8d878">
                 <CreateFolder />
             </Component>
 
+            <?if $(var.RustAgent) = 0 ?>
             <Component Id="NetdataHome" Directory="HOMEDIR" Guid="13056229-7734-45ac-a982-572fa99f8e72">
                 <CreateFolder />
             </Component>
+            <?endif?>
 
             <Component Id="NetdataEtcGo" Directory="ETCDIRNETDATAGO" Guid="9d9b7859-75c0-4119-b2fc-a704599a3157">
                 <CreateFolder />
@@ -270,9 +301,11 @@
                 <CreateFolder />
             </Component>
 
+            <?if $(var.RustAgent) = 0 ?>
             <Component Id="NetdataRoot" Directory="ROOTDIR" Guid="5f0b7def-c4e6-417a-a5ae-b6f9c4aff14e">
                 <CreateFolder />
             </Component>
+            <?endif?>
 
             <?if $(var.HAPlugin) = 1 ?>
             <!-- The members of a high availability group reach each other on the port a group sets in `listen`,
@@ -326,20 +359,22 @@
 
             <!-- Install wevt manifest/dll files -->
             <ComponentGroup Id="WevtComponents" Directory="System64Folder">
-                <File Id="WevtDll" Name="wevt_netdata.dll" Source="C:\msys64\opt\netdata\usr\bin\wevt_netdata.dll">
+                <File Id="WevtDll" Name="wevt_netdata.dll" Source="$(var.Files)\usr\bin\wevt_netdata.dll">
                 </File>
 
-                <File Id="WevtManifest" Name="wevt_netdata_manifest.xml" Source="C:\msys64\opt\netdata\usr\bin\wevt_netdata_manifest.xml">
+                <File Id="WevtManifest" Name="wevt_netdata_manifest.xml" Source="$(var.Files)\usr\bin\wevt_netdata_manifest.xml">
                 </File>
             </ComponentGroup>
 
+            <?if $(var.RustAgent) = 0 ?>
             <!-- Install netdata driver file -->
             <FeatureGroup Id="NetdataDriver">
-                <File Id="NetdataDrv" Name="netdata_driver.sys" Directory="DRIVERDIR" Source="C:\msys64\opt\netdata\usr\bin\netdata_driver.sys" Condition="NDDRVINST=1">
+                <File Id="NetdataDrv" Name="netdata_driver.sys" Directory="DRIVERDIR" Source="$(var.Files)\usr\bin\netdata_driver.sys" Condition="NDDRVINST=1">
                 </File>
-                <File Id="NetdataDrvInf" Name="netdata_driver.inf" Directory="INFDIR" Source="C:\msys64\opt\netdata\usr\bin\netdata_driver.inf" Condition="NDDRVINST=1">
+                <File Id="NetdataDrvInf" Name="netdata_driver.inf" Directory="INFDIR" Source="$(var.Files)\usr\bin\netdata_driver.inf" Condition="NDDRVINST=1">
                 </File>
             </FeatureGroup>
+            <?endif?>
 
             <SetProperty
                 Id="DllPermission"
@@ -378,7 +413,7 @@
             </InstallExecuteSequence>
 
             <Component Id="NetdataService" Directory="USRBINDIR">
-                <File Id="netdata.exe" Source="C:\msys64\opt\netdata\usr\bin\netdata.exe" KeyPath="yes" />
+                <File Id="netdata.exe" Source="$(var.Files)\usr\bin\netdata.exe" KeyPath="yes" />
 
                 <ServiceInstall Id="InstallService"
                                 Name="Netdata"
@@ -442,10 +477,12 @@
             <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
 
             <Publish Dialog="ViewLicenseDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
-            <Publish Dialog="ViewLicenseDlg" Control="Next" Event="NewDialog" Value="NDComponentSelection" />
+            <Publish Dialog="ViewLicenseDlg" Control="Next" Event="NewDialog" Value="$(var.DialogAfterLicense)" />
 
+            <?if $(var.RustAgent) = 0 ?>
             <Publish Dialog="NDComponentSelection" Control="Back" Event="NewDialog" Value="ViewLicenseDlg" />
             <Publish Dialog="NDComponentSelection" Control="Next" Event="NewDialog" Value="NDConfigDialog" />
+            <?endif?>
 
             <!-- We are hidden for while the directory to install netdata and forcing a default, because it is still necessary adjusts to test claim.conf in different directories -->
 
@@ -455,7 +492,7 @@
             <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="10" />
             <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="20" / -->
 
-            <Publish Dialog="NDConfigDialog" Control="Back" Event="NewDialog" Value="NDComponentSelection" />
+            <Publish Dialog="NDConfigDialog" Control="Back" Event="NewDialog" Value="$(var.DialogBeforeClaim)" />
             <Publish Dialog="NDConfigDialog" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
 
             <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="NDConfigDialog" Order="1" Condition="NOT Installed OR WixUI_InstallMode = &quot;Change&quot;" />
@@ -546,6 +583,7 @@
             </Dialog>
         </UI>
 
+        <?if $(var.RustAgent) = 0 ?>
         <UI>
             <Dialog Id="NDComponentSelection" Width="370" Height="270" Title="Netdata Feature">
                 <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.LicenseAgreementDlgBannerBitmap)" />
@@ -563,6 +601,7 @@
                 </Control>
             </Dialog>
         </UI>
+        <?endif?>
 
     </Fragment>
 </Wix>

@@ -6,6 +6,11 @@ $ErrorActionPreference = "Stop"
 
 . "$PSScriptRoot\functions.ps1"
 
+if (Test-RustAgent) {
+    & "$PSScriptRoot\package-rust.ps1"
+    exit $LastExitcode
+}
+
 $msysbash = Get-MSYS2Bash "$msysprefix"
 $env:CHERE_INVOKING = 'yes'
 
@@ -37,8 +42,3 @@ if ($LastExitcode -ne 0) {
 }
 
 Pop-Location
-
-# Without them nobody can name the functions in a crash of a Rust program, so they must be kept with each release.
-if (Test-Path "$builddir\pdb") {
-    Compress-Archive -Force -Path "$builddir\pdb\*" -DestinationPath "$PSScriptRoot\netdata-$wixarch-pdb.zip"
-}
