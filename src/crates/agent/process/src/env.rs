@@ -6,13 +6,12 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// What `PATH` ends with after what the daemon inherited.
-const PATH_EXTRA: [&str; 4] = ["/sbin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"];
+use crate::system;
 
 /// The default of `[environment variables] PATH`, from the `PATH` the daemon was started with.
 pub fn default_path(inherited: Option<&str>) -> String {
-    let inherited = inherited.unwrap_or("/bin:/usr/bin");
-    let all = env::split_paths(inherited).chain(PATH_EXTRA.map(PathBuf::from));
+    let inherited = inherited.unwrap_or(system::PATH_OF_NOBODY);
+    let all = env::split_paths(inherited).chain(system::path_extra());
     // what was split is joined again, so this does not fail
     env::join_paths(all)
         .ok()
@@ -96,14 +95,14 @@ impl PluginEnv {
             ("NETDATA_RUN_DIR", &d.run),
             ("HOME", &d.home),
         ] {
-            set(name, value.as_os_str().to_owned());
+            set(name, system::native_path(value).into());
         }
         let mut user_dirs = OsString::new();
         for dir in &self.user_plugins_dirs {
             if !user_dirs.is_empty() {
                 user_dirs.push(" ");
             }
-            user_dirs.push(dir);
+            user_dirs.push(system::native_path(dir));
         }
         set("NETDATA_USER_PLUGINS_DIRS", user_dirs);
 
@@ -146,9 +145,10 @@ impl PluginEnv {
         for (name, value) in &self.system_info {
             set(name, value.into());
         }
+        system::adapt_variables(&mut out);
         out
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

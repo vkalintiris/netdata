@@ -43,11 +43,3 @@ fn the_variables_of_c() {
         .find(|(n, _)| n == "NETDATA_USER_PLUGINS_DIRS");
     assert_eq!(dirs.map(|(_, v)| v.to_str()), Some(Some("/a /b")));
 }
-
-#[test]
-fn path_of_c() {
-    assert_eq!(
-        default_path(None),
-        "/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
-    );
-}

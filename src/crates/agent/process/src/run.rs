@@ -8,8 +8,8 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::Semaphore;
 
-use crate::child::{Ended, Spawner};
-use crate::spawn::{Command, Stdout};
+use crate::child::{Ended, Sent, Spawner};
+use crate::command::{Command, Stdout};
 
 /// How long to collect what a command wrote before it exited, when something else keeps its output open.
 const LAST_OUTPUT: Duration = Duration::from_millis(500);
@@ -56,7 +56,10 @@ impl Spawner {
     /// process group is killed.
     pub async fn run(&self, mut command: Command, limits: Limits) -> Result<Output, RunError> {
         command.stdout(Stdout::Pipe);
-        let mut child = self.spawn(&command).map_err(RunError::Spawn)?;
+        let mut child = tokio::time::timeout(limits.timeout, self.start(&command))
+            .await
+            .map_err(|_| RunError::Deadline)?
+            .map_err(RunError::Spawn)?;
         let pipe = child.stdout.take();
         let mut stdout = Vec::new();
         let finished = {
@@ -112,7 +115,7 @@ impl Spawner {
             Ok(ended) => Ok(Output { stdout, ended }),
             Err(e) => {
                 // nothing is left running or unreaped when this returns
-                child.signal(crate::Signal::SIGKILL);
+                child.end(Sent::Kill);
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
                 Err(e)
             }

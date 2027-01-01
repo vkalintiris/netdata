@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 
 use nix::unistd::Pid;
 
-use crate::spawn::Command;
-use crate::sys;
+use super::{SHELL, descriptors, spawn};
+use crate::command::Command;
 
 /// Reads `+ group` and `- group` lines until the daemon closes the pipe, then ends what is listed: SIGTERM, two
 /// seconds of grace as in C, SIGKILL. It ignores the signals that stop a service, so that it outlives the daemon.
@@ -39,9 +39,9 @@ struct Shell {
 
 impl Shell {
     fn start() -> io::Result<Self> {
-        let mut command = Command::shell(SCRIPT);
-        command.arg("netdata-keeper").stdin_pipe();
-        let started = command.start()?;
+        let mut command = Command::new(SHELL);
+        command.args(["-c", SCRIPT, "netdata-keeper"]).stdin_pipe();
+        let started = spawn::spawn(&command)?;
         let pipe = started
             .stdin
             .ok_or_else(|| io::Error::other("the keeper has no pipe"))?;
@@ -61,11 +61,11 @@ impl Shell {
     fn retire(self) {
         let Self { pid, pipe } = self;
         drop(pipe);
-        let reaper = std::thread::Builder::new().spawn(move || sys::reap(pid));
+        let reaper = std::thread::Builder::new().spawn(move || descriptors::reap(pid));
         if let Err(e) = reaper {
             // at the limit of threads: here then, for at most the grace of the shell
             tracing::warn!("no thread to reap the keeper of child processes: {e}");
-            let _ = sys::reap(pid);
+            let _ = descriptors::reap(pid);
         }
     }
 }
@@ -162,7 +162,7 @@ mod tests {
         }
         let _turn = crate::SPAWNING.blocking_lock();
         // a stack that cannot be mapped makes every new thread fail, in a process of its own
-        let test = "keeper::tests::a_keeper_is_retired_at_the_limit_of_threads";
+        let test = "unix::keeper::tests::a_keeper_is_retired_at_the_limit_of_threads";
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--test-threads=1", "--nocapture"])
             .env(NO_THREADS, "1")

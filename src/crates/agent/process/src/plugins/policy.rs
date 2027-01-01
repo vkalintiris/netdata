@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! When a plugin that stopped is started again (`pluginsd_worker_thread()`).
 
-use std::os::unix::process::ExitStatusExt as _;
 use std::time::Duration;
 
-use nix::sys::signal::Signal;
-
-use crate::child::{Ended, Sent};
+use crate::child::{Ended, Exit, Sent};
 
 /// How many runs in a row may collect nothing.
 const SERIAL_FAILURES_MAX: u32 = 10;
@@ -40,7 +37,7 @@ pub(crate) enum GiveUp {
     NeverCollected,
     /// Too many runs in a row collected nothing.
     TooManyFailures,
-    /// A signal other than SIGTERM and SIGPIPE ended it, or how it ended is unknown.
+    /// It crashed, had to be killed, or how it ended is unknown.
     ExitedAbnormally,
 }
 
@@ -56,18 +53,17 @@ pub(super) struct History {
     pub(crate) serial_failures: u32,
 }
 
-/// What C makes of an exit: the code, or zero for the signals that stop a plugin on purpose, or nothing.
+/// What C makes of an exit: the code, or zero for a plugin that was stopped on purpose, or nothing.
 fn code(ended: &Ended) -> Option<i32> {
-    let status = ended.status?;
-    if let Some(code) = status.code() {
-        return Some(code);
+    // what a shell makes of SIGKILL
+    const KILLED: i32 = 128 + 9;
+    match ended.exit() {
+        Exit::Code(code) => Some(code),
+        Exit::Stopped => Some(0),
+        // from outside, likely the OOM killer: a failed run like any other
+        Exit::Killed if ended.sent == Sent::Nothing => Some(KILLED),
+        Exit::Killed | Exit::Crashed | Exit::Unknown => None,
     }
-    let signal = status.signal()?;
-    if signal == Signal::SIGTERM as i32 || signal == Signal::SIGPIPE as i32 {
-        return Some(0);
-    }
-    // a SIGKILL from outside, likely the OOM killer, is a failed run like any other
-    (signal == Signal::SIGKILL as i32 && ended.sent == Sent::Nothing).then_some(128 + signal)
 }
 
 impl History {
@@ -108,5 +104,5 @@ impl History {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

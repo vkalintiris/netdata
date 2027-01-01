@@ -9,11 +9,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nix::unistd::Pid;
 use tokio::io::AsyncReadExt as _;
-use tokio::net::unix::pipe;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+
+use crate::system::ReadPipe;
 
 /// Limits of one child.
 #[derive(Clone, Copy, Debug)]
@@ -195,16 +195,16 @@ impl Forward {
 }
 
 pub(crate) fn forward(
-    mut pipe: pipe::Receiver,
+    mut pipe: ReadPipe,
     name: String,
-    pid: Pid,
+    pid: u32,
     log: Arc<dyn StderrLog>,
     limits: StderrLimits,
 ) -> Forward {
     let (child_ended, mut ended) = oneshot::channel();
     let mut lines = Lines {
         name,
-        pid: pid.as_raw().unsigned_abs(),
+        pid,
         log,
         limits,
         partial: Vec::new(),

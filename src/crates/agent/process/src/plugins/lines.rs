@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use nd_plugin_proto::LineBuffer;
 use tokio::io::AsyncReadExt as _;
-use tokio::net::unix::pipe;
 use tokio::sync::watch;
 use tokio::time::Instant;
+
+use crate::system::ReadPipe;
 
 /// Why there are no more lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub(super) fn read_timeout(update_every: u32) -> Duration {
 }
 
 pub struct Lines {
-    pipe: pipe::Receiver,
+    pipe: ReadPipe,
     shutdown: watch::Receiver<bool>,
     buffer: Box<[u8]>,
     start: usize,
@@ -40,11 +41,7 @@ pub struct Lines {
 }
 
 impl Lines {
-    pub(super) fn new(
-        pipe: pipe::Receiver,
-        timeout: Duration,
-        shutdown: watch::Receiver<bool>,
-    ) -> Self {
+    pub(super) fn new(pipe: ReadPipe, timeout: Duration, shutdown: watch::Receiver<bool>) -> Self {
         Self {
             pipe,
             shutdown,
@@ -63,7 +60,7 @@ impl Lines {
         self.end
     }
 
-    pub(super) fn into_pipe(self) -> pipe::Receiver {
+    pub(super) fn into_pipe(self) -> ReadPipe {
         self.pipe
     }
 

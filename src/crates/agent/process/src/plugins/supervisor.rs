@@ -2,10 +2,9 @@
 //! The tasks that run the plugins.
 
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::future::Future;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,8 +17,9 @@ use super::lines::{Lines, LinesEnd, read_timeout};
 use super::policy::{End, GiveUp, History, Next, Report};
 use super::{PLUGINS, PluginConfig};
 use crate::child::{Child, Grace, Spawner};
-use crate::spawn::{Command, Stderr, Stdout};
+use crate::command::{Stderr, Stdout};
 use crate::stdin::Stdin;
+use crate::system;
 
 /// What a plugin is told before it is disconnected.
 const QUIT: &[u8] = b"QUIT\n";
@@ -219,33 +219,6 @@ async fn restarted<F: Future<Output = ()>>(
     }
 }
 
-/// `text` as one word of a shell line.
-fn quote(text: &OsStr) -> OsString {
-    let bytes = text.as_bytes();
-    let plain = |c: &u8| c.is_ascii_alphanumeric() || b"/._-+:@%,=".contains(c);
-    if !bytes.is_empty() && bytes.iter().all(plain) {
-        return text.to_owned();
-    }
-    let mut out = vec![b'\''];
-    for &c in bytes {
-        if c == b'\'' {
-            out.extend_from_slice(b"'\\''");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push(b'\'');
-    OsString::from_vec(out)
-}
-
-/// The shell line of a plugin. The command options are shell text, as they are in C.
-fn command_line(path: &Path, update_every: u32, options: &str) -> OsString {
-    let mut line = OsString::from("exec ");
-    line.push(quote(path.as_os_str()));
-    line.push(format!(" {update_every} {options}"));
-    line
-}
-
 async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
     let section = format!("plugin:{}", found.name);
     let update_every =
@@ -254,7 +227,7 @@ async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
             .seconds(&section, "update every", context.settings.update_every);
     let options = context.config.text(&section, "command options", "");
     let filename = found.filename.to_string_lossy().into_owned();
-    let mut command = Command::shell(command_line(&found.path, update_every, &options));
+    let mut command = system::plugin_command(&found.path, update_every, &options);
     command
         .envs(context.settings.environment.iter().map(|(k, v)| (k, v)))
         .stdin_pipe()
@@ -265,7 +238,12 @@ async fn supervise<H: Handler>(context: Arc<Context<H>>, found: Found) {
     let mut history = History::default();
     let mut pause = PANIC_PAUSE;
     while !*shutdown.borrow() {
-        let mut child = match context.spawner.spawn(&command) {
+        let started = tokio::select! {
+            biased;
+            started = context.spawner.start(&command) => started,
+            () = stopped(&mut shutdown) => return,
+        };
+        let mut child = match started {
             Ok(child) => child,
             Err(e) => {
                 tracing::error!("PLUGINSD: cannot start '{}': {e}", found.path.display());
@@ -390,11 +368,12 @@ async fn connect<H: Handler>(
     Some(run)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::command::Command;
     use crate::stderr::{StderrLimits, TracingLog};
 
     fn exists(pid: u32) -> bool {
@@ -437,18 +416,5 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the child of the task that panicked still runs");
-    }
-
-    #[test]
-    fn the_command_line_of_a_plugin() {
-        // C: "exec %s %d %s"
-        assert_eq!(
-            command_line(Path::new("/usr/libexec/go.d.plugin"), 1, "debug -m x"),
-            "exec /usr/libexec/go.d.plugin 1 debug -m x"
-        );
-        assert_eq!(
-            command_line(Path::new("/a b/it's.plugin"), 5, ""),
-            r#"exec '/a b/it'\''s.plugin' 5 "#
-        );
     }
 }

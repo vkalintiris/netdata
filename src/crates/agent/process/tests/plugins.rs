@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The supervisor with real plugins.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::HashMap;

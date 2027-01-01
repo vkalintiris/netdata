@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Starting, stopping and running real processes.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::os::fd::AsRawFd as _;

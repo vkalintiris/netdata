@@ -2,21 +2,21 @@
 //! Which files of the plugin directories are plugins (`pluginsd_main()`).
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use nix::unistd::{AccessFlags, access};
-
 use super::{PLUGINS, PluginConfig};
-
-const SUFFIXES: [&str; 3] = [".plugin", "_plugin", "-plugin"];
+use crate::system::{PLUGIN_SUFFIXES, is_executable};
 
 /// Removed from the agent, but may still be on disk after an upgrade.
 const OBSOLETE: [&str; 1] = ["otel-signal-viewer"];
 
 /// The name of the plugin in a file, which names its options.
 pub(super) fn plugin_name(filename: &str) -> Option<&str> {
-    SUFFIXES
+    name_before(PLUGIN_SUFFIXES, filename)
+}
+
+fn name_before<'a>(suffixes: &[&str], filename: &'a str) -> Option<&'a str> {
+    suffixes
         .iter()
         .find_map(|suffix| filename.strip_suffix(suffix))
         .filter(|name| !name.is_empty())
@@ -35,10 +35,7 @@ pub(super) fn scan(directory: &Path) -> std::io::Result<Vec<Found>> {
     for entry in std::fs::read_dir(directory)? {
         let filename = entry?.file_name();
         // options of netdata.conf are text, so a name that is not cannot be configured
-        let Some(name) = std::str::from_utf8(filename.as_bytes())
-            .ok()
-            .and_then(plugin_name)
-        else {
+        let Some(name) = filename.to_str().and_then(plugin_name) else {
             continue;
         };
         found.push(Found {
@@ -60,9 +57,7 @@ fn find_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
         let found = scan(directory).ok()?;
         found
             .into_iter()
-            .find(|f| {
-                f.name == name && f.path.is_file() && access(&f.path, AccessFlags::X_OK).is_ok()
-            })
+            .find(|f| f.name == name && f.path.is_file() && is_executable(&f.path))
             .map(|f| f.path)
     })
 }
@@ -102,5 +97,5 @@ pub(super) fn is_ipmi(name: &str) -> bool {
     matches!(name, "ipmi" | "freeipmi")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -2,10 +2,14 @@
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use nix::sys::signal::kill;
+use nix::sys::wait::{Id, WaitPidFlag, waitid};
+use nix::unistd::Pid;
 
 use super::*;
-use crate::stderr::TracingLog;
+use crate::{Spawner, StderrLimits, Stdin, TracingLog, default_path};
 
 /// The state of a process and its parent. Not every system has `/proc`, nor every container `ps`.
 fn state_and_parent(pid: i32) -> Option<(String, i32)> {
@@ -30,7 +34,7 @@ async fn a_dead_keeper_is_replaced() {
     let _turn = crate::SPAWNING.lock().await;
     let log = Arc::new(TracingLog::new(|_| {}));
     let spawner = Spawner::new(log, StderrLimits::default()).unwrap();
-    let first = spawner.keeper_pid().unwrap();
+    let first = spawner.guardian().pid().unwrap();
     // ours: the spawner started it a moment ago
     kill(first, Signal::SIGKILL).unwrap();
     // the zombie is left until the next child tells the keeper about itself
@@ -39,7 +43,7 @@ async fn a_dead_keeper_is_replaced() {
 
     let mut child = spawner.spawn(&Command::shell("exit 0")).unwrap();
     assert!(child.wait().await.success());
-    let second = spawner.keeper_pid().unwrap();
+    let second = spawner.guardian().pid().unwrap();
     assert_ne!(first, second);
     assert_eq!(parent_of(second), Some(Pid::this().as_raw()));
     for _ in 0..200 {
@@ -56,20 +60,50 @@ async fn a_child_whose_pipe_cannot_be_registered_is_ended_and_reaped() {
     let _turn = crate::SPAWNING.lock().await;
     let log = Arc::new(TracingLog::new(|_| {}));
     let spawner = Spawner::new(log, StderrLimits::default()).unwrap();
-    let exits = signal(SignalKind::child()).unwrap();
     let mut command = Command::new("sleep");
     command.arg("60");
-    let mut started = command.start().unwrap();
-    let pid = started.pid;
+    let mut started = start(&command, spawner.guardian()).unwrap();
+    let pid = Pid::from_raw(started.process.id().cast_signed());
     // not a pipe, which the runtime refuses
     started.stdout = Some(std::fs::File::open("/dev/null").unwrap().into());
-    assert!(spawner.adopt(false, started, exits).is_err());
+    assert!(spawner.adopt(started).is_err());
 
     for _ in 0..200 {
-        if parent_of(pid).is_none() && spawner.keeper_groups() == 0 {
+        if parent_of(pid).is_none() && spawner.guardian().groups() == 0 {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the child was left behind");
+}
+
+#[tokio::test]
+async fn a_child_that_was_gone_at_once_is_not_waited_for() {
+    let (read, write) = std::io::pipe().unwrap();
+    drop(read);
+    let stdin = Stdin::new(write.into()).unwrap();
+    let written = tokio::time::timeout(Duration::from_secs(5), stdin.write_all(b"HELLO\n"));
+    let error = written.await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn path_of_c() {
+    assert_eq!(
+        default_path(None),
+        "/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
+    );
+}
+
+#[test]
+fn the_command_line_of_a_plugin() {
+    // C: "exec %s %d %s"
+    assert_eq!(
+        plugin_line(Path::new("/usr/libexec/go.d.plugin"), 1, "debug -m x"),
+        "exec /usr/libexec/go.d.plugin 1 debug -m x"
+    );
+    assert_eq!(
+        plugin_line(Path::new("/a b/it's.plugin"), 5, ""),
+        r#"exec '/a b/it'\''s.plugin' 5 "#
+    );
 }

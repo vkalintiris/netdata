@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The expected decisions are read from `pluginsd_worker_thread_handle_{success,error,failure}()`.
 
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::ExitStatus;
+
+use nix::sys::signal::Signal;
 
 use super::*;
 

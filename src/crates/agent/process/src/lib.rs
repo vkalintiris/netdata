@@ -19,33 +19,46 @@
 //! Every process group of a child is also known to a small shell, the keeper, which reads them from a pipe. When
 //! the daemon dies in any way, the pipe closes and the keeper ends the groups that are left.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
 )]
 
 mod child;
+mod command;
 mod env;
-mod keeper;
 pub mod plugins;
+// what Windows expects as text and numbers: it needs no Windows, so its tests run everywhere
+#[cfg(any(windows, test))]
+mod rules;
 mod run;
-mod spawn;
+mod shell_text;
 mod stderr;
 mod stdin;
-mod sys;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
-pub use child::{Child, Ended, Grace, Sent, Spawner};
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
+pub use child::{Child, Ended, Exit, Grace, Sent, Spawner};
+pub use command::{Command, Stderr, Stdout};
 pub use env::{Directories, PluginEnv, Registry, default_path};
 pub use run::{Limits, Output, Pool, RunError};
-pub use spawn::{Command, Stderr, Stdout};
 pub use stderr::{StderrKind, StderrLimits, StderrLine, StderrLog, TracingLog};
 pub use stdin::Stdin;
+pub use system::{ReadPipe, native_path, shell, shell_word};
 
-/// The signals of `Child::signal`.
+/// For code of Unix that reads the status of a child. [`Ended::exit`] says it for all systems.
+#[cfg(unix)]
 pub use nix::sys::signal::Signal;
 
 /// Unit tests that start processes take turns: a child that has not reached `exec` holds every pipe of the others,
 /// which hides the death of a keeper from its writer.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 static SPAWNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

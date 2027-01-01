@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A daemon that is killed leaves no children behind. The test binary runs itself again as that daemon.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::io::Write as _;

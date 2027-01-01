@@ -19,6 +19,25 @@ fn suffixes() {
     }
 }
 
+#[test]
+fn suffixes_on_windows() {
+    for (file, name) in [
+        ("go.d.plugin.exe", Some("go.d")),
+        ("a_plugin.exe", Some("a")),
+        ("a-plugin.exe", Some("a")),
+        ("charts.d.plugin", Some("charts.d")),
+        ("a_plugin", None),
+        (".plugin.exe", None),
+        ("nd-run.exe", None),
+    ] {
+        assert_eq!(
+            name_before(crate::rules::PLUGIN_SUFFIXES, file),
+            name,
+            "{file}"
+        );
+    }
+}
+
 type Value = Option<&'static str>;
 
 struct Config(Value, Value, Value);
