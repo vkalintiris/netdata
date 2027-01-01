@@ -15,6 +15,7 @@ use nd_stream_proto::{
     compression::{CompressionAlgorithm, StreamEncoder},
     handshake::{ChildRequest, HandshakeReason, parse_reply},
 };
+use nd_sys::since_boot;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
     task::JoinSet,
@@ -606,7 +607,8 @@ impl<'a> Wire<'a> {
         let mut input = vec![0; 4096];
         let mut checks = interval(CHECK_EVERY);
         checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut last_sent = Instant::now();
+        // with the time that the machine slept: after a long sleep the parent has given up the connection
+        let mut last_sent = since_boot();
         let mut progress = (0, Instant::now());
         let mut has_text = true;
         loop {
@@ -640,7 +642,7 @@ impl<'a> Wire<'a> {
                 },
                 written = write_or_flush(&mut self.writer, ready), if must_write => match written {
                     Ok(length) => {
-                        last_sent = Instant::now();
+                        last_sent = since_boot();
                         self.sent += length;
                         self.needs_flush = length > 0;
                         self.update_unsent();
@@ -651,9 +653,9 @@ impl<'a> Wire<'a> {
                 () = outbox.changed(), if !has_text => has_text = true,
                 _ = checks.tick() => {
                     if self.unsent() == 0 && !self.needs_flush {
-                        last_sent = Instant::now();
+                        last_sent = since_boot();
                     }
-                    if let Err(reason) = self.check(last_sent.elapsed(), &mut progress) {
+                    if let Err(reason) = self.check(since_boot().saturating_sub(last_sent), &mut progress) {
                         return reason;
                     }
                 }
