@@ -61,7 +61,7 @@ pub(crate) struct Connection {
 }
 
 /// Registers the process as the publisher `Netdata`, if the installer has made that known to Windows.
-fn publisher() -> Result<Publisher, String> {
+pub(super) fn publisher() -> Result<Publisher, String> {
     let id = publisher_id();
     let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers\{id}");
     // the default value of the key is the name. Other errors say nothing about the channels

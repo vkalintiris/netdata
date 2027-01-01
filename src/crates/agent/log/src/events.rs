@@ -225,6 +225,39 @@ fn append(out: &mut Vec<u16>, text: &str, limit: usize) {
 }
 
 impl Event {
+    /// The event of a line whose fields are given by their names in the journal, as `systemd-cat-native` has them.
+    /// A name that is no field is skipped. The channel is that of `ND_LOG_SOURCE`, else the one of collectors.
+    pub(crate) fn of_journal_fields<'a>(
+        fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+        now_us: u64,
+    ) -> Self {
+        let mut record = Record::default();
+        record.number(Field::Time, now_us);
+        let mut source = Source::Collector;
+        for (name, text) in fields {
+            let Some(field) = Field::of_journal(name) else {
+                continue;
+            };
+            match (field, text.parse()) {
+                (Field::Level, number) => {
+                    let priority =
+                        number.map_or_else(|_| Priority::from_name(text), Priority::from_number);
+                    record.number(field, priority.number().into());
+                }
+                (Field::Errno | Field::AlertNotificationTimestamp, Ok(n)) => {
+                    record.number(field, n);
+                }
+                _ => {
+                    if field == Field::Source {
+                        source = Source::from_name(text).unwrap_or(source);
+                    }
+                    record.text(field, text);
+                }
+            }
+        }
+        Self::new(source, &record)
+    }
+
     pub(crate) fn new(source: Source, record: &Record) -> Self {
         let priority = match record.get(Field::Level) {
             Some(Value::Unsigned(n)) => Priority::from_number(*n),

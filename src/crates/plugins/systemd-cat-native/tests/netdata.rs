@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The program logging as Netdata does, fed like the shell scripts feed it.
+// a journal is of Unix: `windows.rs` has what is tested there
+#![cfg(unix)]
 
 #[allow(dead_code)]
 mod support;

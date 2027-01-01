@@ -25,7 +25,6 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy)]
 pub(crate) struct Key {
     pub(crate) name: Option<&'static str>,
-    #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix has a journal"))]
     pub(crate) journal: Option<&'static str>,
     pub(crate) kind: Kind,
 }
@@ -116,6 +115,15 @@ fields! {
 }
 
 impl Field {
+    /// The field of a name of the journal.
+    #[cfg(any(windows, test))]
+    pub(crate) fn of_journal(name: &str) -> Option<Self> {
+        FIELDS
+            .iter()
+            .copied()
+            .find(|f| f.key().journal == Some(name))
+    }
+
     /// The field a `tracing` field name sets. The other fields are added by the logger itself.
     pub(crate) fn settable(name: &str) -> Option<Self> {
         // whatever its key is in the logs of this system

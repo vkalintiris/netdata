@@ -3,14 +3,9 @@
 //! through one, so they are added here.
 
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nd_text::uuid::{parse, unparse_lower_compact};
-use nix::time::{ClockId, clock_gettime};
-
-use crate::{complain, entry};
+use crate::{complain, entry, system};
 
 pub(super) struct Origin {
     /// The fields that are the same for every entry.
@@ -19,14 +14,12 @@ pub(super) struct Origin {
     pub(super) fields: usize,
 }
 
-/// The id in `path`, else a random one.
-fn id_of(path: &str, name: &str) -> String {
-    let read = std::fs::read_to_string(Path::new(path)).ok();
-    if let Some(id) = read.and_then(|text| parse(text.trim())) {
-        return unparse_lower_compact(&id);
-    }
-    complain!("WARNING: cannot read an id from '{path}'. Will generate a random {name}.");
-    random_id()
+/// The id of the machine or of its start, else a random one.
+fn id_or_random(id: Option<String>, from: &str, name: &str) -> String {
+    id.unwrap_or_else(|| {
+        complain!("WARNING: cannot read an id from {from}. Will generate a random {name}.");
+        random_id()
+    })
 }
 
 fn random_id() -> String {
@@ -35,7 +28,7 @@ fn random_id() -> String {
 
 impl Origin {
     pub(super) fn of_this_host(namespace: Option<&OsStr>) -> Self {
-        let hostname = nix::unistd::gethostname().unwrap_or_else(|e| {
+        let hostname = system::hostname().unwrap_or_else(|e| {
             complain!("WARNING: cannot get the hostname: {e}");
             "systemd-cat-native-unknown-hostname".into()
         });
@@ -47,22 +40,22 @@ impl Origin {
         };
         add(
             "_MACHINE_ID",
-            id_of("/etc/machine-id", "_MACHINE_ID").as_bytes(),
+            id_or_random(system::machine_id(), system::MACHINE_ID_FROM, "_MACHINE_ID").as_bytes(),
         );
         add(
             "_BOOT_ID",
-            id_of("/proc/sys/kernel/random/boot_id", "_BOOT_ID").as_bytes(),
+            id_or_random(system::boot_id(), system::BOOT_ID_FROM, "_BOOT_ID").as_bytes(),
         );
-        add("_HOSTNAME", hostname.as_bytes());
+        add("_HOSTNAME", hostname.as_encoded_bytes());
         add("_TRANSPORT", b"stdout");
         add("_LINE_BREAK", b"nul");
         add("_STREAM_ID", random_id().as_bytes());
         add("_RUNTIME_SCOPE", b"system");
         if let Some(namespace) = namespace {
-            add("_NAMESPACE", namespace.as_bytes());
+            add("_NAMESPACE", namespace.as_encoded_bytes());
         }
         if let Some(invocation) = std::env::var_os("INVOCATION_ID") {
-            add("_SYSTEMD_INVOCATION_ID", invocation.as_bytes());
+            add("_SYSTEMD_INVOCATION_ID", invocation.as_encoded_bytes());
         }
         Self { fixed, fields }
     }
@@ -72,8 +65,7 @@ impl Origin {
         let realtime = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_micros());
-        let monotonic = clock_gettime(ClockId::CLOCK_MONOTONIC)
-            .map_or(0, |t| t.tv_sec() * 1_000_000 + t.tv_nsec() / 1_000);
+        let monotonic = system::monotonic_us();
         entry::push_field(
             out,
             b"__REALTIME_TIMESTAMP",

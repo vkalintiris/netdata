@@ -9,7 +9,9 @@
 //! - [`local`]: to the socket of a `systemd-journald` of this host, one datagram for each entry;
 //! - [`remote`] (`--url`): in batches over HTTP or HTTPS to `systemd-journal-remote`;
 //! - [`netdata`] (`--log-as-netdata`, what the shell scripts of Netdata use): to wherever Netdata logs, as its
-//!   environment variables say (journal, syslog or stderr).
+//!   environment variables say (journal, syslog or stderr; on Windows the event log).
+//!
+//! Windows has no journal of the host: there only the last two ways work. What differs is in `unix.rs` and `windows.rs`.
 //!
 //! [`input`] splits stdin into lines, [`entry`] writes fields in the format of the journal, [`journal`] is the
 //! socket.
@@ -22,10 +24,21 @@
 mod cli;
 mod entry;
 mod input;
+#[cfg(unix)]
 mod journal;
+#[cfg(unix)]
 mod local;
 mod netdata;
 mod remote;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -72,7 +85,7 @@ fn main() -> ExitCode {
     let succeeded = match &options.target {
         cli::Target::Netdata => netdata::run(&mut input, &options.newline),
         cli::Target::Journal(path) => {
-            local::run(&mut input, path, &options.newline, options.verbose)
+            system::run_local(&mut input, path, &options.newline, options.verbose)
         }
         cli::Target::Remote(remote) => remote::run(&mut input, remote, &options),
     };

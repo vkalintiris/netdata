@@ -19,14 +19,14 @@ where they cannot be set the program is setuid root. "setuid" programs are owned
 | `ebpf.plugin` | `ebpf-plugin` | what eBPF programs count in the kernel | Linux | setuid. Ends at once when it is not root | `src/lib.rs` |
 | `freeipmi.plugin` | `freeipmi-plugin` | sensors and events of the BMC | Linux, FreeBSD | setuid. Loads `libipmimonitoring` | `src/main.rs` |
 | `local-listeners` | `local-listeners` | listening programs, for go.d discovery | Linux | setuid. Arguments only choose what is printed; starts no program | `src/main.rs` |
-| `log2journal` | `log2journal` | log lines to journal entries | Linux, FreeBSD | none | `src/main.rs` |
+| `log2journal` | `log2journal` | log lines to journal entries | Linux, FreeBSD, Windows | none | `src/main.rs` |
 | `nd-run` | `nd-run` | runs a command without privileges | Linux, FreeBSD | none. It only lowers rights | `src/main.rs` |
 | `ndsudo` | `ndsudo` | runs commands of a fixed list as root | Linux, FreeBSD | setuid. The list is `src/commands.rs`; root is laid down while arguments are read | `src/main.rs` |
 | `network-viewer.plugin` | `network-viewer-plugin` | sockets and topology, as Functions | Linux, FreeBSD | setuid from the installer; DEB and RPM set caps `sys_admin`, `sys_ptrace`, `dac_read_search` | `src/main.rs` |
 | `nfacct.plugin` | `nfacct-plugin` | nfacct objects, connection tracking | Linux | setuid | `src/main.rs` |
 | `perf.plugin` | `perf-plugin` | performance counters | Linux | caps `perfmon`, else `sys_admin` | `src/main.rs` |
 | `slabinfo.plugin` | `slabinfo-plugin` | kernel slab caches | Linux | caps `dac_read_search` | `src/main.rs` |
-| `systemd-cat-native` | `systemd-cat-native` | sends entries to a journal | Linux, FreeBSD | none | `src/main.rs` |
+| `systemd-cat-native` | `systemd-cat-native` | sends entries to a journal | Linux, FreeBSD, Windows (no journal of the host there) | none | `src/main.rs` |
 | `systemd-units.plugin` | `systemd-units-plugin` | Function `systemd-list-units` | Linux | none | `src/main.rs` |
 | `xenstat.plugin` | `xenstat-plugin` | Xen host and domains | Linux | setuid. Loads `libxenstat` | `src/main.rs` |
 

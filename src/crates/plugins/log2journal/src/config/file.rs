@@ -13,7 +13,7 @@ pub const STOCK_DIR: &str = match option_env!("NETDATA_BUILD_STOCK_CONFIG_DIR") 
 };
 
 pub fn stock_configs_dir() -> PathBuf {
-    PathBuf::from(STOCK_DIR).join("log2journal.d")
+    crate::system::file_path(STOCK_DIR).join("log2journal.d")
 }
 
 /// `--config NAME`
@@ -34,7 +34,8 @@ pub fn load(config: &mut Config, path: &str) -> Result<(), String> {
         return Err("yaml configuration filename cannot be empty.".to_owned());
     }
     let failed = |e: String| format!("Error parsing YAML file {path}: {e}");
-    let text = std::fs::read_to_string(path).map_err(|e| failed(e.to_string()))?;
+    let text = std::fs::read_to_string(crate::system::file_path(path))
+        .map_err(|e| failed(e.to_string()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let document = yaml::parse(text)
         .map_err(failed)?

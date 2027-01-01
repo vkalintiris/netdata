@@ -2,11 +2,16 @@
 //! What the program does as a whole, beyond what the fixtures of the C program cover.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, Output, Stdio};
 
+/// The program under test. The variables of cargo also name it where the tests run on another machine than the build.
+fn program() -> std::ffi::OsString {
+    std::env::var_os("CARGO_BIN_EXE_log2journal")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_log2journal").into())
+}
+
 fn start(args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_log2journal"))
+    Command::new(program())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -133,7 +138,13 @@ fn a_reader_that_goes_away_ends_the_program_silently() {
     }
     drop(stdin);
     let output = child.wait_with_output().expect("ends");
-    assert_eq!(output.status.signal(), Some(13));
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&output.status),
+        Some(13)
+    );
+    #[cfg(windows)]
+    assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty());
 }
 
@@ -143,7 +154,7 @@ fn messages_that_cannot_be_written_stop_nothing() {
         return;
     };
     // a warning of the configuration, one of a key, and a line that does not match
-    let mut child = Command::new(env!("CARGO_BIN_EXE_log2journal"))
+    let mut child = Command::new(program())
         .args(["^(?<_m>y)$", "--rewrite=A=/a/b/nonsense"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -178,10 +189,10 @@ fn failures_end_with_status_1() {
 #[test]
 fn the_shown_configuration_reads_back_as_itself() {
     let mut file = tempfile::NamedTempFile::new().expect("a file");
-    let stock = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../collectors/log2journal/log2journal.d/nginx-json.yaml"
-    );
+    let manifest = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_owned());
+    let stock =
+        &format!("{manifest}/../../../collectors/log2journal/log2journal.d/nginx-json.yaml");
     let first = run(&["-f", stock, "--show-config"], b"").stderr;
     file.write_all(&first).expect("written");
     let path = file.path().to_str().expect("a UTF-8 path");

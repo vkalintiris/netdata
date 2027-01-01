@@ -123,6 +123,8 @@ pub use config::Settings;
 pub use fatal::Fatal;
 pub use logger::Logger;
 pub use types::msgid;
+#[cfg(windows)]
+pub use windows::EventLog;
 
 /// For the macros of this crate.
 #[doc(hidden)]

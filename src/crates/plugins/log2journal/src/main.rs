@@ -22,16 +22,26 @@ mod input;
 mod job;
 mod pattern;
 mod report;
+#[cfg(unix)]
 mod sigpipe;
 mod tail;
 mod template;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 use report::report;
 use std::io::Write;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    sigpipe::die_on_closed_output();
+    system::die_on_closed_output();
 
     let config = match cli::parse(std::env::args_os()) {
         Ok(cli::Command::Run(config)) => *config,
@@ -63,6 +73,8 @@ fn main() -> ExitCode {
 
     match job.run(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
+        // the reader of the output has gone away, where no signal ends the program for it
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
         Err(error) => {
             report(format_args!("log2journal: {error}"));
             ExitCode::FAILURE

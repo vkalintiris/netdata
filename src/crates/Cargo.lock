@@ -2889,6 +2889,7 @@ name = "log2journal"
 version = "0.1.3"
 dependencies = [
  "memchr",
+ "nd-config",
  "nix",
  "pcre2",
  "serde",
@@ -6810,6 +6811,9 @@ name = "systemd-cat-native"
 version = "0.1.3"
 dependencies = [
  "memchr",
+ "nd-config",
+ "nd-log",
+ "nd-sys",
  "nd-text",
  "nd-tls",
  "nix",

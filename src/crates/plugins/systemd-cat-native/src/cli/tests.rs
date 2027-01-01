@@ -41,7 +41,8 @@ fn a_url_is_not_disturbed_by_the_environment_of_netdata() {
         panic!("{target:?}");
     };
     assert_eq!(remote.namespace.as_deref(), Some(OsStr::new("web")));
-    assert_eq!(remote.trust, Trust::File(DEFAULT_TRUST.into()));
+    let trust = system::file_path(OsStr::new(DEFAULT_TRUST));
+    assert_eq!(remote.trust, Trust::File(trust));
     assert!(!remote.key.required && !remote.cert.required);
 }
 

@@ -14,17 +14,7 @@ use std::time::Duration;
 
 use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
 
-/// The socket of the default journal, or of a namespace, under `prefix`.
-pub(crate) fn socket_path(prefix: impl AsRef<OsStr>, namespace: Option<&OsStr>) -> PathBuf {
-    let mut path = prefix.as_ref().to_os_string();
-    path.push("/run/systemd/journal");
-    if let Some(namespace) = namespace {
-        path.push(".");
-        path.push(namespace);
-    }
-    path.push("/socket");
-    path.into()
-}
+use crate::cli::socket_path;
 
 /// The socket that Netdata would log to: `wanted` when it is one, else the journal of the `netdata` namespace or
 /// the default one, those of the host before those of the container.

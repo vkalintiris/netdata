@@ -33,8 +33,9 @@ pub struct Startup {
     pub threads: Threads,
 }
 
-/// A path of the command line, which may be written as in a file.
-fn path_of_argument(path: &Path) -> PathBuf {
+/// A path of the command line, which may be written as in a file: on Windows `/etc/x` and `/c/x` are translated, as
+/// C on MSYS reads them. Programs beside the daemon take their paths through it too. On Unix it changes nothing.
+pub fn path_of_argument(path: &Path) -> PathBuf {
     match (system::install_prefix(), path.to_str()) {
         (Some(prefix), Some(text)) => paths::to_windows(text, prefix).into(),
         _ => path.to_path_buf(),

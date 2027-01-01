@@ -39,4 +39,4 @@ use windows as system;
 pub use facts::{BuildPaths, Facts, HostFs};
 pub use ini::{Config, OnDemand};
 pub use nd_sys::Memory;
-pub use netdata_conf::{NetdataConf, Startup};
+pub use netdata_conf::{NetdataConf, Startup, path_of_argument};

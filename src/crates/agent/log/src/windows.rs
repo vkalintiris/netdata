@@ -2,9 +2,11 @@
 //! The logs in the way of Windows; `unix.rs` has the same names.
 
 mod calls;
+mod event_log;
 mod output;
 mod service;
 
+pub use event_log::EventLog;
 pub(crate) use output::{
     LogFile, StreamState, copy_of_stderr, let_go_of_output, name_of_stderr, redirect_stderr,
     write_given_stderr, write_stderr, write_stdout,

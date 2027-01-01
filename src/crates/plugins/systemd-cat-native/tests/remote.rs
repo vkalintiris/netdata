@@ -71,12 +71,11 @@ fn a_refused_upload_is_a_failure_unless_nothing_was_to_be_sent() {
 #[test]
 fn keep_trying_goes_on_and_still_fails() {
     use std::io::Write as _;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let (address, uploads) = server(503, None);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_systemd-cat-native"))
+    let mut child = support::program()
         .args([&format!("--url={address}"), "--keep-trying"])
-        .env_clear()
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -93,12 +92,11 @@ fn keep_trying_goes_on_and_still_fails() {
 #[test]
 fn a_pause_sends_what_is_there_on_the_same_connection() {
     use std::io::Write as _;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let (address, uploads) = server(202, None);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_systemd-cat-native"))
+    let mut child = support::program()
         .arg(format!("--url={address}"))
-        .env_clear()
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();

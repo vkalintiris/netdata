@@ -9,6 +9,7 @@
 mod fields;
 mod flood;
 mod format;
+#[cfg_attr(windows, path = "event_log.rs")]
 mod output;
 
 use fields::{Field, Priority};

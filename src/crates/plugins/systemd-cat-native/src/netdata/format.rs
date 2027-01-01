@@ -8,14 +8,15 @@ use nd_text::json::escape_into;
 
 use super::Record;
 use super::fields::{Field, Kind, Priority};
-use crate::entry;
+use crate::system;
 
 /// The native protocol of the journal. Empty values are left out.
+#[cfg(any(unix, test))]
 pub(super) fn journal(record: &Record) -> Vec<u8> {
     let mut out = Vec::new();
     for (field, value) in &record.values {
         if !value.is_empty() {
-            entry::push_field(&mut out, field.journal_name().as_bytes(), value);
+            crate::entry::push_field(&mut out, field.journal_name().as_bytes(), value);
         }
     }
     out
@@ -44,9 +45,10 @@ fn readable(kind: Kind, value: &[u8]) -> Option<Vec<u8>> {
         (Kind::Errno | Kind::Time, Some(0)) => return None,
         (Kind::Errno, Some(errno)) => {
             let errno = i32::try_from(errno).ok()?;
-            let text = std::io::Error::from_raw_os_error(errno).to_string();
-            let description = text.rsplit_once(" (os error ").map_or(&*text, |t| t.0);
-            format!("{errno}, {description}").into_bytes()
+            match system::errno_description(errno) {
+                Some(description) => format!("{errno}, {description}").into_bytes(),
+                None => errno.to_string().into_bytes(),
+            }
         }
         (Kind::Time, Some(usec)) => rfc3339(usec, 3, false).into_bytes(),
         _ => value.to_vec(),
@@ -134,10 +136,17 @@ mod tests {
             ("ND_ALERT_VALUE", ""),
             ("ND_ALERT_STATUS_OLD", "CLEAR"),
         ]));
+        // Windows has no words for the numbers of Unix
+        let errno = if cfg!(windows) {
+            "2"
+        } else {
+            "\"2, No such file or directory\""
+        };
         assert_eq!(
             after_time(line, ' '),
-            "level=error errno=\"2, No such file or directory\" alert_status_old=CLEAR \
-             msg=\"two\\nlines \\\"q\\\"\""
+            format!(
+                "level=error errno={errno} alert_status_old=CLEAR msg=\"two\\nlines \\\"q\\\"\""
+            )
         );
     }
 

@@ -16,13 +16,21 @@ const NEWLINES_IN_VALUES: [&str; 5] = [
     "yaml-multiline-complex",
 ];
 
+/// The program under test. The variables of cargo also name it where the tests run on another machine than the build.
+fn program() -> std::ffi::OsString {
+    std::env::var_os("CARGO_BIN_EXE_log2journal")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_log2journal").into())
+}
+
 fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../collectors/log2journal")
+    let manifest =
+        std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    Path::new(&manifest).join("../../../collectors/log2journal")
 }
 
 fn run(args: &[&str], input: &Path) -> Output {
     let stdin = File::open(input).map_or_else(|_| Stdio::null(), Stdio::from);
-    Command::new(env!("CARGO_BIN_EXE_log2journal"))
+    Command::new(program())
         .args(args)
         .current_dir(source())
         .stdin(stdin)

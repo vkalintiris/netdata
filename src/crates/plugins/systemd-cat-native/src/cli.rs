@@ -2,16 +2,17 @@
 //! The command line.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 
-use crate::journal;
+use crate::system::{self, value_of};
 
 const DEFAULT_KEY: &str = "/etc/ssl/private/journal-upload.pem";
 const DEFAULT_CERT: &str = "/etc/ssl/certs/journal-upload.pem";
 const DEFAULT_TRUST: &str = "/etc/ssl/ca/trusted.pem";
 
 #[derive(Debug, PartialEq, Eq)]
+// paths are longer there; a run has one of these
+#[cfg_attr(windows, expect(clippy::large_enum_variant))]
 pub(crate) enum Command {
     Help,
     Run(Options),
@@ -62,14 +63,20 @@ pub(crate) enum Trust {
 fn credential(given: Option<OsString>, default: &str) -> Credential {
     Credential {
         required: given.is_some(),
-        path: given.map_or_else(|| PathBuf::from(default), PathBuf::from),
+        path: system::file_path(given.as_deref().unwrap_or(OsStr::new(default))),
     }
 }
 
-/// The value of `--name=value`, when `argument` is that option.
-fn value_of(argument: &OsStr, name: &str) -> Option<OsString> {
-    let value = argument.as_bytes().strip_prefix(name.as_bytes())?;
-    Some(OsString::from_vec(value.to_vec()))
+/// The socket of the default journal, or of a namespace, under `prefix`.
+pub(crate) fn socket_path(prefix: impl AsRef<OsStr>, namespace: Option<&OsStr>) -> PathBuf {
+    let mut path = prefix.as_ref().to_os_string();
+    path.push("/run/systemd/journal");
+    if let Some(namespace) = namespace {
+        path.push(".");
+        path.push(namespace);
+    }
+    path.push("/socket");
+    path.into()
 }
 
 /// `socket_of_netdata` is `NETDATA_SYSTEMD_JOURNAL_PATH`: the journal that Netdata logs to.
@@ -83,7 +90,7 @@ pub(crate) fn parse(
     let (mut key, mut cert, mut trust) = (None, None, None);
 
     for argument in arguments {
-        match argument.as_bytes() {
+        match argument.as_encoded_bytes() {
             b"--help" | b"-h" => return Ok(Command::Help),
             b"--verbose" | b"-v" => verbose = true,
             b"--log-as-netdata" | b"-N" => netdata = true,
@@ -94,7 +101,7 @@ pub(crate) fn parse(
                 } else if let Some(v) = value_of(&argument, "--socket=") {
                     socket = Some(v).filter(|v| !v.is_empty());
                 } else if let Some(v) = value_of(&argument, "--newline=") {
-                    newline = v.into_vec();
+                    newline = v.as_encoded_bytes().to_vec();
                 } else if let Some(v) = value_of(&argument, "--url=") {
                     url = Some(v);
                 } else if let Some(v) = value_of(&argument, "--key=") {
@@ -143,8 +150,8 @@ pub(crate) fn parse(
             cert: credential(cert, DEFAULT_CERT),
             trust: match trust {
                 Some(t) if t == "all" => Trust::All,
-                Some(t) => Trust::File(t.into()),
-                None => Trust::File(DEFAULT_TRUST.into()),
+                Some(t) => Trust::File(system::file_path(&t)),
+                None => Trust::File(system::file_path(OsStr::new(DEFAULT_TRUST))),
             },
             namespace,
             keep_trying,
@@ -153,10 +160,10 @@ pub(crate) fn parse(
         // what the command line says wins over the environment
         let path = match (socket, namespace) {
             (Some(socket), _) => socket.into(),
-            (None, Some(namespace)) => journal::socket_path("", Some(&namespace)),
+            (None, Some(namespace)) => socket_path("", Some(&namespace)),
             (None, None) => socket_of_netdata
                 .filter(|s| !s.is_empty())
-                .map_or_else(|| journal::socket_path("", None), PathBuf::from),
+                .map_or_else(|| socket_path("", None), PathBuf::from),
         };
         Target::Journal(path)
     };
@@ -257,8 +264,9 @@ To put newlines into values of this line based format, every occurrence of the
 string given with --newline=STRING (by default the two characters \\n) in a value
 is replaced with a newline, and the field is sent in the binary form of the
 Journal Export Format.
-
-"
+{windows}
+",
+        windows = system::HELP_NOTE
     )
 }
 

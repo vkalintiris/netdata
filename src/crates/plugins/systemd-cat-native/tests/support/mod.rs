@@ -3,18 +3,34 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+#[cfg(unix)]
 use std::time::Duration;
+
+/// The program, with nothing in its environment.
+pub fn program() -> Command {
+    // the variables of cargo also name it where the tests run on another machine than the build
+    let path = std::env::var_os("CARGO_BIN_EXE_systemd-cat-native")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_systemd-cat-native").into());
+    let mut command = Command::new(path);
+    command.env_clear();
+    // Windows opens no socket without it
+    if let Some(root) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        command.env("SystemRoot", root);
+    }
+    command
+}
 
 /// Runs the program with `input` on stdin and nothing but `env` in its environment.
 pub fn run(arguments: &[&str], env: &[(&str, &str)], input: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_systemd-cat-native"))
+    let mut child = program()
         .args(arguments)
-        .env_clear()
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -27,11 +43,13 @@ pub fn run(arguments: &[&str], env: &[(&str, &str)], input: &[u8]) -> Output {
 }
 
 /// A socket that stands for the journal.
+#[cfg(unix)]
 pub struct Journal {
     socket: UnixDatagram,
     pub path: PathBuf,
 }
 
+#[cfg(unix)]
 impl Journal {
     pub fn new(directory: &Path) -> Self {
         let path = directory.join("journal.sock");

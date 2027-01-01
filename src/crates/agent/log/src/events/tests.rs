@@ -225,3 +225,33 @@ fn a_line_as_an_event() {
     assert_eq!(get("Node"), "n".repeat(254));
     assert_eq!(get("UserName"), format!("{}%", "u".repeat(254)));
 }
+
+#[test]
+fn fields_of_the_journal_make_the_event_of_their_source() {
+    let of = |fields: &[(&str, &str)]| Event::of_journal_fields(fields.iter().copied(), 1);
+    let text = |event: &Event| -> Vec<String> {
+        let decode = |f: &[u16]| String::from_utf16_lossy(f.strip_suffix(&[0]).unwrap_or(f));
+        event.fields().map(decode).collect()
+    };
+
+    let alert = of(&[
+        ("ND_LOG_SOURCE", "health"),
+        ("PRIORITY", "4"),
+        ("SYSLOG_IDENTIFIER", "alarm-notify.sh"),
+        ("ND_ALERT_NAME", "disk_full"),
+        ("NO_SUCH_FIELD", "x"),
+        ("MESSAGE", "sent"),
+    ]);
+    let plain = of(&[("MESSAGE", "sent")]);
+    let mut expected = Record::default();
+    expected.number(Field::Time, 1);
+    expected.text(Field::Source, "health");
+    expected.number(Field::Level, 4);
+    expected.text(Field::Comm, "alarm-notify.sh");
+    expected.text(Field::Alert, "disk_full");
+    expected.text(Field::Msg, "sent");
+    assert_eq!(alert, Event::new(Source::Health, &expected));
+    assert!(!text(&alert).contains(&"x".to_owned()));
+    assert_eq!(plain.channel, channel(Source::Collector).0);
+    assert_eq!(plain.level, level(Priority::Info));
+}
