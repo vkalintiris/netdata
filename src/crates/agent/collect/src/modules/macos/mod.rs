@@ -3,6 +3,9 @@
 //!
 //! What asks the system, with its `unsafe` code, is in `nd_sys::macos`, so that a module gets plain values.
 
+mod interfaces;
+mod power;
+
 use std::sync::Arc;
 
 use nd_functions::HostFunctions;
@@ -15,8 +18,10 @@ pub const ALL: &[ModuleDef] = &[
     // processor and memory
     // protocols
     // power sources
+    power::MODULE,
     // mounts, disks and their hardware
     // interfaces
+    interfaces::MODULE,
     // graphics and sensors
     // what other systems have, too
     timex::MODULE,
@@ -29,7 +34,6 @@ pub const SWITCHES: &[&str] = &["macos", "timex"];
 /// A module of `macos.plugin`, on the thread they share. `name` is its option in `[plugin:macos]`, below `[plugins] macos`,
 /// and its section is `[plugin:macos:NAME]`. `job` is its name in the charts of the daemon about itself, `module` that in
 /// its charts. One that can wait for long gets a thread of its own: change `thread` of the answer.
-#[expect(dead_code, reason = "the first modules come next")]
 const fn macos_module(
     name: &'static str,
     job: &'static str,
