@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use crate::frame::Parts;
 use crate::shutdown::Step;
-use crate::sys;
 
 /// So much more than after the last time is worth the work: less comes and goes all the time.
 const WORTH: usize = 32 << 20;
@@ -18,6 +17,16 @@ const LOOKS: usize = 3;
 /// A look visits every free piece and blocks the arena meanwhile. With millions of them it is made less often: it takes no
 /// more than this part of the time.
 const SHARE: u32 = 100;
+
+/// Larger buffers are mapped, and given back at once. glibc raises its limit of 128 KiB by itself, but no longer when the trim
+/// threshold is set, and then each answer of some MB is a new mapping: half the answers per second. A higher value than this
+/// brings no more speed; memory of an idle daemon stays the same.
+const MMAP_THRESHOLD: usize = 4 << 20;
+
+/// Limits the arenas of glibc and when it gives memory back. Zero keeps its default. Other allocators have no such limits.
+pub fn tune(arenas: usize, trim_threshold: usize) {
+    nd_sys::tune_malloc(arenas, trim_threshold, MMAP_THRESHOLD);
+}
 
 #[derive(Default)]
 struct Trimmer {
@@ -30,9 +39,9 @@ struct Trimmer {
 
 /// Bytes of the process that are in memory and that no buffer uses.
 fn unused() -> Option<usize> {
-    let held = sys::allocator()?;
+    let held = nd_sys::allocator()?;
     let used = held.arenas.saturating_sub(held.free) + held.mapped;
-    let anonymous = sys::anonymous_memory()?;
+    let anonymous = nd_sys::anonymous_memory()?;
     Some(anonymous.saturating_sub(used))
 }
 
@@ -46,7 +55,7 @@ impl Trimmer {
         }
         let Some(unused) = unused() else { return };
         if self.is_due(unused) {
-            sys::trim_malloc();
+            nd_sys::trim_malloc();
             self.trimmed(self::unused().unwrap_or(unused));
         }
         self.pause_until = start.checked_add(start.elapsed() * SHARE);
@@ -114,7 +123,7 @@ mod tests {
         });
         let freed = unused().unwrap();
         assert!(freed > before + 128 * MB, "{before} {freed}");
-        sys::trim_malloc();
+        nd_sys::trim_malloc();
         let left = unused().unwrap();
         assert!(left < before + 32 * MB, "{before} {freed} {left}");
         drop(kept);

@@ -5,8 +5,8 @@
 //! - [`read`] and [`open_regular`] take only regular files, and never wait for a pipe or a device that stands in their
 //!   place.
 //! - [`read_users_text`] reads what a user edits, with whatever editor.
-//! - [`create_private_dir`] and [`make_private`] keep ordinary users away from a directory or a file. Files with secrets
-//!   are made by `nd_sys::private_file`, `write_private_file` and `replace_file`.
+//! - [`create_private_dir`] makes a directory that ordinary users cannot use. Files with secrets are made by
+//!   `nd_sys::private_file`, `write_private_file` and `replace_file`.
 //! - [`name_on_disk`] and [`name_of_disk`] translate the names of files which the agent of C finds again.
 //!
 //! On Unix also how root opens files for the user that the daemon becomes, and how it gives them to that user:
@@ -38,8 +38,7 @@ use unix as system;
 use windows as system;
 
 pub use system::{
-    create_private_dir, make_private, name_of_disk, name_on_disk, open_identity, open_regular,
-    read_named,
+    create_private_dir, name_of_disk, name_on_disk, open_identity, open_regular, read_named,
 };
 // there is no giving away of files and there are no sockets of Unix elsewhere
 #[cfg(unix)]

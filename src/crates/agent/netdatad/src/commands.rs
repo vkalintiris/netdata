@@ -1,24 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The commands of `netdatacli`, and the socket they arrive on. A part gives the commands it knows with
+//! The commands of `netdatacli`, and how clients are served. A part gives the commands it knows with
 //! [`Commands::on`], as endpoints are given to the router of the API.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::built;
-use crate::protocol::{Answer, MAX_COMMAND};
+use crate::protocol::Answer;
+use crate::system::{Channel, Client};
 
 macro_rules! commands {
     ($($command:ident = $name:literal, $parameters:literal, $help:literal;)*) => {
@@ -204,89 +200,43 @@ impl Commands {
     }
 }
 
-/// The open socket. It is removed when this is dropped.
-pub struct Socket {
-    listener: UnixListener,
-    path: PathBuf,
-}
-
-impl Socket {
-    /// The umask gives it to the user and the group of the daemon.
-    pub fn bind(path: &Path) -> io::Result<Self> {
-        remove(path);
-        Ok(Self {
-            listener: UnixListener::bind(path)?,
-            path: path.to_path_buf(),
-        })
-    }
-
-    /// Answers clients until `stopping`, and then those that wait for an answer.
-    pub async fn serve(self, commands: Arc<Commands>, stopping: CancellationToken) {
-        let mut clients = JoinSet::new();
-        loop {
-            tokio::select! {
-                () = stopping.cancelled() => break,
-                accepted = self.listener.accept() => match accepted {
-                    Ok((client, _)) => {
-                        clients.spawn(serve_client(client, commands.clone(), stopping.clone()));
-                    }
-                    Err(e) => {
-                        tracing::error!("Cannot accept a client of the command socket: {e}");
-                        // out of files: do not turn in circles
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
-                },
-                Some(_) = clients.join_next() => {}
-            }
+/// Answers clients until `stopping`, and then those that wait for an answer.
+pub async fn serve(mut channel: Channel, commands: Arc<Commands>, stopping: CancellationToken) {
+    let mut clients = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = stopping.cancelled() => break,
+            accepted = channel.accept() => match accepted {
+                Ok(client) => {
+                    clients.spawn(serve_client(client, commands.clone(), stopping.clone()));
+                }
+                Err(e) => {
+                    tracing::error!("Cannot accept a client of netdatacli: {e}");
+                    // out of files: do not turn in circles
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            },
+            Some(_) = clients.join_next() => {}
         }
-        clients.join_all().await;
     }
+    clients.join_all().await;
 }
 
-impl Drop for Socket {
-    fn drop(&mut self) {
-        remove(&self.path);
-    }
-}
-
-/// Removes a file that may be gone already.
-pub fn remove(path: &Path) {
-    if let Err(e) = fs::remove_file(path)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        tracing::error!("Cannot remove '{}': {e}", path.display());
-    }
-}
-
-async fn serve_client(
-    mut client: UnixStream,
-    commands: Arc<Commands>,
-    stopping: CancellationToken,
-) {
-    let mut line = Vec::new();
-    let read = async {
-        // what is too long is read and forgotten, so that the client can finish
-        (&mut client)
-            .take(MAX_COMMAND as u64)
-            .read_to_end(&mut line)
-            .await?;
-        tokio::io::copy(&mut client, &mut tokio::io::sink()).await
-    };
-    let read = tokio::select! {
-        read = read => read,
+async fn serve_client(mut client: Client, commands: Arc<Commands>, stopping: CancellationToken) {
+    let line = tokio::select! {
+        line = client.command() => line,
         () = stopping.cancelled() => return,
     };
-    if let Err(e) = read {
-        tracing::error!("Cannot read from a client of the command socket: {e}");
-        return;
-    }
-    let line = String::from_utf8_lossy(&line).into_owned();
-    let Some(answer) = commands.execute(&line, &stopping).await else {
-        return;
+    let line = match line {
+        Ok(line) => String::from_utf8_lossy(&line).into_owned(),
+        Err(e) => {
+            tracing::error!("Cannot read a command of netdatacli: {e}");
+            return;
+        }
     };
-    // a client that went away needs no answer
-    let _ = client.write_all(&answer.encode()).await;
-    let _ = client.shutdown().await;
+    if let Some(answer) = commands.execute(&line, &stopping).await {
+        client.answer(&answer).await;
+    }
 }
 
 #[cfg(test)]
@@ -386,34 +336,47 @@ mod tests {
         first.abort();
     }
 
-    #[tokio::test]
-    async fn the_socket_answers_and_goes_away() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clients_get_answers() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("socket");
+        let path = nd_cli::channel(None, dir.path());
+        #[cfg(unix)]
         // left by a run that crashed
-        fs::write(&path, "").unwrap();
+        std::fs::write(&path, "").unwrap();
         let commands = Arc::new(Commands::default());
         commands.set_ready();
         commands.on(Command::AclkState, |arguments| Answer::ok(arguments));
+        commands.on(Command::ReopenLogs, |_| Answer::silent());
+        commands.on(Command::DumpConfig, |_| Answer::ok("x".repeat(1 << 20)));
         let stopping = CancellationToken::new();
-        let socket = Socket::bind(&path).unwrap();
-        let serving = tokio::spawn(socket.serve(commands, stopping.clone()));
+        let channel = Channel::open(&path).unwrap();
+        let serving = tokio::spawn(serve(channel, commands, stopping.clone()));
 
+        let long = "x".repeat(nd_cli::MAX_COMMAND);
+        let cut = "x".repeat(nd_cli::MAX_COMMAND - "aclk-state ".len());
         for (sent, expected) in [
-            ("aclk-state json".to_owned(), "X0\0Ojson".to_owned()),
-            (format!("aclk-state {}", "x".repeat(20_000)), {
-                format!("X0\0O{}", "x".repeat(MAX_COMMAND - "aclk-state ".len()))
-            }),
+            ("aclk-state json".to_owned(), Answer::ok("json")),
+            ("reopen-logs".to_owned(), Answer::silent()),
+            ("dumpconfig".to_owned(), Answer::ok("x".repeat(1 << 20))),
+            (format!("aclk-state {long}"), Answer::ok(cut)),
         ] {
-            let mut client = UnixStream::connect(&path).await.unwrap();
-            client.write_all(sent.as_bytes()).await.unwrap();
-            client.shutdown().await.unwrap();
-            let mut answer = String::new();
-            client.read_to_string(&mut answer).await.unwrap();
-            assert_eq!(answer, expected);
+            let path = path.clone();
+            let asked = tokio::task::spawn_blocking(move || nd_cli::ask(&path, &sent));
+            assert_eq!(asked.await.unwrap(), expected);
         }
-        // one that says nothing does not hold up the end
-        let _silent = UnixStream::connect(&path).await.unwrap();
+        // many at once
+        let mut clients = JoinSet::new();
+        for _ in 0..50 {
+            let path = path.clone();
+            clients.spawn_blocking(move || nd_cli::ask(&path, "ping"));
+        }
+        assert!(
+            clients
+                .join_all()
+                .await
+                .iter()
+                .all(|a| *a == Answer::ok("pong"))
+        );
         stopping.cancel();
         serving.await.unwrap();
         assert!(!path.exists());

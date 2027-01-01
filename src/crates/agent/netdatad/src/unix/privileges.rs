@@ -18,7 +18,9 @@ use nix::sys::stat::{Mode, umask};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Uid, User, getgrouplist, setgroups, setresgid, setresuid, setsid};
 
-use crate::{settings, sys};
+use super::sys;
+use crate::settings;
+use crate::start::Becoming;
 
 /// The daemon needs more for the connections and files of even a small host.
 const FEWEST_FILES: u64 = 1024;
@@ -49,7 +51,7 @@ pub fn raise_open_files() {
 
 /// Goes to the background as a session leader's child, so that no terminal can become its controlling one. Only the
 /// daemon returns. Needs a process with one thread.
-pub fn detach(mut step: impl FnMut(&str)) {
+fn detach(mut step: impl FnMut(&str)) {
     for (name, last) in [("fork1", false), ("fork2", true)] {
         step(name);
         match sys::fork() {
@@ -66,12 +68,12 @@ pub fn detach(mut step: impl FnMut(&str)) {
 
 /// Where a crash may be told of. A handler opens the file by its path: as root only where nobody else decides what is
 /// there.
-pub fn crash_log(file: Option<&Path>) -> Option<&Path> {
+fn crash_log(file: Option<&Path>) -> Option<&Path> {
     file.filter(|file| !Uid::effective().is_root() || nd_files::is_for_root_alone(file))
 }
 
 /// Writes the pid file. An error is logged only: nothing in the daemon reads it. `user` is who the daemon will run as.
-pub fn write_pid_file(path: &Path, user: Option<u32>) -> Option<File> {
+fn write_pid_file(path: &Path, user: Option<u32>) -> Option<File> {
     let shown = path.display();
     let opened = if Uid::effective().is_root() {
         nd_files::open_pid_file(path, user)
@@ -105,7 +107,7 @@ pub fn with_open_modes<T>(make: impl FnOnce() -> T) -> T {
 }
 
 /// New files are for the user and the group of the daemon only.
-pub fn restrict_new_files() {
+fn restrict_new_files() {
     umask(Mode::from_bits_truncate(0o007));
 }
 
@@ -143,7 +145,7 @@ fn wanted_oom_score(setting: &str) -> Result<i64, ()> {
 }
 
 /// `[global] OOM score`, with the default from systemd's `OOMScoreAdjust` or what the process has.
-pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
+fn adjust_oom_score(config: &Config, environment: Option<&str>) {
     let Some(old) = nd_sys::unix::oom_score() else {
         tracing::info!("Out-Of-Memory (OOM) score setting is not supported on this system.");
         return;
@@ -236,7 +238,7 @@ fn apply_policy(config: &Config, policy: &Policy, id: i32) -> bool {
     let mut priority = 0;
     if policy.has_priority {
         let wanted = settings::global::scheduling_priority(config);
-        let (least, most) = sys::priorities(id);
+        let (least, most) = nd_sys::unix::priorities(id);
         let fitted = wanted.clamp(least.into(), most.max(least).into());
         if fitted != wanted {
             tracing::error!(
@@ -246,7 +248,7 @@ fn apply_policy(config: &Config, policy: &Policy, id: i32) -> bool {
         }
         priority = i32::try_from(fitted).unwrap_or(least);
     }
-    match sys::set_scheduler(id, priority) {
+    match nd_sys::unix::set_scheduler(id, priority) {
         Ok(()) => {
             tracing::info!(
                 "Adjusted netdata scheduling policy to {}, with priority {priority}.",
@@ -266,7 +268,7 @@ fn apply_policy(config: &Config, policy: &Policy, id: i32) -> bool {
 }
 
 /// `[global] process scheduling policy`, `process scheduling priority` and `process nice level`.
-pub fn set_scheduling(config: &Config) {
+fn set_scheduling(config: &Config) {
     let wanted = settings::global::scheduling_policy(config);
     if wanted != "keep" && wanted != "none" {
         let policy = POLICIES.iter().find(|p| p.name == wanted);
@@ -285,13 +287,13 @@ pub fn set_scheduling(config: &Config) {
             }
         }
     }
-    if let Ok((id, priority)) = sys::scheduler()
+    if let Ok((id, priority)) = nd_sys::unix::scheduler()
         && let Some(policy) = POLICIES.iter().find(|p| p.id == Some(id))
     {
         tracing::info!(
             "Running with process scheduling policy '{}', priority {priority}, nice level {}",
             policy.name,
-            sys::nice_level()
+            nd_sys::nice_level()
         );
     }
 }
@@ -304,13 +306,13 @@ fn give_dir(dir: &Path, owner: Owner, recursive: bool) {
 }
 
 /// What the user of the daemon must own.
-pub struct Owned<'a> {
-    pub directories: &'a Directories,
-    pub run_dir: &'a Path,
+struct Owned<'a> {
+    directories: &'a Directories,
+    run_dir: &'a Path,
     /// Those that are there.
-    pub others: &'a [PathBuf],
-    pub pid_file: Option<&'a File>,
-    pub logger: &'a Logger,
+    others: &'a [PathBuf],
+    pid_file: Option<&'a File>,
+    logger: &'a Logger,
 }
 
 impl Owned<'_> {
@@ -496,7 +498,7 @@ impl Account {
 
     /// Becomes the user with all its groups, or stays root with those of root, as with `run as user = root`: a container
     /// may have no right to change the user.
-    pub fn become_it(self, owned: &Owned<'_>) {
+    fn become_it(self, owned: &Owned<'_>) {
         let Self { name, user } = self;
         let uid = Uid::effective();
         if name.is_empty() && !uid.is_root() {
@@ -533,6 +535,50 @@ impl Account {
             ),
         }
     }
+}
+
+/// Goes to the background, and takes the scheduling and the user that netdata.conf gives. Needs a process with one thread.
+pub fn become_daemon(account: Account, daemon: &Becoming<'_>) {
+    let Becoming {
+        foreground,
+        pid_file,
+        settings,
+        status,
+        logger,
+        leftovers,
+        run_dir,
+        others,
+        log_file,
+    } = daemon;
+    let user = account.uid();
+    if !foreground {
+        detach(|part| {
+            status.startup_step(&format!("become daemon - {part}"));
+        });
+        nd_log::let_go_of_output();
+    }
+    let pid_file = pid_file.and_then(|path| {
+        status.startup_step("become daemon - write pid");
+        let file = write_pid_file(path, user)?;
+        leftovers.add(path);
+        Some(file)
+    });
+    restrict_new_files();
+    status.startup_step("become daemon - oom");
+    let oom_score = std::env::var("OOMScoreAdjust").ok();
+    adjust_oom_score(&settings.config, oom_score.as_deref());
+    status.startup_step("become daemon - sched");
+    set_scheduling(&settings.config);
+    status.startup_step("become daemon - user");
+    account.become_it(&Owned {
+        directories: &settings.directories,
+        run_dir,
+        others,
+        pid_file: pid_file.as_ref(),
+        logger,
+    });
+    // until here a crash is told of on stderr
+    sys::log_crashes_to(crash_log(*log_file));
 }
 
 /// Becomes the user of the daemon for the maintenance of its files in `dir`, if this is root.

@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::built;
 use crate::frame::{FOR_THE_REST, Parts};
 use crate::settings::{self, Settings};
-use crate::shutdown::Step;
+use crate::shutdown::{Left, Step};
 use crate::status::StatusFile;
 
 /// For a disk that takes nothing at the stop. One that gets on has all the time there is, as in [`super::storage`].
@@ -43,9 +43,9 @@ const RESERVE: Duration = Duration::from_secs(30);
 const LATE: Duration = Duration::from_secs(5);
 
 /// How long the last writes may take when `left` is left of the stop.
-fn time_to_flush(left: Duration) -> Duration {
-    let late = LATE.min(left.saturating_sub(FOR_THE_REST));
-    left.saturating_sub(RESERVE).max(late)
+fn time_to_flush(left: Left) -> Duration {
+    let late = left.share(LATE).min(left.without(FOR_THE_REST));
+    left.without(RESERVE).max(late)
 }
 
 pub struct Metadata {
@@ -178,7 +178,7 @@ pub async fn start(
     let readers = metadata.clone();
     parts.on_stop_with_time(Step::Databases, "databases", move |left| {
         readers.readers.lock().clear();
-        if was_cut_short.load(Ordering::Relaxed) || left < RESERVE {
+        if was_cut_short.load(Ordering::Relaxed) || left.without(RESERVE).is_zero() {
             tracing::warn!(
                 "METADATA: the databases are not closed, there is no time for it. The next start replays their logs"
             );
@@ -195,7 +195,7 @@ pub async fn start(
         let mut ended = writer.shutdown_while_writing(PATIENCE, flush);
         if !ended.finished {
             // it writes nothing more, but what it is committing is lost when the daemon exits under it
-            let commit = left.saturating_sub(flush).saturating_sub(FOR_THE_REST);
+            let commit = left.without(FOR_THE_REST).saturating_sub(flush);
             ended = writer.shutdown_while_writing(PATIENCE, commit);
         }
         if ended.dropped > 0 {
@@ -314,11 +314,12 @@ impl Metadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shutdown::DEADLINE;
 
     #[test]
     fn the_last_writes_leave_time_for_the_end() {
         for (left, expected) in [(135, 105), (40, 10), (32, 5), (20, 5), (12, 2), (10, 0)] {
-            let given = time_to_flush(Duration::from_secs(left));
+            let given = time_to_flush(Left::new(Duration::from_secs(left), DEADLINE));
             assert_eq!(given, Duration::from_secs(expected), "{left} s left");
         }
     }

@@ -1,24 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The directories the daemon needs, and the lock that keeps a second daemon out of them.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nd_config::sections::directories::Directories;
-use nix::unistd::{AccessFlags, access};
+
+use crate::system::{is_usable, make_directory, open_lock};
 
 /// Its place, next to the machine GUID that must not be shared by two daemons.
 const LOCK_FILE: &str = "netdata.lock";
-
-fn make(dir: &Path, mode: u32) -> io::Result<()> {
-    DirBuilder::new().mode(mode).create(dir)
-}
-
-fn usable(dir: &Path) -> bool {
-    dir.is_dir() && access(dir, AccessFlags::R_OK | AccessFlags::X_OK).is_ok()
-}
 
 /// Checks a directory, or makes it when `create` gives its mode. The error names what is wrong with which part of the
 /// path.
@@ -29,7 +21,7 @@ pub fn require(name: &str, dir: &Path, create: Option<u32>) -> Result<(), String
             "Invalid directory path (must be an absolute path): '{shown}' ({name})"
         ));
     }
-    if usable(dir) || create.is_some_and(|mode| make(dir, mode).is_ok()) {
+    if is_usable(dir) || create.is_some_and(|mode| make_directory(dir, mode).is_ok()) {
         return Ok(());
     }
     let problem = |text: String| Err(format!("Required directory: '{shown}' ({name}) - {text}"));
@@ -77,7 +69,16 @@ pub fn require_all(dirs: &Directories) -> Result<(), String> {
 /// start.
 pub fn make_early(dirs: &Directories) {
     for dir in [&dirs.log, &dirs.lib] {
-        let _ = make(dir, 0o775);
+        let _ = make_directory(dir, 0o775);
+    }
+}
+
+/// Removes a file that may be gone already.
+pub fn remove(path: &Path) {
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        tracing::error!("Cannot remove '{}': {e}", path.display());
     }
 }
 
@@ -93,15 +94,7 @@ pub enum Lock {
 
 /// Locks the directory `lib`. A file there would be damaged by two daemons, however different their ports are.
 pub fn lock(lib: &Path) -> Lock {
-    let opened = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        // the directory belongs to the user of the daemon, and this can be root
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(lib.join(LOCK_FILE));
-    let Ok(file) = opened else {
+    let Ok(file) = open_lock(&lib.join(LOCK_FILE)) else {
         return Lock::Unavailable;
     };
     match file.try_lock() {
@@ -152,6 +145,7 @@ mod tests {
         assert!(matches!(lock(&dir.path().join("none")), Lock::Unavailable));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_lock_is_not_taken_through_a_link() {
         let dir = tempfile::tempdir().unwrap();

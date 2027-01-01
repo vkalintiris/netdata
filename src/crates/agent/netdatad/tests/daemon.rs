@@ -2,6 +2,9 @@
 //! Runs the daemon, each time with directories of its own. None listens on a port, sends a report anywhere but
 //! to the test, or needs root.
 
+// the daemon of these tests listens on sockets of Unix and gets its signals; `windows.rs` is for the other system
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};

@@ -5,10 +5,7 @@
 //! is: with the file `.opt-out-from-anonymous-statistics` in the user configuration directory, or with
 //! `DISABLE_TELEMETRY` in the environment.
 
-use nix::sys::wait::{WaitStatus, waitpid};
-use nix::unistd::ForkResult;
-
-use crate::sys;
+use crate::system;
 
 /// Names another receiver than the one of Netdata, for a test or a fleet that collects its own reports.
 pub const URL_VARIABLE: &str = "NETDATA_CRASH_REPORTS_URL";
@@ -55,20 +52,9 @@ pub fn under_ci(is_set: impl Fn(&str) -> bool) -> bool {
 
 /// Sends a report, and waits for that: a start that fails every time would never get to it later.
 ///
-/// A child process does it. It needs threads, for the network and for the names of hosts, and the daemon must have
-/// none until it went to the background.
+/// It needs threads, for the network and for the names of hosts.
 pub fn send(url: &str, body: &[u8]) -> bool {
-    match sys::fork() {
-        Some(Ok(ForkResult::Child)) => sys::exit_now(i32::from(!post(url, body.to_vec()))),
-        Some(Ok(ForkResult::Parent { child })) => {
-            matches!(waitpid(child, None), Ok(WaitStatus::Exited(_, 0)))
-        }
-        Some(Err(e)) => {
-            tracing::warn!("Cannot start the process that posts the last status: {e}");
-            false
-        }
-        None => false,
-    }
+    system::apart(|| post(url, body.to_vec()))
 }
 
 fn post(url: &str, body: Vec<u8>) -> bool {

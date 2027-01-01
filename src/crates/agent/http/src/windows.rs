@@ -30,8 +30,9 @@ pub(crate) const AI_PASSIVE: i32 = WinSock::AI_PASSIVE as i32;
 pub(crate) const NI_NAMEREQD: i32 = WinSock::NI_NAMEREQD as i32;
 
 /// How much of an answer the kernel is offered at once. It takes all of a write while its buffer is not full, however
-/// large: a client that never reads would have its whole answer in the kernel, and none of it would be counted.
-pub(crate) const MOST_PER_WRITE: usize = 64 * 1024;
+/// large: a client that never reads would have its whole answer in the kernel, and none of it would be counted. With
+/// 64 KiB a large answer takes three times as long over loopback, with this no longer than in one write.
+pub(crate) const MOST_PER_WRITE: usize = 256 * 1024;
 
 /// A socket of its own for who watches a connection.
 pub(crate) type Socket = OwnedSocket;

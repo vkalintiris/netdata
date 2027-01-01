@@ -231,14 +231,6 @@ fn warn_of_unverified(config: &Config) {
     }
 }
 
-/// The limits of the web server on sockets come from the limit of open files, raised by then.
-fn quarter_of_open_files() -> i64 {
-    nd_sys::open_files_limits()
-        .ok()
-        .and_then(|(soft, _)| i64::try_from(soft / 4).ok())
-        .unwrap_or(256)
-}
-
 /// The port as children find it in their environment. It was read before, as a number, when there is a web server.
 pub fn default_port_text(config: &Config) -> String {
     config.get(SECTION, "default port", &PORT_DEFAULT.to_string())
@@ -295,8 +287,9 @@ impl Settings {
             AccessPattern::new(&access.from, if access.by_dns { "yes" } else { "no" })
         };
         let seconds = |s: i64| Duration::from_secs(s.max(0).unsigned_abs());
-        let max_sockets =
-            config.get_number("web", "web server max sockets", quarter_of_open_files());
+        // the limit of open files is raised by then
+        let usual = i64::try_from(nd_http::default_max_sockets()).unwrap_or(i64::MAX);
+        let max_sockets = config.get_number("web", "web server max sockets", usual);
         nd_http::Config {
             bind_to: listen.bind_to,
             default_port: listen.default_port,

@@ -153,7 +153,7 @@ fn child() {
     };
     let status = status_in(Path::new(&dir));
     status.running();
-    status.watch_signals();
+    status.watch_crashes();
     let kind = kind.to_string_lossy().into_owned();
     std::thread::Builder::new()
         .name("CRASHER".to_owned())
@@ -168,7 +168,7 @@ fn run(kind: &str) -> (i32, Status, Status) {
     let started = Instant::now();
     let mut process = Command::new(std::env::current_exe().unwrap())
         .args([
-            "crashes::child",
+            "unix::crashes::child",
             "--exact",
             "--test-threads=1",
             "--nocapture",

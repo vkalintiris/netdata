@@ -17,7 +17,7 @@ use nd_system_info::{
 use nd_text::{PatternMatch, SimplePattern};
 
 use crate::cmdline::CommandLine;
-use crate::{built, privileges, settings};
+use crate::{built, settings, system};
 
 /// The value of an option of netdata.conf, or of cloud.conf when `file` is `cloud`, after the sections with calculated
 /// defaults were read.
@@ -43,8 +43,8 @@ fn unpack(file: &Path, to: &mut impl Write) -> io::Result<()> {
 }
 
 /// Prints the CMake cache of the build, which packages have beside the stock data.
-pub fn cmake_cache() -> u8 {
-    let file = Path::new(built::STOCK_DATA_DIR).join("build-info-cmake-cache.gz");
+pub fn cmake_cache(stock_data: &Path) -> u8 {
+    let file = stock_data.join("build-info-cmake-cache.gz");
     if let Err(e) = unpack(&file, &mut io::stdout().lock()) {
         println!(
             "Could not open build info cmake cache archive located at {}: {e}",
@@ -109,7 +109,7 @@ fn libraries() -> [(BuildSlot, String); 7] {
 /// The build of this binary with the directories in use.
 pub fn describe_build(config: &Config, facts: &Facts, dirs: &Dirs) -> BuildInfo {
     let text = |path: &Path| path.display().to_string();
-    let lib = Path::new(built::LIB_DIR);
+    let lib = &facts.paths.varlib;
     let mut info = BuildInfo::new(BuildInputs {
         version: built::VERSION.to_owned(),
         configure: built::CONFIGURE.to_owned(),
@@ -199,7 +199,7 @@ pub fn sqlite(line: CommandLine, what: Sqlite) -> u8 {
     let (config, facts, startup) = line.loaded();
     // the daemon must be able to use what is made here, and root is not to follow what is in a directory of its user
     let cache = startup.directories.cache;
-    if let Err(e) = privileges::work_as(&host_options::run_as_user(&config, &facts), &cache) {
+    if let Err(e) = system::work_as(&host_options::run_as_user(&config, &facts), &cache) {
         tracing::error!("{e}");
         return 1;
     }

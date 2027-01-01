@@ -11,9 +11,9 @@ pub fn tz(config: &Config) -> String {
 }
 
 pub fn path(config: &Config, usual: &str) -> String {
-    config.get(SECTION, "PATH", usual)
+    config.get_path_list(SECTION, "PATH", usual)
 }
 
 pub fn pythonpath(config: &Config, inherited: &str) -> String {
-    config.get(SECTION, "PYTHONPATH", inherited)
+    config.get_path_list(SECTION, "PYTHONPATH", inherited)
 }

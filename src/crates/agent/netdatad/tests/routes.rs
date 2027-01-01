@@ -2,6 +2,9 @@
 //! The daemon serves every route of the API: an endpoint that nothing was joined to does not exist for clients.
 //! It listens on a socket in a directory of its own and sends nothing anywhere.
 
+// over a socket of Unix; the routes are the same on every system
+#![cfg(unix)]
+
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

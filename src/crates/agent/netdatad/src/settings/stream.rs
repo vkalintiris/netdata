@@ -41,12 +41,20 @@ pub fn foreign_keys(stream: &Config) -> usize {
     stream.stream_api_keys_not_uuid()
 }
 
+const PATHS: [&str; 2] = ["CApath", "CAfile"];
+
 /// The whole file, as the protocol reads it.
 pub fn sections(stream: &Config) -> ConfSections {
     let mut all = ConfSections::new();
     for section in stream.section_names() {
         for (name, value) in stream.read_section(&section) {
-            all.set(&section, &name, &value);
+            // the paths among the options, for a daemon whose root is not `/`
+            let path = PATHS
+                .contains(&&*name)
+                .then(|| stream.lookup_path(&section, &name))
+                .flatten();
+            let path = path.as_ref().map(|path| path.to_string_lossy());
+            all.set(&section, &name, path.as_deref().unwrap_or(&value));
         }
     }
     all

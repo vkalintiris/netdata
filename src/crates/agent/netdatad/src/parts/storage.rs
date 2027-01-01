@@ -297,7 +297,7 @@ pub async fn start(parts: &mut Parts, settings: &Arc<Settings>, status: &StatusF
     if let Some(engine) = engine.clone() {
         parts.on_stop_with_time(Step::Storage, "dbengine", move |left| {
             // the engine logs what it gives up
-            engine.shutdown_while_writing(PATIENCE, left.saturating_sub(FOR_THE_REST));
+            engine.shutdown_while_writing(PATIENCE, left.without(FOR_THE_REST));
         });
     }
     Storage {

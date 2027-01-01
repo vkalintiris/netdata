@@ -42,7 +42,7 @@ use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::start::{Ground, StartupSteps};
 use crate::status::{Guid, StatusFile};
-use crate::{memory, status, system};
+use crate::{machine, memory, status};
 
 /// The daemon with all its engines. Parts get it when they start, and keep of it what they use; the engines know each other
 /// only by what `open` gave them.
@@ -102,7 +102,7 @@ pub async fn open(
         home,
         tz,
         timezone,
-        socket,
+        channel,
         web,
         mut steps,
         leftovers: _,
@@ -124,10 +124,10 @@ pub async fn open(
         run_dir: &run_dir,
         home,
         tz: tz.clone(),
-        socket: &socket,
+        channel: &channel,
         log: logger.child_env(),
     };
-    let (scripts, info) = system::describe(&settings, found, &spawner, &status).await;
+    let (scripts, info) = machine::describe(&settings, found, &spawner, &status).await;
 
     // the stores: recovery takes long, and needs nobody
     steps.next("dbengine");
@@ -173,7 +173,7 @@ pub async fn open(
     let is_trained = ml_options
         .as_ref()
         .is_some_and(|ml| ml.host_enabled(hostname));
-    let info = system::for_others(&info, &settings, is_trained);
+    let info = machine::for_others(&info, &settings, is_trained);
     let sending = streaming::open(
         parts,
         streaming::Needs {

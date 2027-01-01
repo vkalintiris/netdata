@@ -1,35 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the daemon asks of the system in places where it has to be careful: copying the process, its environment, what it
-//! inherited, and its signals. The `unsafe` code of the daemon is here, but the call that installs the crash handlers
-//! (`status.rs`). The calls that are sound anywhere are those of `nd-sys`.
+//! inherited, and its signals. The `unsafe` code of the daemon on Unix is here. The calls that are sound anywhere are those
+//! of `nd-sys`.
 
 use std::ffi::{CString, OsStr, c_int, c_void};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, raise, sigaction};
 use nix::sys::stat::Mode;
 use nix::unistd::{ForkResult, alarm, write};
 
-use nd_sys::is_single_threaded;
-pub use nd_sys::unix::{priorities, scheduler, set_scheduler};
-pub use nd_sys::{allocator, anonymous_memory, nice_level, thread_id, trim_malloc};
+use nd_status_file::trace::Tracer;
+use nd_status_file::{Crash, CrashWriter, ExitReason, ExitTracker, Recorded, SignalCode};
+use nd_sys::{is_single_threaded, nice_level, thread_id};
 
 /// What a handler learns about a deadly signal.
-pub struct Deadly<'a> {
-    pub signal: c_int,
-    pub code: c_int,
+struct Deadly<'a> {
+    signal: c_int,
+    code: c_int,
     /// Zero for signals without one.
-    pub address: u64,
+    address: u64,
     /// The instruction that was interrupted, zero on an architecture where it is not known.
-    pub pc: u64,
-    pub thread_id: u64,
-    pub thread_name: &'a str,
+    pc: u64,
+    thread_id: u64,
+    thread_name: &'a str,
 }
 
 type OnDeadly = Box<dyn Fn(&Deadly<'_>) + Send + Sync>;
@@ -39,7 +39,7 @@ static ON_DEADLY: OnceLock<OnDeadly> = OnceLock::new();
 /// The log of the daemon.
 static CRASH_LOG: OnceLock<CString> = OnceLock::new();
 
-pub const DEADLY: [Signal; 8] = [
+const DEADLY: [Signal; 8] = [
     Signal::SIGBUS,
     Signal::SIGSEGV,
     Signal::SIGFPE,
@@ -105,16 +105,6 @@ pub fn close_inherited_files(kept: Option<c_int>) {
         // as above; the descriptor of the listing itself is closed already, which gives EBADF
         let _ = nix::unistd::close(fd);
     }
-}
-
-/// Larger buffers are mapped, and given back at once. glibc raises its limit of 128 KiB by itself, but no longer when the trim
-/// threshold is set, and then each answer of some MB is a new mapping: half the answers per second. A higher value than this
-/// brings no more speed; memory of an idle daemon stays the same.
-const MMAP_THRESHOLD: usize = 4 << 20;
-
-/// Limits the arenas of glibc and when it gives memory back. Zero keeps its default.
-pub fn tune_malloc(arenas: usize, trim_threshold: usize) {
-    nd_sys::tune_malloc(arenas, trim_threshold, MMAP_THRESHOLD);
 }
 
 /// Adds to the nice level of the process.
@@ -268,7 +258,7 @@ fn die_of(signal: c_int) {
 ///
 /// `on_deadly` must be async-signal-safe: it runs inside a signal handler, which can interrupt any code, one that holds
 /// the lock of the allocator included.
-pub unsafe fn install_crash_handlers(
+unsafe fn install_crash_handlers(
     on_deadly: impl Fn(&Deadly<'_>) + Send + Sync + 'static,
 ) -> nix::Result<()> {
     // a second call would keep the first closure, which is what tests of a process want
@@ -285,6 +275,54 @@ pub unsafe fn install_crash_handlers(
         unsafe { sigaction(signal, &action) }?;
     }
     Ok(())
+}
+
+fn reason_of(signal: c_int) -> ExitReason {
+    match Signal::try_from(signal) {
+        Ok(Signal::SIGBUS) => ExitReason::SIGBUS,
+        Ok(Signal::SIGFPE) => ExitReason::SIGFPE,
+        Ok(Signal::SIGILL) => ExitReason::SIGILL,
+        Ok(Signal::SIGABRT) => ExitReason::SIGABRT,
+        Ok(Signal::SIGSYS) => ExitReason::SIGSYS,
+        Ok(Signal::SIGXCPU) => ExitReason::SIGXCPU,
+        Ok(Signal::SIGXFSZ) => ExitReason::SIGXFSZ,
+        _ => ExitReason::SIGSEGV,
+    }
+}
+
+/// Makes deadly signals leave a record.
+pub fn watch_crashes(writer: Arc<CrashWriter>, exit: Arc<ExitTracker>) -> io::Result<()> {
+    // everything that the trace needs is made now
+    let tracer = Tracer::new();
+    let buffer = Mutex::new(vec![0; 4096]);
+    let on_deadly = move |signal: &Deadly<'_>| {
+        let reason = reason_of(signal.signal);
+        exit.add(reason);
+        let recorded = writer.record(&Crash {
+            reason,
+            signal: Some(SignalCode {
+                signo: signal.signal,
+                code: signal.code,
+            }),
+            fault_address: signal.address,
+            thread_id: signal.thread_id,
+            thread_name: signal.thread_name,
+            worker_job_id: 0,
+            will_capture_stack_trace: true,
+        });
+        #[cfg(test)]
+        super::crashes::fault_in_handler();
+        // the record is saved: whatever the walk over the stack does, it stays
+        if let Recorded::Saved(record) = recorded
+            && record.wants_stack_trace()
+            && let Ok(mut out) = buffer.try_lock()
+        {
+            record.stack_trace(tracer.of_signal(signal.pc, &mut out), "");
+        }
+    };
+    // SAFETY: it sets atomics, writes the record with system calls (`CrashWriter::record`), takes its buffer with
+    // `try_lock` and walks the stack into it (`Tracer::of_signal`): no memory, no lock that is waited for.
+    unsafe { install_crash_handlers(on_deadly) }.map_err(io::Error::from)
 }
 
 /// Dies of SIGABRT, without a visit to the crash handler: the caller recorded why.

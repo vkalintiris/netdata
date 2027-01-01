@@ -10,18 +10,16 @@ use std::time::Duration;
 
 use nd_base::now_us;
 use nd_log::fatal;
-use nd_status_file::trace::{self, Tracer};
+use nd_status_file::trace;
 use nd_status_file::{
-    CloudStatus, Crash, DaemonStatus, DiskSpace, ExitReason, ExitTracker, Fatal, Footprint, HostId,
-    Identity, Locations, Memory, Metrics, Priority, Profile, Recorded, ReportMode, Runtime,
-    Session, SignalCode, SystemInfo as StatusSystemInfo,
+    CloudStatus, DaemonStatus, ExitReason, ExitTracker, Fatal, Footprint, HostId, Identity, Memory,
+    Metrics, Priority, Profile, ReportMode, Runtime, Session, SystemInfo as StatusSystemInfo,
 };
 use nd_system_info::{SystemField, SystemInfo};
-use nix::sys::signal::Signal;
 
 use crate::settings::Settings;
 use crate::settings::global::{self, Profile as ConfigProfile};
-use crate::{built, report, sys};
+use crate::{built, report, system};
 
 const STACK_TRACES: &str = "backtrace (a signal: unwound by its handler, named at the next start)";
 
@@ -71,18 +69,6 @@ fn machine_id() -> [u8; 16] {
         .filter_map(|text| nd_text::uuid::parse(&text))
         .find(|id| *id != [0; 16])
         .unwrap_or_default()
-}
-
-fn disk_space(dir: &Path) -> Option<DiskSpace> {
-    let stat = nix::sys::statvfs::statvfs(dir).ok()?;
-    let fragment = stat.fragment_size();
-    Some(DiskSpace {
-        total: stat.blocks().saturating_mul(fragment),
-        free: stat.blocks_available().saturating_mul(fragment),
-        inodes_total: stat.files(),
-        inodes_free: stat.files_available(),
-        read_only: stat.flags().contains(nix::sys::statvfs::FsFlags::ST_RDONLY),
-    })
 }
 
 /// How much the files of the daemon take.
@@ -159,9 +145,8 @@ impl StatusFile {
             id: [0; 16],
             since_ut: 0,
         };
-        let runs_as = user.unwrap_or_else(|| nix::unistd::geteuid().as_raw());
         let session = Session::start(
-            Locations::new(&dirs.lib, &dirs.cache, runs_as),
+            system::status_locations(&dirs.lib, &dirs.cache, user),
             identity,
             nobody,
         );
@@ -246,7 +231,7 @@ impl StatusFile {
                 netdata: nd_sys::peak_memory(),
                 oom_protection: moment.oom_protection,
             }),
-            db_disk: disk_space(&fixed.cache_dir),
+            db_disk: system::disk_space(&fixed.cache_dir),
             system_cpus: fixed.system_cpus,
             metrics: moment.metrics,
             footprint: due.then(|| footprint(&fixed.cache_dir, &fixed.lib_dir)),
@@ -380,43 +365,11 @@ impl StatusFile {
         }
     }
 
-    /// Makes deadly signals leave a record.
-    pub fn watch_signals(&self) {
+    /// Makes crashes leave a record.
+    pub fn watch_crashes(&self) {
         let writer = self.lock().crash_writer();
-        let exit = self.exit.clone();
-        // everything that the trace needs is made now
-        let tracer = Tracer::new();
-        let buffer = Mutex::new(vec![0; 4096]);
-        let on_deadly = move |signal: &sys::Deadly<'_>| {
-            let reason = reason_of(signal.signal);
-            exit.add(reason);
-            let recorded = writer.record(&Crash {
-                reason,
-                signal: Some(SignalCode {
-                    signo: signal.signal,
-                    code: signal.code,
-                }),
-                fault_address: signal.address,
-                thread_id: signal.thread_id,
-                thread_name: signal.thread_name,
-                worker_job_id: 0,
-                will_capture_stack_trace: true,
-            });
-            #[cfg(test)]
-            crate::crashes::fault_in_handler();
-            // the record is saved: whatever the walk over the stack does, it stays
-            if let Recorded::Saved(record) = recorded
-                && record.wants_stack_trace()
-                && let Ok(mut out) = buffer.try_lock()
-            {
-                record.stack_trace(tracer.of_signal(signal.pc, &mut out), "");
-            }
-        };
-        // SAFETY: it sets atomics, writes the record with system calls (`CrashWriter::record`), takes its buffer with
-        // `try_lock` and walks the stack into it (`Tracer::of_signal`): no memory, no lock that is waited for.
-        let installed = unsafe { sys::install_crash_handlers(on_deadly) };
-        if let Err(e) = installed {
-            fatal!("Cannot install the handlers of deadly signals: {e}");
+        if let Err(e) = system::watch_crashes(writer, self.exit.clone()) {
+            fatal!("Cannot watch for crashes: {e}");
         }
     }
 
@@ -443,7 +396,7 @@ impl StatusFile {
             message: &message,
             errno: fatal.errno.as_deref().unwrap_or(""),
             line: fatal.line.into(),
-            thread_id: sys::thread_id(),
+            thread_id: nd_sys::thread_id(),
             thread_name: &fatal.thread,
             worker_job_id: 0,
         });
@@ -452,19 +405,6 @@ impl StatusFile {
         let running = session.status().agent.status == DaemonStatus::Running;
         drop(session);
         self.save(running.then_some(DaemonStatus::Exited));
-    }
-}
-
-fn reason_of(signal: i32) -> ExitReason {
-    match Signal::try_from(signal) {
-        Ok(Signal::SIGBUS) => ExitReason::SIGBUS,
-        Ok(Signal::SIGFPE) => ExitReason::SIGFPE,
-        Ok(Signal::SIGILL) => ExitReason::SIGILL,
-        Ok(Signal::SIGABRT) => ExitReason::SIGABRT,
-        Ok(Signal::SIGSYS) => ExitReason::SIGSYS,
-        Ok(Signal::SIGXCPU) => ExitReason::SIGXCPU,
-        Ok(Signal::SIGXFSZ) => ExitReason::SIGXFSZ,
-        _ => ExitReason::SIGSEGV,
     }
 }
 

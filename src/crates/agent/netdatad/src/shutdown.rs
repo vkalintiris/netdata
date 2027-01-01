@@ -10,11 +10,12 @@
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::daemon::Phase;
 use crate::status::StatusFile;
-use crate::sys;
+use crate::system;
 
-/// systemd kills the daemon after 150 seconds.
-const DEADLINE: Duration = Duration::from_secs(135);
+/// What a stop may take. systemd kills the daemon after 150 seconds. Windows can give less, when it goes down itself.
+pub const DEADLINE: Duration = Duration::from_secs(135);
 
 macro_rules! steps {
     ($($(#[$doc:meta])* $step:ident = $name:literal, $seconds:expr;)*) => {
@@ -82,6 +83,33 @@ impl Step {
     }
 }
 
+/// What is left of the time of a stop.
+#[derive(Clone, Copy, Debug)]
+pub struct Left {
+    time: Duration,
+    /// The time of the whole stop.
+    of: Duration,
+}
+
+impl Left {
+    pub fn new(time: Duration, of: Duration) -> Self {
+        Self { time, of }
+    }
+
+    /// What `usual` is in this stop: when all of it has less time than [`DEADLINE`], everything in it gets less.
+    pub fn share(self, usual: Duration) -> Duration {
+        if self.of >= DEADLINE {
+            return usual;
+        }
+        usual.mul_f64(self.of.as_secs_f64() / DEADLINE.as_secs_f64())
+    }
+
+    /// The time left without the share of `reserve`.
+    pub fn without(self, reserve: Duration) -> Duration {
+        self.time.saturating_sub(self.share(reserve))
+    }
+}
+
 fn text(duration: Duration) -> String {
     // zero reads "off"
     let us = i64::try_from(duration.as_micros())
@@ -98,6 +126,7 @@ struct Current {
 struct Shared {
     status: Arc<StatusFile>,
     begun: Instant,
+    deadline: Duration,
     /// `None` when the shutdown is over.
     current: Mutex<Option<Current>>,
     changed: Condvar,
@@ -107,10 +136,11 @@ struct Shared {
 pub struct Timeline(Arc<Shared>);
 
 impl Timeline {
-    pub fn begin(status: Arc<StatusFile>) -> Self {
-        Self::with_deadline(status, DEADLINE, |step, timings, status| {
+    /// `time` is what the stop may take.
+    pub fn begin(status: Arc<StatusFile>, time: Duration) -> Self {
+        Self::with_deadline(status, time, |step, timings, status| {
             status.shutdown_timeout(step.name(), timings);
-            sys::abort()
+            system::abort()
         })
     }
 
@@ -122,6 +152,7 @@ impl Timeline {
         let shared = Arc::new(Shared {
             status,
             begun: Instant::now(),
+            deadline,
             current: Mutex::new(Some(Current {
                 step: Step::RefuseWork,
                 timings: "info:  shutdown steps timings".to_owned(),
@@ -131,7 +162,7 @@ impl Timeline {
         let watched = shared.clone();
         let watcher = std::thread::Builder::new()
             .name("EXIT_WATCHER".to_owned())
-            .spawn(move || watch(&watched, deadline, too_late));
+            .spawn(move || watch(&watched, too_late));
         if let Err(e) = watcher {
             tracing::error!("Nothing watches this shutdown: cannot start the thread: {e}");
         }
@@ -147,6 +178,7 @@ impl Timeline {
     }
 
     pub fn step_begins(&self, step: Step) -> Instant {
+        system::tell(Phase::Stopping(step.limit().min(self.left().time)));
         let timings = self.change(|current| {
             let current = current.as_mut()?;
             current.step = step;
@@ -195,8 +227,11 @@ impl Timeline {
     }
 
     /// The time until the watcher ends the daemon.
-    pub fn left(&self) -> Duration {
-        DEADLINE.saturating_sub(self.0.begun.elapsed())
+    pub fn left(&self) -> Left {
+        let Shared {
+            begun, deadline, ..
+        } = *self.0;
+        Left::new(deadline.saturating_sub(begun.elapsed()), deadline)
     }
 
     /// Everything stopped, or was given up.
@@ -208,10 +243,10 @@ impl Timeline {
     }
 }
 
-fn watch(shared: &Shared, deadline: Duration, too_late: impl FnOnce(Step, &str, &StatusFile)) {
+fn watch(shared: &Shared, too_late: impl FnOnce(Step, &str, &StatusFile)) {
     let mut current = nd_base::lock(&shared.current);
     while let Some(now) = current.as_ref() {
-        let left = deadline.saturating_sub(shared.begun.elapsed());
+        let left = shared.deadline.saturating_sub(shared.begun.elapsed());
         if left.is_zero() {
             tracing::error!(
                 "shutdown step: [{}/{}] - timeout '{}' takes too long - giving up...",
@@ -234,6 +269,19 @@ fn watch(shared: &Shared, deadline: Duration, too_late: impl FnOnce(Step, &str, 
 mod tests {
     use super::*;
     use crate::status::tests::status_in;
+
+    #[test]
+    fn everything_gets_less_in_a_short_stop() {
+        let second = Duration::from_secs(1);
+        let usual = Left::new(20 * second, DEADLINE);
+        assert_eq!(usual.without(5 * second), 15 * second);
+        let long = Left::new(20 * second, DEADLINE * 2);
+        assert_eq!(long.share(5 * second), 5 * second);
+        let short = Left::new(8 * second, DEADLINE / 15);
+        assert_eq!(short.share(15 * second), second);
+        assert_eq!(short.without(30 * second), 6 * second);
+        assert_eq!(short.without(DEADLINE), Duration::ZERO);
+    }
 
     #[test]
     fn a_shutdown_that_hangs_is_ended() {

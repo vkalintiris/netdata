@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-use crate::shutdown::{Step, Timeline};
+use crate::shutdown::{Left, Step, Timeline};
 use nd_base::now_us;
 
 /// What the steps after the storing need of the time that the daemon has at its end.
@@ -63,7 +63,7 @@ struct Stop {
     step: Step,
     part: &'static str,
     /// It gets how long the daemon has until its watcher ends it.
-    run: Box<dyn FnOnce(Duration) -> Ending + Send>,
+    run: Box<dyn FnOnce(Left) -> Ending + Send>,
 }
 
 /// The order of the stop, from what was given in the order of the start: each step, and in it the last started first.
@@ -119,7 +119,7 @@ impl Parts {
         &mut self,
         step: Step,
         part: &'static str,
-        stop: impl FnOnce(Duration) + Send + 'static,
+        stop: impl FnOnce(Left) + Send + 'static,
     ) {
         self.stops.push(Stop {
             step,
@@ -257,7 +257,7 @@ impl Parts {
                 let ended = ended.clone();
                 move |left| {
                     Box::pin(async move {
-                        let time = left.saturating_sub(FOR_THE_REST);
+                        let time = left.without(FOR_THE_REST);
                         if tokio::time::timeout(time, ended.cancelled()).await.is_err() {
                             tracing::error!("'{part}' could not store everything in time");
                         }
@@ -329,8 +329,9 @@ impl Parts {
         let mut complete = true;
         for (step, stops) in in_order(self.stops, |s| s.step) {
             let begun = timeline.step_begins(step);
-            let left = timeline.left().saturating_sub(FOR_THE_EXIT);
-            let deadline = Instant::now() + step.limit().min(left);
+            let left = timeline.left();
+            let limit = left.share(step.limit()).min(left.without(FOR_THE_EXIT));
+            let deadline = Instant::now() + limit;
             // the daemon tests compare these lines with a stored plan
             let together = if step.is_together() { " together" } else { "" };
             tracing::debug!("stopping step {step:?}{together}");
@@ -369,6 +370,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::shutdown::DEADLINE;
     use crate::status::tests::status_in;
 
     #[tokio::test]
@@ -391,7 +393,7 @@ mod tests {
         let steps: Vec<Step> = plan.iter().map(|(step, _)| *step).collect();
         assert_eq!(steps, Step::ALL);
         let planned: Vec<&str> = plan.into_iter().flat_map(|(_, parts)| parts).collect();
-        let timeline = Timeline::begin(status_in(dir.path()));
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
         assert!(parts.stop(&timeline).await);
         timeline.end();
         let order = order.lock().unwrap();
@@ -408,7 +410,7 @@ mod tests {
             tell.send(()).unwrap();
         });
         parts.on_stop(Step::Workers, "stuck", std::future::pending::<()>);
-        let timeline = Timeline::begin(status_in(dir.path()));
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
         assert!(!parts.stop(&timeline).await);
         timeline.end();
         told.await.unwrap();
@@ -433,7 +435,7 @@ mod tests {
         parts.on_stop(Step::ExportersHealthWeb, "web", || {
             tokio::time::sleep(Step::ExportersHealthWeb.limit() * 3 / 4)
         });
-        let timeline = Timeline::begin(status_in(dir.path()));
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
         assert!(!parts.stop(&timeline).await);
         timeline.end();
         assert!(*ended.lock().unwrap());
@@ -466,7 +468,7 @@ mod tests {
             between.lock().unwrap().push("between");
             drop(tell);
         });
-        let timeline = Timeline::begin(status_in(dir.path()));
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
         assert!(parts.stop(&timeline).await);
         timeline.end();
         assert_eq!(*order.lock().unwrap(), ["between", "stored", "after"]);
@@ -484,7 +486,7 @@ mod tests {
         });
         let name = told.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(name.as_deref(), Some("TICKS"));
-        let timeline = Timeline::begin(status_in(dir.path()));
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
         assert!(parts.stop(&timeline).await);
         timeline.end();
         while told.try_recv().is_ok() {}
@@ -514,7 +516,7 @@ mod tests {
         while *count.lock().unwrap() < 3 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let timeline = Timeline::begin(status_in(dir.path()));
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
         assert!(parts.stop(&timeline).await);
         timeline.end();
         assert_eq!(Arc::strong_count(&count), 1);

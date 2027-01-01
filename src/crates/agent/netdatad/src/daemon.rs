@@ -1,85 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The daemon once it has threads: its own commands, and the signals that it waits for until it stops. What starts, and in
-//! which order, is in [`crate::boot`].
+//! The daemon once it has threads: its own commands, and the requests from outside that it waits for until it stops. What
+//! starts, and in which order, is in [`crate::boot`].
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use nd_log::{Logger, fatal};
 use nd_status_file::ExitReason;
-use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::boot::{self, Agent};
-use crate::commands::{Command, Commands, Socket};
+use crate::commands::{self, Command, Commands};
 use crate::frame::Parts;
 use crate::protocol::Answer;
 use crate::settings::Settings;
 use crate::shutdown::{Step, Timeline};
 use crate::start::{Ground, Leftovers};
-use crate::{logind, sys, system};
+use crate::system::{self, Channel, Requests};
 
-fn listen(kind: SignalKind) -> Signal {
-    match signal(kind) {
-        Ok(signal) => signal,
-        Err(e) => fatal!("Cannot wait for signals: {e}"),
-    }
-}
-
-struct Signals {
-    interrupt: Signal,
-    quit: Signal,
-    terminate: Signal,
-    hangup: Signal,
-    user2: Signal,
-}
-
-enum Event {
+/// What somebody outside wants of the daemon.
+pub enum Request {
+    /// The reason, and what it is called where it comes from.
     Exit(ExitReason, &'static str),
     ReopenLogs,
     ReloadHealth,
 }
 
-impl Signals {
-    fn new() -> Self {
-        Self {
-            interrupt: listen(SignalKind::interrupt()),
-            quit: listen(SignalKind::quit()),
-            terminate: listen(SignalKind::terminate()),
-            hangup: listen(SignalKind::hangup()),
-            user2: listen(SignalKind::user_defined2()),
-        }
-    }
-
-    async fn next(&mut self) -> Event {
-        tokio::select! {
-            _ = self.interrupt.recv() => Event::Exit(ExitReason::SIGINT, "SIGINT"),
-            _ = self.quit.recv() => Event::Exit(ExitReason::SIGQUIT, "SIGQUIT"),
-            _ = self.terminate.recv() => Event::Exit(ExitReason::SIGTERM, "SIGTERM"),
-            _ = self.hangup.recv() => Event::ReopenLogs,
-            _ = self.user2.recv() => Event::ReloadHealth,
-        }
-    }
+/// How far the daemon is, for who started it.
+#[derive(Clone, Copy, Debug)]
+pub enum Phase {
+    /// Another step of the start begins.
+    Starting,
+    Ready,
+    /// A step of the stop begins, which takes no longer than this.
+    Stopping(Duration),
 }
 
 /// Clients get answers from now on: until the daemon is ready, that it is starting.
 fn serve_commands(
     parts: &mut Parts,
     commands: &Arc<Commands>,
-    socket: &Path,
+    channel: &Path,
     leftovers: &Leftovers,
 ) {
-    match Socket::bind(socket) {
+    match Channel::open(channel) {
         Ok(listening) => {
-            leftovers.add(socket);
+            if let Some(file) = listening.file() {
+                leftovers.add(file);
+            }
             let commands = commands.clone();
             parts.task(Step::RefuseWork, "commands", |stopping| {
-                listening.serve(commands, stopping)
+                commands::serve(listening, commands, stopping)
             });
         }
         Err(e) => tracing::error!(
             "Cannot listen on the command socket '{}': {e}. netdatacli will not work.",
-            socket.display()
+            channel.display()
         ),
     }
 }
@@ -214,43 +191,40 @@ fn log_exit(reasons: ExitReason) {
 
 /// Runs the daemon to its end. `false` when a part had to be given up and may still run.
 pub async fn run(mut ground: Ground) -> bool {
-    // the signals that arrive during the start wait for its end
-    let mut signals = Signals::new();
-    sys::raise_held();
+    let (exit, mut exits) = mpsc::unbounded_channel();
+    // what is asked during the start waits for its end
+    let mut requests = Requests::listen(&exit);
     let mut parts = Parts::default();
 
     ground.steps.next("commands liveness support");
     let commands = Arc::new(Commands::default());
-    let (exit, mut exits) = mpsc::unbounded_channel();
-    if nd_sys::HAS_SYSTEMD {
-        tokio::spawn(logind::run(exit.clone()));
-    }
     let leftovers = ground.leftovers.clone();
-    serve_commands(&mut parts, &commands, &ground.socket, &leftovers);
+    serve_commands(&mut parts, &commands, &ground.channel, &leftovers);
 
     let (agent, unstarted) = boot::open(&mut parts, ground, commands).await;
     own_commands(&agent, exit);
     boot::start(&mut parts, &agent, unstarted).await;
     // after the status file: who sees it ready may end it at once, and that is no failed start
     agent.commands.set_ready();
+    system::tell(Phase::Ready);
 
     let reason = loop {
-        let event = tokio::select! {
-            event = signals.next() => event,
+        let request = tokio::select! {
+            request = requests.next() => request,
             Some(reason) = exits.recv() => break reason,
         };
-        match event {
-            Event::Exit(reason, name) => {
+        match request {
+            Request::Exit(reason, name) => {
                 tracing::info!("SIGNAL: Received {name}. Cleaning up to exit...");
                 break reason;
             }
-            Event::ReopenLogs => {
+            Request::ReopenLogs => {
                 tracing::info!("SIGNAL: Received SIGHUP. Reopening all log files...");
                 // it waits for a line that is being written
                 let logger = agent.logger.clone();
                 tokio::task::spawn_blocking(move || reopen(&logger));
             }
-            Event::ReloadHealth => {
+            Request::ReloadHealth => {
                 tracing::info!("SIGNAL: Received SIGUSR2. Reloading HEALTH configuration...");
                 let commands = agent.commands.clone();
                 tokio::task::spawn_blocking(move || commands.run(Command::ReloadHealth, ""));
@@ -259,10 +233,7 @@ pub async fn run(mut ground: Ground) -> bool {
     };
 
     let status = &agent.status;
-    if nd_sys::HAS_SYSTEMD
-        && reason == ExitReason::SIGTERM
-        && system::is_stopping(&agent.scripts.spawner).await
-    {
+    if system::is_stopping(&agent.scripts.spawner, reason).await {
         status.exit.add(ExitReason::SYSTEM_SHUTDOWN);
     }
     // `set` also sees the marks of a system that stops, and a binary that was replaced
@@ -270,7 +241,7 @@ pub async fn run(mut ground: Ground) -> bool {
     agent.logger.set_flood_protection_enabled(false);
     log_exit(status.exit.get());
     parts.on_stop_blocking(Step::PidFile, "pid file", move || leftovers.remove());
-    let timeline = Timeline::begin(status.clone());
+    let timeline = Timeline::begin(status.clone(), system::time_to_stop());
     let complete = parts.stop(&timeline).await;
     timeline.end();
     complete

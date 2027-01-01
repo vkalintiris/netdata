@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use nd_model::{Host, HostFlags, HostLabels, Hosts, LabelSource, Labels};
 use nd_system_info::timezone::{Sources, Timezone};
-use nd_system_info::{RuntimeDetection, SCRIPT_TIMEOUT, SystemInfo};
+use nd_system_info::{SCRIPT_TIMEOUT, SystemInfo};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -17,6 +17,7 @@ use crate::protocol::Answer;
 use crate::scripts::Scripts;
 use crate::settings::{Settings, global, host_labels, stream};
 use crate::shutdown::Step;
+use crate::system;
 use nd_base::now_s;
 
 const SYSTEM_FIRST: Duration = Duration::from_secs(5 * 60);
@@ -43,6 +44,9 @@ struct Local {
 impl Local {
     /// The labels of the pod. `None` when it cannot be known; a machine without Kubernetes has none.
     async fn kubernetes(&self) -> Option<Labels> {
+        if !system::HAS_KUBERNETES {
+            return Some(Labels::default());
+        }
         let output = self
             .scripts
             .ask("get-kubernetes-labels.sh", None, SCRIPT_TIMEOUT)
@@ -93,15 +97,7 @@ impl Local {
 
     /// The network, the disks and the cloud provider can change while the machine runs.
     async fn look_at_system(&self) {
-        let Some(output) = self
-            .scripts
-            .ask("system-info.sh", Some("--runtime"), SCRIPT_TIMEOUT)
-            .await
-        else {
-            return;
-        };
-        let Some(found) = RuntimeDetection::parse(&output) else {
-            tracing::error!("SYSTEM INFO: the answer of system-info.sh is not complete");
+        let Some(found) = system::runtime_facts(&self.scripts).await else {
             return;
         };
         let mut system = SystemInfo::clone(&self.host.info().system);
@@ -179,7 +175,8 @@ pub async fn start(parts: &mut Parts, agent: &Agent) {
     });
 }
 
-#[cfg(test)]
+// Windows has no rules for time zones as the first test needs them
+#[cfg(all(test, unix))]
 mod tests {
     use nd_base::DbMode;
     use nd_config::{Config, NetdataConf};

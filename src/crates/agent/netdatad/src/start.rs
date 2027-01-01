@@ -11,10 +11,11 @@
 //! 5. The check of the last exit, which may send a report. That is before what can fail, because a start that always
 //!    fails would never report why.
 //! 6. The directories, then the sockets, which can need root for a port below 1024.
-//! 7. The daemon goes to the background, and becomes the user it runs as. `fork()` copies only the calling thread.
+//! 7. On Unix the daemon goes to the background, and becomes the user it runs as. `fork()` copies only the calling thread.
 //! 8. The runtime with its threads, which all have the credentials, the limits and the scheduling of the process.
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicUsize;
@@ -25,15 +26,15 @@ use std::time::{Duration, Instant};
 use nd_log::{Logger, fatal};
 use nd_status_file::ExitReason;
 use nd_system_info::timezone::Timezone;
-use nix::sys::signal::Signal;
 
 use crate::cmdline::{self, Launch, Outcome};
+use crate::daemon::Phase;
 use crate::directories::{self, Lock};
 use crate::parts::web;
-use crate::privileges::{self, Account, Owned};
 use crate::settings::Settings;
 use crate::status::{Guid, StatusFile};
-use crate::{commands, daemon, environment, init, protocol, report, sys};
+use crate::system::{self, Account};
+use crate::{daemon, environment, memory, protocol, report};
 
 /// Files of this run that nobody may find after it.
 #[derive(Clone, Default)]
@@ -48,7 +49,7 @@ impl Leftovers {
     pub fn remove(&self) {
         let mut paths = nd_base::lock(&self.0);
         for path in paths.drain(..) {
-            commands::remove(&path);
+            directories::remove(&path);
         }
     }
 }
@@ -81,6 +82,7 @@ impl StartupSteps {
         }
         self.since = Instant::now();
         self.status.startup_step(step);
+        system::tell(Phase::Starting);
     }
 }
 
@@ -96,7 +98,7 @@ pub struct Ground {
     pub tz: String,
     pub timezone: Timezone,
     /// Where `netdatacli` finds the daemon.
-    pub socket: PathBuf,
+    pub channel: PathBuf,
     pub web: web::Bound,
     pub leftovers: Leftovers,
     pub steps: StartupSteps,
@@ -134,18 +136,23 @@ fn log_panics(status: Arc<OnceLock<Arc<StatusFile>>>) {
         if let Some(status) = status.get() {
             status.panicked(panic.to_string(), trace);
         }
+        system::after_panic(panic);
     }));
 }
 
+/// Runs the program, in the way in which the system starts it.
 pub fn main() -> ExitCode {
+    system::main(program)
+}
+
+/// The exit code.
+fn program(arguments: Vec<OsString>) -> u8 {
     let started = Instant::now();
-    let arguments: Vec<String> = std::env::args_os()
-        .skip(1)
+    let arguments: Vec<String> = arguments
+        .into_iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if !cmdline::keeps_open_files(&arguments) {
-        sys::close_inherited_files(cmdline::open_configuration(arguments.clone()));
-    }
+    system::begin(&arguments);
     let variable = |name: &str| std::env::var(name).ok();
     let invocation = nd_log::invocation_id(
         variable("NETDATA_INVOCATION_ID").as_deref(),
@@ -154,20 +161,13 @@ pub fn main() -> ExitCode {
     let logger = Logger::new("netdata", invocation);
     if let Err(e) = logger.install() {
         eprintln!("Cannot log: {e}");
-        return ExitCode::FAILURE;
-    }
-    if let Err(e) = sys::ignore(Signal::SIGPIPE) {
-        tracing::error!("Cannot ignore SIGPIPE: {e}");
+        return 1;
     }
     let launch = match cmdline::parse(arguments) {
         Outcome::Run(launch) => *launch,
-        Outcome::Exit(code) => return ExitCode::from(code),
+        Outcome::Exit(code) => return code,
     };
-    init::stay_behind();
-    // only now: what the command line asks for instead of the daemon ends on these as every program does
-    if let Err(e) = sys::survive_signals() {
-        tracing::error!("Cannot handle signals: {e}");
-    }
+    system::prepare_process();
     let known = Arc::new(OnceLock::new());
     log_panics(known.clone());
     let run = std::panic::AssertUnwindSafe(|| {
@@ -189,13 +189,20 @@ fn log_file(setting: &str) -> Option<&Path> {
     Some(Path::new(output)).filter(|path| path.is_absolute())
 }
 
-/// Reads the standard input from nowhere: a terminal must not be able to stop the daemon.
-fn close_stdin() {
-    let nothing = std::fs::File::open("/dev/null");
-    let done = nothing.and_then(|null| Ok(nix::unistd::dup2_stdin(&null)?));
-    if let Err(e) = done {
-        tracing::error!("Cannot replace the standard input by /dev/null: {e}");
-    }
+/// What a system needs to make a daemon of this process.
+pub struct Becoming<'a> {
+    /// The process stays in the foreground.
+    pub foreground: bool,
+    pub pid_file: Option<&'a Path>,
+    pub settings: &'a Settings,
+    pub status: &'a StatusFile,
+    pub logger: &'a Logger,
+    pub leftovers: &'a Leftovers,
+    pub run_dir: &'a Path,
+    /// Directories beside those of the settings that have files of the daemon.
+    pub others: &'a [PathBuf],
+    /// The log of the daemon.
+    pub log_file: Option<&'a Path>,
 }
 
 fn prepare(
@@ -205,7 +212,7 @@ fn prepare(
     started: Instant,
     known: &OnceLock<Arc<StatusFile>>,
 ) -> (Ground, Lock) {
-    close_stdin();
+    system::close_stdin();
     let variable = |name: &str| std::env::var(name).ok();
     let invocation_text = uuid::Uuid::from_bytes(invocation).simple().to_string();
 
@@ -219,9 +226,7 @@ fn prepare(
         logger.will_run_as(user);
     }
     logger.configure(&logs);
-    if !nix::unistd::geteuid().is_root() {
-        sys::log_crashes_to(log_file(&logs.daemon));
-    }
+    system::log_crashes_to(log_file(&logs.daemon));
 
     let dirs = &settings.directories;
     let mut lock = directories::lock(&dirs.lib);
@@ -240,7 +245,7 @@ fn prepare(
     let mut steps = StartupSteps::new(status.clone(), started);
 
     steps.next("signals");
-    status.watch_signals();
+    status.watch_crashes();
     logger.set_fatal_hook({
         let status = status.clone();
         let leftovers = leftovers.clone();
@@ -248,28 +253,30 @@ fn prepare(
             status.record_fatal(fatal);
             leftovers.remove();
             // the other threads still run: nothing they use may be torn down
-            sys::exit_now(1)
+            system::exit_now(1)
         }
     });
 
     steps.next("run dir");
     let run_dir = protocol::run_dir(
         variable("NETDATA_RUN_DIR").as_deref(),
-        Some(user.unwrap_or_else(|| nix::unistd::geteuid().as_raw())),
+        Some(system::runs_as(user)),
     );
     let Some(run_dir) = run_dir else {
         fatal!("Cannot find or create a directory for the files of this run.");
     };
+    // plugins name their channels after it, so all need the same spelling
+    let run_dir = nd_process::native_path(&run_dir);
     // collectors look for these two in the environment of the daemon, as the services of systemd have them
     for (name, value) in [
         ("NETDATA_RUN_DIR", run_dir.as_os_str()),
         ("NETDATA_INVOCATION_ID", invocation_text.as_ref()),
     ] {
-        if !sys::set_environment(name, value) {
+        if !system::set_environment(name, value) {
             tracing::error!("Cannot set {name} for the collectors: there are threads already");
         }
     }
-    privileges::raise_open_files();
+    system::raise_open_files();
 
     steps.next("crash reports");
     status.check_last_exit(&settings, &report::url(variable(report::URL_VARIABLE)));
@@ -278,6 +285,7 @@ fn prepare(
     if let Err(problem) = directories::require_all(dirs) {
         fatal!("{problem}");
     }
+    system::restrict(dirs);
     if matches!(lock, Lock::Unavailable) {
         // the directory is there now
         lock = directories::lock(&dirs.lib);
@@ -302,7 +310,7 @@ fn prepare(
     let now_s = nd_base::now_s();
     let timezone = environment::timezone(&settings, &tz, now_s);
     status.tell(|now| now.timezone.clone_from(&timezone.name));
-    sys::tune_malloc(settings.malloc.arena_max, settings.malloc.trim_threshold);
+    memory::tune(settings.malloc.arena_max, settings.malloc.trim_threshold);
 
     // the last two have files that an earlier run as another user made
     let others = [
@@ -315,7 +323,7 @@ fn prepare(
 
     let web = if settings.has_web_server() {
         steps.next("web server sockets");
-        let bound = privileges::with_open_modes(|| {
+        let bound = system::with_open_modes(|| {
             let config = nd_http::Config {
                 user,
                 ..settings.web_server()
@@ -334,40 +342,28 @@ fn prepare(
     };
 
     steps.next("become daemon");
-    if !launch.foreground {
-        privileges::detach(|part| {
-            status.startup_step(&format!("become daemon - {part}"));
-        });
-        nd_log::let_go_of_output();
-    }
-    let pid_file = launch.pid_file.as_deref().and_then(|path| {
-        status.startup_step("become daemon - write pid");
-        let file = privileges::write_pid_file(path, user)?;
-        leftovers.add(path);
-        Some(file)
-    });
-    privileges::restrict_new_files();
-    status.startup_step("become daemon - oom");
-    privileges::adjust_oom_score(&settings.config, variable("OOMScoreAdjust").as_deref());
-    status.startup_step("become daemon - sched");
-    privileges::set_scheduling(&settings.config);
-    status.startup_step("become daemon - user");
-    account.become_it(&Owned {
-        directories: dirs,
-        run_dir: &run_dir,
-        others: &others,
-        pid_file: pid_file.as_ref(),
-        logger: &logger,
-    });
-    // until here a crash is told of on stderr
-    sys::log_crashes_to(privileges::crash_log(log_file(&logs.daemon)));
+    let log_file = log_file(&logs.daemon);
+    system::become_daemon(
+        account,
+        &Becoming {
+            foreground: launch.foreground,
+            pid_file: launch.pid_file.as_deref(),
+            settings: &settings,
+            status: &status,
+            logger: &logger,
+            leftovers: &leftovers,
+            run_dir: &run_dir,
+            others: &others,
+            log_file,
+        },
+    );
     tracing::info!("netdata started on pid {}.", std::process::id());
 
     steps.next("home");
-    let home = privileges::home_of_user().unwrap_or_else(|| dirs.cache.clone());
+    let home = system::home_of_user().unwrap_or_else(|| dirs.cache.clone());
     let home = crate::settings::directories::home(&settings.config, &home);
 
-    let socket = protocol::socket_path(variable("NETDATA_PIPENAME"), &run_dir);
+    let channel = protocol::channel(variable("NETDATA_PIPENAME"), &run_dir);
     let ground = Ground {
         settings,
         logger,
@@ -377,7 +373,7 @@ fn prepare(
         home,
         tz,
         timezone,
-        socket,
+        channel,
         web,
         leftovers,
         steps,
@@ -385,7 +381,7 @@ fn prepare(
     (ground, lock)
 }
 
-fn run(ground: Ground) -> ExitCode {
+fn run(ground: Ground) -> u8 {
     // no fork() comes after this: a copy of the process would have no writers
     if let Err(e) = ground.logger.start_writers() {
         tracing::error!(
@@ -424,9 +420,9 @@ fn run(ground: Ground) -> ExitCode {
     let complete = runtime.block_on(daemon::run(ground));
     if !complete {
         // something hangs, and the runtime would wait for it
-        sys::exit_now(0);
+        system::exit_now(0);
     }
     // a request that still reads from a disk that does not answer must not keep the daemon
     runtime.shutdown_timeout(Duration::from_secs(1));
-    ExitCode::SUCCESS
+    0
 }

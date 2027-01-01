@@ -464,11 +464,6 @@ pub fn create_private_dir(path: &Path, mode: u32) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(mode).create(path)
 }
 
-/// The mode that a file or directory was made with keeps others out.
-pub fn make_private(_: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// [`read`] for the file that the administrator names on the command line, which may also be a pipe, as `<(...)` and
 /// `/dev/stdin` are. A pipe that stays silent for `patience` is an error.
 pub fn read_named(path: &Path, most: u64, patience: Duration) -> io::Result<Vec<u8>> {
@@ -1339,7 +1334,6 @@ mod tests {
         let path = dir.path().join("a/b");
         create_private_dir(&path, 0o700).unwrap();
         create_private_dir(&path, 0o700).unwrap();
-        make_private(&path).unwrap();
         assert_eq!(path.metadata().unwrap().mode() & 0o077, 0);
         assert_eq!(name_on_disk("a:b"), "a:b");
     }

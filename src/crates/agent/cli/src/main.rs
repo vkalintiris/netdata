@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         // without any input this stays empty, which the daemon refuses
         let _ = io::stdin().read_line(&mut command);
     }
-    let answer = nd_cli::ask(&nd_cli::socket_of_daemon(), &command);
+    let answer = nd_cli::ask(&nd_cli::channel_of_daemon(), &command);
     if let Some(text) = answer.text {
         let written = if answer.informative {
             writeln!(io::stdout(), "{text}")

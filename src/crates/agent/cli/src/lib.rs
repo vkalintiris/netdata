@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `netdatacli`, and its protocol with the daemon, which uses this crate for its side: the client sends one command and closes its side; the answer is
-//! `X<exit code>\0`, then the text, if there is one, after `O` for stdout or `E` for stderr.
+//! `netdatacli`, and its protocol with the daemon, which uses this crate for its side. The client sends one command, and
+//! says that this is all; the answer is `X<exit code>\0`, then the text, if there is one, after `O` for stdout or `E` for
+//! stderr. The way is a socket on Unix and a named pipe on Windows.
 
 #![forbid(unsafe_code)]
 
-use std::fs::{self, DirBuilder};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
 use std::path::{Path, PathBuf};
 
-use nix::unistd::{AccessFlags, access};
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
+pub use system::{channel, run_dir};
 
 /// With the NUL of C.
 pub const MAX_COMMAND: usize = 8192 - 1;
@@ -101,91 +108,62 @@ impl Answer {
     }
 }
 
-/// The socket: `NETDATA_PIPENAME`, or a fixed name in the run directory.
-pub fn socket_path(variable: Option<String>, run_dir: &Path) -> PathBuf {
-    match variable.filter(|v| !v.is_empty()) {
-        Some(path) => path.into(),
-        None => run_dir.join("netdata.pipe"),
-    }
+/// Ends a command and an answer on a pipe of Windows. On Unix each side closes the socket when it has said everything.
+pub const END: u8 = 0;
+
+/// Whether an answer that ends with [`END`] is there as a whole: it has one such byte after the code too.
+#[cfg(any(windows, test))]
+fn is_whole_answer(bytes: &[u8]) -> bool {
+    let after_code = bytes.iter().position(|b| *b == END).map(|at| at + 1);
+    after_code.is_some_and(|at| at < bytes.len()) && bytes.ends_with(&[END])
 }
 
-/// [`socket_path`] of the daemon with the environment of this process, for a client.
-pub fn socket_of_daemon() -> PathBuf {
+/// The pipe of Windows for a place. All that a name may not have becomes `-`, and case does not count, as in paths.
+#[cfg(any(windows, test))]
+fn pipe_name(place: &str) -> String {
+    const PIPES: &str = r"\\.\pipe\";
+    /// Windows allows 256 with the start. The end of a long path tells more than its start.
+    const MOST: usize = 200;
+    let place = place.replace('/', "\\");
+    if let Some(name) = place.strip_prefix(PIPES) {
+        return format!("{PIPES}{name}");
+    }
+    let name: Vec<char> = place
+        .trim_end_matches('\\')
+        .to_lowercase()
+        .chars()
+        .map(|c| if r"\:".contains(c) { '-' } else { c })
+        .collect();
+    let end = name.get(name.len().saturating_sub(MOST)..);
+    format!("{PIPES}netdata-{}", String::from_iter(end.unwrap_or(&[])))
+}
+
+/// The [`channel`] of the daemon with the environment of this process, for a client.
+pub fn channel_of_daemon() -> PathBuf {
     let variable = |name: &str| std::env::var(name).ok();
-    let run_dir = run_dir(variable("NETDATA_RUN_DIR").as_deref(), None)
-        // where the daemon would make it
-        .unwrap_or_else(|| {
-            let parent = nd_sys::unix::RUN_DIRECTORIES.first().unwrap_or(&"/run");
-            Path::new(parent).join("netdata")
-        });
-    socket_path(variable("NETDATA_PIPENAME"), &run_dir)
+    let run_dir =
+        run_dir(variable("NETDATA_RUN_DIR").as_deref(), None).unwrap_or_else(system::usual_run_dir);
+    channel(variable("NETDATA_PIPENAME"), &run_dir)
 }
 
-fn make(dir: &Path, mode: u32) -> io::Result<()> {
-    DirBuilder::new().mode(mode).create(dir)
-}
-
-fn writable(dir: &Path) -> bool {
-    dir.is_dir() && access(dir, AccessFlags::W_OK).is_ok()
-}
-
-/// The directory of the pid file and of the socket for commands. The daemon gives in `create` who it
-/// will run as, and gets one that is made if need be; `netdatacli` only searches.
-pub fn run_dir(environment: Option<&str>, create: Option<u32>) -> Option<PathBuf> {
-    let user = create;
-    let create = user.is_some();
-    let good = |dir: &Path| {
-        if create { writable(dir) } else { dir.is_dir() }
-    };
-    if let Some(dir) = environment.filter(|d| !d.is_empty()).map(PathBuf::from)
-        && good(&dir)
-    {
-        return Some(dir);
-    }
-    for parent in nd_sys::unix::RUN_DIRECTORIES {
-        let dir = Path::new(parent).join("netdata");
-        if create && !dir.exists() && writable(Path::new(parent)) {
-            let _ = make(&dir, 0o755);
-        }
-        if good(&dir) {
-            return Some(dir);
-        }
-    }
-    let dir = PathBuf::from("/tmp/netdata");
-    if create && !dir.exists() {
-        let _ = make(&dir, 0o755);
-    }
-    // anybody can make a directory in /tmp: one of somebody else would get our files
-    let is_ours = |uid| uid == nix::unistd::geteuid().as_raw() || Some(uid) == user;
-    let ours =
-        fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && (!create || is_ours(m.uid())));
-    (ours && good(&dir)).then_some(dir)
-}
-
-/// Sends one command to the daemon behind `socket`. What goes wrong on the way is an answer too, with the code 255.
-pub fn ask(socket: &Path, command: &str) -> Answer {
+/// Sends one command to the daemon behind `channel`. What goes wrong on the way is an answer too, with the code 255.
+pub fn ask(channel: &Path, command: &str) -> Answer {
     let failed = |text: String| Answer {
         code: NO_ANSWER,
         ..Answer::failed(text)
     };
-    let mut stream = match UnixStream::connect(socket) {
-        Ok(stream) => stream,
+    let mut connection = match system::Connection::open(channel) {
+        Ok(connection) => connection,
         Err(e) => {
             return failed(format!(
-                "{e}\nCannot connect to '{}'.\nMake sure the netdata service is running.",
-                socket.display()
+                "{e}\nCannot connect to '{}'.\n{}",
+                channel.display(),
+                system::advice(&e)
             ));
         }
     };
     let command = &command[..command.floor_char_boundary(MAX_COMMAND)];
-    let mut talk = || {
-        stream.write_all(command.as_bytes())?;
-        stream.shutdown(std::net::Shutdown::Write)?;
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer)?;
-        io::Result::Ok(answer)
-    };
-    match talk() {
+    match connection.ask(command) {
         Err(e) => failed(format!("Cannot talk to the netdata service: {e}")),
         // a daemon that shuts down closes without an answer
         Ok(bytes) if bytes.is_empty() => Answer::leaving(),
@@ -216,13 +194,30 @@ mod tests {
     }
 
     #[test]
-    fn the_run_directory_of_the_environment_comes_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_str().unwrap();
-        assert_eq!(run_dir(Some(path), Some(0)).as_deref(), Some(dir.path()));
-        assert_ne!(
-            run_dir(Some("/nonexistent"), None).as_deref(),
-            Some(Path::new("/nonexistent"))
-        );
+    fn the_end_of_an_answer_is_seen() {
+        for (bytes, whole) in [
+            (&b""[..], false),
+            (b"X0", false),
+            (b"X0\0", false),
+            (b"X0\0\0", true),
+            (b"X0\0Opo", false),
+            (b"X0\0Opong\0", true),
+        ] {
+            assert_eq!(is_whole_answer(bytes), whole, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_has_one_pipe_however_it_is_written() {
+        let usual = r"\\.\pipe\netdata-c--program files-netdata-tmp-netdata";
+        for place in [
+            r"C:\Program Files\Netdata\tmp\netdata",
+            "c:/program files/netdata/tmp/netdata/",
+        ] {
+            assert_eq!(pipe_name(place), usual);
+        }
+        assert_eq!(pipe_name(r"\\.\pipe\mine"), r"\\.\pipe\mine");
+        assert_eq!(pipe_name("//./pipe/Mine"), r"\\.\pipe\Mine");
+        assert!(pipe_name(&"x".repeat(1000)).len() < 256);
     }
 }

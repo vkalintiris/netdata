@@ -39,7 +39,7 @@ pub struct Found<'a> {
     pub run_dir: &'a Path,
     pub home: PathBuf,
     pub tz: String,
-    pub socket: &'a Path,
+    pub channel: &'a Path,
     pub log: Vec<(&'static str, String)>,
 }
 
@@ -100,7 +100,7 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
             "NETDATA_CONF_CPUS".to_owned(),
             settings.threads.cpus.to_string().into(),
         ),
-        ("NETDATA_PIPENAME".to_owned(), found.socket.into()),
+        ("NETDATA_PIPENAME".to_owned(), found.channel.into()),
         // plugins that run libuv size their pool by it
         (
             "UV_THREADPOOL_SIZE".to_owned(),

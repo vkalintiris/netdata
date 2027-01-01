@@ -112,11 +112,26 @@ fn libraries(workspace: &Path) {
     }
 }
 
+/// The icon and the version that Windows shows, which the packaging compiles.
+fn resources() {
+    println!("cargo:rerun-if-env-changed=NETDATA_BUILD_RESOURCES");
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc")
+        && let Some(directory) = std::env::var_os("NETDATA_BUILD_RESOURCES")
+    {
+        let resources = Path::new(&directory).join("netdata.res");
+        println!("cargo:rerun-if-changed={}", resources.display());
+        println!("cargo:rustc-link-arg-bins={}", resources.display());
+    }
+}
+
 fn main() {
+    resources();
     println!("cargo:rerun-if-env-changed={VARIABLE}");
     println!("cargo:rerun-if-changed=build.rs");
     // stack traces of signals are named only by the same build, and not every linker writes its id
-    println!("cargo:rustc-link-arg=-Wl,--build-id=sha1");
+    if std::env::var_os("CARGO_CFG_UNIX").is_some() {
+        println!("cargo:rustc-link-arg=-Wl,--build-id=sha1");
+    }
     let own = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
     if let Some(workspace) = own.as_deref().and_then(|own| own.ancestors().nth(2)) {
         libraries(workspace);

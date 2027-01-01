@@ -76,6 +76,17 @@ uuid = { workspace = true }
 libc = { workspace = true }
 nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 
+[target.'cfg(windows)'.dependencies]
+# the service manager of Windows: its dispatcher, the handler of its requests and the states
+windows-service = "0.8"
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Services",
+] }
+
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }
 

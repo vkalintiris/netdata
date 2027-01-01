@@ -91,10 +91,15 @@ pub fn open_configuration(arguments: Vec<String>) -> Option<c_int> {
     found
 }
 
-fn usage(problem: &str) -> Outcome {
-    let file = built::paths().config.join("netdata.conf");
+/// The help with the file that is read when `-c` names none.
+fn help_text(line: &CommandLine) -> String {
+    let file = line.facts.paths.config.join("netdata.conf");
+    help::help(&file.display().to_string())
+}
+
+fn usage(line: &CommandLine, problem: &str) -> Outcome {
     eprintln!("{problem}");
-    eprint!("{}", help::help(&file.display().to_string()));
+    eprint!("{}", help_text(line));
     Outcome::Exit(1)
 }
 
@@ -148,8 +153,7 @@ pub fn parse(arguments: Vec<String>) -> Outcome {
             'D' => foreground = true,
             'd' => foreground = false,
             'h' => {
-                let file = built::paths().config.join("netdata.conf");
-                print!("{}", help::help(&file.display().to_string()));
+                print!("{}", help_text(&line));
                 return Outcome::Exit(0);
             }
             'v' | 'V' => {
@@ -158,7 +162,7 @@ pub fn parse(arguments: Vec<String>) -> Outcome {
             }
             _ if WITH_VALUE.contains(&letter) => {
                 let Some(value) = words.value() else {
-                    return usage(&format!("The option -{letter} needs an argument"));
+                    return usage(&line, &format!("The option -{letter} needs an argument"));
                 };
                 let set = |section, name| line.config.set(section, name, &value);
                 match letter {
@@ -187,7 +191,7 @@ pub fn parse(arguments: Vec<String>) -> Outcome {
                     },
                 }
             }
-            other => return usage(&format!("Unknown parameter '{other}'")),
+            other => return usage(&line, &format!("Unknown parameter '{other}'")),
         }
     }
 
@@ -257,7 +261,7 @@ fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandL
             println!("{}", tools::get(line, &file, &section, &key, &default));
             0
         }
-        "cmakecache" => tools::cmake_cache(),
+        "cmakecache" => tools::cmake_cache(&line.facts.paths.stock_data),
         // done before anything else, see `keeps_open_files`
         "keepopenfds" => return Ok(line),
         "simple-pattern" => {
@@ -280,7 +284,7 @@ fn advanced(name: &str, words: &mut Words, line: CommandLine) -> Result<CommandL
             }
             return Ok(line);
         }
-        _ => return Err(usage(&format!("Unknown -W parameter '{name}'"))),
+        _ => return Err(usage(&line, &format!("Unknown -W parameter '{name}'"))),
     };
     Err(Outcome::Exit(code))
 }

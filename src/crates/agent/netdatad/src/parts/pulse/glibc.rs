@@ -6,8 +6,6 @@ use std::time::Duration;
 use nd_base::{Algorithm, ChartType};
 use nd_collect::{ChartSink, ChartSpec, DimensionSpec, Sink};
 
-use crate::sys;
-
 const SPEC: ChartSpec<'_> = ChartSpec {
     type_id: "netdata",
     id: "glibc_mallinfo2",
@@ -58,7 +56,7 @@ impl Glibc {
             return;
         }
         // where there is no such allocator there is no chart
-        let Some(held) = sys::allocator() else {
+        let Some(held) = nd_sys::allocator() else {
             return;
         };
         self.last = Some(uptime);

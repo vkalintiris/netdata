@@ -13,7 +13,6 @@ pub(crate) fn retry_while_taken(
     mut pause: impl FnMut(Duration),
     mut bind: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
-    let from = Instant::now();
     loop {
         let Err(error) = bind() else {
             return Ok(());
@@ -27,10 +26,8 @@ pub(crate) fn retry_while_taken(
             return Err(error);
         }
         if Instant::now() >= until {
-            let waited = from.elapsed().as_secs();
-            let message = format!(
-                "the port is still taken after {waited} s, another Netdata or program may listen there: {error}"
-            );
+            let message =
+                format!("another program, perhaps another Netdata, has the port: {error}");
             return Err(io::Error::new(error.kind(), message));
         }
         pause(PAUSE);
@@ -131,7 +128,7 @@ mod tests {
         let error =
             retry_while_taken(now, |_| pauses += 1, fails(io::ErrorKind::AddrInUse)).unwrap_err();
         assert_eq!((error.kind(), pauses), (io::ErrorKind::AddrInUse, 0));
-        assert!(error.to_string().contains("still taken"));
+        assert!(error.to_string().contains("another Netdata"));
 
         let other = retry_while_taken(
             later,
