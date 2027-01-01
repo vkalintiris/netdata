@@ -20,13 +20,13 @@ pub(crate) fn is_needed(script: &Path) -> bool {
     script.file_name() == Some(OsStr::new(SCRIPT))
 }
 
-/// The first `bash` that passes `is_new_enough`: from the directories of `path`, then from the usual places.
-pub(crate) fn find(path: &OsStr, is_new_enough: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+/// What `accept` makes of the first `bash` that it takes: from the directories of `path`, then from the usual places.
+pub(crate) fn find(path: &OsStr, accept: impl Fn(PathBuf) -> Option<PathBuf>) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join("bash"))
         .chain(PLACES.map(PathBuf::from))
-        .find(|bash| is_new_enough(bash))
+        .find_map(accept)
 }
 
 /// A line `exec 'SCRIPT' ...` with `bash` before the script. `None` for every other line, and for a Bash that has a
@@ -58,11 +58,11 @@ mod tests {
     #[test]
     fn the_path_comes_before_the_usual_places() {
         let path = OsStr::new("relative:/a:/b");
-        let found = find(path, |bash| bash.starts_with("/b"));
+        let found = find(path, |bash| bash.starts_with("/b").then_some(bash));
         assert_eq!(found, Some("/b/bash".into()));
-        let found = find(path, |bash| bash == Path::new(PLACES[0]));
+        let found = find(path, |bash| (bash == Path::new(PLACES[0])).then_some(bash));
         assert_eq!(found, Some(PLACES[0].into()));
-        assert_eq!(find(path, |bash| bash.is_relative()), None);
+        assert_eq!(find(path, |bash| bash.is_relative().then_some(bash)), None);
     }
 
     #[test]

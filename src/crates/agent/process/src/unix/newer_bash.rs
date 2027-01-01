@@ -2,11 +2,12 @@
 //! Finds the Bash of [`crate::bash`] on this machine, and says once when there is none.
 
 use std::borrow::Cow;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+use nd_sys::unix::{Pinned, open_directory_of_root};
 
 use crate::bash;
 
@@ -20,7 +21,8 @@ fn bash() -> Option<&'static Path> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let as_root = nix::unistd::geteuid().is_root();
         let found = bash::find(&path, |bash| {
-            (!as_root || is_of_root_alone(bash)) && is_new_enough(bash)
+            let bash = if as_root { of_root_alone(&bash)? } else { bash };
+            is_new_enough(&bash).then_some(bash)
         });
         match &found {
             Some(bash) => tracing::info!("alarm-notify.sh runs with {}", bash.display()),
@@ -39,13 +41,14 @@ fn bash() -> Option<&'static Path> {
     found.as_deref()
 }
 
-/// Root runs nothing that another user could change.
-fn is_of_root_alone(program: &Path) -> bool {
-    std::fs::canonicalize(program).is_ok_and(|real| {
-        real.ancestors().all(|part| {
-            std::fs::metadata(part).is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0)
-        })
-    })
+/// The path without links of a program that only root can change. Root runs nothing else, and it runs this path: a link
+/// on the way can be of another user, who could change it after the check.
+fn of_root_alone(program: &Path) -> Option<PathBuf> {
+    let real = program.canonicalize().ok()?;
+    let directory = open_directory_of_root(real.parent()?)?;
+    let (file, status) = Pinned::at(&directory, real.file_name()?).ok()?;
+    let only_root = status.st_uid == 0 && status.st_mode & 0o022 == 0 && !file.has_hidden_rights();
+    only_root.then_some(real)
 }
 
 /// Runs `program` to see whether it is Bash 4 or later.
@@ -100,12 +103,33 @@ pub(crate) fn with_interpreter(line: &[u8]) -> Cow<'_, [u8]> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     #[test]
     fn the_bash_of_apple_is_too_old() {
         assert!(!is_new_enough(Path::new("/bin/bash")));
         assert!(!is_new_enough(Path::new("/nonexistent/bash")));
-        assert!(is_of_root_alone(Path::new("/bin/bash")));
+    }
+
+    #[test]
+    fn root_gets_the_program_behind_a_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let link = directory.path().join("bash");
+        std::os::unix::fs::symlink("/bin/bash", &link).unwrap();
+        let real = Path::new("/bin/bash").canonicalize().unwrap();
+        assert_eq!(of_root_alone(&link), Some(real));
+    }
+
+    #[test]
+    fn root_takes_no_program_that_others_can_change() {
+        let directory = tempfile::tempdir().unwrap();
+        // as root the file is of root, and the mode of the directory decides
+        std::fs::set_permissions(directory.path(), Permissions::from_mode(0o777)).unwrap();
+        let program = directory.path().join("bash");
+        std::fs::write(&program, "").unwrap();
+        assert_eq!(of_root_alone(&program), None);
     }
 }
