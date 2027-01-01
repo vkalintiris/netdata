@@ -148,6 +148,7 @@ members = [
     "plugins/systemd-cat-native",
     "plugins/systemd-units-plugin",
     "plugins/user-names",
+    "plugins/windows-events-plugin",
     "plugins/xenstat-plugin",
 
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).

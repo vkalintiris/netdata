@@ -7806,6 +7806,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-events-plugin"
+version = "0.1.3"
+dependencies = [
+ "chrono",
+ "logs-query",
+ "nd-plugin",
+ "nd-sys",
+ "quick-xml 0.42.0",
+ "serde_json",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "windows-future"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
