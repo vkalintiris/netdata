@@ -143,9 +143,12 @@ fn the_journal_of_the_namespace() {
             ("MESSAGE", "two\nlines")
         ])
     );
-    let (in_file, data) = receive(&namespace);
-    assert!(in_file);
-    assert_eq!(fields(&data)["MESSAGE"], large);
+    // macOS has no such files, and no journal either
+    if cfg!(not(target_os = "macos")) {
+        let (in_file, data) = receive(&namespace);
+        assert!(in_file);
+        assert_eq!(fields(&data)["MESSAGE"], large);
+    }
     sender.join().unwrap();
 
     let env: BTreeMap<_, _> = logger.child_env().into_iter().collect();
@@ -178,6 +181,14 @@ fn syslog_gets_the_logfmt_line() {
     let tag = format!("netdata[{}]: time=", std::process::id());
     assert!(after_date.starts_with(&tag), "{text}");
     assert!(text.ends_with(" msg=careful"), "{text}");
+
+    // the kernel of FreeBSD may refuse it
+    if cfg!(not(target_os = "freebsd")) {
+        let long = "x".repeat(3000);
+        tracing::subscriber::with_default(logger.subscriber(), || tracing::warn!("{long}"));
+        let text = String::from_utf8(receive(&syslog).1).unwrap();
+        assert!(text.ends_with(&long), "{text}");
+    }
 }
 
 // the values a C program printed after the same settings, with facility "security" and level "warn"

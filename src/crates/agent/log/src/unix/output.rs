@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use nd_files::{Log, Stream};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::stat::{FileStat, fstat};
 
 /// The stderr that the process was given, once a log has taken its place.
 enum Given {
@@ -138,6 +139,21 @@ fn own_terminal(fd: BorrowedFd<'_>) -> Option<File> {
     })
 }
 
+/// The same for a pipe with a name, of which `poll` of macOS reports room that it does not have. `None` for one without a
+/// name, where the report is true.
+fn own_fifo(fd: BorrowedFd<'_>) -> Option<File> {
+    let is_fifo = |s: &FileStat| s.st_mode & libc::S_IFMT == libc::S_IFIFO;
+    let given = fstat(fd).ok().filter(is_fifo)?;
+    let own = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(nd_sys::unix::path_of(fd)?)
+        .ok()?;
+    // the name may belong to another one by now
+    let found = fstat(&own).ok()?;
+    ((found.st_dev, found.st_ino) == (given.st_dev, given.st_ino)).then_some(own)
+}
+
 /// Returns the bytes written: fewer than given when the disk is full or fails.
 fn write_regular(fd: BorrowedFd<'_>, data: &[u8]) -> usize {
     let mut written = 0;
@@ -159,8 +175,7 @@ fn write_line(
     line: &[u8],
     deadline: Instant,
 ) -> bool {
-    let regular =
-        nix::sys::stat::fstat(fd).is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFREG);
+    let regular = fstat(fd).is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFREG);
     if regular {
         let mut state = nd_base::lock(state);
         if state.cut && write_regular(fd, b"\n") == 1 {
@@ -175,17 +190,19 @@ fn write_line(
     let Some(mut state) = lock_before(state, deadline) else {
         return false;
     };
-    let terminal;
-    let fd = if fd.is_terminal() {
+    let own = if fd.is_terminal() {
+        let terminal = own_terminal(fd);
         // without one, writing could hang the daemon: the line is lost instead
-        let Some(file) = own_terminal(fd) else {
+        if terminal.is_none() {
             return false;
-        };
-        terminal = file;
-        terminal.as_fd()
+        }
+        terminal
+    } else if cfg!(target_os = "macos") {
+        own_fifo(fd)
     } else {
-        fd
+        None
     };
+    let fd = own.as_ref().map_or(fd, |own| own.as_fd());
     let deadline = if state.stalled {
         Instant::now()
     } else {

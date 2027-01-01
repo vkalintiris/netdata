@@ -170,12 +170,12 @@ impl Facility {
     pub fn name(self) -> &'static str {
         let code = usize::from(self.0);
         let index = match code {
-            12..16 => {
+            12..16 | 24.. => {
                 let mut of_system = SYSLOG_FACILITIES.iter();
                 let found = of_system.find(|(_, code)| *code == self.0);
                 return found.map_or("daemon", |(name, _)| name);
             }
-            16.. => code - 4,
+            16..24 => code - 4,
             _ => code,
         };
         FACILITIES.get(index).copied().unwrap_or("daemon")

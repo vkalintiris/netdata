@@ -7,7 +7,6 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 
 use nix::sys::signal::{Signal, killpg};
-use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
 use nix::unistd::Pid;
 use tokio::signal::unix::{Signal as Exits, SignalKind, signal};
 
@@ -73,7 +72,10 @@ impl Process {
         if state.reaped {
             return false;
         }
-        if let Err(e) = killpg(self.pid, signal) {
+        // macOS refuses a group in which only the zombie of the child is left
+        if let Err(e) = killpg(self.pid, signal)
+            && !self.is_zombie()
+        {
             // EPERM: a setuid helper that the daemon may not signal
             tracing::error!(
                 "cannot send {signal} to process group {}: {}",
@@ -102,11 +104,15 @@ impl Process {
         }
     }
 
+    /// Whether it has exited, and is not reaped yet.
+    fn is_zombie(&self) -> bool {
+        // an error is an exit too: there is no such child any more
+        nd_sys::unix::has_exited(self.pid.as_raw()).unwrap_or(true)
+    }
+
     fn try_reap(&self) -> Option<Ended> {
         let mut state = nd_base::lock(&self.state);
-        let peek = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
-        // an exit status that nix cannot name is an error here, and still an exit
-        if matches!(waitid(Id::Pid(self.pid), peek), Ok(WaitStatus::StillAlive)) {
+        if !self.is_zombie() {
             return None;
         }
         // The group goes with its leader, while the zombie still keeps the group id from being reused. Whatever

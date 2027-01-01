@@ -85,6 +85,40 @@ async fn a_child_starts_clean() {
     assert!(!numbers.clone().any(|fd| fd >= 100), "{files}");
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_child_starts_clean() {
+    let spawner = spawner();
+    let leak = std::fs::File::open("/etc/passwd").unwrap();
+    let inherited = nix::fcntl::fcntl(&leak, nix::fcntl::FcntlArg::F_DUPFD(100)).unwrap();
+    assert!(inherited >= 100 && leak.as_raw_fd() < 100);
+    for stderr in [nd_process::Stderr::Null, nd_process::Stderr::Inherit] {
+        let mut list = Command::new("ls");
+        list.arg("/dev/fd").stderr(stderr);
+        // 3 is the directory that ls reads
+        assert_eq!(output(&spawner, list).await, "0\n1\n2\n3\n");
+    }
+    let child = spawner.spawn(&Command::shell("sleep 60")).unwrap();
+    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+    let group = nix::unistd::getpgid(Some(pid)).unwrap();
+    assert_eq!(group, pid, "the child leads its process group");
+
+    // nothing tells the signals of a process that are blocked or ignored, so each has to work; the runtime of Rust ignores PIPE
+    let mut mask = nix::sys::signal::SigSet::empty();
+    mask.add(Signal::SIGTERM);
+    mask.thread_block().unwrap();
+    let mut children = Vec::new();
+    for signal in [Signal::SIGTERM, Signal::SIGPIPE] {
+        let kill = format!("kill -s {} $$", signal.as_str().trim_start_matches("SIG"));
+        children.push((signal, spawner.spawn(&Command::shell(kill)).unwrap()));
+    }
+    mask.thread_unblock().unwrap();
+    for (signal, mut child) in children {
+        let status = child.wait().await.status.unwrap();
+        assert_eq!(status.signal(), Some(signal as i32));
+    }
+}
+
 #[tokio::test]
 async fn arguments_and_environment() {
     let spawner = spawner();
@@ -257,16 +291,18 @@ async fn run_once_limits() {
         "killed and reaped before returning"
     );
 
-    // releases of FreeBSD before 15 have no `setsid`
-    const NEW_SESSION: &str = if cfg!(target_os = "freebsd") {
+    // releases of FreeBSD before 15 have no `setsid`, nor has macOS, whose shell can at least give it a group of its own
+    const NEW_GROUP: &str = if cfg!(target_os = "freebsd") {
         "daemon"
+    } else if cfg!(target_os = "macos") {
+        "set -m;"
     } else {
         "setsid"
     };
     // a process outside the group keeps the pipe open: the time limit still holds
     let other = dir.path().join("o");
     let script = format!(
-        "{NEW_SESSION} sh -c 'echo $$ >{}; exec sleep 5' & sleep 0.2",
+        "{NEW_GROUP} sh -c 'echo $$ >{}; exec sleep 5' & sleep 0.2",
         other.display()
     );
     let result = spawner.run(Command::shell(script), small).await;

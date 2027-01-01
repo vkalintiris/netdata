@@ -94,5 +94,8 @@ pub const DEADLY_SIGNALS: &[libc::c_int] = &[
     libc::SIGXFSZ,
 ];
 
+/// The flag of `posix_spawn()` that closes in the child all that it is not given. Only macOS has one.
+pub const SPAWN_CLOSES_OTHERS: Option<libc::c_int> = None;
+
 /// Those of them that a stack without room raises. Their handler needs a stack of its own.
 pub const OVERFLOW_SIGNALS: &[libc::c_int] = &[libc::SIGSEGV];

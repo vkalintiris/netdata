@@ -66,6 +66,7 @@ pub(super) fn spawn(command: &Command) -> io::Result<Spawned> {
             .into())
     };
 
+    let mut inherited = Vec::new();
     let mut stdin = None;
     if command.stdin {
         let (read, write) = io::pipe()?;
@@ -82,7 +83,7 @@ pub(super) fn spawn(command: &Command) -> io::Result<Spawned> {
             give(write.into(), 1)?;
             stdout = Some(OwnedFd::from(read));
         }
-        Stdout::Inherit => {}
+        Stdout::Inherit => inherited.push(1),
     }
     let mut stderr = None;
     match &command.stderr {
@@ -92,21 +93,22 @@ pub(super) fn spawn(command: &Command) -> io::Result<Spawned> {
             give(write.into(), 2)?;
             stderr = Some((name.clone(), OwnedFd::from(read)));
         }
-        Stderr::Inherit => {}
+        Stderr::Inherit => inherited.push(2),
     }
 
+    let only_theirs = descriptors::give_nothing_else(&mut actions, &inherited)?;
     let mut attr = PosixSpawnAttr::init()?;
     attr.set_flags(
         PosixSpawnFlags::POSIX_SPAWN_SETPGROUP
             | PosixSpawnFlags::POSIX_SPAWN_SETSIGDEF
-            | PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK,
+            | PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK
+            | only_theirs,
     )?;
     attr.set_pgroup(Pid::from_raw(0))?;
     // an ignored signal and a blocked one both survive exec
     attr.set_sigmask(&SigSet::empty())?;
     attr.set_sigdefault(&SigSet::all())?;
 
-    descriptors::close_others_on_exec();
     let pid = if program.as_os_str().as_bytes().contains(&b'/') {
         posix_spawn(path.as_c_str(), &actions, &attr, &argv, &envp)
     } else {

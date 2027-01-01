@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The logs in the way of Linux and FreeBSD; `windows.rs` has the same names.
+//! The logs in the way of Linux, FreeBSD and macOS; `windows.rs` has the same names.
 
+#[cfg(not(target_os = "macos"))]
+mod memfd;
+/// macOS has neither such files nor a journal, which is the only one to take them.
+#[cfg(target_os = "macos")]
+mod memfd {
+    pub(super) fn send_memfd(
+        _: &std::os::unix::net::UnixDatagram,
+        _: &[u8],
+        _: bool,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
 mod output;
 mod service;
 

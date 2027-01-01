@@ -41,6 +41,7 @@ pub async fn output(spawner: &Spawner, command: Command) -> String {
 }
 
 /// The state of a process and its parent. Not every system has `/proc`, nor every container `ps`.
+#[cfg(not(target_os = "macos"))]
 fn state_and_parent(pid: i32) -> Option<(String, i32)> {
     let text = if std::path::Path::new("/proc/self/stat").exists() {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -52,6 +53,14 @@ fn state_and_parent(pid: i32) -> Option<(String, i32)> {
     };
     let mut words = text.split_whitespace();
     Some((words.next()?.to_owned(), words.next()?.parse().ok()?))
+}
+
+/// The same. `ps` is setuid root on macOS, and does not run where such programs may not.
+#[cfg(target_os = "macos")]
+fn state_and_parent(pid: i32) -> Option<(String, i32)> {
+    let (parent, is_zombie) = nd_sys::macos::parent_and_is_zombie(pid)?;
+    let state = if is_zombie { "Z" } else { "R" };
+    Some((state.to_owned(), parent.cast_signed()))
 }
 
 /// Running, or a zombie that nobody reaped.

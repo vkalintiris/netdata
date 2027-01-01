@@ -51,8 +51,8 @@ pub use machine::{
 };
 pub use pinned::Pinned;
 pub use process::{
-    anonymous_memory, is_single_threaded, memory_of_process, open_files, peak_memory, thread_id,
-    thread_name, thread_processor_time, thread_stack_size, threads,
+    anonymous_memory, is_single_threaded, memory_of_process, open_files, parent_and_is_zombie,
+    peak_memory, thread_id, thread_name, thread_processor_time, thread_stack_size, threads,
 };
 pub use sched::{scheduler, set_scheduler};
 pub use semaphore::{semaphore_limits, semaphores_used};
@@ -110,6 +110,10 @@ pub const DEADLY_SIGNALS: &[libc::c_int] = &[
     // the instruction `brk`: libraries of Apple end a process so
     libc::SIGTRAP,
 ];
+
+/// The flag of `posix_spawn()` that closes in the child all that it is not given by an action, also what another thread opens
+/// meanwhile.
+pub const SPAWN_CLOSES_OTHERS: Option<libc::c_int> = Some(libc::POSIX_SPAWN_CLOEXEC_DEFAULT);
 
 /// Those of them that a stack without room raises. Their handler needs a stack of its own.
 pub const OVERFLOW_SIGNALS: &[libc::c_int] = &[libc::SIGSEGV, libc::SIGBUS];

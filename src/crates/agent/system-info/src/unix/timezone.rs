@@ -11,6 +11,12 @@ use jiff::tz::TimeZone;
 use crate::timezone::{info_at, is_name_byte};
 
 const ZONEINFO: &str = "/usr/share/zoneinfo/";
+/// What comes before the name in the link `/etc/localtime`. On macOS that leads to `/var/db/timezone/zoneinfo/`.
+const BEFORE_NAME: &str = if cfg!(target_os = "macos") {
+    "/zoneinfo/"
+} else {
+    ZONEINFO
+};
 /// `FILENAME_MAX` of C, which bounds the file of a name.
 const NAME_MAX: u64 = 4096;
 /// Zone files are a few KiB; more than this is not read.
@@ -64,9 +70,9 @@ pub(crate) fn detect_name(sources: &Sources) -> Option<String> {
         .and_then(|target| {
             let target = target.into_os_string().into_vec();
             let at = target
-                .windows(ZONEINFO.len())
-                .position(|w| w == ZONEINFO.as_bytes())?;
-            let name = target.get(at + ZONEINFO.len()..)?.to_vec();
+                .windows(BEFORE_NAME.len())
+                .position(|w| w == BEFORE_NAME.as_bytes())?;
+            let name = target.get(at + BEFORE_NAME.len()..)?.to_vec();
             (!name.is_empty()).then_some(name)
         });
     let raw = match from_link {

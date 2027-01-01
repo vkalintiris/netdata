@@ -36,12 +36,12 @@ pub use crate::system::{
 
 // this process and its children
 pub use crate::system::{
-    SCHED_BATCH, SCHED_IDLE, has_rights_of_its_file, oom_score, scheduler, set_oom_score,
-    set_scheduler,
+    SCHED_BATCH, SCHED_IDLE, SPAWN_CLOSES_OTHERS, has_rights_of_its_file, oom_score, scheduler,
+    set_oom_score, set_scheduler,
 };
 pub use environment::clear_environment;
 pub use limits::set_open_files_limits;
-pub use process::wait_raw;
+pub use process::{has_exited, wait_raw};
 pub use sched::priorities;
 pub use semaphore::NamedSemaphore;
 pub use user::{Identity, NotBecome, become_user, groups_of};

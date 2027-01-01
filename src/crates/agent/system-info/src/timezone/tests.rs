@@ -85,7 +85,12 @@ fn the_name_comes_from_the_link_then_from_the_file() {
     assert_eq!(detect_name(sources).as_deref(), Some("Europe/Athens"));
 
     std::fs::remove_file(&sources.localtime).unwrap();
-    symlink("/usr/share/zoneinfo/Asia/Kolkata", &sources.localtime).unwrap();
+    let database = if cfg!(target_os = "macos") {
+        "/var/db/timezone/zoneinfo"
+    } else {
+        "/usr/share/zoneinfo"
+    };
+    symlink(format!("{database}/Asia/Kolkata"), &sources.localtime).unwrap();
     assert_eq!(detect_name(sources).as_deref(), Some("Asia/Kolkata"));
 }
 

@@ -1,13 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The two system calls that `nix` cannot make, see `nd-sys`.
+//! What a child gets of the descriptors of the daemon, and how it is reaped.
 
 use std::io;
+use std::os::fd::RawFd;
 
+use nix::spawn::{PosixSpawnFileActions, PosixSpawnFlags};
 use nix::unistd::Pid;
+
+/// Lets a child have only what `actions` give it, and the streams of the daemon that it shall inherit.
+pub(crate) fn give_nothing_else(
+    actions: &mut PosixSpawnFileActions,
+    inherited: &[RawFd],
+) -> io::Result<PosixSpawnFlags> {
+    let Some(flag) = nd_sys::unix::SPAWN_CLOSES_OTHERS else {
+        close_others_on_exec();
+        return Ok(PosixSpawnFlags::empty());
+    };
+    for &stream in inherited {
+        actions.add_dup2(stream, stream)?;
+    }
+    Ok(PosixSpawnFlags::from_bits_retain(flag as _))
+}
 
 /// Marks every descriptor above stderr to be closed by `exec`. What the daemon opens itself is marked already; this
 /// covers what it inherited and what C libraries open. It runs in the daemon, so nothing may be closed here.
-pub(crate) fn close_others_on_exec() {
+fn close_others_on_exec() {
     // fails on Linux older than 5.11, and on FreeBSD 14
     if nd_sys::unix::close_range_on_exec(3, u32::MAX).is_err() {
         mark_open_on_exec();

@@ -199,7 +199,7 @@ fn plugin() -> ! {
 #[cfg(unix)]
 fn nothing_else_is_left() {
     assert_eq!(std::env::vars_os().count(), 0);
-    let open = std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count);
+    let open = nd_sys::unix::open_descriptors().len();
     assert!(open < 12, "{open} descriptors");
 }
 

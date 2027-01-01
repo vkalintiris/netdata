@@ -33,6 +33,19 @@ pub(crate) fn time_of(who: UsageWho) -> Option<(u64, u64)> {
     Some((user, system))
 }
 
+/// Whether a child has exited and waits to be reaped. An error when there is no such child. `nix` has no `waitid()` for macOS.
+pub fn has_exited(pid: i32) -> io::Result<bool> {
+    let look = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: a structure of integers and pointers may be all zeros.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a valid place for what waitid writes.
+    match unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, look) } {
+        // for a child that runs, macOS writes nothing and the others write zero
+        0 => Ok(info.si_signo != 0),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// Reaps an exited child and returns its raw wait status. `nix::sys::wait` cannot give the status of a child killed
 /// by a real time signal.
 pub fn wait_raw(pid: i32) -> io::Result<i32> {
@@ -59,6 +72,23 @@ mod tests {
         // the harness itself has another one
         assert!(!crate::is_single_threaded());
         assert!(clear_environment().is_err());
+    }
+
+    #[test]
+    fn a_child_is_seen_to_exit_before_it_is_reaped() {
+        use crate::unix::has_exited;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        assert!(!has_exited(pid).unwrap());
+        drop(child.stdin.take());
+        while !has_exited(pid).unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(has_exited(pid).unwrap(), "it was only looked at");
+        assert!(child.wait().unwrap().success());
+        assert!(has_exited(pid).is_err());
     }
 
     #[test]

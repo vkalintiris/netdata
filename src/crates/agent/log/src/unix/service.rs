@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The journal and syslog: sockets that take one datagram for each line.
 
-use std::io::{self, IoSlice};
-use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
+use std::io;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::FileTypeExt as _;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
@@ -10,10 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use nd_text::datetime;
-use nix::fcntl::{FcntlArg, SealFlag, fcntl};
-use nix::sys::memfd::{MFdFlags, memfd_create};
-use nix::sys::socket::{ControlMessage, MsgFlags, send, sendmsg};
+use nix::sys::socket::{MsgFlags, send};
 
+use super::memfd::send_memfd;
 use crate::config::Config;
 use crate::field::{Field, Record, Value};
 use crate::format;
@@ -133,6 +132,10 @@ impl Connection {
     }
 }
 
+/// The longest datagram that is tried, in bytes.
+#[cfg(target_os = "macos")]
+const LONGEST: usize = 1 << 16;
+
 pub(crate) struct Datagrams {
     socket: UnixDatagram,
     path: PathBuf,
@@ -144,6 +147,9 @@ impl Datagrams {
         let socket = UnixDatagram::unbound()?;
         socket.connect(path)?;
         socket.set_write_timeout(Some(STALL))?;
+        // without it macOS refuses a line of more than 2 KiB
+        #[cfg(target_os = "macos")]
+        nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::SndBuf, &LONGEST)?;
         Ok(Self {
             socket,
             path: path.to_path_buf(),
@@ -203,50 +209,18 @@ fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<Datagrams> {
 
 /// Sends one datagram. With `wait` false, a full socket fails at once.
 fn send_datagram(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::Result<()> {
-    let mut flags = MsgFlags::MSG_NOSIGNAL;
-    if !wait {
-        flags |= MsgFlags::MSG_DONTWAIT;
-    }
-    send(socket.as_raw_fd(), data, flags)?;
+    send(socket.as_raw_fd(), data, flags(wait))?;
     Ok(())
 }
 
-/// A memory file with `data`, that nothing can change any more and that children do not inherit.
-fn sealed_memfd(data: &[u8]) -> io::Result<OwnedFd> {
-    let flags = MFdFlags::MFD_ALLOW_SEALING | MFdFlags::MFD_CLOEXEC;
-    let memfd = memfd_create(c"journald", flags)?;
-    let mut rest = data;
-    while !rest.is_empty() {
-        let n = nix::unistd::write(memfd.as_fd(), rest)?;
-        rest = rest.get(n..).unwrap_or_default();
+pub(super) fn flags(wait: bool) -> MsgFlags {
+    // `nix` does not have it for macOS
+    let flags = MsgFlags::from_bits_retain(libc::MSG_NOSIGNAL);
+    if wait {
+        flags
+    } else {
+        flags | MsgFlags::MSG_DONTWAIT
     }
-    // journald before version 255 takes no file that could still be sealed further
-    let seals = SealFlag::F_SEAL_SEAL
-        | SealFlag::F_SEAL_SHRINK
-        | SealFlag::F_SEAL_GROW
-        | SealFlag::F_SEAL_WRITE;
-    fcntl(memfd.as_fd(), FcntlArg::F_ADD_SEALS(seals))?;
-    Ok(memfd)
-}
-
-/// Passes `data` to the journal in a sealed memory file, for what does not fit in a datagram.
-fn send_memfd(socket: &UnixDatagram, data: &[u8], wait: bool) -> io::Result<()> {
-    let memfd = sealed_memfd(data)?;
-
-    let fds = [memfd.as_raw_fd()];
-    let mut flags = MsgFlags::MSG_NOSIGNAL;
-    if !wait {
-        flags |= MsgFlags::MSG_DONTWAIT;
-    }
-    let empty: [IoSlice<'_>; 0] = [];
-    sendmsg::<()>(
-        socket.as_raw_fd(),
-        &empty,
-        &[ControlMessage::ScmRights(&fds)],
-        flags,
-        None,
-    )?;
-    Ok(())
 }
 
 /// The native protocol of the journal.
@@ -285,16 +259,4 @@ fn syslog_date(usec: u64) -> String {
         .unwrap_or(&"Jan");
     let day: u32 = part(8..10).parse().unwrap_or(1);
     format!("{month} {day:>2} {}", part(11..19))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_memory_file_is_not_inherited() {
-        let memfd = sealed_memfd(b"MESSAGE=x\n").unwrap();
-        let flags = fcntl(memfd.as_fd(), FcntlArg::F_GETFD).unwrap();
-        assert_ne!(flags & libc::FD_CLOEXEC, 0);
-    }
 }

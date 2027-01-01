@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The part of the crate for Linux and FreeBSD; `windows.rs` has the same names.
+//! The part of the crate for Linux, FreeBSD and macOS; `windows.rs` has the same names.
 #![allow(unsafe_code)]
 
 use std::{
@@ -98,6 +98,12 @@ pub(crate) fn only_root_changes(directory: &Path) -> bool {
 
 /// Whether others may change a directory although its mode says no. On Linux the mode tells it.
 #[cfg(target_os = "linux")]
+fn may_have_hidden_rights(_: &Path) -> bool {
+    false
+}
+
+/// `open_directory_of_root` has looked at the access lists of all of them.
+#[cfg(target_os = "macos")]
 fn may_have_hidden_rights(_: &Path) -> bool {
     false
 }

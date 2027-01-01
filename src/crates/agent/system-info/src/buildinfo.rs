@@ -105,7 +105,7 @@ const BUILT_IN: &[BuildSlot] = {
 };
 
 /// The collectors in the daemon for one system.
-const OF_SYSTEM: [(BuildSlot, &str); 8] = {
+const OF_SYSTEM: [(BuildSlot, &str); 9] = {
     use BuildSlot as S;
     [
         (S::PluginLinuxCgroups, "Linux"),
@@ -115,6 +115,7 @@ const OF_SYSTEM: [(BuildSlot, &str); 8] = {
         (S::PluginTimex, "Linux"),
         (S::PluginFreebsd, "FreeBSD"),
         (S::PluginTimex, "FreeBSD"),
+        (S::PluginTimex, "MacOS"),
         (S::PluginWindows, "Windows"),
     ]
 };
