@@ -16,7 +16,7 @@ use nd_text::JsonWriter;
 use crate::{
     functions::{Sources, now, placements},
     limits::{Limits, Stop},
-    table,
+    system, table,
 };
 use group::Group;
 
@@ -160,7 +160,10 @@ fn table(
         View::Aggregated => 4,
         View::Detailed => groups.len(),
     };
-    table::group_by(&mut json, groups.split_at(count).0);
+    table::group_by(
+        &mut json,
+        &[groups.split_at(count).0, system::MORE_GROUPS].concat(),
+    );
     Ok(json)
 }
 

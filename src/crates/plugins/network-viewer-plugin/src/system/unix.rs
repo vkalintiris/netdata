@@ -3,6 +3,15 @@
 
 use std::path::PathBuf;
 
+use nd_text::fields::FieldOptions;
+
+use crate::table::VISIBLE;
+
+/// How the columns are shown with what the kernel measures on a socket.
+pub const MEASURED: FieldOptions = VISIBLE;
+
+pub const MORE_GROUPS: &[(&str, &str)] = &[];
+
 /// The file with the names of the ports.
 pub fn services_file() -> PathBuf {
     "/etc/services".into()

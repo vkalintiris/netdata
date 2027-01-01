@@ -16,13 +16,12 @@ use std::{
 };
 
 use nd_collect_framework::Stop;
+use nd_sys::windows::install_root;
 use windows_sys::Win32::{
     Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
     Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
     System::Console::{STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle},
 };
-
-use crate::environment::below_install_directory;
 
 /// The stdin that [`leave_nothing_of_the_caller`] took.
 static STDIN: Mutex<Option<File>> = Mutex::new(None);
@@ -104,12 +103,11 @@ pub(crate) fn stderr_is_journal(_: Option<&str>) -> bool {
 
 /// A directory of the build, which is written as on Unix, is below the install directory.
 pub(crate) fn build_dir(path: PathBuf) -> PathBuf {
-    let program = std::env::current_exe().ok();
-    let program = program.as_ref().and_then(|program| program.to_str());
-    let below = program
-        .zip(path.to_str())
-        .and_then(|(program, path)| below_install_directory(program, path));
-    below.map_or(path, PathBuf::from)
+    let below = path.to_str().and_then(|path| path.strip_prefix('/'));
+    match below.zip(install_root()) {
+        Some((below, root)) => Path::new(root).join(below.replace('/', "\\")),
+        None => path,
+    }
 }
 
 /// Nobody asks: no caller has fewer rights than the program.

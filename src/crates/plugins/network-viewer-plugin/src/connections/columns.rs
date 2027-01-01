@@ -7,6 +7,7 @@ use super::{View, row::Row};
 use crate::{
     cell::{Cell, Get},
     cgroup::{FIELDS, PlacementField},
+    system,
     table::{Column, DESCENDING, HIDDEN, STICKY, TEXT, VISIBLE, WIDE},
     words::{UNKNOWN, direction_name, process_name, state_name},
 };
@@ -44,7 +45,7 @@ const fn number(key: &'static str, name: &'static str, units: &'static str) -> F
         sort: DESCENDING,
         summary: FieldSummary::Max,
         filter: FieldFilter::Range,
-        ..text(key, name, VISIBLE)
+        ..text(key, name, system::MEASURED)
     }
 }
 

@@ -33,6 +33,10 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
 )]
 
+// only Windows needs it, and its tests run everywhere
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod aside;
 mod cell;
 mod cgroup;
 mod command_line;
@@ -90,13 +94,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // before `run`, which on Windows takes stdin away from all but the plugin itself
-    let payload = match &task {
-        Task::Test(test) if test.name == topology::NAME => {
-            Some(command_line::read_payload(std::io::stdin().lock()))
-        }
-        _ => None,
-    };
     run(&ABOUT, |mut plugin| {
         let kept = match plugin.read_options("netdata.conf") {
             true => {
@@ -109,7 +106,7 @@ fn main() {
         let sources = Sources::new(plugin.host_prefix.clone(), &plugin.environment, kept);
         let sources = Arc::new(sources.map_err(End::failed)?);
         match task {
-            Task::Test(test) => once::test(&plugin, &sources, &test, payload),
+            Task::Test(test) => once::test(&plugin, &sources, &test),
             Task::Debug => once::debug(&plugin, &sources),
             Task::Collect => {
                 plugin.arguments(|_, _| Ok(false))?;

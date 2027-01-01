@@ -37,6 +37,8 @@ fn finds_a_connection_and_its_listener() {
     let (accepted, _) = listener.accept().unwrap();
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     caller.write_all(b"unread").unwrap();
+    // a loaded system may deliver it a while after the write returns
+    accepted.peek(&mut [0]).unwrap();
 
     for &netlink in WAYS {
         let query = Query {

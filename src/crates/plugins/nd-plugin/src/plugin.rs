@@ -333,6 +333,12 @@ impl Plugin {
         host_path(&self.host_prefix, path)
     }
 
+    /// The stdin of the program, for one that answers a question from there and ends. The modules and Functions of
+    /// [`Plugin::collect`] need it for themselves. Take it only here: on Windows [`std::io::stdin`] is empty after the start.
+    pub fn take_stdin(&self) -> io::Result<File> {
+        system::take_stdin()
+    }
+
     /// Reads the options of an ini file, that of the user or else the one that came with Netdata. False when there is none:
     /// then all options have their defaults.
     pub fn read_options(&mut self, file: &str) -> bool {

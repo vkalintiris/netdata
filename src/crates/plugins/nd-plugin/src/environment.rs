@@ -164,22 +164,6 @@ impl Environment {
     }
 }
 
-/// `path`, written as on Unix, below the install directory of Windows, which `program` tells: it is in `usr\bin` or in
-/// `usr\libexec\netdata\plugins.d` of it. None when it is elsewhere, as in a tree of a build, or the path is one of Windows.
-#[cfg(any(windows, test))]
-pub(crate) fn below_install_directory(program: &str, path: &str) -> Option<String> {
-    let below = path.strip_prefix('/')?;
-    let (directory, _) = program.rsplit_once('\\')?;
-    let root = [r"\usr\libexec\netdata\plugins.d", r"\usr\bin"]
-        .iter()
-        .find_map(|tail| {
-            let at = directory.len().checked_sub(tail.len())?;
-            let (root, end) = directory.split_at_checked(at)?;
-            end.eq_ignore_ascii_case(tail).then_some(root)
-        })?;
-    Some(format!(r"{root}\{}", below.replace('/', "\\")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,22 +241,5 @@ mod tests {
         // on Windows they inherit the rest
         #[cfg(windows)]
         assert_eq!(get("PATH"), None);
-    }
-
-    #[test]
-    fn the_directories_of_windows_are_found_from_the_program() {
-        let config = |program| below_install_directory(program, "/etc/netdata");
-        let found = Some(r"C:\Program Files\Netdata\etc\netdata".into());
-        for program in [
-            r"C:\Program Files\Netdata\usr\libexec\netdata\plugins.d\x.plugin.exe",
-            r"C:\Program Files\Netdata\USR\bin\x.exe",
-        ] {
-            assert_eq!(config(program), found);
-        }
-        assert_eq!(config(r"C:\build\target\debug\x.plugin.exe"), None);
-        assert_eq!(
-            below_install_directory(r"C:\n\usr\bin\x.exe", r"D:\etc"),
-            None
-        );
     }
 }

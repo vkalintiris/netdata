@@ -44,9 +44,16 @@ impl Row {
     }
 
     /// Whether a process of the id of this row that started at `started` can be its maker. An id is used again soon after
-    /// its process ended, while its sockets may stay.
+    /// its process ended, while connections that it closed stay until the other side agrees.
+    ///
+    /// The times are compared only for these. When somebody sets the clock back, a process seems to start after its sockets.
     pub fn may_be_of(&self, started: u64) -> bool {
-        self.pid != 0 && (self.created == 0 || started <= self.created)
+        let is_closed = matches!(
+            state(self.state),
+            State::FinWait1 | State::FinWait2 | State::Closing | State::LastAck | State::Close
+        );
+        let may_be_left = self.protocol == Protocol::Tcp && is_closed;
+        self.pid != 0 && (!may_be_left || self.created == 0 || started <= self.created)
     }
 }
 
@@ -112,10 +119,13 @@ mod tests {
 
     #[test]
     fn a_process_that_started_after_the_socket_did_not_make_it() {
-        let made = row(Protocol::Tcp, 5, 8, 100);
-        assert!(made.may_be_of(100) && made.may_be_of(1));
-        assert!(!made.may_be_of(101));
-        assert!(row(Protocol::Tcp, 5, 8, 0).may_be_of(101));
+        let closed = row(Protocol::Tcp, 7, 8, 100);
+        assert!(closed.may_be_of(100) && closed.may_be_of(1));
+        assert!(!closed.may_be_of(101));
+        assert!(row(Protocol::Tcp, 7, 8, 0).may_be_of(101));
+        // somebody has these open, so the id is right whatever the clock says
+        assert!(row(Protocol::Tcp, 5, 8, 100).may_be_of(101));
+        assert!(row(Protocol::Udp, 0, 8, 100).may_be_of(101));
         // a connection that waits for its end has no process
         assert!(!row(Protocol::Tcp, 11, 0, 0).may_be_of(0));
     }

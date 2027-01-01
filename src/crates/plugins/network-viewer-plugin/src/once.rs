@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Answers on stdout without a daemon, for people and scripts.
 
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use nd_plugin::{Answer, End, Plugin};
 
 use crate::{
-    command_line::Test, connections, functions::Sources, limits::Limits, system, topology,
+    command_line::{Test, read_payload},
+    connections,
+    functions::Sources,
+    limits::Limits,
+    system, topology,
 };
 
 /// How long `debug` waits for its answers.
 const PATIENCE: Duration = Duration::from_secs(600);
 
 /// The answer of one Function, and nothing around it.
-pub fn test(
-    plugin: &Plugin,
-    sources: &Sources,
-    test: &Test,
-    payload: Option<io::Result<Vec<u8>>>,
-) -> Result<(), End> {
+pub fn test(plugin: &Plugin, sources: &Sources, test: &Test) -> Result<(), End> {
     let answer = match test.name {
         topology::NAME => {
-            let payload = payload.unwrap_or_else(|| Ok(Vec::new()));
+            let payload = plugin.take_stdin().and_then(read_payload);
             let payload = payload.map_err(End::failed)?;
             let limits = Limits::new(test.timeout);
             topology::answer_within(sources, &test.words, Some(&payload), &limits)

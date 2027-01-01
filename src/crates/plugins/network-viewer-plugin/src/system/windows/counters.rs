@@ -3,6 +3,7 @@
 //! from PDH, because the registry puts their values under the wrong counters on some builds.
 
 use std::collections::HashMap;
+use std::error::Error;
 use std::time::{Duration, Instant};
 
 use nd_perfdata::{Block, Names, Sample};
@@ -21,8 +22,9 @@ const TRANSPORTS: [(&str, &[&str], &str); 4] = [
 const SHARES: &str = "SMB Server Shares";
 const SHARE_COUNTERS: [&str; 3] = ["Received Bytes/sec", "Sent Bytes/sec", "Tree Connect Count"];
 
+#[derive(Default)]
 pub struct Counters {
-    /// None when Windows does not tell the names of its counters.
+    /// None until Windows has told the names of its counters.
     names: Option<Names>,
     buffer: Vec<u8>,
     /// The samples of the last reading, by object and counter.
@@ -30,60 +32,40 @@ pub struct Counters {
     shares: Option<PdhCounters>,
     /// The running totals of the last reading, by share.
     totals: HashMap<String, Share>,
+    /// The last reading, and when it was.
     last: Option<(Instant, Vec<Row>)>,
 }
 
 impl Counters {
-    /// Reads once, so that the first answer has rates since now.
-    pub fn new() -> Self {
-        let mut counters = Self {
-            names: perf_names().ok().map(|bytes| Names::parse(&bytes)),
-            buffer: Vec::new(),
-            samples: HashMap::new(),
-            shares: None,
-            totals: HashMap::new(),
-            last: None,
-        };
-        counters.read(None);
-        counters.last = Some((Instant::now(), Vec::new()));
-        counters
-    }
-
-    /// Who asks again within a second gets the same ones.
+    /// The first time there are no rates. Who asks again within a second gets the same rows.
     pub fn rows(&mut self) -> Vec<Row> {
         let elapsed = self.last.as_ref().map(|(time, _)| time.elapsed());
         if let Some((_, rows)) = &self.last
             && elapsed.is_some_and(|elapsed| elapsed < SHORTEST)
-            && !rows.is_empty()
         {
             return rows.clone();
         }
-        let rows = self.read(elapsed);
+        let mut rows = self.transports().unwrap_or_else(|error| {
+            tracing::debug!("cannot read the counters of TCP and UDP: {error}");
+            Vec::new()
+        });
+        rows.extend(self.shares(elapsed));
         self.last = Some((Instant::now(), rows.clone()));
         rows
     }
 
-    fn read(&mut self, elapsed: Option<Duration>) -> Vec<Row> {
-        let mut rows = self.transports();
-        rows.extend(self.shares(elapsed));
-        rows
-    }
-
     /// A row for each object that the machine has.
-    fn transports(&mut self) -> Vec<Row> {
-        let Some(names) = &self.names else {
-            return Vec::new();
+    fn transports(&mut self) -> Result<Vec<Row>, Box<dyn Error>> {
+        let names = match &mut self.names {
+            Some(names) => names,
+            none => none.insert(Names::parse(&perf_names()?)),
         };
         let numbers: Vec<u32> = TRANSPORTS
             .iter()
             .filter_map(|(object, ..)| names.number(object))
             .collect();
-        if perf_data(&numbers, &mut self.buffer).is_err() {
-            return Vec::new();
-        }
-        let Ok(block) = Block::parse(&self.buffer) else {
-            return Vec::new();
-        };
+        perf_data(&numbers, &mut self.buffer)?;
+        let block = Block::parse(&self.buffer)?;
         let mut rows = Vec::new();
         for (at, (object, counters, family)) in TRANSPORTS.iter().enumerate() {
             let Ok(Some(found)) = block.object(names, object) else {
@@ -106,7 +88,7 @@ impl Counters {
             }
             rows.extend(Row::of_transport(family, &of_counters));
         }
-        rows
+        Ok(rows)
     }
 
     fn shares(&mut self, elapsed: Option<Duration>) -> Vec<Row> {
