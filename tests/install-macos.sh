@@ -435,7 +435,7 @@ install_tree() {
     }
     chmod 0755 "$tools"/*
     (cd "$SOURCE" && run env PATH="$tools:$PATH" TMPDIR="$STATE/tmp" NETDATA_BUILD_DIR="$STATE/no-build/" \
-        NETDATA_TEST_TREE="$tree" ./netdata-installer.sh --disable-telemetry --install-no-prefix "$PREFIX" --dont-wait "$@")
+        NETDATA_TEST_TREE="$tree" ./netdata-installer.sh --disable-telemetry --install-no-prefix "$PREFIX" --dont-wait)
 }
 
 # build_and_install C|Rust
