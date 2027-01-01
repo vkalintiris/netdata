@@ -18,7 +18,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
-use super::text::{until_zero, wide, wide_path};
+use super::{
+    check,
+    text::{until_zero, wide, wide_path},
+};
 
 const NAME: usize = MAX_PATH as usize + 1;
 
@@ -40,14 +43,6 @@ impl Drop for NoQuestions {
     fn drop(&mut self) {
         // SAFETY: the mode of before is not asked for
         unsafe { SetThreadErrorMode(self.before, ptr::null_mut()) };
-    }
-}
-
-/// 0 is a failure, as for most calls of Windows.
-fn check(result: i32) -> io::Result<()> {
-    match result {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
     }
 }
 

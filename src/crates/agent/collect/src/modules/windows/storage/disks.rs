@@ -9,14 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 
-use super::system;
 use crate::{
     ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, Value, dim,
     modules::{
         common::probe::{Call, Prober, Wait},
-        windows::{Collector, Env},
+        windows::{AllRows, Env},
     },
 };
 
@@ -310,8 +309,7 @@ impl<'a> Name<'a> {
 }
 
 pub(super) struct Disks {
-    query: Query,
-    disk: Reader,
+    counters: AllRows,
     models: Models,
     table: Table<Row>,
     disks: Devices<String, Charts<Row>>,
@@ -321,8 +319,7 @@ pub(super) struct Disks {
 impl Disks {
     pub(super) fn new(env: &Env, ask: AskModels) -> Self {
         Self {
-            query: env.shared().perflib.query(&[&PHYSICAL_DISK]),
-            disk: Reader::new(&PHYSICAL_DISK),
+            counters: AllRows::new(env, &PHYSICAL_DISK),
             models: Models::new(env, ask),
             table: env.table(&DISK),
             disks: Devices::default(),
@@ -331,25 +328,17 @@ impl Disks {
     }
 }
 
-impl Collector for Disks {
-    fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
-        Ok(Box::new(Self::new(env, system::models)))
-    }
-}
-
 impl Module for Disks {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            query,
-            disk,
+            counters,
             models,
             table,
             disks,
             all,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
         // without the object the charts stay and get a gap
-        let Some(rows) = disk.read(&snapshot)? else {
+        let Some(rows) = counters.read(cx)? else {
             return Ok(());
         };
         if let Some(total) = rows.iter().find(|row| row.is_total()) {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The free memory of each node.
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<Nodes>("PerflibNUMA");
@@ -35,8 +35,7 @@ static CHARTS: [ChartDef<Row>; 1] = [ChartDef {
 }];
 
 struct Nodes {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     table: Table<Row>,
     nodes: Devices<String, Charts<Row>>,
 }
@@ -44,8 +43,7 @@ struct Nodes {
 impl Collector for Nodes {
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&OBJECT]),
-            reader: Reader::new(&OBJECT),
+            counters: AllRows::new(env, &OBJECT),
             table: env.table(&CHARTS),
             nodes: Devices::default(),
         }))
@@ -55,14 +53,12 @@ impl Collector for Nodes {
 impl Module for Nodes {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            query,
-            reader,
+            counters,
             table,
             nodes,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
         // without the object the charts stay and get a gap
-        let Some(rows) = reader.read(&snapshot)? else {
+        let Some(rows) = counters.read(cx)? else {
             return Ok(());
         };
         nodes.scan(|nodes| {

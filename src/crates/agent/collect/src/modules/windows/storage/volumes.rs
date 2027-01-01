@@ -13,18 +13,15 @@ use std::{
 };
 
 use indexmap::IndexMap;
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 use nd_text::{PrefixMode, SimplePattern, pattern::Separators};
 
-use super::{
-    registry::{GRACE, Registry, Scan},
-    system,
-};
+use super::registry::{GRACE, Registry, Scan};
 use crate::{
     ChartDef, Charts, Cx, Failure, Instance, Module, Table, dim,
     modules::{
         common::probe::{Call, Prober, Wait},
-        windows::{Collector, Env, names},
+        windows::{AllRows, Env, names},
     },
 };
 
@@ -217,8 +214,7 @@ impl Volume {
 }
 
 pub(super) struct Volumes {
-    query: Query,
-    logical: Reader,
+    counters: AllRows,
     excluded: SimplePattern,
     table: Table<Space>,
     prober: Prober<dyn Machine>,
@@ -234,8 +230,7 @@ impl Volumes {
     pub(super) fn new(env: &Env, machine: Arc<dyn Machine>) -> Self {
         let option = env.options().text("exclude space metrics on paths", "");
         Self {
-            query: env.shared().perflib.query(&[&LOGICAL_DISK]),
-            logical: Reader::new(&LOGICAL_DISK),
+            counters: AllRows::new(env, &LOGICAL_DISK),
             excluded: SimplePattern::new(option, Separators::Whitespace, PrefixMode::Exact, false),
             table: env.table(&DISK_SPACE),
             prober: Prober::new(machine, env.stop().clone(), MAX_HELPERS),
@@ -282,12 +277,8 @@ impl Volumes {
     }
 
     /// What the performance counters say; None when they say nothing about any volume.
-    fn counted(
-        &mut self,
-        now: Duration,
-    ) -> Result<Option<IndexMap<String, Option<Space>>>, Failure> {
-        let snapshot = self.query.read(now)?;
-        let Some(rows) = self.logical.read(&snapshot)? else {
+    fn counted(&mut self, cx: &Cx<'_>) -> Result<Option<IndexMap<String, Option<Space>>>, Failure> {
+        let Some(rows) = self.counters.read(cx)? else {
             return Ok(None);
         };
         let named = rows.iter().filter(|row| !row.is_total()).filter_map(|row| {
@@ -326,18 +317,12 @@ impl Volumes {
     }
 }
 
-impl Collector for Volumes {
-    fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
-        Ok(Box::new(Self::new(env, system::machine())))
-    }
-}
-
 impl Module for Volumes {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let now = cx.tick.uptime;
         self.refresh(now);
         // without the counters the volumes themselves are asked nevertheless
-        let counted = self.counted(now);
+        let counted = self.counted(cx);
         let rows = counted.as_ref().ok().and_then(Option::as_ref);
 
         let in_rows = rows

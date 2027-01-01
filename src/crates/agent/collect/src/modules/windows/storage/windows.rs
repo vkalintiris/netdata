@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What Windows says about disks and volumes. Every call may hang.
+//! What Windows says about disks and volumes, and how their modules start. Every call may hang.
 
 use std::{io, os::windows::fs::MetadataExt, path::Path, sync::Arc};
 
@@ -9,21 +9,38 @@ use nd_sys::windows::{
 };
 
 use super::{
-    disks::Model,
+    disks::{Disks, Model},
     registry::{Scan, Shared, Volume},
-    volumes::{FileSystem, Look, Machine, OPTICAL, Space},
+    volumes::{FileSystem, Look, Machine, OPTICAL, Space, Volumes},
 };
+use crate::modules::windows::{Collector, Env, ModuleDef, windows_module};
+use crate::{Failure, Module};
+
+pub(in crate::modules::windows) const DISKS: ModuleDef = windows_module::<Disks>("PerflibStorage");
+pub(in crate::modules::windows) const VOLUMES: ModuleDef = ModuleDef {
+    job: "PerflibStorage volumes",
+    thread: "P[windows disks]",
+    ..windows_module::<Volumes>("PerflibStorage")
+};
+
+impl Collector for Disks {
+    fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
+        Ok(Box::new(Self::new(env, models)))
+    }
+}
+
+impl Collector for Volumes {
+    fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
+        Ok(Box::new(Self::new(env, Arc::new(Windows))))
+    }
+}
 
 /// The attribute of a directory that leads elsewhere.
 const REPARSE_POINT: u32 = 0x400;
 
-pub(super) fn models() -> io::Result<Vec<Model>> {
+fn models() -> io::Result<Vec<Model>> {
     let disks = disks()?.into_iter();
     Ok(disks.map(|disk| (disk.number, disk.model)).collect())
-}
-
-pub(super) fn machine() -> Arc<dyn Machine> {
-    Arc::new(Windows)
 }
 
 struct Windows;

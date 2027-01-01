@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The temperature of the thermal zones, which the firmware of some machines has.
 
-use nd_collect_framework::perf::{Object, Query, Reader};
+use nd_collect_framework::perf::Object;
 use nd_text::sanitize::fix_chart_name;
 
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Cx, Devices, DynChart, DynTable, Failure, Instance, Module, Value, dyn_dim};
 
 pub(super) const MODULE: ModuleDef = ModuleDef {
@@ -42,8 +42,7 @@ impl crate::Device for Zone {
 }
 
 struct ThermalZones {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     table: DynTable,
     zones: Devices<String, Zone>,
 }
@@ -53,8 +52,7 @@ impl Collector for ThermalZones {
 
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&OBJECT]),
-            reader: Reader::new(&OBJECT),
+            counters: AllRows::new(env, &OBJECT),
             table: env.dynamic(&CHART),
             zones: Devices::default(),
         }))
@@ -64,14 +62,12 @@ impl Collector for ThermalZones {
 impl Module for ThermalZones {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            query,
-            reader,
+            counters,
             table,
             zones,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
         // without the object the charts stay and get a gap
-        let Some(rows) = reader.read(&snapshot)? else {
+        let Some(rows) = counters.read(cx)? else {
             return Ok(());
         };
         zones.scan(|zones| {

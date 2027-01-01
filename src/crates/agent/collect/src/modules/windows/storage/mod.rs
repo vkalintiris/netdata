@@ -5,43 +5,12 @@
 
 mod disks;
 mod registry;
-/// What asks Windows.
-#[cfg(windows)]
-mod system;
-/// For the tests on other systems: a machine without disks.
-#[cfg(not(windows))]
-mod system {
-    use std::{io, path::Path, sync::Arc};
-
-    use super::{disks::Model, registry::Scan, volumes::Look, volumes::Machine};
-
-    struct Nothing;
-
-    impl Machine for Nothing {
-        fn scan(&self) -> io::Result<Scan> {
-            Ok(Scan::default())
-        }
-        fn look(&self, _: &Path) -> io::Result<Look> {
-            Err(io::ErrorKind::NotFound.into())
-        }
-    }
-
-    pub(super) fn machine() -> Arc<dyn Machine> {
-        Arc::new(Nothing)
-    }
-    pub(super) fn models() -> io::Result<Vec<Model>> {
-        Ok(Vec::new())
-    }
-}
 #[cfg(test)]
 mod tests;
 mod volumes;
 
-use super::{ModuleDef, windows_module};
+#[cfg(windows)]
+mod windows;
 
-pub(super) const DISKS: ModuleDef = windows_module::<disks::Disks>("PerflibStorage");
-pub(super) const VOLUMES: ModuleDef = ModuleDef {
-    job: "PerflibStorage volumes",
-    thread: "P[windows disks]",
-    ..windows_module::<volumes::Volumes>("PerflibStorage")
-};
+#[cfg(windows)]
+pub(super) use windows::{DISKS, VOLUMES};

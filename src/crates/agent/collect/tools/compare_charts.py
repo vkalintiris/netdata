@@ -57,6 +57,8 @@ PLUGINS = {"proc", "proc.plugin", "diskspace.plugin", "tc.plugin", "cgroups.plug
            "windows.plugin"}
 # as long as `record` takes them
 SNAPSHOTS = 45
+# what the data model of both puts into the name of a chart (`CHART_NAME` in nd-text); `record` writes names before that
+IN_NAMES = {**dict.fromkeys(map(ord, "\"$%&'*+=?@^`|"), "_"), ord(","): ".", ord("\\"): "/"}
 FIELDS = ["name", "context", "family", "title", "units", "plugin", "module", "priority", "type", "update_every"]
 
 
@@ -339,6 +341,7 @@ def differences(ours, theirs, options, configured, off, only, tolerance, stored)
             lines.append(f"{name}: only in {'C' if name in theirs else 'this'} ({chart['module']})")
             continue
         one, other = ours[name], theirs[name]
+        one["name"] = re.sub(" +", "_", one["name"].translate(IN_NAMES))
         lines += compare(name, {f: one[f] for f in FIELDS}, {f: other[f] for f in FIELDS})
         lines += compare(f"{name} label", one["labels"], other["labels"])
         variables, variables_of_c = one["variables"], other["variables"]

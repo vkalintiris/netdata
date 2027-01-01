@@ -10,7 +10,8 @@
 //!   and the defaults of C; where the charts have another name of the module, change the entry with
 //!   `ModuleDef { module: "GetSystemRam", ..windows_module::<Ram>("GetSystemRAM") }`.
 //! - [`Collector`] says how it starts and how often it collects. The option `update every` is read here, for all.
-//! - An object without instances is read by [`OneRow`], others by `perf::Query` and `perf::Reader`.
+//! - [`OneRow`] reads an object without instances, [`AllRows`] one with instances. A module with several objects reads them
+//!   at once, with one `perf::Query` and a `perf::Reader` for each, as `network`.
 //! - Use `Env`, `ModuleDef` and [`Shared`] of this module and not those of the crate, so that it compiles for the tests on
 //!   other systems.
 //! - **Charts that other systems have too** are in [`crate::common`]. Contexts, dimensions and labels are those of C.
@@ -27,8 +28,9 @@
 //! | 25500 | printers |
 //!
 //! **What asks Windows itself** is only compiled there. Put what decides, calculates and describes charts into files of its
-//! own, which the tests reach everywhere, and the calls with the `Collector` into one file behind `#[cfg(windows)]`; its
-//! line in [`ALL`] gets the same attribute. What may hang gets a thread: [`Env::spawn`], or another `thread` in the entry.
+//! own, which the tests reach everywhere, and the calls with the `Collector` and the entry into `windows.rs` beside them,
+//! behind `#[cfg(windows)]`; its line in [`ALL`] gets the same attribute. `power_supply` is the model; `tests::rig` starts
+//! such a module with a machine that the test makes up. What may hang gets a thread: [`Env::spawn`], or another `thread` in the entry.
 
 mod ad;
 mod adcs;
@@ -57,8 +59,6 @@ mod processor;
 mod ram;
 mod sensors;
 mod services;
-#[cfg(windows)]
-mod services_and_devices;
 mod smb;
 mod smb_client;
 mod storage;
@@ -94,17 +94,19 @@ pub const ALL: &[ModuleDef] = &[
     #[cfg(windows)]
     ram::MODULE,
     #[cfg(windows)]
-    services_and_devices::POWER_SUPPLY,
+    power_supply::MODULE,
     #[cfg(windows)]
-    services_and_devices::SENSORS,
+    sensors::MODULE,
     #[cfg(windows)]
-    services_and_devices::SERVICES,
+    services::MODULE,
     #[cfg(windows)]
     printers::MODULE,
     processes::MODULE,
     processor::MODULE,
     memory::MODULE,
+    #[cfg(windows)]
     storage::DISKS,
+    #[cfg(windows)]
     storage::VOLUMES,
     network::MODULE,
     #[cfg(windows)]
@@ -187,23 +189,36 @@ impl Module for Paced {
     }
 }
 
-/// An object that has no instances, such as `Memory`.
-struct OneRow {
+/// An object with instances, such as the disks.
+struct AllRows {
     query: Query,
     reader: Reader,
 }
 
-impl OneRow {
+impl AllRows {
     fn new(env: &Env, object: &'static Object) -> Self {
         Self {
             query: env.shared().perflib.query(&[object]),
             reader: Reader::new(object),
         }
     }
+    /// See [`Reader::read`]. None when this machine does not have the object.
+    fn read(&mut self, cx: &Cx<'_>) -> Result<Option<&[Row]>, Failure> {
+        let snapshot = self.query.read(cx.tick.uptime)?;
+        Ok(self.reader.read(&snapshot)?)
+    }
+}
+
+/// An object that has no instances, such as `Memory`.
+struct OneRow(AllRows);
+
+impl OneRow {
+    fn new(env: &Env, object: &'static Object) -> Self {
+        Self(AllRows::new(env, object))
+    }
     /// None when this machine does not have the object.
     fn read(&mut self, cx: &Cx<'_>) -> Result<Option<&Row>, Failure> {
-        let snapshot = self.query.read(cx.tick.uptime)?;
-        Ok(self.reader.read(&snapshot)?.and_then(<[Row]>::first))
+        Ok(self.0.read(cx)?.and_then(<[Row]>::first))
     }
 }
 

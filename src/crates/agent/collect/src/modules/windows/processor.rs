@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{
     ChartDef, Charts, Cx, Devices, Dim, Failure, Instance, Module, Table,
     common::{PROCESSES, Processes},
@@ -159,8 +159,8 @@ fn node_and_place(name: &str) -> Option<(u32, u32)> {
 }
 
 struct Processor {
-    by_node: (Query, Reader),
-    by_number: (Query, Reader),
+    by_node: AllRows,
+    by_number: AllRows,
     topology: fn() -> Option<Topology>,
     numbers: HashMap<(u32, u32), u32>,
     is_unmapped: bool,
@@ -172,12 +172,10 @@ struct Processor {
 
 impl Processor {
     fn new(env: &Env, topology: fn() -> Option<Topology>) -> Self {
-        let perflib = &env.shared().perflib;
-        let of = |object: &'static Object| (perflib.query(&[object]), Reader::new(object));
         let [interrupts, ..] = &PROCESSES;
         Self {
-            by_node: of(&BY_NODE),
-            by_number: of(&BY_NUMBER),
+            by_node: AllRows::new(env, &BY_NODE),
+            by_number: AllRows::new(env, &BY_NUMBER),
             topology,
             numbers: HashMap::new(),
             is_unmapped: false,
@@ -200,8 +198,8 @@ impl Collector for Processor {
 impl Module for Processor {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            by_node: (query, reader),
-            by_number: (other_query, other_reader),
+            by_node,
+            by_number,
             topology,
             numbers,
             is_unmapped,
@@ -210,13 +208,10 @@ impl Module for Processor {
             per_processor,
             processors,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
-        let mut rows = reader.read(&snapshot)?;
+        let mut rows = by_node.read(cx)?;
         let has_nodes = rows.is_some();
-        let other;
         if !has_nodes {
-            other = other_query.read(cx.tick.uptime)?;
-            rows = other_reader.read(&other)?;
+            rows = by_number.read(cx)?;
         }
         // without the objects the charts stay and get a gap
         let Some(rows) = rows else { return Ok(()) };

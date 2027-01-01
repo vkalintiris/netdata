@@ -9,6 +9,7 @@ mod accounts;
 mod adapters;
 mod battery;
 pub(crate) mod clock;
+mod devices;
 mod disks;
 mod hardware;
 mod install;
@@ -67,3 +68,11 @@ pub const BUILT_FOR: &str = "Windows";
 
 /// Whether systemd may run here, with `logind` and `systemctl`.
 pub const HAS_SYSTEMD: bool = false;
+
+/// What most calls of Windows return: 0 is a failure.
+fn check(result: i32) -> std::io::Result<()> {
+    match result {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}

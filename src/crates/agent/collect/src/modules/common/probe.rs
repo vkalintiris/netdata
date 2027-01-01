@@ -204,7 +204,12 @@ impl<F: ?Sized + Send + Sync + 'static> Prober<F> {
             return None;
         }
         let (work, queue) = mpsc::channel::<Work>();
-        let thread = std::thread::Builder::new().name("P[diskspace fs]".into());
+        // the name of the thread it works for
+        let name = std::thread::current()
+            .name()
+            .unwrap_or("P[calls]")
+            .to_owned();
+        let thread = std::thread::Builder::new().name(name);
         // it ends when its sender is gone, and is not waited for: it may hang
         match thread.spawn(move || queue.into_iter().for_each(|work| work())) {
             Ok(_) => {

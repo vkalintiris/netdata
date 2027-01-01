@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! How full each paging file is.
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 
-use super::{Collector, Env, ModuleDef, memory::PAGE_SIZE, names, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, memory::PAGE_SIZE, names, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<PagingFiles>("PerflibPagingFile");
@@ -49,8 +49,7 @@ static CHARTS: [ChartDef<Usage>; 1] = [ChartDef {
 }];
 
 struct PagingFiles {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     table: Table<Usage>,
     files: Devices<String, Charts<Usage>>,
 }
@@ -58,8 +57,7 @@ struct PagingFiles {
 impl Collector for PagingFiles {
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&OBJECT]),
-            reader: Reader::new(&OBJECT),
+            counters: AllRows::new(env, &OBJECT),
             table: env.table(&CHARTS),
             files: Devices::default(),
         }))
@@ -69,14 +67,12 @@ impl Collector for PagingFiles {
 impl Module for PagingFiles {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            query,
-            reader,
+            counters,
             table,
             files,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
         // Windows drops the object with the last paging file, so without it no file is left
-        let rows = reader.read(&snapshot)?.unwrap_or_default();
+        let rows = counters.read(cx)?.unwrap_or_default();
         files.scan(|files| {
             for row in rows.iter().filter(|row| !row.is_total()) {
                 // some machines name the files as the kernel does

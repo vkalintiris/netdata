@@ -6,6 +6,25 @@ use std::path::Path;
 use super::*;
 use crate::MemoryOptions;
 
+/// Never started, see [`rig`].
+struct NoMachine;
+
+impl Collector for NoMachine {
+    fn start(_: &Env) -> Result<Box<dyn Module>, Failure> {
+        Err(Failure::disable("only in a test"))
+    }
+}
+
+/// Runs a module whose entry exists only on Windows. `start` gives it a machine that the test makes up.
+pub(super) fn rig<'a>(
+    name: &'static str,
+    options: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    start: impl FnOnce(&Env) -> Result<Box<dyn Module>, Failure>,
+) -> Rig {
+    let module = windows_module::<NoMachine>(name);
+    Rig::start_with(&module, Path::new(""), options, start).unwrap()
+}
+
 /// The modules of C in their order: the option, whether it is on by default, and its `update every`.
 const OF_C: &[(&str, bool, u32)] = &[
     ("GetSystemUptime", true, 1),

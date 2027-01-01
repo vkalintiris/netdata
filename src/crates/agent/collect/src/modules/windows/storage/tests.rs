@@ -13,12 +13,11 @@ use nd_base::lock;
 use nd_collect_framework::perf::{CounterType, FakeObject};
 
 use super::{
-    DISKS, VOLUMES,
     disks::{Disks, Model},
     registry::{Scan, Volume},
     volumes::{FileSystem, Look, Machine, OPTICAL, Space, Volumes},
 };
-use crate::modules::windows::Rig;
+use crate::modules::windows::{Rig, tests};
 
 const SECOND: u64 = 10_000_000;
 
@@ -99,10 +98,9 @@ fn models() -> io::Result<Vec<Model>> {
 }
 
 fn disks() -> Rig {
-    Rig::start_with(&DISKS, Path::new(""), [], |env| {
+    tests::rig("PerflibStorage", [], |env| {
         Ok(Box::new(Disks::new(env, models)))
     })
-    .unwrap()
 }
 
 /// Collects until it is as wanted; the helper threads need a moment.
@@ -268,10 +266,10 @@ fn volumes(mounts: &[&str], options: &[(&str, &str, &str)]) -> (Rig, Arc<Fake>) 
         }
     });
     let machine = fake.clone();
-    let rig = Rig::start_with(&VOLUMES, Path::new(""), options.iter().copied(), |env| {
+    let rig = tests::rig("PerflibStorage", options.iter().copied(), |env| {
         Ok(Box::new(Volumes::new(env, machine)))
     });
-    (rig.unwrap(), fake)
+    (rig, fake)
 }
 
 /// Instances of the performance counters, each with 2 of 5 MiB free.
