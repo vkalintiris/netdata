@@ -108,3 +108,73 @@ jobs:
         if: needs.file-check.outputs.netflow == 'true'
         working-directory: src/crates
         run: cargo test --locked -p netflow-plugin
+
+  tests-macos: # The crates that run on macOS (Apple Silicon).
+    name: Rust workspace tests (macOS)
+    runs-on: macos-15
+    needs:
+      - file-check
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      DISABLE_TELEMETRY: 1
+      # Left out: crates for other systems. netipc: as on Linux. netflow-plugin: a step of its own.
+      # journal: its tests need file names that are not UTF-8 and gid 0 named root; only Linux's journal plugin uses it.
+      NOT_ON_MACOS: >-
+        apps-jvm cgroup-network debugfs-plugin ebpf-plugin ebpf-shm freeipmi-plugin hwmon journal local-listeners
+        netdata-claim netlink nfacct-plugin perf-plugin slabinfo-plugin systemd-journal-plugin systemd-units-plugin
+        windows-events-plugin xenstat-plugin netipc netflow-plugin
+    steps:
+      - name: Skip Check
+        id: skip
+        if: needs.file-check.outputs.run != 'true'
+        run: echo "SKIPPED"
+      - name: Checkout
+        if: needs.file-check.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install MSRV toolchain
+        if: needs.file-check.outputs.run == 'true'
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' src/crates/Cargo.toml)"
+          if [ -z "${msrv}" ]; then
+            echo "::error::rust-version not found in src/crates/Cargo.toml"
+            exit 1
+          fi
+          rustup toolchain install "${msrv}" --profile minimal --component clippy,rustfmt
+          echo "RUSTUP_TOOLCHAIN=${msrv}" >> "${GITHUB_ENV}"
+      - name: Cargo fmt
+        if: needs.file-check.outputs.run == 'true'
+        working-directory: src/crates
+        run: cargo fmt --all --check
+      - name: Cargo clippy
+        if: needs.file-check.outputs.run == 'true'
+        working-directory: src/crates
+        run: |
+          # No warnings in the daemon, the plugins and their libraries. Other crates (netipc, journal, OTel,
+          # NetFlow, PromQL) have old findings or were never linted.
+          packages="$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg skip " ${NOT_ON_MACOS} " '
+            .packages[]
+            | select(.manifest_path | test("/src/crates/(agent|plugins|netdata-plugin|logs-query|health-engine|alert-rules)/"))
+            | .name
+            | select(. as $name | $skip | contains(" \($name) ") | not)
+            | "--package=\(.)"')"
+          # shellcheck disable=SC2086 # one argument for each package
+          cargo clippy --locked --all-targets --no-deps ${packages} -- -D warnings
+      - name: Cargo test
+        if: needs.file-check.outputs.run == 'true'
+        working-directory: src/crates
+        run: |
+          cargo --version
+          excludes=()
+          for package in ${NOT_ON_MACOS}; do
+            excludes+=(--exclude "${package}")
+          done
+          cargo test --locked --workspace "${excludes[@]}"
+      - name: Test NetFlow
+        if: needs.file-check.outputs.netflow == 'true'
+        working-directory: src/crates
+        run: cargo test --locked -p netflow-plugin
+

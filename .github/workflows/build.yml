@@ -1672,6 +1672,9 @@ jobs:
   macos-build: # Test building on macOS
     name: Test building on macOS
     runs-on: ${{ matrix.runner }}
+    # The row with the Rust daemon and plugins is informational, like rust-daemon-build above. Do not make it required.
+    continue-on-error: ${{ matrix.rust == true }}
+    timeout-minutes: ${{ matrix.rust && 90 || 360 }}
     if: github.event_name != 'workflow_dispatch' && needs.file-check.outputs.skip-pr-build != 'true'
     needs:
       - file-check
@@ -1683,6 +1686,9 @@ jobs:
             runner: macos-15
           - name: macos-26-M1
             runner: macos-26
+          - name: macos-15-M1-rust # ENABLE_RUST_DAEMON and ENABLE_RUST_PLUGINS, for macOS 14.0 and later.
+            runner: macos-15
+            rust: true
     steps:
       - name: Skip Check
         id: skip
@@ -1711,8 +1717,17 @@ jobs:
       - name: Build from source
         id: build-source
         if: needs.file-check.outputs.run == 'true'
+        env:
+          NETDATA_CMAKE_OPTIONS: ${{ matrix.rust && '-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0' || '' }}
+          # No LTO in the Rust row: nothing of it ships, and the check below cannot read C objects built for LTO.
+          NETDATA_RUST_LTO: ${{ matrix.rust && 'Off' || env.NETDATA_RUST_LTO }}
         run: |
-          sudo --preserve-env=NETDATA_RUST_LTO bash ./netdata-installer.sh --install-no-prefix /usr/local/netdata --dont-wait --dont-start-it --one-time-build --enable-plugin-otel --disable-plugin-go --disable-plugin-scripts
+          sudo --preserve-env=NETDATA_RUST_LTO,NETDATA_CMAKE_OPTIONS bash ./netdata-installer.sh --install-no-prefix /usr/local/netdata --dont-wait --dont-start-it --one-time-build --enable-plugin-otel --disable-plugin-go --disable-plugin-scripts
+      - name: Check the oldest supported macOS
+        id: check-minos
+        if: needs.file-check.outputs.run == 'true' && matrix.rust
+        run: | # sudo: the setuid programs can be read only by root and the group netdata.
+          sudo ./packaging/check-macos-minos.sh 14.0 /usr/local/netdata ./build
       - name: Test ndsudo argument validation
         id: test-ndsudo
         if: needs.file-check.outputs.run == 'true' && matrix.name == 'macos-15-M1'
@@ -1733,11 +1748,22 @@ jobs:
       - name: Test Agent start up
         id: test-agent
         if: needs.file-check.outputs.run == 'true'
+        env:
+          RUST_ROW: ${{ matrix.rust }}
         run: |
           echo "::group::Netdata buildinfo"
           /usr/local/netdata/usr/sbin/netdata -W buildinfo
           echo "::endgroup::"
-          /usr/local/netdata/usr/sbin/netdata -D > ./netdata.log 2>&1 &
+          if [ "${RUST_ROW}" = "true" ]; then
+            /usr/local/netdata/usr/sbin/netdata -W buildinfo | grep -F -- -DENABLE_RUST_DAEMON=On
+            /usr/local/netdata/usr/sbin/netdata -W buildinfo | grep -F -- -DENABLE_RUST_PLUGINS=On
+            trap 'cat ./netdata.log' EXIT
+            # As root, as launchd starts it: it changes to the user netdata itself.
+            # shellcheck disable=SC2024 # the log is a file of the runner, not of root
+            sudo --preserve-env=DISABLE_TELEMETRY /usr/local/netdata/usr/sbin/netdata -D > ./netdata.log 2>&1 &
+          else
+            /usr/local/netdata/usr/sbin/netdata -D > ./netdata.log 2>&1 &
+          fi
           ./packaging/runtime-check.sh
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
@@ -1763,4 +1789,5 @@ jobs:
             && startsWith(github.ref, 'refs/heads/master')
             && github.event_name != 'pull_request'
             && github.repository == 'netdata/netdata'
+            && !matrix.rust
           }}
