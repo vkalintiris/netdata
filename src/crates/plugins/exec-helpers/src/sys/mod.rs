@@ -53,7 +53,7 @@ pub fn set_disposition(signal: Signal, disposition: Disposition) -> nix::Result<
 /// Gives all signals their usual effect.
 #[cfg(not(target_os = "linux"))]
 pub fn reset_dispositions() {
-    /// `_SIG_MAXSIG` of FreeBSD, where the real time signals are the upper half; `NSIG` of macOS, which has none.
+    /// `_SIG_MAXSIG` of FreeBSD, where the real time signals are the upper half; the last signal of macOS, which has none.
     const LAST: i32 = if cfg!(target_os = "freebsd") { 128 } else { 31 };
     // SAFETY: all zero is a valid value of this structure: SIG_DFL, no flags, an empty mask.
     let usual: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -91,7 +91,7 @@ fn environment_of_process() -> *mut *mut *mut c_char {
         }
         &raw mut environ
     }
-    // The variable is not for all programs there.
+    // macOS promises `environ` to the main program only, not to libraries.
     // SAFETY: the call has no preconditions, and its result is valid as long as the process.
     #[cfg(target_os = "macos")]
     unsafe {

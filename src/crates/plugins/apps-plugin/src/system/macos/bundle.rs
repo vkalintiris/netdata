@@ -52,7 +52,6 @@ mod tests {
 
     #[test]
     fn a_path_tells_the_group() {
-        let contents = "Contents/MacOS/x";
         let cases = [
             (
                 "/Applications/My Maker.app/Contents/MacOS/Maker",
@@ -102,7 +101,7 @@ mod tests {
             "/opt/sbin/a",
             "/a/.app/b",
             "/Applications/apps/x",
-            contents,
+            "Contents/MacOS/x",
         ] {
             assert_eq!(group_of(path.as_bytes()), None, "{path}");
         }

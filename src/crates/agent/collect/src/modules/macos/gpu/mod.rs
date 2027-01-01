@@ -321,7 +321,7 @@ impl<S: Source> Gpu<S> {
             (IOHID, None)
         } else if self.smc.due(&cx.tick) {
             match self.source.smc_temperatures(&cx.tick) {
-                // the chart has a gap, and goes on with the graphics
+                // the chart has a gap, and goes on when the graphics have power again
                 Some(none) if none.is_empty() => {
                     self.temperature_misses = Misses::default();
                     return;

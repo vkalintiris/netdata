@@ -35,8 +35,9 @@ static WANTED: [Wanted; 3] = [
     },
 ];
 
-/// Seconds between two tries to open IOReport after an error, and between two looks for sensors when there are none.
+/// Seconds between two tries to open IOReport after an error.
 const RETRY_EVERY: u32 = 10;
+/// Seconds between two looks for sensors when there are none.
 const LOOK_EVERY: u32 = 300;
 
 /// What is open here.
@@ -50,7 +51,7 @@ struct Mac {
     look_for_keys: Every,
 }
 
-/// Why there is no count of the graphics, or its clocks.
+/// The clocks of the graphics. The error says why their use cannot be counted.
 fn clocks_of_this_mac() -> io::Result<Vec<f64>> {
     ioreport::check()?;
     let managers = iokit::services(c"AppleARMIODevice")?;

@@ -39,7 +39,7 @@ impl Own {
         SocketRates::default()
     }
 
-    /// Cgroups say it already.
+    /// Nothing here knows of services.
     pub fn name_groups(&self, _: &mut Placements) {}
 }
 

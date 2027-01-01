@@ -243,8 +243,8 @@ impl Module for Sum {
     }
 }
 
-/// The option of both modules is in the section of `sysctl`, as in C.
-fn bandwidth(env: &Env) -> Result<(), Failure> {
+/// Ends a module when `bandwidth` is off. Both have this option, in the section of `sysctl`.
+fn require_bandwidth(env: &Env) -> Result<(), Failure> {
     if env
         .section("plugin:macos:sysctl")
         .boolean("bandwidth", true)
@@ -260,7 +260,7 @@ fn module(env: &Env, read: Read) -> Result<Box<dyn Module>, Failure> {
         "disable by default network interfaces matching",
         "lo* awdl* llw* anpi* gif* bridge* ap*",
     );
-    bandwidth(env)?;
+    require_bandwidth(env)?;
     Ok(Box::new(Interfaces {
         read,
         excluded: SimplePattern::words(&excluded),
@@ -270,7 +270,7 @@ fn module(env: &Env, read: Read) -> Result<Box<dyn Module>, Failure> {
 }
 
 fn total(env: &Env, read: Read) -> Result<Box<dyn Module>, Failure> {
-    bandwidth(env)?;
+    require_bandwidth(env)?;
     Ok(Box::new(Sum {
         read,
         last: HashMap::new(),

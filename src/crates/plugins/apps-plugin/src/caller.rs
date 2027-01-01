@@ -33,7 +33,7 @@ impl Directory {
         })
     }
 
-    /// Nothing holds a directory without opening it here, and there are no services that need one.
+    /// macOS has no `O_PATH` to hold a directory with, and none of the services that would need one.
     #[cfg(target_os = "macos")]
     pub fn open(_path: &Path) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())

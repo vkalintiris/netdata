@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The counters of TCP, UDP, IP and ICMP, as `do_macos_sysctl()` charts them. One that the system does not give, as TCP
-//! to a process without root, has no charts: the others stay.
+//! The counters of TCP, UDP, IP and ICMP, each protocol from its own value of `sysctl()`. One that the system does not
+//! give, as TCP to a process without root, has no charts: the others stay.
 
 use nd_sys::macos::protocols::{self, Tcp, Udp};
 

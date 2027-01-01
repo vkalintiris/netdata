@@ -6,8 +6,9 @@ daemon runs a plugin is in [ARCHITECTURE.md](../agent/ARCHITECTURE.md), "Life of
 
 ## Programs
 
-Each crate has the name of its directory. "Rights" is how the program is installed on Linux; `caps` are file capabilities, and
-where they cannot be set the program is setuid root. "setuid" programs are owned `root:netdata` with mode 4750.
+Each crate has the name of its directory. "Rights" is how the program is installed on Linux, or on macOS when only macOS has
+it; `caps` are file capabilities, and where they cannot be set the program is setuid root. "setuid" programs are owned
+`root:netdata` with mode 4750.
 
 | Installed as | Crate | Collects or does | Systems | Rights, and what bounds them | Begin at |
 |---|---|---|---|---|---|

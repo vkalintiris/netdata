@@ -502,7 +502,7 @@ impl Account {
     /// The user of `[global] run as user`, if this process can become it.
     pub fn find(name: &str) -> Self {
         let user = look_up(name).and_then(|user| {
-            // macOS has no containers, where root may not do it. To ask for the groups would start a thread there too early
+            // only a container refuses this to root, and macOS has none; to ask for the groups would start a thread too early
             if !cfg!(target_os = "macos") && Uid::effective().is_root() && !user.uid.is_root() {
                 try_switch(&user)?;
             }

@@ -3,8 +3,12 @@
 //!
 //! A copy of a process that does not run a program is of little use there: the frameworks of Apple, which the collectors need,
 //! refuse to work in it. So a start without `-D` starts the program again with the same arguments, and that process is the
-//! daemon from the beginning. The first one waits until the daemon has opened what can fail, and ends as it did: whoever
-//! starts the daemon learns of a problem, as on other systems.
+//! daemon from the beginning. The first one waits until the daemon has opened what can fail, and ends with 0. When the daemon
+//! ends before that, the first one ends with the same code: whoever starts the daemon learns of a problem, as on other
+//! systems.
+//!
+//! In order: [`begin`] (is this the second process?), [`start`] (the first one stays in it), [`detach`] (the second one lets
+//! the first go).
 
 use std::fs::File;
 use std::io::{self, Read, Write};

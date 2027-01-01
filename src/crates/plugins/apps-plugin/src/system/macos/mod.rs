@@ -156,8 +156,9 @@ impl Process {
         }
     }
 
-    /// One that ends, or ended and waits for its parent. It has nothing any more, and nobody can ask what it did. `old` knows that from
-    /// the scan before. This must not get lost: the parent will have it too, and then it would count twice.
+    /// One that ends, or ended and waits for its parent. It has nothing any more, and nobody can ask what it did. `old`
+    /// knows that from the scan before. This must not get lost: the parent will have it too, and then it would count
+    /// twice.
     fn zombie(record: &processes::Process, old: Option<Self>) -> Self {
         let nothing = Usage {
             name: record.long_name(),

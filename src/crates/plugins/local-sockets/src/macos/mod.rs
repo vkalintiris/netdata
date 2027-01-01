@@ -17,6 +17,7 @@ use nd_sys::macos::sockets::{self, OpenSocket, Transport};
 use crate::by_process::{ByProcess, Holder, rank, state};
 use crate::{Entry, Error, Process, ProcessDetails, Protocol, Query, Queues, Report, State};
 
+/// There are no network namespaces here: all sockets are in this one.
 const NAMESPACE: u64 = 0;
 
 /// The longest name of a process that is shown, in bytes: what `ps` and other tools of the system show of many.

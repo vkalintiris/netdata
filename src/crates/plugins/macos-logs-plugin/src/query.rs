@@ -82,7 +82,7 @@ impl<S: LogStore> LogSource for Query<'_, S> {
                 .iter()
                 .any(|one| name.eq_ignore_ascii_case(one))
         };
-        // this has the patterns
+        // `includes` knows patterns such as `macos*`; the plain names are taken in any case
         selection.includes(source.groups, SOURCE_NAMES) || selection.names.iter().any(is_ours)
     }
 

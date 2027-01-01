@@ -246,7 +246,7 @@ fn a_source_that_is_gone_leaves_its_sensors_to_the_other() {
     assert_eq!(rig.recorder.live(), ["sensors.temperature_histogram"]);
 }
 
-/// As in C, which offers it only when it found a sensor.
+/// By the options alone; whether the machine has sensors, `register` asks the SMC.
 #[test]
 fn the_function_is_not_wanted_without_a_source() {
     let wanted = |options: &[(&str, &str, &str)]| {

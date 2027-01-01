@@ -83,9 +83,7 @@ fn read_roots(
     file: Option<&Path>,
     dirs: &[PathBuf],
 ) -> (Vec<CertificateDer<'static>>, Vec<String>) {
-    #[cfg(target_os = "macos")]
-    let named = file;
-    let file = file
+    let of_file = file
         .iter()
         .map(|f| rustls_native_certs::load_certs_from_paths(Some(f), None));
     let dirs = dirs
@@ -93,7 +91,7 @@ fn read_roots(
         .map(|d| rustls_native_certs::load_certs_from_paths(None, Some(d)));
     let mut certs = Vec::new();
     let mut problems = Vec::new();
-    for loaded in file.chain(dirs) {
+    for loaded in of_file.chain(dirs) {
         for error in &loaded.errors {
             problems.push(format!("cannot load a system certificate: {error}"));
         }
@@ -101,7 +99,7 @@ fn read_roots(
     }
     // a file of other text gives no error of its own, and an error of its content does not name it
     #[cfg(target_os = "macos")]
-    if let Some(file) = named.filter(|_| certs.is_empty()) {
+    if let Some(file) = file.filter(|_| certs.is_empty()) {
         problems.push(format!(
             "no certificate of an authority in '{}' or beside it: no server will be believed",
             file.display()

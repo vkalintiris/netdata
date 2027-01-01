@@ -1082,7 +1082,7 @@ mod tests {
         // the parent of a directory of the user is judged by itself
         place.link("dir/../..", "up");
         let above = fs::metadata(place.at("up")).unwrap().uid();
-        // on macOS each user has an own directory for temporary files
+        // on macOS that parent is the user's own: each user has a directory for temporary files
         if above != place.user.uid {
             assert!(place.log("up/nd-log-test-never-made", place.user).is_err());
         }

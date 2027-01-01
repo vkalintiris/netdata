@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The journal and syslog: sockets that take one datagram for each line. On macOS a function of the system takes them.
+//! The journal and syslog: sockets that take one datagram for each line. On macOS, lines for the usual socket of syslog go
+//! to a function of the system instead.
 
 #[cfg(target_os = "macos")]
 use std::ffi::CString;

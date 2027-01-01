@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What is different on macOS: the start in the background, the limit of open files, the signals.
+//! What is different on macOS: the start in the background, the limit of open files, the signals, the nice level.
 
 use super::*;
 
@@ -60,7 +60,8 @@ fn the_nice_level_is_as_configured() {
     let running = agent.start();
     // SAFETY: only numbers
     let level = unsafe { libc::getpriority(libc::PRIO_PROCESS, running.child.id()) };
-    assert_eq!(level, own + 7);
+    // the daemon goes no higher, and the test itself may run with a high level
+    assert_eq!(level, (own + 7).min(19));
     assert!(running.stop(Signal::SIGTERM).success());
 }
 

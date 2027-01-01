@@ -5,6 +5,9 @@
 //! of the machine its temperatures and the sum of its power. Options give each sensor a chart, and the Function `sensors`
 //! shows all. Each has some texts ([`Seen`]) that [`kind`] makes from its name.
 //!
+//! At each pass [`system`] reads a source, and each of its values becomes a [`Seen`]. [`Sensors::pass`] keeps for each
+//! sensor what outlives a pass ([`Known`]): its chart and its row of the Function. The summaries are made of all of those.
+//!
 //! Many sensors are in both places. A temperature is taken from IOHID, where it has a name, and a voltage or a current from
 //! the SMC, where its format is known. What the module of the graphics has is left out.
 

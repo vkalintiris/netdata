@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The health of NVMe drives, from their SMART logs.
+//! The health of NVMe drives, from their SMART logs. Now and then the drives are looked up in the registry of devices; at
+//! each sample each of them is read, and its log becomes the values of its charts ([`KINDS`]).
 
 use std::io;
 
