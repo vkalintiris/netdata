@@ -150,7 +150,9 @@ fn values_come_from_the_build_the_system_and_the_runtime() {
 #[test]
 fn the_install_type_file_is_read() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(InstallType::read(dir.path()), InstallType::default());
+    let without = InstallType::read(dir.path());
+    let known = cfg!(windows).then_some("netdata_installer.exe");
+    assert_eq!(without.install_type.as_deref(), known);
     std::fs::write(
         dir.path().join(".install-type"),
         "INSTALL_TYPE='kickstart-static'\nPREBUILT_ARCH='x86_64' \nOTHER='x'\n",

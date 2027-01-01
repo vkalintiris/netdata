@@ -7,6 +7,7 @@ use std::path::Path;
 use nd_text::{JsonOptions, JsonWriter};
 
 use crate::info::{SystemField, SystemInfo};
+use crate::system;
 
 mod table;
 
@@ -174,7 +175,10 @@ pub struct InstallType {
 impl InstallType {
     /// `get_install_type_internal()`: lines such as `INSTALL_TYPE='custom'`.
     pub fn read(user_config_dir: &Path) -> Self {
-        let mut found = Self::default();
+        let mut found = Self {
+            install_type: system::INSTALL_TYPE.map(str::to_owned),
+            ..Self::default()
+        };
         let file = user_config_dir.join(".install-type");
         let Ok(text) = nd_files::read(&file, INSTALL_TYPE_FILE_MAX) else {
             return found;

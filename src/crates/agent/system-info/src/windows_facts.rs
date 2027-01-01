@@ -2,9 +2,13 @@
 //! What is said about a machine with Windows, from what Windows tells. The names and values are those of the C daemon, byte
 //! for byte. [`crate::windows`] asks the questions.
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
 use crate::info::SystemInfo;
 use crate::runtime::RuntimeDetection;
 use crate::script::StartupAnswer;
+use crate::timezone::info_at;
 
 /// What `SOFTWARE\Microsoft\Windows NT\CurrentVersion` says. A value that is not there is empty or zero.
 #[derive(Default)]
@@ -196,7 +200,7 @@ impl Version {
 
 /// The hypervisor that a text of the firmware names.
 fn hypervisor(text: &str) -> &'static str {
-    const NAMES: [(&str, &str); 15] = [
+    const NAMES: [(&str, &str); 14] = [
         ("vmware", "vmware"),
         ("virtualbox", "oracle"),
         ("innotek", "oracle"),
@@ -211,8 +215,6 @@ fn hypervisor(text: &str) -> &'static str {
         ("virtual machine", "microsoft"),
         ("hyper-v", "microsoft"),
         ("microsoft hv", "microsoft"),
-        // only the empty text gets here with nothing to name it
-        ("", UNKNOWN),
     ];
     if text.is_empty() {
         return NONE;
@@ -493,6 +495,16 @@ pub(crate) fn zone_of_windows<'a>(mapping: &'a str, zone: &str, region: &str) ->
         }
     }
     best.map(|(_, name)| name)
+}
+
+/// The abbreviation and offset of a zone for a machine whose clock leaves out summer time: those after the next change back.
+pub(crate) fn without_summer_time(zone: &TimeZone, now: i64) -> Option<(String, i32)> {
+    let now = Timestamp::from_second(now).ok()?;
+    if !zone.to_offset_info(now).dst().is_dst() {
+        return info_at(zone, now.as_second());
+    }
+    let back = zone.following(now).find(|next| !next.dst().is_dst())?;
+    Some((back.abbreviation().to_string(), back.offset().seconds()))
 }
 
 #[cfg(test)]

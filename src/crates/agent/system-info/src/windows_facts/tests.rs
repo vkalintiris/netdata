@@ -359,3 +359,13 @@ fn zones_of_windows_by_region() {
         assert_eq!(zone_of_windows(broken, "UTC", ""), None, "{broken}");
     }
 }
+
+#[test]
+fn a_clock_without_summer_time() {
+    let zone = TimeZone::posix("PST8PDT,M3.2.0,M11.1.0").unwrap();
+    // July and December of 2026
+    for now in [1_783_000_000, 1_797_000_000] {
+        let standard = Some(("PST".to_owned(), -8 * 3600));
+        assert_eq!(without_summer_time(&zone, now), standard);
+    }
+}

@@ -8,13 +8,14 @@ use std::path::PathBuf;
 use std::ptr;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
-use nd_sys::windows::registry::text;
+use nd_sys::windows::registry::{number, text};
 use windows_sys::Win32::Globalization::{GEO_ISO2, GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID};
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
 use crate::timezone::{info_at, is_name_byte};
-use crate::windows_facts::zone_of_windows;
+use crate::windows_facts::{without_summer_time, zone_of_windows};
 
+const SETTINGS: &str = r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation";
 /// The table is some hundred KiB.
 const MAPPING_MAX: u64 = 4 * 1024 * 1024;
 
@@ -36,11 +37,7 @@ impl Sources {
 
     /// The zone of the machine. `TZ` does not name it on Windows.
     pub(crate) fn current_name(&self, _tz: Option<&str>) -> Option<String> {
-        let zone = text(
-            r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation",
-            "TimeZoneKeyName",
-        )
-        .ok()?;
+        let zone = text(SETTINGS, "TimeZoneKeyName").ok()?;
         let mapping = nd_files::read_text(&self.mapping, MAPPING_MAX).ok()?;
         let name: String = zone_of_windows(&mapping, &zone, &region())?
             .bytes()
@@ -56,7 +53,12 @@ impl Sources {
             .get(name)
             .or_else(|_| TimeZone::posix(name))
             .ok()?;
-        info_at(&zone, now)
+        // the setting is that of the machine, and not of another zone that the user configured
+        if has_no_summer_time() && self.current_name(None).is_some_and(|own| own == name) {
+            without_summer_time(&zone, now)
+        } else {
+            info_at(&zone, now)
+        }
     }
 
     pub(crate) fn local_at(&self, now: i64) -> Option<(String, i32)> {
@@ -78,6 +80,11 @@ fn region() -> String {
     // with the zero at the end
     let length = usize::try_from(written).unwrap_or(0).saturating_sub(1);
     String::from_utf16_lossy(buffer.get(..length).unwrap_or_default())
+}
+
+/// Whether somebody switched off that the clock follows summer time.
+fn has_no_summer_time() -> bool {
+    number(SETTINGS, "DynamicDaylightTimeDisabled").is_ok_and(|disabled| disabled != 0)
 }
 
 /// Seconds east of UTC now.

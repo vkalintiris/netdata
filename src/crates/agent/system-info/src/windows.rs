@@ -9,6 +9,7 @@ pub(crate) mod timezone;
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::oneshot;
 
@@ -17,16 +18,31 @@ use crate::runtime::RuntimeDetection;
 use crate::script::{SCRIPT_TIMEOUT, ScriptError, StartupAnswer};
 use crate::windows_facts::Facts;
 
-/// Asks on a thread of its own: a dead disk or service must not hold up the daemon, nor its stop.
+/// What C reports of every agent on Windows, where no installer writes the file.
+pub(crate) const INSTALL_TYPE: Option<&str> = Some("netdata_installer.exe");
+
+/// Somebody still waits for an answer of Windows.
+static IS_ASKING: AtomicBool = AtomicBool::new(false);
+
+/// Asks on a thread of its own: a dead disk must not hold up the daemon, nor its stop. There is one such thread at most,
+/// however long a disk is dead.
 async fn facts() -> Result<Facts, ScriptError> {
+    if IS_ASKING.swap(true, Ordering::AcqRel) {
+        return Err(ScriptError::Deadline);
+    }
     let (sender, receiver) = oneshot::channel();
     std::thread::Builder::new()
         .name("system-info".to_owned())
         .spawn(move || {
+            let facts = machine::facts();
+            IS_ASKING.store(false, Ordering::Release);
             // nobody waits for it any more after the time limit
-            let _ = sender.send(machine::facts());
+            let _ = sender.send(facts);
         })
-        .map_err(ScriptError::Spawn)?;
+        .map_err(|e| {
+            IS_ASKING.store(false, Ordering::Release);
+            ScriptError::Spawn(e)
+        })?;
     tokio::time::timeout(SCRIPT_TIMEOUT, receiver)
         .await
         .map_err(|_| ScriptError::Deadline)?
