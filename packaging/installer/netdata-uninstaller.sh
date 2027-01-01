@@ -689,8 +689,10 @@ pidisnetdata() {
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
   elif [ "$(uname -s)" = "Darwin" ]; then
-    # safe_pidof gives everything with netdata in its name there.
-    [ -n "$1" ] && [ "$(ps -o comm= -p "$1")" = "${NETDATA_PREFIX}/usr/sbin/netdata" ]
+    # safe_pidof gives everything with netdata in its name there. ps shows the name as it was typed, lsof the real path.
+    [ -n "$1" ] || return 1
+    [ "$(ps -o comm= -p "$1")" = "${NETDATA_PREFIX}/usr/sbin/netdata" ] && return 0
+    /usr/sbin/lsof -a -p "$1" -d txt -Fn 2> /dev/null | grep -qxF "n${NETDATA_PREFIX}/usr/sbin/netdata"
     return
   fi
   return 0
@@ -700,7 +702,8 @@ launchd_service_loaded() {
   launchctl print system/com.github.netdata > /dev/null 2>&1
 }
 
-# launchctl returns before the agent has ended. launchd kills it after the ExitTimeOut of the plist, 150 seconds.
+# launchctl returns before the agent has ended. launchd kills it after the ExitTimeOut of the plist, 150 seconds, so this
+# waits a little longer.
 unload_launchd_service() {
   launchd_service_loaded || return 0
   launchctl bootout system/com.github.netdata 2> /dev/null
@@ -788,7 +791,7 @@ stop_all_netdata() {
         sleep 5
       fi
     elif [ "${uname}" = "Darwin" ]; then
-      # Without success noted, an agent that was started by hand is stopped below.
+      # stop_success stays 0, so that an agent that was started by hand is stopped below.
       if ! unload_launchd_service; then
         error "launchd still has the service com.github.netdata. Nothing was removed."
         trap - EXIT

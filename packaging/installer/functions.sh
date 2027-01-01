@@ -957,8 +957,10 @@ pidisnetdata() {
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
   elif [ "$(uname -s)" = "Darwin" ]; then
-    # safe_pidof gives everything with netdata in its name there.
-    [ -n "$1" ] && [ "$(ps -o comm= -p "$1")" = "${NETDATA_PREFIX}/usr/sbin/netdata" ]
+    # safe_pidof gives everything with netdata in its name there. ps shows the name as it was typed, lsof the real path.
+    [ -n "$1" ] || return 1
+    [ "$(ps -o comm= -p "$1")" = "${NETDATA_PREFIX}/usr/sbin/netdata" ] && return 0
+    /usr/sbin/lsof -a -p "$1" -d txt -Fn 2> /dev/null | grep -qxF "n${NETDATA_PREFIX}/usr/sbin/netdata"
     return
   fi
   return 0
@@ -1119,8 +1121,8 @@ restart_netdata() {
   # more here, and no second one is started beside it.
   if [ "$(uname -s)" = "Darwin" ] && [ "${UID}" -eq 0 ] &&
     launchctl print system/com.github.netdata > /dev/null 2>&1; then
-    # shellcheck disable=SC2086
-    run ${NETDATA_INSTALLER_START_CMD}
+    # The start command may still be the one from before the service was loaded, which fails now.
+    run launchctl kickstart system/com.github.netdata
     sleep 5
     [ -n "$(netdata_pids)" ] && return 0
     warning "launchd has loaded the Netdata service, but the agent does not run."

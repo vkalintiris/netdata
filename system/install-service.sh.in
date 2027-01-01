@@ -713,7 +713,7 @@ darwin_running() {
 }
 
 # launchctl returns before the agent has ended, and the service cannot be loaded again until then. launchd kills the
-# agent after the ExitTimeOut of the plist, 150 seconds.
+# agent after the ExitTimeOut of the plist, 150 seconds, so this waits a little longer.
 darwin_unload() {
   darwin_loaded || return 0
   launchctl bootout "${DARWIN_SERVICE}" 2>/dev/null || true
@@ -733,7 +733,8 @@ install_darwin_service() {
     exit 4
   fi
 
-  # Loading the service starts the agent. One that runs is left alone, and has the new file from the next boot on.
+  # Loading the service starts the agent. One that runs is left alone, and has the new file from the next boot on. A
+  # service without a running agent is unloaded, so that the next load reads the new file.
   if [ "${START}" -eq 0 ]; then
     darwin_running || darwin_unload
     return 0

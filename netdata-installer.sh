@@ -677,7 +677,7 @@ fi
 # this script runs as root, where Homebrew refuses to operate. These checks
 # are macOS-only by design — on every other platform the plugin stays opt-in
 # and toolchain resolution is left to CMake/Corrosion, exactly as before.
-# Only the Rust daemon, when asked for, is checked on every platform.
+# The Rust daemon and plugins, when asked for, are checked on every platform.
 
 required_rust_version() {
   grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
