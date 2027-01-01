@@ -20,6 +20,11 @@ pub const DIRECTORIES: &[&str] = &[
     "/usr/sbin",
     "/usr/local/bin",
     "/usr/local/sbin",
+    // those of MacPorts, whose files belong to root
+    #[cfg(target_os = "macos")]
+    "/opt/local/bin",
+    #[cfg(target_os = "macos")]
+    "/opt/local/sbin",
     // Homebrew's. What is there usually belongs to a user and is refused, but then with the reason.
     #[cfg(target_os = "macos")]
     "/opt/homebrew/bin",

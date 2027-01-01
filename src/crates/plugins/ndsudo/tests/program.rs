@@ -189,3 +189,26 @@ mod tegrastats {
         }
     }
 }
+
+/// The plugin of the C daemon asks for these, and that daemon can run with the Rust plugins.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_c_daemon_can_read_thermal_pressure() {
+    for (name, variable, line) in [
+        (
+            "powermetrics-thermal-smc-gpu",
+            "--sampleWindowMs",
+            "-n 1 -i 1000 -s thermal,smc,gpu_power -f plist",
+        ),
+        (
+            "powermetrics-thermal-loop",
+            "--sampleIntervalMs",
+            "-b 0 -i 1000 -s thermal -f plist",
+        ),
+    ] {
+        let output = ndsudo(&["--test", name, variable, "1000"]);
+        let said = String::from_utf8_lossy(&output.stderr).replace('\'', "");
+        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        assert!(said.contains(line), "{name}: {said}");
+    }
+}

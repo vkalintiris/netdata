@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The table of all that `ndsudo` runs. The Go collectors know the names and the variables.
-//! It is the same on all systems, and programs that a system does not have are not found there. The `powermetrics-*`
-//! commands of C are left out: the plugin for macOS reads thermal pressure without root.
+//! It is the same on all systems, and programs that a system does not have are not found there. Only the `powermetrics-*`
+//! commands are for macOS alone: our daemon does not need them there, but the C daemon does, which can run with the Rust
+//! plugins too.
 
 use std::ops::RangeInclusive;
 
@@ -63,12 +64,70 @@ pub fn variable_in(word: &str) -> Option<&str> {
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
     let java: &[Command] = if JAVA_HELPER.is_empty() { &[] } else { &JAVA };
-    COMMANDS.iter().chain(java)
+    COMMANDS.iter().chain(OF_MACOS).chain(java)
 }
 
 pub fn find(name: &str) -> Option<&'static Command> {
     all().find(|command| command.name == name)
 }
+
+#[cfg(target_os = "macos")]
+const POWERMETRICS: Programs = Programs::Trusted("/usr/bin/powermetrics");
+
+/// Thermal pressure for the C daemon. Those that end in `-loop` run until the daemon stops them.
+#[cfg(target_os = "macos")]
+const OF_MACOS: &[Command] = &[
+    Command {
+        name: "powermetrics-thermal-smc-gpu",
+        programs: POWERMETRICS,
+        template: "-n 1 -i {{sampleWindowMs}} -s thermal,smc,gpu_power -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal-gpu",
+        programs: POWERMETRICS,
+        template: "-n 1 -i {{sampleWindowMs}} -s thermal,gpu_power -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal-smc",
+        programs: POWERMETRICS,
+        template: "-n 1 -i {{sampleWindowMs}} -s thermal,smc -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal",
+        programs: POWERMETRICS,
+        template: "-n 1 -i {{sampleWindowMs}} -s thermal -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal-smc-gpu-loop",
+        programs: POWERMETRICS,
+        template: "-b 0 -i {{sampleIntervalMs}} -s thermal,smc,gpu_power -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal-gpu-loop",
+        programs: POWERMETRICS,
+        template: "-b 0 -i {{sampleIntervalMs}} -s thermal,gpu_power -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal-smc-loop",
+        programs: POWERMETRICS,
+        template: "-b 0 -i {{sampleIntervalMs}} -s thermal,smc -f plist",
+        rules: &[],
+    },
+    Command {
+        name: "powermetrics-thermal-loop",
+        programs: POWERMETRICS,
+        template: "-b 0 -i {{sampleIntervalMs}} -s thermal -f plist",
+        rules: &[],
+    },
+];
+#[cfg(not(target_os = "macos"))]
+const OF_MACOS: &[Command] = &[];
 
 /// The helper of `java.plugin`, set by a build that has this plugin.
 const JAVA_HELPER: &str = match option_env!("NETDATA_BUILD_JAVA_HELPER") {
