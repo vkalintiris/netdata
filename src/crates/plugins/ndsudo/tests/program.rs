@@ -6,6 +6,13 @@ use std::process::{Command, Output, Stdio};
 
 const NDSUDO: &str = env!("CARGO_BIN_EXE_ndsudo");
 
+/// A name that `smartctl` may get, whether the disk is there or not.
+const DISK: &str = if cfg!(target_os = "macos") {
+    "/dev/disk0"
+} else {
+    "/dev/nvme0"
+};
+
 fn ndsudo(arguments: &[&str]) -> Output {
     let mut command = Command::new(NDSUDO);
     command.args(arguments).stdin(Stdio::null());
@@ -48,7 +55,7 @@ fn each_refusal_has_its_exit_code() {
                 "--test",
                 "smartctl-json-device-info",
                 "--deviceName",
-                "/dev/nvme0",
+                DISK,
                 "--deviceType",
                 "no-such-type",
                 "--powerMode",

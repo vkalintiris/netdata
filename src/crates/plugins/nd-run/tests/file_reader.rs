@@ -101,9 +101,14 @@ fn modification_time_of_the_target_of_a_link() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn files_that_the_caller_left_open_are_closed() {
-    let script = "exec \"$0\" --file-reader read stream 100000 /proc/self/fd/7 7</etc/passwd";
-    let output = output_of(std::process::Command::new("sh").args(["-c", script, common::ND_RUN]));
-    check(&output, &format!("1 {}", libc::ENOENT), b"");
+    let (path, error) = if cfg!(target_os = "linux") {
+        ("/proc/self/fd/7", libc::ENOENT)
+    } else {
+        ("/dev/fd/7", libc::EBADF)
+    };
+    let script = format!("exec \"$0\" --file-reader read stream 100000 {path} 7</etc/passwd");
+    let output = output_of(std::process::Command::new("sh").args(["-c", &script, common::ND_RUN]));
+    check(&output, &format!("1 {error}"), b"");
 }

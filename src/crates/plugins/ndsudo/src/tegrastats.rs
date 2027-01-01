@@ -20,6 +20,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 
 use exec_helpers::supervision::{ProtocolPipes, Remaining, Supervisor, reap_ended};
 use exec_helpers::{complain, exit_code_of, signals, sys};
@@ -30,7 +31,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, chdir, fexecve, getpid, getppid, pipe2, read, setpgid, write};
 
 use crate::privileges::Suspended;
-use crate::trusted::{self, Untrusted};
+use crate::trusted::{self, Origin, Untrusted};
 
 const PROGRAM: &str = "/usr/bin/tegrastats";
 const COMMAND_LINE: [&CStr; 3] = [c"/usr/bin/tegrastats", c"--interval", c"1000"];
@@ -78,10 +79,12 @@ fn start(arguments: &[OsString], privileges: Suspended) -> Result<Running, &'sta
 }
 
 fn open_program() -> Result<File, &'static str> {
-    let program = trusted::open(PROGRAM).map_err(|error| match error {
-        Untrusted::Missing => "missing",
-        Untrusted::Unsafe => "unsafe",
-    })?;
+    let program = trusted::open(Path::new(PROGRAM), Origin::Build)
+        .map_err(|error| match error {
+            Untrusted::Missing => "missing",
+            Untrusted::Unsafe(..) => "unsafe",
+        })?
+        .file;
     // No scripts: the interpreter would open the file again, by a descriptor that is closed by then. And no
     // capabilities of its own, which would limit what root has.
     let mut magic = [0; 4];

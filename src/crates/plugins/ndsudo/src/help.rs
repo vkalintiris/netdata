@@ -8,6 +8,7 @@ use std::io::{self, Write as _};
 use exec_helpers::complain;
 
 use crate::commands::{self, Command, IGT_INTERVAL, Programs, Rule};
+use crate::platform;
 use crate::program::DIRECTORIES;
 
 pub fn print() {
@@ -38,6 +39,17 @@ fn text() -> String {
     } else {
         ""
     };
+    let registry = if cfg!(target_os = "macos") {
+        " It may also be a path of up to 511 bytes that starts with IOService:/, and then include @, ( and )."
+    } else {
+        ""
+    };
+    let trusted = if platform::ONLY_TRUSTED_PROGRAMS {
+        "\nThey, and every directory and link on the way to them, must belong to root, be writable by nobody else, and have \
+         no\naccess control list. So programs of Homebrew, which belong to the user that installed it, do not run."
+    } else {
+        ""
+    };
     let path = DIRECTORIES.join(":");
     format!(
         "
@@ -55,7 +67,7 @@ A helper to allow Netdata run privileged commands.
 
 The following commands are supported:
 
-{commands}{supervised}Executables without an absolute path are looked up in {path}
+{commands}{supervised}Executables without an absolute path are looked up in {path}{trusted}
 
 Variables given as {{{{variable}}}} are expected on the command line as:
   --variable VALUE
@@ -66,13 +78,13 @@ For smartctl, --deviceName is the usual name of a disk or of a RAID controller i
 without '.' or '..' that leads to a block device; --deviceType is auto, ata, scsi, sat[,auto][,N], nvme[,0xNSID],
 usbcypress, usbprolific, usbsunplus[/sat], usbjmicron[,p][,N], usbasm1352r,N, sntasmedia[/sat], sntrealtek[/sat],
 sntjmicron[,0xNSID][/sat], or, also after sat[,auto][,N]+ or scsi+, one of megaraid,N, 3ware,N, cciss,N, areca,N[/E],
-hpt,L/M[/N], aacraid,H,L,ID, sssraid,E,S.
+hpt,L/M[/N], aacraid,H,L,ID, sssraid,E,S.{registry}
 For nvme, --device is /dev/nvmeN or /dev/nvmeNnN. For intel_gpu_top, --interval is a number of milliseconds from
 {} to {}.
 For varnishstat-stats, --instanceName is an instance name without '/' (not '.' or '..'), or an absolute path to
 a directory that neither it nor any of its parents is owned by or writable by the calling user, whose parents
-are searchable by the calling user (on FreeBSD, none may have an NFSv4 access control list beyond the permission
-bits). Its parents must belong to root or to the owner of the directory and be writable by nobody else. The resolved
+are searchable by the calling user (on macOS, none may have an access control list; on FreeBSD, none may have an NFSv4
+access control list beyond the permission bits). Its parents must belong to root or to the owner of the directory and be writable by nobody else. The resolved
 path is passed to varnishstat.
 
 ",

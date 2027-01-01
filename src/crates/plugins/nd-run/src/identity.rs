@@ -3,11 +3,9 @@
 
 use std::ffi::CString;
 
+use exec_helpers::sys;
 use nix::errno::Errno;
-use nix::unistd::{
-    Gid, Uid, User, getegid, geteuid, getresgid, getresuid, initgroups, setgroups, setresgid,
-    setresuid,
-};
+use nix::unistd::{Gid, Uid, User, getegid, geteuid};
 
 /// The account of Netdata, set by the build.
 pub const NETDATA_USER: &str = match option_env!("NETDATA_BUILD_USER") {
@@ -39,7 +37,7 @@ pub fn drop_privileges(account: &User) -> Result<(), String> {
             Ok(()) => (account.uid, account.gid),
             Err(Errno::EPERM) if !current_user.is_root() => {
                 // The only way to know is to do it. If it works, nothing is run any more.
-                if setresuid(account.uid, account.uid, account.uid).is_ok() {
+                if sys::set_user(account.uid).is_ok() {
                     return Err("the caller may change its user, but not its groups".into());
                 }
                 (current_user, current_group)
@@ -48,12 +46,11 @@ pub fn drop_privileges(account: &User) -> Result<(), String> {
         }
     };
     // The user last: without the old one the process may not change its groups.
-    setresgid(group, group, group)
-        .map_err(|error| format!("cannot set the group: {}", error.desc()))?;
-    let user = match setresuid(user, user, user) {
+    sys::set_group(group).map_err(|error| format!("cannot set the group: {}", error.desc()))?;
+    let user = match sys::set_user(user) {
         // It could change its groups, but not its user.
         Err(Errno::EPERM) if !current_user.is_root() => {
-            setresuid(current_user, current_user, current_user).map(|()| current_user)
+            sys::set_user(current_user).map(|()| current_user)
         }
         result => result.map(|()| user),
     }
@@ -61,7 +58,7 @@ pub fn drop_privileges(account: &User) -> Result<(), String> {
 
     verify(user, group)?;
     #[cfg(target_os = "linux")]
-    exec_helpers::sys::drop_capabilities()
+    sys::drop_capabilities()
         .map_err(|error| format!("cannot give up the capabilities: {error}"))?;
     Ok(())
 }
@@ -69,24 +66,17 @@ pub fn drop_privileges(account: &User) -> Result<(), String> {
 /// Replaces the additional groups of the process by those of the account.
 fn switch_groups(account: &User) -> nix::Result<()> {
     let name = CString::new(account.name.as_str()).map_err(|_| Errno::EINVAL)?;
-    match initgroups(&name, account.gid) {
+    match sys::initgroups(&name, account.gid) {
         // An account can be in more groups than the system allows. It is better to have none than those of root.
-        Err(_) if geteuid().is_root() => setgroups(&[]),
+        Err(_) if geteuid().is_root() => sys::drop_other_groups(account.gid),
         result => result,
     }
 }
 
 fn verify(user: Uid, group: Gid) -> Result<(), String> {
-    let left = "another identity is left after giving up privileges";
-    let (users, groups) = (
-        getresuid().map_err(|error| error.to_string())?,
-        getresgid().map_err(|error| error.to_string())?,
-    );
-    if [users.real, users.effective, users.saved] == [user; 3]
-        && [groups.real, groups.effective, groups.saved] == [group; 3]
-    {
-        Ok(())
-    } else {
-        Err(left.into())
+    match sys::has_only(user, group) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("another identity is left after giving up privileges".into()),
+        Err(error) => Err(error.to_string()),
     }
 }

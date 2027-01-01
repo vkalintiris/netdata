@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, open, openat};
 use nix::sys::stat::{Mode, fstat};
-use nix::sys::statfs::fstatfs;
 use nix::unistd::{AccessFlags, Uid, faccessat, getuid};
 
 use crate::platform;
@@ -64,7 +63,7 @@ pub fn checked(value: &str) -> Result<String, String> {
 /// It goes down from the root, and opens each directory from the descriptor of the one before, without following a
 /// link. All questions are about the open directory, not about what its name means a moment later.
 fn check_directories(path: &Path, caller: Uid) -> Result<(), (PathBuf, &'static str)> {
-    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let flags = platform::LOOK_AT | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let refuse = |path: &Path, why| (path.to_owned(), why);
 
     let mut name = PathBuf::from("/");
@@ -77,8 +76,12 @@ fn check_directories(path: &Path, caller: Uid) -> Result<(), (PathBuf, &'static 
         above.push((name.clone(), owner));
 
         name.push(part);
-        directory = openat(&directory, part.as_os_str(), flags, Mode::empty())
-            .map_err(|_| refuse(&name, "is not a directory"))?;
+        directory = openat(&directory, part.as_os_str(), flags, Mode::empty()).map_err(
+            |error| match error {
+                Errno::EACCES => refuse(&name, "cannot be opened by the calling user"),
+                _ => refuse(&name, "is not a directory"),
+            },
+        )?;
     }
     let owner_of_instance =
         check_directory(&directory, &name, true, caller).map_err(|why| refuse(&name, why))?;
@@ -130,11 +133,9 @@ fn check_directory(
             return Err("is writable by others than its owner");
         }
     }
-    match fstatfs(directory) {
-        Ok(filesystem) if platform::is_fuse(&filesystem) => {
-            return Err("is on an untrusted filesystem type");
-        }
-        Ok(_) => {}
+    match platform::is_untrusted_filesystem(directory) {
+        Ok(true) => return Err("is on an untrusted filesystem type"),
+        Ok(false) => {}
         Err(_) => return Err("has an unknown filesystem type"),
     }
     if platform::may_have_hidden_rights(name) {
@@ -201,7 +202,8 @@ mod tests {
             "{missing}"
         );
         let file = checked("/etc/passwd").expect_err("a file");
-        assert!(file.contains("'/etc/passwd' is not a directory"), "{file}");
+        // On macOS /etc is a link.
+        assert!(file.contains("/etc/passwd' is not a directory"), "{file}");
     }
 
     #[test]

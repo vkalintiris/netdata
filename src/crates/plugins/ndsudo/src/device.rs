@@ -30,6 +30,22 @@ pub fn is_disk_or_controller(path: &str) -> bool {
     })
 }
 
+/// A path to a device in the registry of IOKit (macOS): `IOService:/AppleARMPE/arm-io@10F00000/.../NS_01@1`. Nothing in
+/// the filesystem is named by it, so there is nothing more to check than what it is made of. The characters are those
+/// of all values, and [`REGISTRY_CHARACTERS`].
+pub fn is_in_registry(path: &str) -> bool {
+    /// As in C: the kernel takes paths with up to 512 bytes, the zero byte at the end included.
+    const LONGEST: usize = 511;
+    starts_in_registry(path) && path.len() <= LONGEST
+}
+
+pub fn starts_in_registry(path: &str) -> bool {
+    platform::DEVICE_REGISTRY.is_some_and(|start| path.starts_with(start))
+}
+
+/// What the names of devices have there besides the characters of all values.
+pub const REGISTRY_CHARACTERS: &[u8] = b"@()";
+
 /// The part after `/dev/`, if the path leads there without a detour.
 fn name_in_dev(path: &str) -> Option<&str> {
     let name = path.strip_prefix("/dev/")?;
@@ -214,6 +230,8 @@ mod tests {
             "/dev/hptrr",
             "/dev/hptmv6",
         ];
+        #[cfg(target_os = "macos")]
+        let known = ["/dev/disk0", "/dev/disk12", "/dev/rdisk0"];
         for name in known {
             assert!(is_disk_or_controller(name), "{name}");
         }
@@ -235,6 +253,24 @@ mod tests {
             "/etc/passwd",
         ] {
             assert!(!is_disk_or_controller(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn paths_in_the_registry_are_only_for_macos_and_have_an_end() {
+        let path = "IOService:/AppleARMPE/arm-io@10F00000/RTBuddy(ANS2)/NS_01@1";
+        assert_eq!(is_in_registry(path), cfg!(target_os = "macos"));
+        let of_length = |length: usize| format!("{:A<length$}", "IOService:/");
+        assert_eq!(is_in_registry(&of_length(511)), cfg!(target_os = "macos"));
+        for bad in [
+            of_length(512).as_str(),
+            "",
+            "IOService:",
+            "IODeviceTree:/arm-io",
+            " IOService:/x",
+            "/dev/IOService:/x",
+        ] {
+            assert!(!is_in_registry(bad), "{bad}");
         }
     }
 

@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#
+# macOS checks for ndsudo, with sudo and a user `netdata`.
+#
+# usage: tests/ndsudo-macos.sh [--rust] /path/to/ndsudo
+#
+# All cases hold for the C program and, with --rust, for the one in Rust (src/crates/plugins/ndsudo). One thing differs:
+# the one in Rust runs only programs that nobody but root can change, so it refuses a smartctl of Homebrew, with exit
+# code 4, where the C program runs it. With --rust that refusal is checked if there is such a smartctl, and a stand-in
+# that belongs to root is put into /usr/local/sbin for the time of the run, unless a smartctl of root is installed.
 
 set -euo pipefail
 
@@ -8,7 +17,12 @@ YELLOW='\033[1;33m'
 GRAY='\033[0;90m'
 NC='\033[0m'
 
-ndsudo="${1:?usage: $0 /path/to/ndsudo}"
+rust=0
+if [[ "${1:-}" == --rust ]]; then
+    rust=1
+    shift
+fi
+ndsudo="${1:?usage: $0 [--rust] /path/to/ndsudo}"
 ndsudo_cmd=(sudo "${ndsudo}")
 ndsudo_as_netdata_cmd=(sudo -u netdata "${ndsudo}")
 
@@ -115,9 +129,57 @@ print_command command -v jq
 if ! command -v jq >/dev/null; then
     fail_command "jq is not available" command -v jq
 fi
-print_command command -v smartctl
-if ! command -v smartctl >/dev/null; then
-    fail_command "smartctl is not available" command -v smartctl
+
+# What this run created, to be removed at its end.
+stand_in=
+stand_in_dir=
+varnish_fixtures=
+cleanup() {
+    [[ -z "${stand_in}" ]] || sudo rm -f -- "${stand_in}"
+    [[ -z "${stand_in_dir}" ]] || sudo rmdir -- "${stand_in_dir}"
+    [[ -z "${varnish_fixtures}" ]] || sudo rm -rf -- "${varnish_fixtures}"
+}
+trap cleanup EXIT
+
+# Prints its arguments as smartctl does in its JSON. They need no quoting: ndsudo lets no such character pass.
+install_stand_in() {
+    local path=/usr/local/sbin/smartctl
+    if sudo test -e "${path}" || sudo test -L "${path}"; then
+        fail_command "'${path}' exists and ndsudo does not run it; not overwriting it" ls -le "${path}"
+    fi
+    if [[ ! -d /usr/local/sbin ]]; then
+        sudo mkdir -m 0755 /usr/local/sbin
+        stand_in_dir=/usr/local/sbin
+    fi
+    stand_in="${path}"
+    # shellcheck disable=SC2016 # expanded when the stand-in runs
+    printf '%s\n' '#!/bin/sh' \
+        'printf "{\"smartctl\":{\"exit_status\":0,\"argv\":[\"smartctl\""' \
+        'for a in "$@"; do printf ",\"%s\"" "$a"; done' \
+        'echo "]}}"' | sudo tee "${path}" >/dev/null
+    sudo chown root:wheel "${path}"
+    sudo chmod 0755 "${path}"
+}
+
+if [[ "${rust}" -eq 1 ]]; then
+    scan_cmd=("${ndsudo_cmd[@]}" --test smartctl-json-scan)
+    print_command "${scan_cmd[@]}"
+    scan_output=$("${scan_cmd[@]}" 2>&1) && scan_rc=0 || scan_rc=$?
+    printf '%s\n' "${scan_output}" >&2
+    if [[ "${scan_rc}" -ne 0 ]]; then
+        if [[ "${scan_rc}" -ne 4 || "${scan_output}" != "smartctl : not available in PATH."* ]]; then
+            fail_command "expected exit code 0 or 4 from the search, got ${scan_rc}" "${scan_cmd[@]}"
+        fi
+        if [[ -x /opt/homebrew/bin/smartctl && "${scan_output}" != *"is not run as root"* ]]; then
+            fail_command "the refusal of Homebrew's smartctl has no reason" "${scan_cmd[@]}"
+        fi
+        install_stand_in
+    fi
+else
+    print_command command -v smartctl
+    if ! command -v smartctl >/dev/null; then
+        fail_command "smartctl is not available" command -v smartctl
+    fi
 fi
 
 iokit_path='IOService:/ExampleController(Example)@0/Namespace@1'
@@ -165,7 +227,6 @@ run_expect 2 "${ndsudo_cmd[@]}" --test smartctl-json-device-info \
 # varnishstat-stats checks --instanceName before the executable search, so an accepted value fails later
 # with 4 (varnishstat is not installed) and a rejected one with 2. The caller is the netdata user.
 varnish_fixtures=$(sudo mktemp -d /Library/ndsudo-test.XXXXXX)
-trap 'sudo rm -rf -- "${varnish_fixtures}"' EXIT
 sudo chmod 0755 "${varnish_fixtures}"
 sudo mkdir -m 0755 "${varnish_fixtures}/trusted" "${varnish_fixtures}/acl"
 sudo chmod +a "everyone deny delete" "${varnish_fixtures}/acl"

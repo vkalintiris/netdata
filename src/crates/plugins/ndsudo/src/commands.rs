@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The table of all that `ndsudo` runs. The Go collectors know the names and the variables.
-//! macOS still uses the C program, which has the commands that only exist there.
+//! It is the same on all systems, and programs that a system does not have are not found there. The `powermetrics-*`
+//! commands of C are left out: the plugin for macOS reads thermal pressure without root.
 
 use std::ops::RangeInclusive;
 

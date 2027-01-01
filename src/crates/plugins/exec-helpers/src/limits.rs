@@ -18,7 +18,7 @@ const LIMITS: [(Resource, rlim_t, rlim_t); 7] = [
     (Resource::RLIMIT_NOFILE, 1024, 4096),
 ];
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "freebsd"))]
 const ADDRESS_SPACE: Resource = Resource::RLIMIT_AS;
 #[cfg(target_os = "freebsd")]
 const ADDRESS_SPACE: Resource = Resource::RLIMIT_VMEM;

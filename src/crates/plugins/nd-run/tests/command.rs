@@ -17,6 +17,8 @@ fn the_environment_is_minimal_unless_preserved() {
         ("SECRET", "a=b\nc"),
         ("HOME", "/caller"),
         ("LD_PRELOAD", ""),
+        ("DYLD_PRINT_LIBRARIES", "1"),
+        ("__CF_USER_TEXT_ENCODING", "0x0:0:0"),
     ];
     let names_with = |arguments: &[&str]| {
         let output = output_of(nd_run(arguments).envs(caller));
@@ -102,11 +104,16 @@ fn the_command_has_one_identity_and_no_capabilities() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn files_that_the_caller_left_open_are_closed() {
     let mut command = std::process::Command::new("sh");
-    let script = "exec \"$0\" ls /proc/self/fd 3</etc/passwd 9</etc/passwd";
-    let output = output_of(command.args(["-c", script, common::ND_RUN]));
+    let directory = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    let script = format!("exec \"$0\" ls {directory} 3</etc/passwd 9</etc/passwd");
+    let output = output_of(command.args(["-c", &script, common::ND_RUN]));
     // The last one is that of `ls`, for the listing.
     assert_eq!(output.stdout, b"0\n1\n2\n3\n");
 }

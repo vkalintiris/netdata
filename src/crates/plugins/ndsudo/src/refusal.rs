@@ -5,8 +5,11 @@
 
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 
 use nix::errno::Errno;
+
+use crate::trusted::Why;
 
 /// The exit code of a bug.
 pub const INTERNAL_ERROR: u8 = 9;
@@ -24,7 +27,14 @@ pub enum Refusal {
     UnknownCommand(String),
     /// The names under which the program was looked for.
     NotInstalled(&'static [&'static str]),
-    /// A program that others than root could change.
+    /// The program is installed at `path`, but others than root could change it, because of `place` on the way to it.
+    ChangeableProgram {
+        names: &'static [&'static str],
+        path: PathBuf,
+        place: PathBuf,
+        why: Why,
+    },
+    /// The same for the Java helper, or there is none.
     UntrustedProgram,
     /// The template of the command cannot be filled.
     Unsatisfied(String),
@@ -40,7 +50,7 @@ impl Refusal {
             Self::Usage(_) => 1,
             Self::Characters { .. } | Self::Arguments(_) | Self::UntrustedProgram => 2,
             Self::UnknownCommand(_) => 3,
-            Self::NotInstalled(_) => 4,
+            Self::NotInstalled(_) | Self::ChangeableProgram { .. } => 4,
             Self::Unsatisfied(_) => 5,
             Self::Execute(_) => 6,
             Self::Privileges(_) => 7,
@@ -67,6 +77,20 @@ impl fmt::Display for Refusal {
             Self::Arguments(why) => write!(f, "invalid command parameters: {why}"),
             Self::UnknownCommand(name) => write!(f, "command not recognized: {name}"),
             Self::NotInstalled(names) => write!(f, "{} : not available in PATH.", names.join(" ")),
+            Self::ChangeableProgram {
+                names,
+                path,
+                place,
+                why,
+            } => write!(
+                f,
+                "{} : not available in PATH. '{}' is there, but it is not run as root: '{}' {why}. The program, and every \
+                 directory and link on the way to it, must belong to root, be writable by nobody else, and have no \
+                 access control list.",
+                names.join(" "),
+                path.display(),
+                place.display(),
+            ),
             Self::UntrustedProgram => {
                 write!(
                     f,
@@ -98,6 +122,19 @@ mod tests {
         assert_eq!(
             message(&["megacli", "MegaCli", "MegaCli64"]),
             "megacli MegaCli MegaCli64 : not available in PATH."
+        );
+        // The same words first, then what a user can do something about.
+        let refused = Refusal::ChangeableProgram {
+            names: &["smartctl"],
+            path: "/opt/homebrew/bin/smartctl".into(),
+            place: "/opt/homebrew".into(),
+            why: Why::Owner(501),
+        };
+        assert_eq!(
+            refused.to_string(),
+            "smartctl : not available in PATH. '/opt/homebrew/bin/smartctl' is there, but it is not run as root: \
+             '/opt/homebrew' belongs to the user with id 501, not to root. The program, and every directory and link \
+             on the way to it, must belong to root, be writable by nobody else, and have no access control list."
         );
     }
 }

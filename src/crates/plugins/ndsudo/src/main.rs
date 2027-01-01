@@ -10,14 +10,16 @@
 //!    [`commands`], the table of all that can be run, has for the command. [`device`] knows the devices that may be
 //!    asked for, and [`instance`] checks the one value that names a directory.
 //! 3. [`privileges`]: the process becomes root, in all its identities.
-//! 4. [`program`]: the executable is looked up in fixed directories.
+//! 4. [`program`]: the executable is looked up in fixed directories. On macOS, where a user may own some of them, it
+//!    must be one that nobody but root can change, see [`trusted`].
 //! 5. [`execute`]: the command replaces this program. It gets the arguments, stdin, stdout and stderr. The environment,
 //!    other descriptors, working directory, umask, settings of signals, interval timers and the resource limits in
 //!    [`exec_helpers::limits`] are not those of the caller.
 //!
 //! What stays is where the kernel counts and how it schedules the process: niceness, scheduling and I/O class, CPU
 //! affinity, cgroup, score of the out-of-memory killer, process group, session, terminal, namespaces, and the limits
-//! that are not in that list. A service manager sets these for Netdata, and the command is to run within them.
+//! that are not in that list. A service manager sets these for Netdata, and the command is to run within them. On macOS
+//! also the bootstrap port, by which a program finds the services of the system; nothing here asks one.
 //!
 //! `tegrastats` (Linux) goes another way, see its module: the collector must be able to stop it, but an unprivileged
 //! caller may not send signals to a process of root.
@@ -51,6 +53,7 @@ use nix::sys::stat::{Mode, umask};
 use nix::unistd::{chdir, execve};
 
 use crate::privileges::Suspended;
+use crate::program::Program;
 use crate::refusal::Refusal;
 
 fn main() -> ExitCode {
@@ -97,7 +100,7 @@ fn run(given: &[OsString]) -> Result<ExitCode, Refusal> {
         // As far as this copy can go: it may be one that is not installed.
         let privileges = privileges.become_root();
         let program = program::find(command)?;
-        help::print_command_line(&program, &arguments);
+        help::print_command_line(&program.name, &arguments);
         if let Err(error) = privileges {
             let refusal = Refusal::Privileges(error);
             complain(format_args!("WARNING: a real run would FAIL: {refusal}"));
@@ -117,13 +120,13 @@ fn drop_timers_and_limits_of_caller() -> Result<(), Refusal> {
 }
 
 /// Replaces this program by the command.
-fn execute(program: &CStr, arguments: Vec<CString>) -> Result<Infallible, Refusal> {
+fn execute(program: &Program, arguments: Vec<CString>) -> Result<Infallible, Refusal> {
     chdir("/").map_err(|error| Refusal::Setup("change to the directory /", error.into()))?;
     drop_timers_and_limits_of_caller()?;
     signals::reset_all();
     sys::close_from(3).map_err(|error| Refusal::Setup("close the caller's files", error))?;
 
-    let command_line = [vec![program.to_owned()], arguments].concat();
+    let command_line = [vec![program.name.clone()], arguments].concat();
     let no_environment: [&CStr; 0] = [];
-    execve(program, &command_line, &no_environment).map_err(Refusal::Execute)
+    execve(&program.file, &command_line, &no_environment).map_err(Refusal::Execute)
 }

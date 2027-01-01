@@ -17,7 +17,15 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
 
+#[cfg(not(target_os = "macos"))]
+mod identity;
+
+#[cfg(not(target_os = "macos"))]
+pub use identity::*;
 pub use platform::*;
 
 /// What a signal does without a handler. These programs never install one.
@@ -42,6 +50,20 @@ pub fn set_disposition(signal: Signal, disposition: Disposition) -> nix::Result<
     })
 }
 
+/// Gives all signals their usual effect.
+#[cfg(not(target_os = "linux"))]
+pub fn reset_dispositions() {
+    /// `_SIG_MAXSIG` of FreeBSD, where the real time signals are the upper half; `NSIG` of macOS, which has none.
+    const LAST: i32 = if cfg!(target_os = "freebsd") { 128 } else { 31 };
+    // SAFETY: all zero is a valid value of this structure: SIG_DFL, no flags, an empty mask.
+    let usual: libc::sigaction = unsafe { std::mem::zeroed() };
+    for signal in 1..=LAST {
+        // Refused for SIGKILL and SIGSTOP, which always have their usual effect, and for numbers without a signal.
+        // SAFETY: `usual` lives through the call and names no handler.
+        unsafe { libc::sigaction(signal, &usual, ptr::null_mut()) };
+    }
+}
+
 /// Stops the interval timers, which run on through the start of a program. No other kind of timer does.
 pub fn stop_timers() -> nix::Result<()> {
     const REAL_VIRTUAL_AND_PROFILING: std::ops::RangeInclusive<i32> = 0..=2;
@@ -60,9 +82,21 @@ pub fn exit_now(code: u8) -> ! {
     unsafe { libc::_exit(i32::from(code)) }
 }
 
-unsafe extern "C" {
-    /// The environment of the process, which the C library reads: a list that ends with a null pointer.
-    static mut environ: *mut *mut c_char;
+/// Where the C library keeps the environment of the process: a list that ends with a null pointer.
+fn environment_of_process() -> *mut *mut *mut c_char {
+    #[cfg(not(target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            static mut environ: *mut *mut c_char;
+        }
+        &raw mut environ
+    }
+    // The variable is not for all programs there.
+    // SAFETY: the call has no preconditions, and its result is valid as long as the process.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::_NSGetEnviron()
+    }
 }
 
 /// Forgets the environment, which the caller chose. Libraries look at variables that nobody here thinks of.
@@ -71,8 +105,8 @@ unsafe extern "C" {
 /// daemon for one line.
 pub fn clear_environment() {
     static mut EMPTY: [*mut c_char; 1] = [ptr::null_mut()];
-    // SAFETY: there is one thread, so nobody reads `environ` meanwhile. The new list lives for ever and is empty.
-    unsafe { environ = (&raw mut EMPTY).cast() };
+    // SAFETY: there is one thread, so nobody reads the place meanwhile. The new list lives for ever and is empty.
+    unsafe { *environment_of_process() = (&raw mut EMPTY).cast() };
 }
 
 /// Runs `child` in a new process, which exits with the code that it returns.
@@ -95,13 +129,14 @@ pub fn exec_in_path(command: &[CString], environment: &[CString]) -> Errno {
         .map(|entry| entry.as_ptr().cast_mut())
         .chain([ptr::null_mut()])
         .collect();
-    // SAFETY: there is one thread, so nobody reads `environ` meanwhile. The new list ends with a null pointer, and it
+    let place = environment_of_process();
+    // SAFETY: there is one thread, so nobody reads the place meanwhile. The new list ends with a null pointer, and it
     // and its strings outlive the call. If that returns, the old list is put back before the new one is freed.
     unsafe {
-        let previous = environ;
-        environ = entries.as_mut_ptr();
+        let previous = *place;
+        *place = entries.as_mut_ptr();
         let result = unistd::execvp(program, command);
-        environ = previous;
+        *place = previous;
         match result {
             Err(error) => error,
         }

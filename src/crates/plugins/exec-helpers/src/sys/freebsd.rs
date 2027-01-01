@@ -17,19 +17,6 @@ pub fn close_from(first: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Gives all signals their usual effect.
-pub fn reset_dispositions() {
-    /// `_SIG_MAXSIG`: the real time signals are the upper half.
-    const LAST: c_int = 128;
-    // SAFETY: all zero is a valid value of this structure: SIG_DFL, no flags, an empty mask.
-    let usual: libc::sigaction = unsafe { std::mem::zeroed() };
-    for signal in 1..=LAST {
-        // Refused for SIGKILL and SIGSTOP, which always have their usual effect, and for numbers without a signal.
-        // SAFETY: `usual` lives through the call and names no handler.
-        unsafe { libc::sigaction(signal, &usual, std::ptr::null_mut()) };
-    }
-}
-
 // From unistd.h and sys/acl.h; the libc crate does not have them.
 const ACL_TYPE_NFS4: c_int = 4;
 unsafe extern "C" {

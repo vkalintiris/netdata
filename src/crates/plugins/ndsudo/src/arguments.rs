@@ -4,7 +4,7 @@
 use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
 
-use crate::commands::{Command, IGT_INTERVAL, Rule, variable_in};
+use crate::commands::{self, Command, IGT_INTERVAL, Rule, variable_in};
 use crate::device;
 use crate::instance;
 use crate::refusal::Refusal;
@@ -12,10 +12,17 @@ use crate::refusal::Refusal;
 /// The arguments as text, if all of them consist of the characters that values may have. The Go collector of Fail2ban
 /// has the same list.
 pub fn checked(words: &[OsString]) -> Result<Vec<&str>, Refusal> {
+    let registry = number_of_registry_path(words);
     let mut result = Vec::with_capacity(words.len());
     // The name of this program counts as number 0.
     for (number, word) in (1..).zip(words) {
-        let invalid = word.as_bytes().iter().find(|byte| !is_allowed(**byte));
+        let more = if registry == Some(number) {
+            device::REGISTRY_CHARACTERS
+        } else {
+            &[]
+        };
+        let mut bytes = word.as_bytes().iter();
+        let invalid = bytes.find(|byte| !is_allowed(**byte) && !more.contains(byte));
         match (invalid, word.to_str()) {
             (None, Some(text)) => result.push(text),
             (invalid, _) => {
@@ -27,6 +34,19 @@ pub fn checked(words: &[OsString]) -> Result<Vec<&str>, Refusal> {
         }
     }
     Ok(result)
+}
+
+/// Which word is a path in the registry of IOKit, if the command takes one. Only the first value of the variable can be
+/// it, since only that one counts.
+fn number_of_registry_path(words: &[OsString]) -> Option<usize> {
+    let name = words.iter().find(|word| *word != "--test")?;
+    let command = commands::find(name.to_str()?)?;
+    let mut rules = command.rules.iter();
+    let (variable, _) = rules.find(|(_, rule)| *rule == Rule::SmartctlDevice)?;
+    let option = OsString::from(format!("--{variable}"));
+    let value = words.iter().position(|word| *word == option)? + 1;
+    let path = words.get(value)?.to_str()?;
+    device::starts_in_registry(path).then_some(value + 1)
 }
 
 fn is_allowed(byte: u8) -> bool {
@@ -103,7 +123,10 @@ fn checked_value(command: &Command, variable: &str, value: &str) -> Result<Strin
     }
     match rule {
         Rule::NoLeadingDash | Rule::LeadingDashAllowed => Ok(value.to_owned()),
-        Rule::SmartctlDevice => known(device::is_disk_or_controller(value), NOT_A_DEVICE),
+        Rule::SmartctlDevice => known(
+            device::is_disk_or_controller(value) || device::is_in_registry(value),
+            NOT_A_DEVICE,
+        ),
         Rule::NvmeDevice => known(device::is_nvme(value), NOT_A_DEVICE),
         Rule::SmartctlType => known(
             device::is_smartctl_type(value),
@@ -143,6 +166,50 @@ mod tests {
         ] {
             assert!(words(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// The cases of `tests/ndsudo-macos.sh` that depend on the place of the word.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn names_in_the_registry_have_characters_of_their_own() {
+        let path = "IOService:/ExampleController(Example)@0/Namespace@1";
+        let refused = |words: &[&str]| {
+            let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+            checked(&words).is_err()
+        };
+        let probe = "smartctl-json-sat-probe";
+        for good in [
+            &[probe, "--deviceName", path][..],
+            &[
+                "--test",
+                probe,
+                "--powerMode",
+                "never",
+                "--deviceName",
+                path,
+            ],
+            &[probe, "--deviceName", path, "--deviceName", "/dev/disk0"],
+        ] {
+            assert!(!refused(good), "{good:?}");
+        }
+        for bad in [
+            &[probe, "--deviceName", "/dev/disk0", "--deviceName", path][..],
+            &[probe, "--deviceName", path, "--powerMode", path],
+            &[probe, "--powerMode", path],
+            &[probe, "--deviceName", "disk(Example)@0"],
+            &[probe, "--deviceName", "IOService:/Example;Controller@0"],
+            &[probe, "--deviceName"],
+            &["nvme-smart-log", "--device", path],
+            &["smartctl-json-scan", "--deviceName", path],
+            &["no-such-command", "--deviceName", path],
+            &[path],
+        ] {
+            let has_path = bad.contains(&path) || bad.len() > 2;
+            assert_eq!(refused(bad), has_path, "{bad:?}");
+        }
+        let given = ["--deviceName", path, "--powerMode", "never"];
+        let arguments = filled(probe, &given).expect("accepted");
+        assert!(arguments.contains(&path.to_owned()));
     }
 
     #[test]
@@ -206,12 +273,18 @@ mod tests {
             ];
             filled("smartctl-json-device-info", &given).map(|_| ())
         };
+        // Only some systems have NVMe under this name for smartctl too.
+        let disk = if cfg!(target_os = "macos") {
+            "/dev/disk0"
+        } else {
+            "/dev/nvme0"
+        };
         let nvme = |name: &str| filled("nvme-smart-log", &["--device", name]).map(|_| ());
         let igt = |interval: &str| filled("igt-json", &["--interval", interval]).map(|_| ());
-        assert_eq!(smartctl("/dev/nvme0", "sat+megaraid,3"), Ok(()));
-        assert_eq!(smartctl("/dev/nvme0", "jmb39x,0"), Err(2));
+        assert_eq!(smartctl(disk, "sat+megaraid,3"), Ok(()));
+        assert_eq!(smartctl(disk, "jmb39x,0"), Err(2));
         assert_eq!(smartctl("/etc/passwd", "sat"), Err(2));
-        assert_eq!(smartctl("/dev/nvme0", "-x"), Err(5));
+        assert_eq!(smartctl(disk, "-x"), Err(5));
         assert_eq!(nvme("/dev/nvme0n1"), Ok(()));
         assert_eq!(nvme("/dev/null"), Err(2));
         assert_eq!(igt("2500"), Ok(()));

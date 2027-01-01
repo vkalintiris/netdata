@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use exec_helpers::sys::has_nfs4_acl;
-use nix::sys::statfs::Statfs;
+use nix::fcntl::OFlag;
+use nix::sys::statfs::fstatfs;
 
 /// Not known for this system. A path there follows the rule for all paths, and a name works as ever.
 pub const VARNISH_DIRECTORY: Option<&str> = None;
@@ -19,8 +21,14 @@ pub const DISKS_AND_CONTROLLERS: &[&str] = &[
 /// SATA disks: `smartctl --scan` says so, and the collector sends it back.
 pub const OWN_SMARTCTL_TYPES: &[&str] = &["atacam"];
 
-pub fn is_fuse(filesystem: &Statfs) -> bool {
-    filesystem.filesystem_type_name().contains("fuse")
+pub const DEVICE_REGISTRY: Option<&str> = None;
+
+pub const ONLY_TRUSTED_PROGRAMS: bool = false;
+
+pub const LOOK_AT: OFlag = OFlag::O_PATH;
+
+pub fn is_untrusted_filesystem(file: &OwnedFd) -> nix::Result<bool> {
+    fstatfs(file).map(|filesystem| filesystem.filesystem_type_name().contains("fuse"))
 }
 
 /// An NFSv4 access control list (ZFS, UFS on demand) can let a user change the list itself, and so gain the right to
