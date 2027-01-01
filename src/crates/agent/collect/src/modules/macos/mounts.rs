@@ -105,12 +105,13 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
     use super::*;
     use crate::Rig;
 
     static HANGS: AtomicBool = AtomicBool::new(true);
+    static ASKED_THE_DEAD: AtomicUsize = AtomicUsize::new(0);
     static DETACHED: AtomicBool = AtomicBool::new(false);
 
     /// `/Volumes/dead` answers only when the test says so.
@@ -121,7 +122,11 @@ mod tests {
             Ok(true)
         }
         fn sizes(&self, path: &Path) -> io::Result<Sizes> {
-            while path == Path::new("/Volumes/dead") && HANGS.load(Relaxed) {
+            let is_dead = path == Path::new("/Volumes/dead");
+            if is_dead {
+                ASKED_THE_DEAD.fetch_add(1, Relaxed);
+            }
+            while is_dead && HANGS.load(Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let empty = path == Path::new("/Volumes/empty");
@@ -163,9 +168,14 @@ mod tests {
 
     #[test]
     fn mounts_are_charted_as_c_does_and_come_and_go() {
-        let start = |env: &Env| module(env, Arc::new(Fake), Duration::from_millis(100), list);
+        let start = |env: &Env| module(env, Arc::new(Fake), Duration::from_millis(10), list);
         let mut rig = Rig::start_with(&MODULE, Path::new(""), [], start).unwrap();
         rig.collect().unwrap();
+        for point in ["/", "/Volumes/stick"] {
+            rig.pass_until_charted(&format!("disk_inodes.{point}"));
+        }
+        rig.after(1).unwrap();
+        assert!(ASKED_THE_DEAD.load(Relaxed) <= 1, "one call at a time");
         let charts = rig.recorder.charts();
         let ids: Vec<&str> = charts.keys().map(String::as_str).collect();
         assert_eq!(
@@ -191,15 +201,13 @@ mod tests {
 
         DETACHED.store(true, Relaxed);
         HANGS.store(false, Relaxed);
-        std::thread::sleep(Duration::from_millis(50));
-        rig.after(1).unwrap();
+        rig.pass_until_charted("disk_space./Volumes/dead");
         assert!(
             rig.recorder
                 .chart("disk_space./Volumes/stick")
                 .unwrap()
                 .obsolete
         );
-        assert!(rig.recorder.chart("disk_space./Volumes/dead").is_some());
     }
 
     #[test]

@@ -82,4 +82,14 @@ impl<X> Rig<X> {
         self.tick.now += seconds * 1_000_000;
         self.collect()
     }
+
+    /// Passes until this chart is there, for what a thread of the module finds: that runs when the machine lets it.
+    pub fn pass_until_charted(&mut self, chart: &str) {
+        let began = std::time::Instant::now();
+        while self.recorder.chart(chart).is_none() {
+            assert!(began.elapsed().as_secs() < 60, "no chart {chart}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.after(1).unwrap();
+        }
+    }
 }

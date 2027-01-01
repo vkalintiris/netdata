@@ -91,13 +91,13 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use std::time::Instant;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
     use super::*;
     use crate::Rig;
 
     static HANGS: AtomicBool = AtomicBool::new(true);
+    static ASKED_THE_DEAD: AtomicUsize = AtomicUsize::new(0);
 
     /// `/dead` answers only when the test says so.
     struct Fake;
@@ -107,7 +107,11 @@ mod tests {
             Ok(true)
         }
         fn sizes(&self, path: &Path) -> io::Result<Sizes> {
-            while path == Path::new("/dead") && HANGS.load(Relaxed) {
+            let is_dead = path == Path::new("/dead");
+            if is_dead {
+                ASKED_THE_DEAD.fetch_add(1, Relaxed);
+            }
+            while is_dead && HANGS.load(Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let over_full = (-10i64).cast_unsigned();
@@ -149,11 +153,16 @@ mod tests {
     #[test]
     fn a_mount_point_that_hangs_delays_no_other() {
         let start = |env: &Env| -> Result<Box<dyn Module>, Failure> {
-            let patience = Duration::from_millis(100);
+            let patience = Duration::from_millis(10);
             Ok(Box::new(module(env, Arc::new(Fake), patience, list)))
         };
         let mut rig = Rig::start_with(&MODULE, Path::new(""), [], start).unwrap();
         rig.collect().unwrap();
+        for point in ["/", "/full"] {
+            rig.pass_until_charted(&format!("disk_inodes.{point}"));
+        }
+        rig.after(1).unwrap();
+        assert!(ASKED_THE_DEAD.load(Relaxed) <= 1, "one call at a time");
         let charts = rig.recorder.charts();
         let ids: Vec<&str> = charts.keys().map(String::as_str).collect();
         assert_eq!(
@@ -172,13 +181,7 @@ mod tests {
         assert_eq!(full.dimension("avail").unwrap().multiplier, 4096);
         assert_eq!(full.label("filesystem"), Some("ufs"));
 
-        let began = Instant::now();
-        rig.after(1).unwrap();
-        assert!(began.elapsed() < Duration::from_millis(100));
-
         HANGS.store(false, Relaxed);
-        std::thread::sleep(Duration::from_millis(50));
-        rig.after(1).unwrap();
-        assert!(rig.recorder.chart("disk_space./dead").is_some());
+        rig.pass_until_charted("disk_space./dead");
     }
 }
