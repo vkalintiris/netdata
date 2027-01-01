@@ -30,15 +30,6 @@ if ($null -eq $env:BUILD_DIR) {
     $builddir = $env:BUILD_DIR
 }
 
-Push-Location "$builddir"
-
-$wixarch = "x64"
-
-wix build -arch $wixarch -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext -ext WixToolset.Firewall.wixext -out "$PSScriptRoot\netdata-$wixarch.msi" netdata.wxs
-
-if ($LastExitcode -ne 0) {
-    Pop-Location
+if (-Not (Build-Msi "$builddir")) {
     exit 1
 }
-
-Pop-Location

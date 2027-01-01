@@ -63,7 +63,7 @@ string(JOIN " " CONFIGURE_COMMAND "cmake" ${CONFIGURE_OPTIONS})
 if(ENABLE_RUST_DAEMON)
     # A semicolon would split the value into two arguments.
     string(REPLACE ";" " " _nd_rust_configure "${CONFIGURE_COMMAND}")
-    if(OS_WINDOWS)
+    if(NETDATA_WINDOWS_NATIVE)
         set_property(GLOBAL APPEND PROPERTY NETDATA_RUST_PROGRAMS_ENV "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
     else()
         corrosion_set_env_vars(netdata "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
@@ -80,7 +80,7 @@ configure_file(packaging/cmake/config.cmake.h.in config.h)
 # install
 #
 
-if(ENABLE_RUST_DAEMON AND OS_WINDOWS)
+if(NETDATA_WINDOWS_NATIVE)
     netdata_install_rust_program(netdata PACKAGE netdatad COMPONENT netdata DESTINATION "${BINDIR}")
     netdata_install_rust_program(netdatacli PACKAGE nd-cli COMPONENT netdata DESTINATION "${BINDIR}")
 elseif(ENABLE_RUST_DAEMON)
@@ -848,7 +848,7 @@ elseif(RECORD_BUILD_ENVIRONMENT)
 endif()
 
 #
-# vendor msys stuff on Windows
+# What only Windows has; the C agent also takes libraries of MSYS2 with it
 #
 
 if(OS_WINDOWS)

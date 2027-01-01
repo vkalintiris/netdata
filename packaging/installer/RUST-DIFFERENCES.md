@@ -139,7 +139,8 @@ daemon and the plugins together: you cannot take one without the other. It uses 
 configuration files, the database and the Cloud identity of the C agent, and needs Windows 10, Windows Server 2016 or newer.
 [Your stored data](#your-stored-data) applies too; on Windows, copy `var\cache\netdata` and `var\lib\netdata` below the
 installation directory. Installing one over the other works in both directions and keeps your files. A failed upgrade to the
-Rust agent keeps the old one. Removal leaves only your configuration and data.
+Rust agent keeps the old one. A failed installation of the C agent leaves no agent, as it always did: run an installer again.
+Removal leaves only your configuration and data.
 
 What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say applies as far as it is not about Linux.
 
@@ -163,7 +164,8 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
   channels to 100 MiB, unless you set a size.
 - In events, `UnixErrno` is empty and the error is in `WindowsLastError`. Lines of plugins keep their level.
 - If the event log does not take lines, they go to files in the log directory, each at most 20 MiB with one old copy.
-- After a crash, the status file names the cause, the function and the stack.
+- After a crash, the status file names the cause, the function and the stack. On Windows Server 2016 the name of
+  the thread is missing, and `netdata.thread_cpu` counts all threads as `other`.
 
 ### Plugins, scripts and environment
 
@@ -191,6 +193,9 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 - IIS: recent failures of workers are a count, not a rate. The title of `iis.website_ftp_file_transfer_rate` is "Website
   file transfer rate".
 - `requests` of `windows.http_service_queue_request_rate` is a rate, not the total since the start.
+- Hyper-V storage: the queue length is an average, as Windows shows it. `normalized_throughput` is a rate, and the chart
+  of the quota replenishment rate exists. Storage charts and the charts of AD FS query times have other units where the C agent
+  shows a running total. Check your own alerts on them.
 - SMB shares have no `_Total` row.
 - SMB client and MSMQ charts start when their counters appear, without a restart. A role that you install later is found
   without a restart too.

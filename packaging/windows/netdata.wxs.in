@@ -545,6 +545,13 @@
             </DirectorySearch>
         </Property>
 
+        <?if $(var.RustAgent) = 1 ?>
+        <!-- The dialogs run without the rights of an administrator, who alone can see claim.conf in the private directory. -->
+        <Property Id="NDCONFIGDIR">
+            <DirectorySearch Id="NetdataConfigDirectory" Path="C:\Program Files\Netdata\etc\netdata\" />
+        </Property>
+        <?endif?>
+
         <UI>
             <Dialog Id="NDConfigDialog" Width="370" Height="270" Title="Netdata Cloud">
                 <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.LicenseAgreementDlgBannerBitmap)" />
@@ -554,6 +561,9 @@
                 <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="Connect to the Cloud" />
 
                 <Control Id="WarningLabel" Type="Text" X="10" Y="60" Width="350" Height="15" Text="Agent already claimed! Click Next." HideCondition="NOT OS_HAS_FILE" />
+                <?if $(var.RustAgent) = 1 ?>
+                <Control Id="KeepLabel" Type="Text" X="10" Y="60" Width="350" Height="15" Text="Is this agent connected already? Leave the token empty to keep that." HideCondition="OS_HAS_FILE OR NOT NDCONFIGDIR" />
+                <?endif?>
 
                 <!-- The label column is 100 wide to fit "Rooms ID(s) (optional):"; the edit column starts after it.
                      Rows advance by 20 because the edit controls are 18 tall: a smaller pitch overlaps them.

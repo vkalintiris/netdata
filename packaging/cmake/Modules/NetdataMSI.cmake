@@ -13,8 +13,8 @@ if(OS_WINDOWS)
         else()
                 set(NETDATA_MSI_HA_PLUGIN 0)
         endif()
-        # With the Rust agent: the corrections of netdata-rust.wxi.
-        if(ENABLE_RUST_DAEMON)
+        # NETDATA_MSI_FILES is where the files are when WiX runs: package-rust.ps1 or package-windows.sh put them there.
+        if(NETDATA_WINDOWS_NATIVE)
                 set(NETDATA_MSI_RUST 1)
                 file(TO_NATIVE_PATH "${CMAKE_BINARY_DIR}/stage" NETDATA_MSI_FILES)
                 configure_file(packaging/windows/netdata-rust.wxi netdata-rust.wxi COPYONLY)

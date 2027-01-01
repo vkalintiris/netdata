@@ -76,7 +76,7 @@
             />
 
             <!-- When an upgrade fails, Windows brings the old service back, but not when it starts, what follows a crash and how
-                 long a shutdown waits for it. A rollback runs in reverse order, so this comes after that. -->
+                 long a shutdown waits for it, which the C agent ignores. A rollback runs in reverse order, so this comes after that. -->
             <SetProperty
                 Id="NDRestoreService"
                 Value="&quot;[System64Folder]cmd.exe&quot; /c sc.exe config Netdata start= delayed-auto &amp; sc.exe failure Netdata reset= 0 actions= restart/60000/restart/60000/restart/60000 &amp; sc.exe failureflag Netdata 1 &amp; reg.exe add HKLM\SYSTEM\CurrentControlSet\Services\Netdata /v PreshutdownTimeout /t REG_DWORD /d 60000 /f"

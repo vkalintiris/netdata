@@ -7,7 +7,6 @@ $ErrorActionPreference = "Stop"
 . "$PSScriptRoot\functions.ps1"
 
 $builddir = Get-RustBuildDir
-$wixarch = "x64"
 
 Enter-VisualStudio
 
@@ -21,18 +20,11 @@ if ($LastExitcode -ne 0) {
     exit 1
 }
 
-Push-Location "$builddir"
-
-wix build -arch $wixarch -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext -ext WixToolset.Firewall.wixext -out "$PSScriptRoot\netdata-$wixarch.msi" netdata.wxs
-$result = $LastExitcode
-
-Pop-Location
-
-if ($result -ne 0) {
+if (-Not (Build-Msi "$builddir")) {
     exit 1
 }
 
 # Without them nobody can name the functions in a crash of a Rust program, so they must be kept with each release.
-Compress-Archive -Force -Path "$builddir\pdb\*" -DestinationPath "$PSScriptRoot\netdata-$wixarch-pdb.zip"
+Compress-Archive -Force -Path "$builddir\pdb\*" -DestinationPath "$PSScriptRoot\netdata-x64-pdb.zip"
 
 exit 0

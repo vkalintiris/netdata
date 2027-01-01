@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# edit-config for Windows: the same arguments and the same behaviour as the shell script of the other systems.
+# edit-config for Windows: the same arguments and behaviour as the shell script of the other systems, without --container.
 
 $ErrorActionPreference = 'Stop'
 
@@ -87,10 +87,15 @@ if (-not $path -or $path.IndexOf(':', 2) -ge 0 -or
 $name = $path.Substring($userDir.Length + 1)
 if (-not $name -or (Test-Path -LiteralPath $path -PathType Container)) { Fail "$file is a directory" }
 
-if (-not $editor) { $editor = $env:EDITOR }
-if (-not $editor) { $editor = "$env:SystemRoot\System32\notepad.exe" }
-if (-not (Get-Command -Name $editor -CommandType Application -ErrorAction SilentlyContinue)) {
-    Fail "Unable to locate the editor $editor, is it in your PATH?"
+function Test-Program($name) {
+    $null -ne (Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue)
+}
+if ($editor) {
+    if (-not (Test-Program $editor)) { Fail "Unable to locate user specified editor $editor, is it in your PATH?" }
+} elseif ($env:EDITOR -and (Test-Program $env:EDITOR)) {
+    $editor = $env:EDITOR
+} else {
+    $editor = "$env:SystemRoot\System32\notepad.exe"
 }
 
 if (-not (Test-Path -LiteralPath $path)) {

@@ -43,6 +43,18 @@ function Get-RustBuildDir {
     return "$((Resolve-Path "$PSScriptRoot\..\..").Path)\build"
 }
 
+# Writes netdata-x64.msi beside this script from the netdata.wxs in the build directory. Returns whether that worked.
+function Build-Msi($builddir) {
+    Push-Location "$builddir"
+
+    wix build -arch x64 -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext -ext WixToolset.Firewall.wixext -out "$PSScriptRoot\netdata-x64.msi" netdata.wxs | Out-Host
+    $built = $LastExitcode -eq 0
+
+    Pop-Location
+
+    return $built
+}
+
 # Puts the compiler, the tools of the Windows SDK, and the CMake and Ninja of Visual Studio into the environment.
 function Enter-VisualStudio {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
