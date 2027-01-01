@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The machine GUID: the identity of this agent, kept in `<varlib>/registry/netdata.public.unique.id`.
 
-use std::fs::{self, File, FileTimes, TryLockError};
-use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::fs::{File, TryLockError};
+use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use nd_text::uuid::{self, Uuid};
-use nix::errno::Errno;
-use nix::fcntl::{OFlag, openat, renameat};
-use nix::sys::stat::Mode;
-use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
+
+use crate::system::guid as store;
 
 /// Identifiers that packages and build machines shipped by mistake. A host that has one gets a new one.
 const BLACKLIST: [&str; 27] = [
@@ -104,21 +100,9 @@ fn read_file(filename: &Path, user: Option<u32>) -> Result<MachineGuid, String> 
         return Err("its GUID is blacklisted".to_owned());
     }
 
-    let modified = (metadata.mtime() as u64)
-        .wrapping_mul(1_000_000)
-        .wrapping_add(metadata.mtime_nsec() as u64 / 1000);
+    let modified = store::modified_us(&metadata);
     tracing::info!("MACHINE_GUID: GUID read from file '{}'", filename.display());
     Ok(MachineGuid::new(uuid, modified))
-}
-
-/// Opens the directory of the GUID, or makes it.
-fn open_directory(directory: &Path, user: Option<u32>) -> io::Result<OwnedFd> {
-    if let Err(e) = fs::DirBuilder::new().mode(0o775).create(directory)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e);
-    }
-    nd_files::open_own_dir(directory, user)
 }
 
 /// Waits for the lock, but not for a holder that hangs.
@@ -139,37 +123,6 @@ fn take(lock: &File) -> io::Result<()> {
     }
 }
 
-/// Writes through a temporary file of its own and a rename, so that a reader sees the old or the new one.
-fn write_file(directory: &OwnedFd, guid: &MachineGuid) -> io::Result<()> {
-    let random = ::uuid::Uuid::new_v4().simple();
-    let temporary = format!("{FILE_NAME}.tmp.{random}");
-
-    // read-only for everyone, less the umask
-    let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC;
-    let mode = Mode::from_bits_truncate(0o444);
-    let mut file = File::from(openat(directory, temporary.as_str(), flags, mode)?);
-
-    let published = (|| {
-        file.write_all(guid.text.as_bytes())?;
-        let at: SystemTime = UNIX_EPOCH + Duration::from_micros(guid.last_modified_ut);
-        if let Err(e) = file.set_times(FileTimes::new().set_accessed(at).set_modified(at)) {
-            tracing::error!("MACHINE_GUID: cannot update the timestamps of '{temporary}': {e}");
-        }
-        file.sync_all()?;
-        renameat(directory, temporary.as_str(), directory, FILE_NAME)?;
-        fsync(directory)?;
-        Ok(())
-    })();
-
-    if published.is_err()
-        && let Err(e) = unlinkat(directory, temporary.as_str(), UnlinkatFlags::NoRemoveDir)
-        && e != Errno::ENOENT
-    {
-        tracing::error!("MACHINE_GUID: cannot remove the temporary GUID file '{temporary}': {e}");
-    }
-    published
-}
-
 /// Saves a new GUID, or returns the one another process saved first.
 fn publish(
     directory: &Path,
@@ -177,19 +130,18 @@ fn publish(
     guid: &MachineGuid,
     user: Option<u32>,
 ) -> io::Result<Option<MachineGuid>> {
-    let directory = open_directory(directory, user)?;
-    // the lock file stays, so that every contender locks the same inode
-    let flags =
-        OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-    let lock = format!("{FILE_NAME}.lock");
-    let mode = Mode::from_bits_truncate(0o600);
-    let lock = File::from(openat(&directory, lock.as_str(), flags, mode)?);
+    let directory = store::open_directory(directory, user)?;
+    // the lock file stays, so that every contender locks the same one
+    let lock = store::open_lock(&directory, &format!("{FILE_NAME}.lock"))?;
     take(&lock)?;
 
     if let Ok(published) = read_file(filename, user) {
         return Ok(Some(published));
     }
-    write_file(&directory, guid)?;
+    // a temporary file of its own and a rename, so that a reader sees the old or the new one
+    let temporary = format!("{FILE_NAME}.tmp.{}", ::uuid::Uuid::new_v4().simple());
+    let at = UNIX_EPOCH + Duration::from_micros(guid.last_modified_ut);
+    store::save(&directory, &temporary, FILE_NAME, &guid.text, at)?;
     Ok(None)
 }
 

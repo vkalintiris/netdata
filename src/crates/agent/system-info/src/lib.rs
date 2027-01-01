@@ -7,7 +7,8 @@
 //! Some answers change while the daemon runs. Ask again from time to time: a [`RuntimeDetection`] goes to
 //! [`SystemInfo::update`], and the timezone is detected again in [`timezone`]. Tell whoever keeps a copy.
 
-#![forbid(unsafe_code)]
+// the calls of Windows are in its module
+#![cfg_attr(unix, forbid(unsafe_code))]
 
 mod buildinfo;
 mod export;
@@ -16,6 +17,18 @@ mod info;
 mod runtime;
 mod script;
 pub mod timezone;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+// what is said of Windows is worked out on every system, so that it is tested on every system
+#[cfg(any(windows, test))]
+mod windows_facts;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use buildinfo::{
     BuildInfo, BuildInputs, BuildSlot, Directories, InstallType, Runtime, SystemMemory,

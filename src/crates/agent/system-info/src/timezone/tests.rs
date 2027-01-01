@@ -2,6 +2,7 @@
 use std::os::unix::fs::symlink;
 
 use super::*;
+use crate::unix::timezone::detect_name;
 
 /// A zone file with a summer time (`DST`, two hours east) from 1000 to 2000 seconds and `STD` around it.
 const ZONE: &[u8] = b"TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\

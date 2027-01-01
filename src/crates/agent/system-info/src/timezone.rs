@@ -1,44 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The timezone of the machine: its name, its abbreviation and its offset from UTC now.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-const ZONEINFO: &str = "/usr/share/zoneinfo/";
-/// `FILENAME_MAX` of C, which bounds the file of a name.
-const NAME_MAX: u64 = 4096;
+pub use crate::system::timezone::Sources;
+
 /// The size of the C abbreviation buffers.
 const ABBREVIATION_MAX: usize = 63;
-
-/// Zone files are a few KiB; more than this is not read.
-const ZONE_FILE_MAX: u64 = 64 * 1024;
-
-/// Where the name of the timezone is looked for.
-#[derive(Clone, Debug)]
-pub struct Sources {
-    pub(crate) localtime: PathBuf,
-    pub(crate) timezone_file: PathBuf,
-    /// Where the zone files are: `TZDIR`.
-    pub(crate) zoneinfo: PathBuf,
-}
-
-impl Sources {
-    /// The files of this machine.
-    pub fn system() -> Self {
-        let zoneinfo = std::env::var_os("TZDIR")
-            .filter(|d| !d.is_empty())
-            .map_or_else(|| PathBuf::from(ZONEINFO), PathBuf::from);
-        Self {
-            localtime: PathBuf::from("/etc/localtime"),
-            timezone_file: PathBuf::from(nd_sys::unix::TIMEZONE_NAME),
-            zoneinfo,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timezone {
@@ -60,7 +29,7 @@ pub struct Detected {
     pub(crate) is_tzdb_name: bool,
 }
 
-fn is_name_byte(c: u8) -> bool {
+pub(crate) fn is_name_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || b"_/-+".contains(&c)
 }
 
@@ -77,45 +46,10 @@ fn is_abbreviation(text: &str) -> bool {
         && text.bytes().all(is_name_byte)
 }
 
-/// `detect_system_timezone_name()`: from the target of `/etc/localtime`, else from `/etc/timezone`.
-pub(crate) fn detect_name(sources: &Sources) -> Option<String> {
-    use std::os::unix::ffi::OsStringExt;
-
-    // the link is authoritative: the file can lag behind it
-    let from_link = std::fs::read_link(&sources.localtime)
-        .ok()
-        .and_then(|target| {
-            let target = target.into_os_string().into_vec();
-            let at = target
-                .windows(ZONEINFO.len())
-                .position(|w| w == ZONEINFO.as_bytes())?;
-            let name = target[at + ZONEINFO.len()..].to_vec();
-            (!name.is_empty()).then_some(name)
-        });
-    let raw = match from_link {
-        Some(name) => name,
-        None => nd_files::read(&sources.timezone_file, NAME_MAX).ok()?,
-    };
-    let name: String = raw
-        .into_iter()
-        .take_while(|&c| c != 0)
-        .filter(|&c| is_name_byte(c))
-        .map(char::from)
-        .collect();
-    (!name.is_empty()).then_some(name)
-}
-
-/// The name that `TZ` gives, unless it is a path, or else the files of the machine.
-fn current_name(sources: &Sources, tz: Option<&str>) -> Option<String> {
-    tz.filter(|tz| !tz.is_empty() && !tz.starts_with(':'))
-        .map(str::to_string)
-        .or_else(|| detect_name(sources))
-}
-
 /// `get_system_timezone()` up to the configuration. `tz` is the `TZ` of the daemon, which is
 /// `[environment variables] TZ` (default `:/etc/localtime`) when the environment has none.
 pub fn detect(sources: &Sources, tz: Option<&str>, now: i64) -> Detected {
-    if let Some(name) = current_name(sources, tz) {
+    if let Some(name) = sources.current_name(tz) {
         let name = if is_safe_tzdb_name(&name) {
             name
         } else {
@@ -129,7 +63,8 @@ pub fn detect(sources: &Sources, tz: Option<&str>, now: i64) -> Detected {
     }
 
     // without a name, the abbreviation of the local zone stands in for it
-    let name = read_zone(&sources.localtime, now)
+    let name = sources
+        .local_at(now)
         .map(|(abbreviation, _)| abbreviation)
         .filter(|a| is_abbreviation(a))
         .unwrap_or_else(|| "unknown".to_string());
@@ -162,7 +97,9 @@ impl Timezone {
         let detected = if self.user_configured {
             None
         } else {
-            current_name(sources, tz).filter(|name| is_safe_tzdb_name(name))
+            sources
+                .current_name(tz)
+                .filter(|name| is_safe_tzdb_name(name))
         };
         match detected {
             Some(name) => zone_at(sources, &name, true, false, now),
@@ -187,12 +124,9 @@ fn zone_at(
     now: i64,
 ) -> Timezone {
     let named = (is_tzdb_name && is_safe_tzdb_name(name))
-        .then(|| {
-            read_zone(&sources.zoneinfo.join(name), now)
-                .or_else(|| info_at(&TimeZone::posix(name).ok()?, now))
-        })
+        .then(|| sources.named_at(name, now))
         .flatten();
-    let (abbreviation, offset) = match named.or_else(|| read_zone(&sources.localtime, now)) {
+    let (abbreviation, offset) = match named.or_else(|| sources.local_at(now)) {
         Some((abbreviation, offset)) if is_abbreviation(&abbreviation) => (abbreviation, offset),
         Some((_, offset)) => ("UTC".to_string(), offset),
         None => ("UTC".to_string(), 0),
@@ -206,21 +140,11 @@ fn zone_at(
     }
 }
 
-/// The abbreviation and offset at `now` that a zone file gives.
-fn read_zone(path: &Path, now: i64) -> Option<(String, i32)> {
-    let mut data = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(ZONE_FILE_MAX)
-        .read_to_end(&mut data)
-        .ok()?;
-    info_at(&TimeZone::tzif("local", &data).ok()?, now)
-}
-
-fn info_at(zone: &TimeZone, now: i64) -> Option<(String, i32)> {
+/// The abbreviation and offset of a zone at `now`.
+pub(crate) fn info_at(zone: &TimeZone, now: i64) -> Option<(String, i32)> {
     let info = zone.to_offset_info(Timestamp::from_second(now).ok()?);
     Some((info.abbreviation().to_string(), info.offset().seconds()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

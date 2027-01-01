@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 
 use super::*;
 
@@ -50,7 +50,11 @@ fn a_new_guid_is_saved_and_read_back() {
     let file = dir.path().join("registry").join(FILE_NAME);
     assert_eq!(fs::read_to_string(&file).unwrap(), made.text);
     // read-only, whatever the umask leaves of it
-    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o333, 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o333, 0);
+    }
     assert_eq!(machine_guid(dir.path(), None, None), made);
     let left: Vec<_> = fs::read_dir(dir.path().join("registry"))
         .unwrap()
@@ -93,6 +97,7 @@ fn a_directory_that_cannot_be_made_still_gives_an_identity() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_lock_is_not_made_through_a_link() {
     let dir = tempfile::tempdir().unwrap();
@@ -104,6 +109,7 @@ fn the_lock_is_not_made_through_a_link() {
     assert!(!target.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_directory_may_be_a_link_to_one_of_the_same_user() {
     if nix::unistd::geteuid().is_root() {

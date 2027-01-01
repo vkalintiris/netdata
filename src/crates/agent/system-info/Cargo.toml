@@ -22,6 +22,24 @@ uuid = { workspace = true, features = ["v4"] }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["fs", "signal", "user"] }
 
+[target.'cfg(windows)'.dependencies]
+# Windows has no zone database of its own
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-platform"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 serde_json = { workspace = true }
