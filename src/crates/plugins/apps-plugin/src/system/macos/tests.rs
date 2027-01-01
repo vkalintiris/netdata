@@ -2,7 +2,6 @@
 //! What the kernel says about this process.
 
 use std::{
-    fs::File,
     hint::black_box,
     time::{Duration, Instant},
 };
@@ -134,19 +133,41 @@ fn a_process_that_ends_slowly_is_never_lost() {
     }
 }
 
+/// Of a child, since the other tests open and close files of this process meanwhile.
 #[test]
 fn open_files_have_kinds() {
-    let (mut system, own) = scanned();
+    use std::{
+        io::{Read as _, Write as _},
+        process::{Command, Stdio},
+    };
+
+    let script = "$| = 1; print 1; <STDIN>; \
+                  open($files[$_], '<', '/etc/hosts') or die for 0..2; \
+                  pipe($pipes[2 * $_], $pipes[2 * $_ + 1]) or die for 0..1; \
+                  print 2; <STDIN>";
+    let mut child = Command::new("/usr/bin/perl");
+    child.args(["-e", script]);
+    child.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = child.spawn().unwrap();
+    let id = child.id();
+    let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+
+    let (mut system, _) = scanned();
     let mut open = OpenFiles::new(60, 1);
-    let mut before = Descriptors::default();
-    system.open_files(own, &mut open.walk(&mut before)).unwrap();
-    // many, since other tests open and close some of their own meanwhile
-    let _files: [_; 50] = std::array::from_fn(|_| File::open("/etc/hosts").unwrap());
-    let _pipes: [_; 50] = std::array::from_fn(|_| std::io::pipe().unwrap());
-    system.begin_scan().unwrap();
-    let mut after = Descriptors::default();
-    system.open_files(own, &mut open.walk(&mut after)).unwrap();
-    let grown = |kind| after.counts.of(kind as usize) - before.counts.of(kind as usize);
-    assert!(grown(FileKind::File) >= 25);
-    assert!(grown(FileKind::Pipe) >= 50);
+    let mut counted = || {
+        from.read_exact(&mut [0]).unwrap();
+        system.begin_scan().unwrap();
+        let mut found = Descriptors::default();
+        system.open_files(id, &mut open.walk(&mut found)).unwrap();
+        found.counts
+    };
+    let before = counted();
+    to.write_all(b"\n").unwrap();
+    let after = counted();
+    drop(to);
+    assert!(child.wait().unwrap().success());
+
+    let grown = |kind| after.of(kind as usize) - before.of(kind as usize);
+    assert_eq!(grown(FileKind::File), 3);
+    assert_eq!(grown(FileKind::Pipe), 4);
 }

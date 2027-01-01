@@ -132,3 +132,23 @@ pub const SPAWN_CLOSES_OTHERS: Option<libc::c_int> = Some(libc::POSIX_SPAWN_CLOE
 
 /// Those of them that a stack without room raises. Their handler needs a stack of its own.
 pub const OVERFLOW_SIGNALS: &[libc::c_int] = &[libc::SIGSEGV, libc::SIGBUS];
+
+/// Runs a test in a process of its own, where no other test runs: for what the system counts for the whole process.
+#[cfg(test)]
+fn alone(name: &str, test: impl FnOnce()) {
+    const ALONE: &str = "ND_SYS_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return test();
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    // a wrong name would be no test, and a success
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+}

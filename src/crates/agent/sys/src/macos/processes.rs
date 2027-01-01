@@ -269,17 +269,22 @@ mod tests {
 
     #[test]
     fn usage_is_what_this_process_knows_of_itself() {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(50) {
-            std::hint::black_box(0);
-        }
-        let (user, _) = crate::processor_time().unwrap();
-        let usage = usage(proc::this()).unwrap();
-        // microseconds there; other tests run meanwhile
-        assert!((user..user + 1_000_000).contains(&(usage.user / 1000)));
-        assert!(usage.running > 0 && usage.threads >= usage.running);
-        assert!(usage.resident > 1 << 20 && usage.virtual_size > usage.resident);
-        assert!(usage.faults > 0 && usage.switches > 0);
+        crate::macos::alone(
+            "macos::processes::tests::usage_is_what_this_process_knows_of_itself",
+            || {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(50) {
+                    std::hint::black_box(0);
+                }
+                let (user, _) = crate::processor_time().unwrap();
+                let usage = usage(proc::this()).unwrap();
+                // microseconds there
+                assert!((user..user + 10_000).contains(&(usage.user / 1000)));
+                assert!(usage.running > 0 && usage.threads >= usage.running);
+                assert!(usage.resident > 1 << 20 && usage.virtual_size > usage.resident);
+                assert!(usage.faults > 0 && usage.switches > 0);
+            },
+        );
     }
 
     #[test]

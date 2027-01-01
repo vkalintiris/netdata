@@ -258,21 +258,26 @@ mod tests {
 
     #[test]
     fn nothing_is_left_after_many_rounds() {
-        let platform = &services(PLATFORM).unwrap()[0];
-        let used = || crate::anonymous_memory().unwrap();
-        let round = || {
-            let found = &services(PLATFORM).unwrap()[0];
-            assert!(found.properties().is_ok() && found.property("manufacturer").is_some());
-            let child = &found.children().unwrap()[0];
-            assert!(child.parent().is_some() && found.class().is_some());
-        };
-        (0..100).for_each(|_| round());
-        let before = used();
-        (0..10_000).for_each(|_| round());
-        // each round had three handles of this entry. Other tests may have some now
-        assert!(rights_to(platform) < 20, "{}", rights_to(platform));
-        let more = used().saturating_sub(before);
-        // a table that stays each time would be 20 MB and more
-        assert!(more < 8 << 20, "{more} bytes more");
+        crate::macos::alone(
+            "macos::iokit::tests::nothing_is_left_after_many_rounds",
+            || {
+                let platform = &services(PLATFORM).unwrap()[0];
+                let used = || crate::anonymous_memory().unwrap();
+                let round = || {
+                    let found = &services(PLATFORM).unwrap()[0];
+                    assert!(found.properties().is_ok() && found.property("manufacturer").is_some());
+                    let child = &found.children().unwrap()[0];
+                    assert!(child.parent().is_some() && found.class().is_some());
+                };
+                (0..100).for_each(|_| round());
+                let (before, rights) = (used(), rights_to(platform));
+                (0..10_000).for_each(|_| round());
+                // each round had three handles of this entry
+                assert_eq!(rights_to(platform), rights);
+                let more = used().saturating_sub(before);
+                // a table that stays each time would be 20 MB and more
+                assert!(more < 1 << 20, "{more} bytes more");
+            },
+        );
     }
 }

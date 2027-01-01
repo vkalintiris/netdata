@@ -290,20 +290,42 @@ mod tests {
         assert!(read(platform).is_err() && model(platform).is_err());
     }
 
+    /// Only one program at a time can ask a drive, and a daemon on this Mac does so too. Any other error is one.
+    fn when_free<T>(ask: impl Fn() -> io::Result<T>) -> T {
+        let busy = format!("{:#x}", sys::kIOReturnNoResources);
+        let begun = std::time::Instant::now();
+        loop {
+            match ask() {
+                Err(error) if error.to_string().ends_with(&busy) => {
+                    assert!(begun.elapsed().as_secs() < 60, "{error}");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                answer => return answer.unwrap(),
+            }
+        }
+    }
+
     /// On a virtual machine there is none, and then there is nothing to show.
     #[test]
     fn the_drives_of_this_mac_answer_and_nothing_is_left() {
-        let found = drives().unwrap();
-        let Some(drive) = found.first() else { return };
-        assert!(!model(drive).unwrap().is_empty());
-        let smart = read(drive).unwrap();
-        assert!((250..400).contains(&smart.temperature_kelvin), "{smart:?}");
-        let used = || crate::anonymous_memory().unwrap();
-        let round = || assert!(read(drive).is_ok());
-        (0..20).for_each(|_| round());
-        let before = used();
-        (0..300).for_each(|_| round());
-        let more = used().saturating_sub(before);
-        assert!(more < 4 << 20, "{more} bytes more");
+        crate::macos::alone(
+            "macos::nvme::tests::the_drives_of_this_mac_answer_and_nothing_is_left",
+            || {
+                let found = drives().unwrap();
+                let Some(drive) = found.first() else { return };
+                assert!(!when_free(|| model(drive)).is_empty());
+                let smart = when_free(|| read(drive));
+                assert!((250..400).contains(&smart.temperature_kelvin), "{smart:?}");
+                let used = || crate::anonymous_memory().unwrap();
+                let round = || {
+                    when_free(|| read(drive));
+                };
+                (0..20).for_each(|_| round());
+                let before = used();
+                (0..300).for_each(|_| round());
+                let more = used().saturating_sub(before);
+                assert!(more < 1 << 20, "{more} bytes more");
+            },
+        );
     }
 }
