@@ -8,7 +8,7 @@ use nd_sys::macos::{
     smc::{Format, Key, Smc},
 };
 
-use super::{Kind, Sensors, Service, Source, Wishes};
+use super::{Kind, Sensors, Service, Source, Wishes, is_wanted};
 use crate::{Env, Failure, Module};
 
 #[derive(Default)]
@@ -19,9 +19,8 @@ struct Mac {
 }
 
 pub(super) fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
-    let is_enabled = env.options().boolean("enabled", true);
     let wishes = Wishes::read(env);
-    if !is_enabled || !(wishes.smc || wishes.iohid) {
+    if !is_wanted(&env.setup) {
         return Err(Failure::disable("it is switched off"));
     }
     let mut mac = Mac::default();

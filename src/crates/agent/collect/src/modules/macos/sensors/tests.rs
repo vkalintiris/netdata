@@ -246,6 +246,36 @@ fn a_source_that_is_gone_leaves_its_sensors_to_the_other() {
     assert_eq!(rig.recorder.live(), ["sensors.temperature_histogram"]);
 }
 
+/// As in C, which offers it only when it found a sensor.
+#[test]
+fn the_function_is_not_wanted_without_a_source() {
+    let wanted = |options: &[(&str, &str, &str)]| {
+        let options = crate::MemoryOptions::new(options.iter().copied());
+        is_wanted(&Setup::bare(options, "".into(), 1))
+    };
+    assert!(wanted(&[]) && wanted(&[(SECTION, "SMC sensors", "no")]));
+    let neither = [
+        (SECTION, "SMC sensors", "no"),
+        (SECTION, "IOHID sensors", "no"),
+    ];
+    assert!(!wanted(&neither) && !wanted(&[(SECTION, "enabled", "no")]));
+    assert!(!wanted(&[("plugin:macos", "sensors", "no")]));
+}
+
+#[test]
+fn a_sensor_with_an_empty_name_has_the_label_of_its_kind() {
+    let (mut rig, _) = rig(
+        &[(SECTION, "per sensor temperature charts", "yes")],
+        Mac {
+            temperatures: Some(vec![service("", b"TP1b", 40.0)]),
+            ..Mac::default()
+        },
+    );
+    rig.collect().unwrap();
+    let id = "sensors.macos_iohid_temperature_temperature_location_54503162";
+    assert_eq!(chart(&rig, id).title, "IOHID Temperature Sensor");
+}
+
 /// A virtual machine has none.
 #[test]
 fn this_mac_has_sensors() {

@@ -161,7 +161,7 @@ impl Seen {
 
     fn of_service(kind: Kind, service: &Service, name: Option<String>) -> Option<Self> {
         let value = service.value.filter(|value| kind.accepts(*value))?;
-        let product = service.product.as_deref();
+        let product = service.product.as_deref().filter(|name| !name.is_empty());
         let (subsystem, unnamed) = match kind {
             Kind::Temperature => ("thermal", "IOHID Temperature Sensor"),
             Kind::Current => ("pmu", "IOHID Current Sensor"),
@@ -625,11 +625,16 @@ pub fn table(setup: &Setup, hostname: &str, now: i64) -> Vec<u8> {
     finalize_with_expiry(setup.shared.sensors.table(hostname, HELP), now + 1)
 }
 
+/// Whether the user left the module on, with a source to look at.
+fn is_wanted(setup: &Arc<Setup>) -> bool {
+    let options = setup.env(&MODULE).options();
+    let has_source = options.boolean("SMC sensors", true) || options.boolean("IOHID sensors", true);
+    MODULE.is_on(&*setup.options) && options.boolean("enabled", true) && has_source
+}
+
 /// Offers the Function, on a machine that has sensors.
 pub(super) fn register(setup: &Arc<Setup>, host: &HostFunctions, hostname: &str) {
-    let is_on =
-        MODULE.is_on(&*setup.options) && setup.env(&MODULE).options().boolean("enabled", true);
-    if !is_on || !Smc::exists() {
+    if !is_wanted(setup) || !Smc::exists() {
         return;
     }
     let (setup, hostname) = (setup.clone(), hostname.to_owned());

@@ -39,7 +39,8 @@ static WANTED: [Wanted; 3] = [
 const RETRY_EVERY: u32 = 10;
 const LOOK_EVERY: u32 = 300;
 
-struct Graphics {
+/// What is open here.
+struct Mac {
     subscription: Option<Subscription>,
     retry: Every,
     /// Sensors of IOHID, when some are named after the graphics.
@@ -77,7 +78,7 @@ pub(super) fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     if !is_enabled {
         return end("it is switched off".into());
     }
-    let mut source = Graphics {
+    let mut source = Mac {
         subscription: None,
         retry: Every::new(RETRY_EVERY),
         named: None,
@@ -101,7 +102,7 @@ pub(super) fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
     Ok(Box::new(Gpu::new(env, source, clocks, smc_every)))
 }
 
-impl Graphics {
+impl Mac {
     fn open_keys(&mut self) -> io::Result<()> {
         let smc = Smc::open()?;
         let keys = smc.keys(is_graphics_temperature)?;
@@ -123,7 +124,7 @@ fn named(sensors: &hid::Sensors) -> Option<Vec<f64>> {
     (!of_graphics.is_empty()).then(|| values.collect())
 }
 
-impl Source for Graphics {
+impl Source for Mac {
     fn counted(&mut self, tick: &Tick) -> io::Result<Option<(Duration, Vec<Channel>)>> {
         let subscription = match &mut self.subscription {
             Some(subscription) => subscription,
