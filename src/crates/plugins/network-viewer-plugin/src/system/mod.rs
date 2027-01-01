@@ -9,10 +9,10 @@
 //!
 //! And: `services_file`, `host_name`, `shown_uid` for the number of a user in a topology, and `Own::name_groups`, which
 //! may give the processes names of services. For the table of connections: `MEASURED`, how the columns with measured numbers
-//! are shown, and `MORE_GROUPS`, by what else its rows can be put together.
+//! are shown, `QUEUED`, how those of the queues are, and `MORE_GROUPS`, by what else its rows can be put together.
 
-#[cfg(target_os = "freebsd")]
-mod freebsd;
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+mod bsd;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(unix)]
@@ -20,8 +20,8 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(target_os = "freebsd")]
-pub use freebsd::*;
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+pub use bsd::*;
 #[cfg(target_os = "linux")]
 pub use linux::*;
 #[cfg(unix)]

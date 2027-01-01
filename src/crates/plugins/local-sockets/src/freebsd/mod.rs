@@ -4,7 +4,7 @@
 //! The files of each process have the addresses of its sockets, also in jails with a network of their own. The lists of
 //! control blocks add the state and more, but only for the network that this process is in. `/proc` is not needed.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry as Slot};
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,9 +12,9 @@ use std::sync::Arc;
 use nd_sys::freebsd::processes;
 use nd_sys::freebsd::sockets::{self, ControlBlock, OpenSocket, Transport};
 
+use crate::by_process::{ByProcess, Holder, rank, state};
 use crate::{
-    Entry, Error, Identity, Process, ProcessDetails, Protocol, Query, Queues, Report, State,
-    TcpInfo, command_line,
+    Entry, Error, Process, ProcessDetails, Protocol, Query, Queues, Report, State, TcpInfo,
 };
 
 /// Containers are jails here, which share the network of the host or have one that has no number.
@@ -22,46 +22,33 @@ const NAMESPACE: u64 = 0;
 
 pub struct System {
     /// Each socket once, by its control block.
-    held: HashMap<u64, Held>,
-    processes: usize,
-    denied: usize,
-}
-
-struct Held {
-    socket: OpenSocket,
-    process: Arc<processes::Process>,
+    held: ByProcess<OpenSocket>,
 }
 
 impl System {
     /// Looks at the files of all processes.
     pub fn open(_host_prefix: &Path) -> Result<Self, Error> {
         let mut all = processes::all().map_err(Error::Processes)?;
-        // the first one to be found counts, and PID 1 should count last
-        all.sort_unstable_by_key(|process| (process.pid == 1, process.pid));
-        let mut system = Self {
-            held: HashMap::new(),
-            processes: all.len(),
-            denied: 0,
-        };
+        all.sort_unstable_by_key(|process| rank(process.pid));
+        let mut held = ByProcess::new(all.len());
         for process in all {
             match sockets::of_process(process.pid) {
-                Ok(sockets) => system.add(process, sockets),
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => system.denied += 1,
+                Ok(sockets) => {
+                    let holder = Holder {
+                        pid: process.pid,
+                        parent: process.parent.unsigned_abs(),
+                        uid: process.uid,
+                        name: process.name,
+                        started: process.started,
+                    };
+                    held.add(holder, sockets, |socket| socket.block);
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => held.denied += 1,
                 // it has ended
                 Err(_) => {}
             }
         }
-        Ok(system)
-    }
-
-    fn add(&mut self, process: processes::Process, sockets: Vec<OpenSocket>) {
-        let process = Arc::new(process);
-        for socket in sockets {
-            if let Slot::Vacant(slot) = self.held.entry(socket.block) {
-                let process = process.clone();
-                slot.insert(Held { socket, process });
-            }
-        }
+        Ok(Self { held })
     }
 
     pub fn own_namespace(&self) -> u64 {
@@ -69,14 +56,6 @@ impl System {
     }
 
     pub fn entries(&self, query: &Query, report: &mut Report) -> Vec<Entry> {
-        report.processes = self.processes;
-        report.processes_denied = self.denied;
-        if self.denied > 0 {
-            report.warn(format!(
-                "without the privileges to look at {} of {} processes, their sockets are missing",
-                self.denied, self.processes
-            ));
-        }
         let mut blocks = HashMap::new();
         for transport in [Transport::Tcp, Transport::Udp] {
             match sockets::control_blocks(transport) {
@@ -84,21 +63,9 @@ impl System {
                 Err(error) => report.warn(format!("cannot read the states of sockets: {error}")),
             }
         }
-        let held = self.held.values();
-        held.filter_map(|held| {
-            entry(
-                &held.socket,
-                held.process.uid,
-                blocks.get(&held.socket.block),
-            )
+        self.held.entries(query, report, |socket, uid| {
+            entry(socket, uid, blocks.get(&socket.block))
         })
-        .filter(|entry| match (entry.protocol, entry.local.is_ipv4()) {
-            (Protocol::Tcp, true) => query.tcp4,
-            (Protocol::Tcp, false) => query.tcp6,
-            (Protocol::Udp, true) => query.udp4,
-            (Protocol::Udp, false) => query.udp6,
-        })
-        .collect()
     }
 
     pub fn owners(
@@ -107,17 +74,9 @@ impl System {
         details: ProcessDetails,
         _report: &mut Report,
     ) -> HashMap<u64, Arc<Process>> {
-        let mut described: HashMap<i32, Arc<Process>> = HashMap::new();
-        let held = inodes
-            .iter()
-            .filter_map(|inode| self.held.get_key_value(inode));
-        held.map(|(inode, held)| {
-            let process = described
-                .entry(held.process.pid)
-                .or_insert_with(|| Arc::new(describe(&held.process, details)));
-            (*inode, process.clone())
+        self.held.owners(inodes, details, |pid| {
+            processes::arguments(pid).unwrap_or_default()
         })
-        .collect()
     }
 }
 
@@ -173,42 +132,6 @@ fn entry(socket: &OpenSocket, uid: u32, block: Option<&ControlBlock>) -> Option<
             ..TcpInfo::default()
         }),
     })
-}
-
-/// From `TCPS_*` of `netinet/tcp_fsm.h`.
-fn state(number: u32) -> Option<State> {
-    Some(match number {
-        0 => State::Close,
-        1 => State::Listen,
-        2 => State::SynSent,
-        3 => State::SynReceived,
-        4 => State::Established,
-        5 => State::CloseWait,
-        6 => State::FinWait1,
-        7 => State::Closing,
-        8 => State::LastAck,
-        9 => State::FinWait2,
-        10 => State::TimeWait,
-        _ => return None,
-    })
-}
-
-fn describe(process: &processes::Process, details: ProcessDetails) -> Process {
-    let identity = || Identity {
-        name: process.name.clone(),
-        parent: process.parent.unsigned_abs(),
-        start_time: process.started,
-    };
-    let command_line = || {
-        let mut arguments = processes::arguments(process.pid).unwrap_or_default();
-        arguments.truncate(command_line::MAX);
-        command_line::in_one_line(&arguments)
-    };
-    Process {
-        pid: process.pid.unsigned_abs(),
-        identity: details.identity.then(identity),
-        command_line: details.command_line.then(command_line).unwrap_or_default(),
-    }
 }
 
 #[cfg(test)]

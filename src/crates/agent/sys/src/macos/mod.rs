@@ -5,6 +5,7 @@
 //! - `mach` and `proc`: the kernel, about memory and processes (`task_info()`, `proc_pidinfo()`); `ffi` has what `libc` lacks;
 //! - `sysctl`, shared with FreeBSD: numbers and texts about the machine;
 //! - `protocols`: the counters of the network stack;
+//! - `sockets`: the sockets of all processes, and what is shown of the process that has one;
 //! - `iokit` and `cf`: the registry of devices. **No type of a framework of Apple leaves this crate**: a collector gets
 //!   plain values. Frameworks may not be used in a child after a `fork` without `exec`;
 //! - `smc`, `hid`, `ioreport` and `thermal`: sensors and the processor of graphics. Most of it has no documentation: `private`
@@ -38,6 +39,7 @@ mod sched;
 mod semaphore;
 mod signals;
 pub mod smc;
+pub mod sockets;
 pub mod statistics;
 mod storage;
 pub mod thermal;

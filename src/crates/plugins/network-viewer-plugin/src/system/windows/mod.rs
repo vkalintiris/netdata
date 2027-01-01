@@ -34,6 +34,7 @@ const PATIENCE_FOR_SERVICES: Duration = Duration::from_secs(2);
 
 /// The columns with what other kernels measure on a socket are there, but empty, so they are not shown at first.
 pub const MEASURED: FieldOptions = HIDDEN;
+pub const QUEUED: FieldOptions = HIDDEN;
 
 /// By what else the rows of `network-connections` can be put together. C has it on Windows only.
 pub const MORE_GROUPS: &[(&str, &str)] = &[("State", "State")];

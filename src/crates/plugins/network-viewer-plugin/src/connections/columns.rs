@@ -61,6 +61,7 @@ const fn milliseconds(key: &'static str, name: &'static str) -> Field<'static> {
 const fn queue(key: &'static str, name: &'static str, units: &'static str) -> Field<'static> {
     Field {
         transform: FieldTransform::Number,
+        options: system::QUEUED,
         ..number(key, name, units)
     }
 }

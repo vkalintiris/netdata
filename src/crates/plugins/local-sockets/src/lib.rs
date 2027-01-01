@@ -20,7 +20,7 @@
 //!    every process; it ends early when all owners are found.
 //!
 //! What depends on the operating system is in one module for each system, with the same two functions, `entries` and `owners`.
-//! FreeBSD tells sockets only by process, so there step 3 comes first and is cheap afterwards.
+//! FreeBSD and macOS tell sockets only by process, so there step 3 comes first and is cheap afterwards: `by_process`.
 //!
 //! Windows tells the process of each socket in its tables, and has no network namespaces.
 //!
@@ -28,6 +28,8 @@
 //! same user can be read.
 
 mod address;
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+mod by_process;
 mod command_line;
 mod direction;
 #[cfg(any(windows, test))]
@@ -41,6 +43,9 @@ mod socket;
 mod system;
 #[cfg(target_os = "freebsd")]
 #[path = "freebsd/mod.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
 mod system;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]

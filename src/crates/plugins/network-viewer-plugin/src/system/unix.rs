@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What Linux and FreeBSD answer alike.
+//! What Linux, FreeBSD and macOS answer alike.
 
 use std::path::PathBuf;
 
 use nd_text::fields::FieldOptions;
 
-use crate::table::VISIBLE;
+use crate::table::{HIDDEN, VISIBLE};
 
-/// How the columns are shown with what the kernel measures on a socket.
-pub const MEASURED: FieldOptions = VISIBLE;
+/// How the columns are shown with what the kernel measures on a socket: round trips and retransmissions. macOS does not
+/// tell them.
+pub const MEASURED: FieldOptions = if cfg!(target_os = "macos") {
+    HIDDEN
+} else {
+    VISIBLE
+};
+
+/// How the columns of the queues of a socket are shown.
+pub const QUEUED: FieldOptions = VISIBLE;
 
 pub const MORE_GROUPS: &[(&str, &str)] = &[];
 

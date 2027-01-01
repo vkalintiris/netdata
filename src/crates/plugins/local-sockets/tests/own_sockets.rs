@@ -9,6 +9,9 @@ use local_sockets::{Direction, Protocol, Query, Queues, Snapshot, Socket, State}
 /// Windows tells nothing of queues and round trip times.
 const MEASURED: bool = !cfg!(windows);
 
+/// macOS tells nothing of round trip times and retransmissions.
+const TCP_INFO: bool = MEASURED && !cfg!(target_os = "macos");
+
 /// Whether the kernel is asked over netlink. Only Linux has two ways.
 const WAYS: &[bool] = if cfg!(target_os = "linux") {
     &[true, false]
@@ -66,7 +69,7 @@ fn finds_a_connection_and_its_listener() {
         let found = find(&snapshot, caller.local_addr().unwrap());
         assert_eq!(found.direction, Direction::LocalOutbound);
         assert_eq!(found.entry.remote, listener.local_addr().unwrap());
-        assert_eq!(found.entry.tcp_info.is_some(), netlink && MEASURED);
+        assert_eq!(found.entry.tcp_info.is_some(), netlink && TCP_INFO);
 
         let found = snapshot
             .sockets
@@ -86,6 +89,35 @@ fn finds_a_connection_and_its_listener() {
         assert_eq!(found.entry.protocol, Protocol::Udp);
         assert_eq!(found.direction, Direction::Listen);
     }
+}
+
+/// FreeBSD makes such listeners only when asked to.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_caller_of_ipv4_of_a_listener_of_both_families_is_local() {
+    let listener = TcpListener::bind("[::]:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let caller = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+
+    let query = Query {
+        namespaces: false,
+        ..Query::everything()
+    };
+    let snapshot = query.run().unwrap();
+
+    let found = find(&snapshot, listener.local_addr().unwrap());
+    assert_eq!(found.direction, Direction::Listen);
+    assert!(found.is_dual_stack());
+
+    let found = find(&snapshot, caller.local_addr().unwrap());
+    assert_eq!(found.direction, Direction::LocalOutbound);
+
+    // the accepted side is a socket of IPv6
+    let local = accepted.local_addr().unwrap();
+    assert!(local.is_ipv6());
+    let found = snapshot.sockets.iter().find(|s| s.entry.local == local);
+    assert_eq!(found.unwrap().direction, Direction::LocalInbound);
 }
 
 #[test]

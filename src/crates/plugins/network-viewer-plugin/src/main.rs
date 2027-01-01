@@ -8,7 +8,7 @@
 //! | `network-connections` | a table of the sockets | [`connections`] |
 //! | `topology:network-connections` | the same sockets as a graph of processes and their peers | [`topology`] |
 //! | `dns-queries` | the DNS queries of this host; only on Linux | `system::linux` |
-//! | `network-protocols` | what TCP and UDP do; on FreeBSD and Windows | `system::freebsd`, `system::windows` |
+//! | `network-protocols` | what TCP and UDP do; on FreeBSD, macOS and Windows | `system::bsd`, `system::windows` |
 //!
 //! The way of the data, for each call:
 //!

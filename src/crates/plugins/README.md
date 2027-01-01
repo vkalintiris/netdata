@@ -22,7 +22,7 @@ where they cannot be set the program is setuid root. "setuid" programs are owned
 | `log2journal` | `log2journal` | log lines to journal entries | Linux, FreeBSD, Windows | none | `src/main.rs` |
 | `nd-run` | `nd-run` | runs a command without privileges | Linux, FreeBSD | none. It only lowers rights | `src/main.rs` |
 | `ndsudo` | `ndsudo` | runs commands of a fixed list as root | Linux, FreeBSD | setuid. The list is `src/commands.rs`; root is laid down while arguments are read | `src/main.rs` |
-| `network-viewer.plugin` | `network-viewer-plugin` | sockets and topology, as Functions | Linux, FreeBSD, Windows | setuid from the installer; DEB and RPM set caps `sys_admin`, `sys_ptrace`, `dac_read_search` | `src/main.rs` |
+| `network-viewer.plugin` | `network-viewer-plugin` | sockets and topology, as Functions | Linux, FreeBSD, macOS, Windows | setuid from the installer; DEB and RPM set caps `sys_admin`, `sys_ptrace`, `dac_read_search` | `src/main.rs` |
 | `nfacct.plugin` | `nfacct-plugin` | nfacct objects, connection tracking | Linux | setuid | `src/main.rs` |
 | `perf.plugin` | `perf-plugin` | performance counters | Linux | caps `perfmon`, else `sys_admin` | `src/main.rs` |
 | `slabinfo.plugin` | `slabinfo-plugin` | kernel slab caches | Linux | caps `dac_read_search` | `src/main.rs` |

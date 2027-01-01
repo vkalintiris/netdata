@@ -42,6 +42,8 @@ mod types;
 pub mod unix;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(any(target_os = "macos", test))]
+mod xnu;
 
 #[cfg(target_os = "freebsd")]
 use freebsd as system;

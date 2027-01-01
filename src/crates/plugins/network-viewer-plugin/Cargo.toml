@@ -28,7 +28,7 @@ user-names = { workspace = true }
 ebpf-shm = { workspace = true }
 netipc = { workspace = true }
 
-[target.'cfg(target_os = "freebsd")'.dependencies]
+[target.'cfg(any(target_os = "freebsd", target_os = "macos"))'.dependencies]
 nd-sys = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

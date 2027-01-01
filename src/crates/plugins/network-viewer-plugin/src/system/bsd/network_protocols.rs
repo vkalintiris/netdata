@@ -9,9 +9,9 @@ use std::{
 };
 
 use nd_plugin::{Answer, function_table::charts};
-use nd_sys::freebsd::protocols;
 use nd_text::fields::{Field, FieldFilter, FieldOptions, FieldSummary, FieldTransform, FieldType};
 
+use super::counters::{increase, read};
 use crate::{
     cell::Cell,
     limits::{Limits, Stop},
@@ -28,23 +28,24 @@ const SHORTEST: Duration = Duration::from_secs(1);
 
 /// The numbers of a transport. What it does not have is zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Numbers {
-    received: u64,
-    sent: u64,
-    errors: u64,
-    active: u64,
+pub(super) struct Numbers {
+    pub received: u64,
+    pub sent: u64,
+    pub errors: u64,
+    pub active: u64,
     /// The only one that is not counted, but how many there are now.
-    established: u64,
-    passive: u64,
-    reset: u64,
-    retransmitted: u64,
-    no_port: u64,
+    pub established: u64,
+    pub passive: u64,
+    pub reset: u64,
+    pub retransmitted: u64,
+    pub no_port: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Transports {
-    tcp: Numbers,
-    udp: Numbers,
+pub(super) struct Transports {
+    /// `None` when the system does not tell it: then there is no row, rather than one of zeros.
+    pub tcp: Option<Numbers>,
+    pub udp: Numbers,
 }
 
 /// Makes rates of counters.
@@ -75,11 +76,16 @@ impl Sampler {
             None => Transports::default(),
             Some((old, elapsed)) if elapsed < SHORTEST => old.rates,
             Some((old, elapsed)) => Transports {
-                tcp: rates(&counters.tcp, &old.counters.tcp, elapsed),
+                tcp: counters
+                    .tcp
+                    .zip(old.counters.tcp)
+                    .map(|(new, old)| rates(&new, &old, elapsed)),
                 udp: rates(&counters.udp, &old.counters.udp, elapsed),
             },
         };
-        now.tcp.established = counters.tcp.established;
+        if let Some(tcp) = counters.tcp {
+            now.tcp.get_or_insert_default().established = tcp.established;
+        }
         if last.as_ref().is_none_or(|old| time - old.time >= SHORTEST) {
             *last = Some(Sample {
                 time,
@@ -91,35 +97,10 @@ impl Sampler {
     }
 }
 
-fn read() -> io::Result<Transports> {
-    let (tcp, udp) = (protocols::tcp()?.head, protocols::udp()?);
-    Ok(Transports {
-        tcp: Numbers {
-            received: tcp.rcvtotal,
-            sent: tcp.sndtotal,
-            errors: tcp.conndrops,
-            active: tcp.connattempt,
-            established: protocols::tcp_established()?,
-            passive: tcp.accepts,
-            reset: tcp.drops,
-            retransmitted: tcp.sndrexmitpack,
-            no_port: 0,
-        },
-        udp: Numbers {
-            received: udp.ipackets,
-            sent: udp.opackets,
-            // not `nosum`: a datagram without a checksum is no error
-            errors: udp.hdrops + udp.badlen + udp.badsum,
-            no_port: udp.noport,
-            ..Numbers::default()
-        },
-    })
-}
-
-/// Per second. Zero for a counter that went back.
+/// Per second.
 fn rates(new: &Numbers, old: &Numbers, elapsed: Duration) -> Numbers {
     let rate = |of: fn(&Numbers) -> u64| {
-        let more = of(new).saturating_sub(of(old));
+        let more = increase(of(new), of(old));
         (more as f64 / elapsed.as_secs_f64()).round() as u64
     };
     Numbers {
@@ -148,8 +129,9 @@ pub fn answer(sampler: &Sampler, limits: &Limits<'_>) -> Answer {
 
 fn table(rates: Transports, limits: &Limits<'_>) -> Result<Vec<u8>, Stop> {
     let mut json = table::begin(EVERY, HELP);
-    let rows = [("TCP", rates.tcp), ("UDP", rates.udp)];
-    table::rows(&mut json, columns(), rows.into_iter(), limits)?;
+    let tcp = rates.tcp.map(|tcp| ("TCP", tcp));
+    let rows = tcp.into_iter().chain([("UDP", rates.udp)]);
+    table::rows(&mut json, columns(), rows, limits)?;
     json.member_add_string("default_sort_column", "Received");
     charts(
         &mut json,
@@ -233,8 +215,8 @@ mod tests {
             established,
             ..Numbers::default()
         };
-        let (old, new) = (numbers(10, 100, 5, 9), numbers(40, 103, 4, 7));
-        let expected = numbers(15, 2, 0, 7);
+        let (old, new) = (numbers(10, 100, 5, 9), numbers(40, 103, 9, 7));
+        let expected = numbers(15, 2, 2, 7);
         assert_eq!(rates(&new, &old, Duration::from_secs(2)), expected);
     }
 
@@ -261,7 +243,10 @@ mod tests {
             retransmitted: 8,
             no_port: 9,
         };
-        let rates = Transports { tcp: all, udp: all };
+        let rates = Transports {
+            tcp: Some(all),
+            udp: all,
+        };
         let answer = table(rates, &Limits::new(None)).unwrap();
         let answer: Value = serde_json::from_slice(&answer).unwrap();
         assert_eq!(
@@ -272,5 +257,15 @@ mod tests {
             ])
         );
         assert_eq!(answer["columns"]["ConnReset"]["index"], 8);
+    }
+
+    #[test]
+    fn without_the_counters_of_tcp_there_is_no_row_of_it() {
+        let rates = Transports::default();
+        let answer = table(rates, &Limits::new(None)).unwrap();
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        crate::schema::table().check(&answer);
+        assert_eq!(answer["data"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["data"][0][0], "UDP");
     }
 }

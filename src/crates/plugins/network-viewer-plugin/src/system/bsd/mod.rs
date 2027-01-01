@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! FreeBSD tells what TCP and UDP do. It has no cgroups, and there is no eBPF plugin for it.
+//! FreeBSD and macOS tell what TCP and UDP do. They have no cgroups, and there is no eBPF plugin for them.
 
+#[cfg_attr(target_os = "freebsd", path = "freebsd.rs")]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+mod counters;
 mod network_protocols;
 
 use std::{io, sync::Arc, time::Duration};
