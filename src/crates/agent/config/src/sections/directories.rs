@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `[directories]`.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-
-use nd_text::split::{Delimiters, split};
 
 use crate::{BuildPaths, Config};
 
@@ -45,11 +41,7 @@ pub(crate) fn load(config: &Config, build: &BuildPaths) -> Directories {
         build.plugins.display(),
         build.config.join("custom-plugins.d").display()
     );
-    let mut list = config.get(SECTION, "plugins", &default).into_bytes();
-    let plugins = split(&mut list, Delimiters::Config, PLUGIN_DIRECTORIES_MAX)
-        .into_iter()
-        .map(|word| OsString::from_vec(word.to_vec()).into())
-        .collect();
+    let plugins = config.get_quoted_paths(SECTION, "plugins", &default, PLUGIN_DIRECTORIES_MAX);
 
     Directories {
         config: user,

@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use nd_text::option::boolean;
+use nd_text::split::split;
 use nd_text::{duration, size};
 
 use super::Config;
+use crate::{paths, system};
 
 /// The three states of options that can be left to the daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,16 +262,69 @@ impl Config {
         self.put(section, name, value, &MIB);
     }
 
+    /// A read of paths, the one place where those of a file become those of the system (`translate`, on Windows
+    /// only). The generated file then shows the new form, and what the file had.
+    fn paths(
+        &self,
+        section: &str,
+        name: &str,
+        default: &str,
+        datatype: &'static str,
+        translate: fn(&str, &str) -> String,
+    ) -> String {
+        let translated =
+            |value: &str| system::install_prefix().map(|prefix| translate(value, prefix));
+        let default = translated(default).unwrap_or_else(|| default.to_string());
+        self.read(section, name, &default, datatype, translated)
+    }
+
     /// A directory.
     pub fn get_path(&self, section: &str, name: &str, default: &Path) -> PathBuf {
         let default = default.to_string_lossy();
-        self.read(section, name, &default, "path", |_| None).into()
+        self.paths(section, name, &default, "path", paths::to_windows)
+            .into()
     }
 
     /// A file.
     pub fn get_filename(&self, section: &str, name: &str, default: &Path) -> PathBuf {
         let default = default.to_string_lossy();
-        self.read(section, name, &default, "filename", |_| None)
+        self.paths(section, name, &default, "filename", paths::to_windows)
             .into()
+    }
+
+    /// A file or directory that has no default: a missing option stays missing.
+    pub fn lookup_path(&self, section: &str, name: &str) -> Option<PathBuf> {
+        let value = self.lookup(section, name)?;
+        Some(match system::install_prefix() {
+            Some(prefix) => paths::to_windows(&value, prefix).into(),
+            None => value.into(),
+        })
+    }
+
+    /// A list like `PATH`, with the separator of the system.
+    pub fn get_path_list(&self, section: &str, name: &str, default: &str) -> String {
+        self.paths(section, name, default, "text", paths::list)
+    }
+
+    /// A list of quoted paths, of which at most `most` are taken.
+    pub fn get_quoted_paths(
+        &self,
+        section: &str,
+        name: &str,
+        default: &str,
+        most: usize,
+    ) -> Vec<PathBuf> {
+        let mut value = self
+            .paths(section, name, default, "text", paths::quoted_list)
+            .into_bytes();
+        split(&mut value, system::QUOTED_PATHS, most)
+            .into_iter()
+            .map(|word| String::from_utf8_lossy(word).into_owned().into())
+            .collect()
+    }
+
+    /// `[options@]output` of a log, whose output may be a file.
+    pub fn get_log_output(&self, section: &str, name: &str, default: &str) -> String {
+        self.paths(section, name, default, "text", paths::log_output)
     }
 }

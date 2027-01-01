@@ -33,6 +33,16 @@ fn is_connector(name: &str) -> bool {
         .any(|(k, protocols)| *k == kind && protocol.is_none_or(|p| protocols.contains(&p)))
 }
 
+/// The text of a file without the byte order mark that editors of Windows write, which would hide the first line. None
+/// for UTF-16, as PowerShell 5 writes it with `>`.
+fn utf8(data: &[u8]) -> Option<&[u8]> {
+    match data {
+        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => None,
+        [0xef, 0xbb, 0xbf, text @ ..] => Some(text),
+        text => Some(text),
+    }
+}
+
 /// The state of one file being read.
 struct Parser<'a> {
     inner: &'a mut Inner,
@@ -170,6 +180,14 @@ impl Config {
             }
         };
 
+        let Some(data) = utf8(&data) else {
+            tracing::error!(
+                "CONFIG: file '{}' is UTF-16, which is not read. Save it as UTF-8.",
+                file.display()
+            );
+            return false;
+        };
+
         let mut inner = self.lock();
         if let Some(options) = only_section.and_then(|name| inner.sections.get_mut(name)) {
             options.clear();
@@ -183,9 +201,41 @@ impl Config {
             connector: None,
             unnamed_instances: 0,
         };
-        for (index, line) in String::from_utf8_lossy(&data).lines().enumerate() {
+        for (index, line) in String::from_utf8_lossy(data).lines().enumerate() {
             parser.line(file, index + 1, line);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(config: &Config, data: &[u8], only_section: Option<&str>) -> bool {
+        config.add(
+            Path::new("netdata.conf"),
+            Ok(data.to_vec()),
+            true,
+            only_section,
+        )
+    }
+
+    #[test]
+    fn files_as_editors_of_windows_write_them() {
+        let config = Config::new();
+        assert!(add(
+            &config,
+            b"\xef\xbb\xbf[global]\r\n  hostname = a b \r\n",
+            None
+        ));
+        assert_eq!(config.lookup("global", "hostname").as_deref(), Some("a b"));
+
+        // refused as a whole, so a reload keeps what it had
+        for mark in [[0xff, 0xfe], [0xfe, 0xff]] {
+            let file = [&mark[..], b"[\0g\0]\0"].concat();
+            assert!(!add(&config, &file, Some("global")));
+        }
+        assert_eq!(config.lookup("global", "hostname").as_deref(), Some("a b"));
     }
 }

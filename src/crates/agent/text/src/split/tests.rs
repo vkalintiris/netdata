@@ -2,7 +2,7 @@
 //! Words printed by `quoted_strings_splitter()` of the C build.
 
 use super::*;
-use Delimiters::{Config, DyncfgId, GroupByLabel, Pluginsd, Whitespace};
+use Delimiters::{Config, DyncfgId, GroupByLabel, Pluginsd, Whitespace, WindowsPaths};
 
 #[test]
 fn words() {
@@ -29,6 +29,21 @@ fn words() {
         let expected: Vec<&[u8]> = expected.iter().map(|w| w.as_bytes()).collect();
         assert_eq!(words, expected, "{line:?}");
     }
+}
+
+#[test]
+fn a_backslash_of_windows_paths_escapes_nothing() {
+    let line = br#""C:\a b\" "D:\c",e\ f"#;
+    let words = |delimiters| {
+        let mut buf = line.to_vec();
+        split(&mut buf, delimiters, 30)
+            .into_iter()
+            .map(|word| String::from_utf8_lossy(word).into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words(WindowsPaths), [r"C:\a b\", r"D:\c", r"e\", "f"]);
+    // as C: the quote after a backslash does not close
+    assert_eq!(words(Config), [r#"C:\a b\" "#, r#"D:\c""#, r"e\ f"]);
 }
 
 // The iterator against the splitter that edits the line as C does.

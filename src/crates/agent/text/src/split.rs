@@ -20,6 +20,9 @@ pub enum Delimiters {
     GroupByLabel,
     /// `:`.
     DyncfgId,
+    /// As [`Delimiters::Config`], for paths of Windows: a backslash is a byte like others, so that the one at the end of
+    /// `"C:\plugins\"` does not take the closing quote with it.
+    WindowsPaths,
 }
 
 impl Delimiters {
@@ -27,7 +30,7 @@ impl Delimiters {
         match self {
             Self::Whitespace => is_space(c),
             Self::Pluginsd => is_space(c) || c == b'=',
-            Self::Config => is_space(c) || c == b',',
+            Self::Config | Self::WindowsPaths => is_space(c) || c == b',',
             Self::GroupByLabel => c == b',' || c == b'|',
             Self::DyncfgId => c == b':',
         }
@@ -38,7 +41,8 @@ impl Delimiters {
 ///
 /// The line is edited in place, exactly as C does it: delimiters after a word become NUL, and a closing quote
 /// becomes a space (so with [`Delimiters::GroupByLabel`] and [`Delimiters::DyncfgId`], where a space does not
-/// delimit, the space stays in the word). A backslash keeps the next byte from ending the word, and stays in it.
+/// delimit, the space stays in the word). A backslash keeps the next byte from ending the word, and stays in it; not
+/// with [`Delimiters::WindowsPaths`].
 pub fn split(line: &mut [u8], delimiters: Delimiters, max_words: usize) -> Vec<&[u8]> {
     if max_words == 0 {
         return Vec::new();
@@ -62,7 +66,7 @@ pub fn split(line: &mut [u8], delimiters: Delimiters, max_words: usize) -> Vec<&
 
     while at(line, s) != 0 {
         let c = line[s];
-        if c == b'\\' && at(line, s + 1) != 0 {
+        if c == b'\\' && delimiters != Delimiters::WindowsPaths && at(line, s + 1) != 0 {
             s += 2;
         } else if c == quote {
             quote = 0;

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sections::directories::{self, Directories};
 use crate::sections::global::{self, Threads};
-use crate::{Config, Facts, compat};
+use crate::{Config, Facts, compat, paths, system};
 
 /// The files netdata.conf came from, for reading a section again.
 #[derive(Debug)]
@@ -31,6 +31,14 @@ pub struct Startup {
     /// The user to drop privileges to.
     pub run_as_user: String,
     pub threads: Threads,
+}
+
+/// A path of the command line, which may be written as in a file.
+fn path_of_argument(path: &Path) -> PathBuf {
+    match (system::install_prefix(), path.to_str()) {
+        (Some(prefix), Some(text)) => paths::to_windows(text, prefix).into(),
+        _ => path.to_path_buf(),
+    }
 }
 
 impl NetdataConf {
@@ -61,6 +69,8 @@ impl NetdataConf {
     fn read(config: &Config, facts: &Facts, file: Option<&Path>, overwrite: bool) -> (Self, bool) {
         let (primary, fallback, loaded, primary_loaded) = match file {
             Some(file) => {
+                // also `-c /etc/netdata/netdata.conf` of a script for the Netdata of MSYS
+                let file = &*path_of_argument(file);
                 let loaded = config.load_named(file, overwrite);
                 if !loaded {
                     tracing::error!("CONFIG: cannot load config file '{}'.", file.display());

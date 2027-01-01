@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::{Config, Facts};
+use crate::{Config, Facts, system};
 
 const SECTION: &str = "logs";
 
@@ -44,23 +44,27 @@ pub fn load(config: &Config, facts: &Facts, log_dir: &Path) -> Logs {
     let level = config.get(SECTION, "level", level);
 
     let file = |name: &str| log_dir.join(name).to_string_lossy().into_owned();
+    let event_log_or = |name: &str| system::EVENT_LOG.map_or_else(|| file(name), str::to_string);
     let journal_or = |name: &str| {
         if facts.stderr_is_journal {
             "journal".to_string()
         } else {
-            file(name)
+            event_log_or(name)
         }
     };
-    let output = |name: &str, default: String| config.get(SECTION, name, &default);
+    let output = |name: &str, default: String| config.get_log_output(SECTION, name, &default);
 
     let daemon = output("daemon", journal_or("daemon.log"));
     let collector = output("collector", journal_or("collector.log"));
-    let access = output("access", file("access.log"));
+    let access = output("access", event_log_or("access.log"));
     let health = output("health", journal_or("health.log"));
 
     let cloud_conversation = config
         .get_bool("cloud", "conversation log", false)
-        .then(|| config.get("cloud", "conversation log file", &file("aclk.log")));
+        .then(|| {
+            let default = event_log_or("aclk.log");
+            config.get_log_output("cloud", "conversation log file", &default)
+        });
 
     Logs {
         facility,
