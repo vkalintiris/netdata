@@ -4,7 +4,6 @@
 use std::{
     collections::HashMap,
     fs,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -13,9 +12,9 @@ use std::{
 };
 
 use nd_collect_framework::{
-    Attribute, ChartDef, Charts, Cx, Env, Every, Factor, Failure, Helper, Instance, KeptFile, Key,
-    Keys, Line, MemoryOptions, Module, ModuleDef, Recorder, Separators, Setup, Start, Stop, Switch,
-    Tick, Toggle, Value, Var, dim, dyn_dim, start,
+    Attribute, ChartDef, Charts, Cx, Env, Every, Factor, Failure, Instance, KeptFile, Key, Keys,
+    MemoryOptions, Module, ModuleDef, Recorder, Separators, Setup, Start, Switch, Tick, Toggle,
+    Value, Var, dim, dyn_dim, start,
 };
 
 #[derive(Default)]
@@ -484,57 +483,6 @@ fn one_switch_for_all() {
     assert_eq!(STARTED.load(Relaxed), 0);
 }
 
-fn shell(script: &str) -> Command {
-    let mut command = Command::new("sh");
-    command.args(["-c", script]);
-    command
-}
-
-#[test]
-fn helpers() {
-    let stop = Stop::default();
-    let mut helper = Helper::spawn(shell("echo one; printf two; exit 3"), &stop).unwrap();
-    assert_eq!(helper.line(None).unwrap(), Line::Is("one"));
-    assert_eq!(helper.line(None).unwrap(), Line::Is("two"));
-    assert_eq!(helper.line(None).unwrap(), Line::End);
-    let status = helper.finish(Duration::from_secs(10)).unwrap();
-    assert_eq!(status.unwrap().code(), Some(3));
-
-    let long = "head -c 20000 /dev/zero | tr '\\0' x";
-    let mut helper = Helper::spawn(shell(long), &stop).unwrap();
-    let mut size = 0;
-    while let Line::Is(piece) = helper.line(None).unwrap() {
-        size += piece.len();
-    }
-    assert_eq!(size, 20000);
-
-    // what the shell started ends with it
-    let mut helper = Helper::spawn(shell("sleep 1000 & echo $!; wait"), &stop).unwrap();
-    let Line::Is(pid) = helper.line(None).unwrap() else {
-        panic!("no line");
-    };
-    let sleeper = format!("/proc/{pid}/stat");
-    let soon = Some(Instant::now() + Duration::from_millis(30));
-    assert_eq!(helper.line(soon).unwrap(), Line::TimedOut);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(30));
-            stop.set();
-        });
-        assert_eq!(helper.line(None).unwrap(), Line::Stopped);
-    });
-    drop(helper);
-    let is_there = || {
-        // a zombie waits for its new parent
-        fs::read_to_string(&sleeper).is_ok_and(|stat| !stat.contains(") Z "))
-    };
-    let until = Instant::now() + Duration::from_secs(5);
-    while is_there() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(!is_there());
-}
-
 /// Names come from servers and firmware, and the daemon ends a plugin that sends an empty one.
 #[test]
 fn what_has_no_name_is_left_out() {
@@ -558,4 +506,66 @@ fn what_has_no_name_is_left_out() {
     classes.update(&cx, [class(""), class("a")]);
     let chart = recorder.chart("test.classes").unwrap();
     assert_eq!(chart.dimensions.len(), 1);
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::{
+        fs,
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    use nd_collect_framework::{Helper, Line, Stop};
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn helpers() {
+        let stop = Stop::default();
+        let mut helper = Helper::spawn(shell("echo one; printf two; exit 3"), &stop).unwrap();
+        assert_eq!(helper.line(None).unwrap(), Line::Is("one"));
+        assert_eq!(helper.line(None).unwrap(), Line::Is("two"));
+        assert_eq!(helper.line(None).unwrap(), Line::End);
+        let status = helper.finish(Duration::from_secs(10)).unwrap();
+        assert_eq!(status.unwrap().code(), Some(3));
+
+        let long = "head -c 20000 /dev/zero | tr '\\0' x";
+        let mut helper = Helper::spawn(shell(long), &stop).unwrap();
+        let mut size = 0;
+        while let Line::Is(piece) = helper.line(None).unwrap() {
+            size += piece.len();
+        }
+        assert_eq!(size, 20000);
+
+        // what the shell started ends with it
+        let mut helper = Helper::spawn(shell("sleep 1000 & echo $!; wait"), &stop).unwrap();
+        let Line::Is(pid) = helper.line(None).unwrap() else {
+            panic!("no line");
+        };
+        let sleeper = format!("/proc/{pid}/stat");
+        let soon = Some(Instant::now() + Duration::from_millis(30));
+        assert_eq!(helper.line(soon).unwrap(), Line::TimedOut);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                stop.set();
+            });
+            assert_eq!(helper.line(None).unwrap(), Line::Stopped);
+        });
+        drop(helper);
+        let is_there = || {
+            // a zombie waits for its new parent
+            fs::read_to_string(&sleeper).is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while is_there() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!is_there());
+    }
 }

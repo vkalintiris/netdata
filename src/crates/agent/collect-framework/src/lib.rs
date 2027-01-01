@@ -8,7 +8,8 @@
 //! | a program of its own, such as `perf.plugin` | the head of the crate `nd-plugin`, which has all of this too | the daemon, through stdout |
 //! | a collector inside of the daemon | here, then the head of the crate `nd-collect` | the data model |
 //!
-//! This crate knows neither the daemon nor the protocol of plugins. What only Linux has is in [`linux`].
+//! This crate knows neither the daemon nor the protocol of plugins. What only Linux has is in [`linux`]. [`Helper`],
+//! [`page_size`] and [`Stop::fd`] exist only on Unix. The performance counters of Windows are in [`perf`].
 //!
 //! # How to write a module
 //!
@@ -71,6 +72,7 @@
 //!   as they come (`tc`), or its sleep is what it measures (`idlejitter`). A thread of its own alone does not need it, only
 //!   another [`ModuleDef::thread`]. The loop returns when [`Worker::next`] says None or the [`Stop`] is set, and does its work
 //!   in [`Worker::work`], so that it is counted and sent. [`Rig`] cannot run it.
+//! - **Performance counters of Windows**: [`perf`] has the tables and one complete module.
 //! - **Rows for a Function.** The module keeps them in what is shared, as [`Reading`]s and not as values, since another
 //!   thread reads them: [`function_table`]. [`ModuleDef::on_end`] says what takes the rows away when
 //!   the module ends.
@@ -92,6 +94,7 @@
 #![forbid(unsafe_code)]
 
 mod charts;
+#[cfg(unix)]
 mod child;
 mod devices;
 mod env;
@@ -101,14 +104,24 @@ mod ini;
 #[cfg(target_os = "linux")]
 pub mod linux;
 mod options;
+pub mod perf;
 mod record;
 mod rig;
 mod schedule;
 mod sink;
-mod sys;
 mod table;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use charts::{Charts, DynChart, DynDim, DynDimBuilder, DynTable, Instance, Table, dyn_dim};
+#[cfg(unix)]
 pub use child::{Helper, Line};
 pub use devices::{Device, Devices, Scan};
 pub use env::{Env, Number, Setup, host_path};
@@ -125,5 +138,6 @@ pub use schedule::{
     StartLoop, StartModule, Stop, Tick, Worker, start,
 };
 pub use sink::{ChartSink, ChartSpec, DimensionSpec, Gone, Label, Reading, Sink, Stored};
-pub use sys::page_size;
 pub use table::{ChartDef, Dim, DimBuilder, Factor, Switch, Toggle, Value, Var, dim};
+#[cfg(unix)]
+pub use unix::page_size;

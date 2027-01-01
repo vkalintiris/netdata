@@ -3418,6 +3418,7 @@ dependencies = [
  "indexmap",
  "nd-base",
  "nd-config",
+ "nd-perfdata",
  "nd-sys",
  "nd-text",
  "nix",

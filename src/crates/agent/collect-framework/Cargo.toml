@@ -13,6 +13,7 @@ workspace = true
 indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-config = { workspace = true }
+nd-perfdata = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }
 tracing = { workspace = true }

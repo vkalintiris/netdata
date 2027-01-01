@@ -3,10 +3,6 @@
 
 use std::{
     io,
-    os::{
-        fd::{AsFd, BorrowedFd},
-        unix::net::UnixStream,
-    },
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -22,7 +18,10 @@ use std::{
 use nd_base::Microseconds;
 use nd_base::lock;
 
-use crate::{Env, Options, Setup, Sink};
+use crate::{
+    Env, Options, Setup, Sink,
+    system::{Signal, uptime},
+};
 
 const SECOND: u64 = 1_000_000;
 
@@ -49,10 +48,6 @@ impl Tick {
             update_every,
         }
     }
-}
-
-fn uptime() -> Duration {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(Duration::ZERO, Into::into)
 }
 
 /// What a module has while it collects.
@@ -292,26 +287,13 @@ impl<X> ModuleDef<X> {
 }
 
 /// Tells threads to end, and wakes those that wait.
+#[derive(Default)]
 pub struct Stop {
     set: AtomicBool,
     lock: Mutex<()>,
     changed: Condvar,
-    /// The first end can be read when the second one is closed.
-    signal: Option<(UnixStream, Mutex<Option<UnixStream>>)>,
-}
-
-impl Default for Stop {
-    fn default() -> Self {
-        let pair = UnixStream::pair();
-        Self {
-            set: AtomicBool::new(false),
-            lock: Mutex::new(()),
-            changed: Condvar::new(),
-            signal: pair
-                .ok()
-                .map(|(here, there)| (here, Mutex::new(Some(there)))),
-        }
-    }
+    /// For those that wait for the system and not in [`Stop::sleep`].
+    pub(crate) signal: Signal,
 }
 
 impl Stop {
@@ -323,9 +305,7 @@ impl Stop {
         self.set.store(true, Relaxed);
         drop(guard);
         self.changed.notify_all();
-        if let Some((_, there)) = &self.signal {
-            lock(there).take();
-        }
+        self.signal.raise();
     }
     /// Sleeps. False when it must end now.
     pub fn sleep(&self, time: Duration) -> bool {
@@ -346,10 +326,6 @@ impl Stop {
         let guard = lock(&self.lock);
         let sleep = |(): &mut ()| !self.is_set() && condition();
         drop(self.changed.wait_timeout_while(guard, time, sleep));
-    }
-    /// It becomes readable when the stop is set, for `poll`. None when the process had no file descriptors left.
-    pub fn fd(&self) -> Option<BorrowedFd<'_>> {
-        self.signal.as_ref().map(|(here, _)| here.as_fd())
     }
 }
 
