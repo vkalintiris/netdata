@@ -46,7 +46,7 @@ impl Job {
         self.limit(0)
     }
 
-    /// Ends all that runs in it, as C does: as if somebody had pressed Ctrl-C.
+    /// Ends all that runs in it, with the exit code of a program that Ctrl-C ended, as C does.
     pub fn end(&self) -> io::Result<()> {
         // SAFETY: the job is open
         check(unsafe { TerminateJobObject(self.as_raw_handle(), STOPPED) })

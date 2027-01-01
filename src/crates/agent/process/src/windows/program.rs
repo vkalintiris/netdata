@@ -29,7 +29,7 @@ fn invalid(text: &str) -> io::Error {
 impl Launch {
     /// Both texts without their zero.
     fn new(application: &Path, mut line: Vec<u16>) -> io::Result<Self> {
-        let mut application = wide(application);
+        let mut application = units(application);
         if application.contains(&0) || line.contains(&0) {
             return Err(invalid("a command has a zero in it"));
         }
@@ -39,13 +39,14 @@ impl Launch {
     }
 
     fn program(application: &Path, args: &[OsString]) -> io::Result<Self> {
-        let args: Vec<_> = args.iter().map(wide).collect();
+        let args: Vec<_> = args.iter().map(units).collect();
         let args = args.iter().map(Vec::as_slice);
-        Self::new(application, command_line(&wide(application), args))
+        Self::new(application, command_line(&units(application), args))
     }
 }
 
-fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+/// In UTF-16, without a zero at the end.
+fn units(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().collect()
 }
 
@@ -103,9 +104,9 @@ fn file(path: &Path, args: &[OsString]) -> io::Result<Launch> {
         }
         Kind::Batch => {
             let cmd = system_directory()?.join("cmd.exe");
-            let args: Vec<_> = args.iter().map(wide).collect();
+            let args: Vec<_> = args.iter().map(units).collect();
             let args = args.iter().map(Vec::as_slice);
-            let line = batch_line(&wide(&cmd), &wide(&path), args).ok_or_else(|| {
+            let line = batch_line(&units(&cmd), &units(&path), args).ok_or_else(|| {
                 invalid("an argument of a batch file cannot have an end of line in it")
             })?;
             Launch::new(&cmd, line)

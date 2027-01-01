@@ -85,7 +85,7 @@ impl<T> Interface<T> {
     /// When the call succeeded and `object` is not null, it is a reference to an object with the table `T`, which is
     /// the caller's to release.
     unsafe fn new(result: HRESULT, object: *mut c_void) -> io::Result<Self> {
-        check(result)?;
+        check_hresult(result)?;
         let object = NonNull::new(object.cast::<*const T>());
         object
             .map(Self)
@@ -110,7 +110,7 @@ impl<T> Drop for Interface<T> {
     }
 }
 
-fn check(result: HRESULT) -> io::Result<()> {
+fn check_hresult(result: HRESULT) -> io::Result<()> {
     if result >= 0 {
         Ok(())
     } else {
@@ -130,7 +130,7 @@ impl Apartment {
         let result = unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32) };
         // someone else set this thread up in another way; COM can be used, and is not ours to end
         if result != RPC_E_CHANGED_MODE {
-            check(result)?;
+            check_hresult(result)?;
         }
         Ok(Self {
             uninitializes: result != RPC_E_CHANGED_MODE,
@@ -194,7 +194,7 @@ impl SensorManager {
         };
         let mut count = 0;
         // SAFETY: the collection is alive
-        check(unsafe { (collection.table().count)(collection.this(), &raw mut count) })?;
+        check_hresult(unsafe { (collection.table().count)(collection.this(), &raw mut count) })?;
         let sensor = |at| {
             let mut object = ptr::null_mut();
             // SAFETY: the collection is alive, and the call gives a reference of its own
@@ -222,7 +222,7 @@ impl<'a> Sensor<'a> {
     pub fn id(&self) -> io::Result<u128> {
         let mut id = GUID::from_u128(0);
         // SAFETY: the sensor is alive
-        check(unsafe { (self.sensor.table().id)(self.sensor.this(), &raw mut id) })?;
+        check_hresult(unsafe { (self.sensor.table().id)(self.sensor.this(), &raw mut id) })?;
         let low = u128::from(u64::from_be_bytes(id.data4));
         Ok(u128::from(id.data1) << 96
             | u128::from(id.data2) << 80
@@ -235,7 +235,7 @@ impl<'a> Sensor<'a> {
         let mut state = 0;
         // SAFETY: the sensor is alive
         let result = unsafe { (self.sensor.table().state)(self.sensor.this(), &raw mut state) };
-        check(result)
+        check_hresult(result)
             .ok()
             .and_then(|()| u32::try_from(state).ok())
             .unwrap_or(0)
@@ -300,7 +300,7 @@ impl Variant {
     fn read(fill: impl FnOnce(*mut PROPVARIANT) -> HRESULT) -> Option<Self> {
         let mut variant = Self(PROPVARIANT::default());
         let result = fill(&raw mut variant.0);
-        check(result).is_ok().then_some(variant)
+        check_hresult(result).is_ok().then_some(variant)
     }
 
     fn value(&self) -> Option<SensorValue> {

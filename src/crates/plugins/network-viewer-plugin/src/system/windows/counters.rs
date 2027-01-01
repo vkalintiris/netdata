@@ -11,7 +11,7 @@ use nd_sys::windows::{PdhCounters, perf_data, perf_names};
 
 use crate::network_protocols::{Row, SHORTEST, Share, TCP, UDP, per_second, share_row};
 
-/// The object, the counters of `network_protocols::tcp_row` or `udp_row`, and the family.
+/// The object, its counters, and the family.
 const TRANSPORTS: [(&str, &[&str], &str); 4] = [
     ("TCPv4", &TCP, "IPv4"),
     ("TCPv6", &TCP, "IPv6"),

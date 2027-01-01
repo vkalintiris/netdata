@@ -26,7 +26,8 @@
 //! # std::io::Result::Ok(())
 //! ```
 //!
-//! **To add a call** look at `registry` or `services`, and mind what differs from Unix:
+//! **To add a call** look at `registry` or `services`. It needs the feature of `windows-sys` in `Cargo.toml`, a `pub use` here
+//! and a line in the table above; its tests run only on Windows. Mind what differs from Unix:
 //! - texts are UTF-16 that ends in zero ([`text::wide`], `text::wide_path`), and a size is in bytes for some calls and in
 //!   characters for others;
 //! - most calls return 0 when they fail, and tell the reason only to who asks next ([`check`]); others return the reason;

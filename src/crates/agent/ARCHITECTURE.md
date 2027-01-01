@@ -93,7 +93,7 @@ On Windows (`process/src/windows`) the same supervisor works with these differen
 - Each child is started with `CreateProcessW` in a job object of its own, with only its three standard handles. All that it
   starts ends with the job, and the job ends when the daemon is gone, however that happens.
 - To stop a plugin the daemon writes `QUIT`, closes its stdin, waits, and then ends the job. Nothing else reaches it. A plugin
-  of Rust stops at `QUIT` or at the end of stdin (`../plugins/nd-plugin/src/windows.rs`).
+  of Rust stops at `QUIT` or at the end of stdin (`../plugins/nd-plugin/src/input.rs`).
 - There are only exit codes. The code of a crash counts as a crash, and the code of an end that the daemon asked for as a
   stop (`process/src/rules`).
 

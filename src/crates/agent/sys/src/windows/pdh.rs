@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Performance::{
 use super::text::{from_pointer, wide};
 
 /// The codes of PDH are not those of other calls, and Windows has no texts for them where the standard library looks.
-fn check(status: u32, doing: &str) -> io::Result<()> {
+fn check_pdh(status: u32, doing: &str) -> io::Result<()> {
     match status {
         ERROR_SUCCESS => Ok(()),
         status => Err(io::Error::other(format!(
@@ -48,7 +48,7 @@ impl PdhCounters {
     pub fn open(object: &str, counters: &[&str]) -> io::Result<Self> {
         let mut query = ptr::null_mut();
         // SAFETY: null is the machine as it is now, and there is room for the handle
-        check(
+        check_pdh(
             unsafe { PdhOpenQueryW(ptr::null(), 0, &raw mut query) },
             "cannot open a query",
         )?;
@@ -63,7 +63,7 @@ impl PdhCounters {
             let mut handle = ptr::null_mut();
             // SAFETY: the query is open, the path ends in zero, and there is room for the handle
             let status = unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &raw mut handle) };
-            let added = check(status, &format!("cannot add '{object}', '{counter}'"));
+            let added = check_pdh(status, &format!("cannot add '{object}', '{counter}'"));
             set.counters.push(added.is_ok().then_some(handle));
             refused = refused.and(added);
         }
@@ -79,7 +79,7 @@ impl PdhCounters {
         match unsafe { PdhCollectQueryData(self.query) } {
             // there is no instance now
             PDH_NO_DATA => return Ok(PdhRows::new()),
-            status => check(status, "cannot read the counters")?,
+            status => check_pdh(status, "cannot read the counters")?,
         }
         let mut rows = PdhRows::new();
         let counters = std::mem::take(&mut self.counters);
@@ -120,7 +120,7 @@ impl PdhCounters {
                 | PDH_CSTATUS_INVALID_DATA
                 | PDH_CSTATUS_NO_INSTANCE => return Ok(Vec::new()),
                 status => {
-                    check(status, "cannot read a counter")?;
+                    check_pdh(status, "cannot read a counter")?;
                     // SAFETY: the call wrote `count` items at the start of the buffer, which is aligned for them
                     let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
                     return Ok(items.iter().map(value_of).collect());

@@ -7,6 +7,8 @@ use logs_query::{
 use serde_json::{Value, json};
 
 /// The columns in the order in which users see them, then what is only searched.
+///
+/// A variant's place here is the place of its entry in [`FIELDS`]: nothing else ties the two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Computer,

@@ -38,7 +38,7 @@ struct State {
 /// A child and its job. The handle keeps the number of the process from being used again.
 pub(crate) struct Process {
     id: u32,
-    exit: Exit,
+    end: EndWait,
     job: Job,
     state: Mutex<State>,
     keeps_background: bool,
@@ -81,7 +81,7 @@ pub(crate) fn start(command: &Command, _: &Arc<Guardian>) -> io::Result<Started>
         process: Process {
             id,
             // if it fails, the job goes and the child with it
-            exit: Exit::of(process)?,
+            end: EndWait::of(process)?,
             job,
             state: Mutex::new(State {
                 ended: false,
@@ -222,7 +222,7 @@ fn create(
 }
 
 /// The end of a process, which a thread of Windows waits for, one for many processes.
-struct Exit {
+struct EndWait {
     process: OwnedHandle,
     wait: HANDLE,
     /// Told once. Windows has a pointer to it until the wait is taken back.
@@ -230,14 +230,14 @@ struct Exit {
 }
 
 // SAFETY: the handle of a wait may be used by any thread, and only `drop` uses it
-unsafe impl Send for Exit {}
+unsafe impl Send for EndWait {}
 // SAFETY: as above
-unsafe impl Sync for Exit {}
+unsafe impl Sync for EndWait {}
 
-impl Exit {
+impl EndWait {
     fn of(process: OwnedHandle) -> io::Result<Self> {
         unsafe extern "system" fn tell(told: *mut c_void, _: bool) {
-            // SAFETY: the `Exit` that made the wait keeps it alive until no call of this function is left
+            // SAFETY: the `EndWait` that made the wait keeps it alive until no call of this function is left
             unsafe { &*told.cast::<Notify>() }.notify_one();
         }
 
@@ -271,7 +271,7 @@ impl Exit {
     }
 }
 
-impl Drop for Exit {
+impl Drop for EndWait {
     fn drop(&mut self) {
         // SAFETY: the wait is ours. It returns when `tell` is not running and will not run any more
         unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) };
@@ -305,7 +305,7 @@ impl Process {
 
     /// Waits for the exit. What the child left behind ends too, as it would hold the pipes, unless it may stay.
     pub async fn ended(&self) -> Option<Ended> {
-        let status = self.exit.status().await;
+        let status = self.end.status().await;
         let mut state = nd_base::lock(&self.state);
         let result = if self.keeps_background && state.sent == Sent::Nothing {
             self.job.release()
