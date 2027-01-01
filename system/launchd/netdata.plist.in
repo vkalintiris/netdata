@@ -12,7 +12,8 @@
     </array>
     <key>RunAtLoad</key>
     <true/>
-    <!-- Start again after a crash, not after a stop that was asked for: that one exits with 0. -->
+    <!-- Start again after a crash or a failed start, not after a stop that was asked for: that one exits with 0. A stop that
+         hangs ends as a crash. -->
     <key>KeepAlive</key>
     <dict>
         <key>SuccessfulExit</key>

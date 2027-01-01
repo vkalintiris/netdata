@@ -736,7 +736,10 @@ install_darwin_service() {
   # Loading the service starts the agent. One that runs is left alone, and has the new file from the next boot on. A
   # service without a running agent is unloaded, so that the next load reads the new file.
   if [ "${START}" -eq 0 ]; then
-    darwin_running || darwin_unload
+    if ! darwin_running && ! darwin_unload; then
+      error "launchd did not unload the service."
+      exit 4
+    fi
     return 0
   fi
 
