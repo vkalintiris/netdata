@@ -79,7 +79,7 @@ pub struct Scanner {
     paths: Paths,
     /// None before the first scan.
     arguments: Option<Arguments>,
-    /// Each answer with its time, since these can take long.
+    /// Each answer with its time, since these can take long. None where nobody has to wait for them.
     io: Option<Aside<u32, (io::Result<Io>, u64)>>,
     /// Microseconds since the scan before.
     interval: u64,
@@ -107,7 +107,7 @@ impl Scanner {
     pub fn scan(&mut self, system: &mut impl System, app_groups: &AppGroups) -> io::Result<()> {
         system.begin_scan()?;
         self.number += 1;
-        let begun = now();
+        let begun = system.counted_at();
         self.interval = begun.saturating_sub(self.last);
         let mut reader = Reader {
             app_groups,
@@ -181,19 +181,19 @@ impl Scanner {
 
     /// Reads what the processes did with files and disks. All are asked at once, since each call may start a thread.
     fn read_io<S: System>(&mut self, system: &S) {
-        let new = || {
-            let read = system.io_reader();
-            let read = move |id: &u32| (read(id), now());
-            Aside::new("P[appsio]", "the disk usage of processes", read)
-        };
-        let reader = self.io.get_or_insert_with(new);
         let here = |(_, process): &(usize, &Process)| process.scan == self.number;
         let here = self.table.iter().enumerate().filter(here);
         let (places, ids): (Vec<_>, _) = here.map(|(place, process)| (place, process.id)).unzip();
         let answers = if S::KNOWN.io_can_hang {
-            reader.ask(ids)
+            let new = || {
+                let read = system.io_reader();
+                let read = move |id: &u32| (read(id), now());
+                Aside::new("P[appsio]", "the disk usage of processes", read)
+            };
+            self.io.get_or_insert_with(new).ask(ids)
         } else {
-            reader.ask_here(&ids)
+            let (read, at) = (system.io_reader(), system.counted_at());
+            ids.iter().map(|id| Some((read(id), at))).collect()
         };
         let now = now();
         for (place, answer) in places.into_iter().zip(answers) {
@@ -333,7 +333,7 @@ impl Reader<'_> {
     /// Reads all of a process, and marks it with the number of the scan if it is there. When another process has the id
     /// now, `process` becomes that one, and the old one is returned.
     fn read(&mut self, system: &mut impl System, process: &mut Process) -> Option<Ended> {
-        let read_at = now();
+        let read_at = system.counted_at();
         let stat = system.stat(process.id).ok()?;
         let status = system.status(process.id).ok()?;
         let command = &*stat.command;

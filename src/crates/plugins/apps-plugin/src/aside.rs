@@ -134,11 +134,6 @@ impl<Q: PartialEq + Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
         self
     }
 
-    /// As [`ask`](Self::ask) on the thread of the caller, for a system that always answers.
-    pub fn ask_here(&self, questions: &[Q]) -> Vec<Option<A>> {
-        questions.iter().map(|q| Some((self.look)(q))).collect()
-    }
-
     /// One reply for each question, in their order. None when there is no answer yet.
     pub fn ask(&mut self, questions: Vec<Q>) -> Vec<Option<A>> {
         self.forget_answered();

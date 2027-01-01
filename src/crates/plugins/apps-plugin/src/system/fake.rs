@@ -11,6 +11,7 @@ use super::{Command, Known, Stat, State, Status, System, Title};
 use crate::{
     counters::{Cpu, Effort, Io},
     files::Walk,
+    own::now,
 };
 
 #[derive(Clone, Default)]
@@ -39,6 +40,8 @@ pub struct FakeProcess {
 #[derive(Default)]
 pub struct Fake {
     pub processes: BTreeMap<u32, FakeProcess>,
+    /// Set when all counters are taken at once.
+    pub counted_at: Option<u64>,
     /// Which processes were asked for their proportional memory.
     pub asked: Arc<Mutex<Vec<u32>>>,
     /// The same for their ids in namespaces.
@@ -79,6 +82,10 @@ impl System for Fake {
     fn begin_scan(&mut self) -> io::Result<()> {
         *self.seen.lock().unwrap() = self.processes.clone();
         Ok(())
+    }
+
+    fn counted_at(&self) -> u64 {
+        self.counted_at.unwrap_or_else(now)
     }
 
     fn processes(&mut self, ids: &mut Vec<u32>) -> io::Result<()> {

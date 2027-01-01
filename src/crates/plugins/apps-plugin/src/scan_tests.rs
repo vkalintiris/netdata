@@ -66,6 +66,19 @@ fn what_was_done_before_we_came_is_not_shown() {
 }
 
 #[test]
+fn rates_are_of_the_time_between_two_countings() {
+    let mut rig = Rig::new();
+    // both scans come at once, as one that had to wait for something and the next
+    for second in 1..3 {
+        rig.system.counted_at = Some(second * 1_000_000);
+        rig.system.at(10).own = faults(1000 + second * 50);
+        rig.scan();
+    }
+    let shell = rig.scanner.table.get(10).unwrap();
+    assert_eq!(shell.rates.own.faults.minor, 50 * crate::counters::DETAIL);
+}
+
+#[test]
 fn a_child_that_ended_is_not_shown_twice() {
     let mut rig = Rig::new();
     rig.system.start(20, 10, "worker").own = faults(50);

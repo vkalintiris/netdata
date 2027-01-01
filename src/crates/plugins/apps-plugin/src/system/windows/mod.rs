@@ -21,6 +21,7 @@ use crate::{
     counters::{Cpu, Effort, Faults, Io, Memory},
     files::Walk,
     options::Files,
+    own::now,
 };
 
 mod titles;
@@ -35,6 +36,9 @@ const TICKS: u64 = 10_000_000;
 /// Seconds from 1601, when the clock of Windows begins, to 1970.
 const TO_1970: u64 = 11_644_473_600;
 
+/// The kernel itself.
+const KERNEL: u32 = 4;
+
 /// `ERROR_NOT_FOUND`: a part of the kernel that looks like a process, as `Registry`.
 const NO_ARGUMENTS: i32 = 1168;
 
@@ -42,7 +46,9 @@ pub struct Windows {
     list: ProcessList,
     seen: Arc<Mutex<Seen>>,
     titles: Titles,
+    /// When the processes were listed, on the clock of [`System::uptime`] and on that of [`System::counted_at`].
     now: u64,
+    counted_at: u64,
 }
 
 /// The processes at the start of the scan, by id.
@@ -99,9 +105,11 @@ impl Process {
                 )
             }
             None => {
-                // one that was there before is the parent, also when somebody has set the clock back since
-                let is_parent =
-                    |(started, known): &(u64, bool)| *known || *started <= record.started;
+                // one that was there before is the parent, also when somebody has set the clock back since. The kernel
+                // dates itself later than what it starts first
+                let is_parent = |(started, known): &(u64, bool)| {
+                    *known || *started <= record.started || record.parent == KERNEL
+                };
                 (
                     parent.filter(is_parent).map(|(started, _)| started),
                     process_user(record.id).map_or(UNKNOWN, |user| number_of(&user)),
@@ -186,6 +194,7 @@ impl Windows {
             seen: Arc::default(),
             titles: Titles::default(),
             now: 0,
+            counted_at: 0,
         })
     }
 
@@ -200,7 +209,7 @@ impl System for Windows {
 
     fn begin_scan(&mut self) -> io::Result<()> {
         let records = self.list.read()?;
-        self.now = clock();
+        (self.now, self.counted_at) = (clock(), now());
         let mut seen = lock(&self.seen);
         let mut old = std::mem::take(&mut *seen);
         // the first number tells which process has the id, the second whether it had it in the scan before
@@ -220,6 +229,10 @@ impl System for Windows {
         self.titles
             .update(seen.values_mut().map(|process| &mut process.program));
         Ok(())
+    }
+
+    fn counted_at(&self) -> u64 {
+        self.counted_at
     }
 
     fn processes(&mut self, ids: &mut Vec<u32>) -> io::Result<()> {

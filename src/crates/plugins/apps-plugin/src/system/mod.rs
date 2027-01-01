@@ -9,6 +9,7 @@ use std::{io, ops::Deref, sync::Arc};
 use crate::{
     counters::{Cpu, Effort, Io, Memory, Switches},
     files::Walk,
+    own::now,
 };
 
 #[cfg(target_os = "linux")]
@@ -190,6 +191,12 @@ pub trait System {
     const KNOWN: Known;
 
     fn begin_scan(&mut self) -> io::Result<()>;
+
+    /// When the counters that are asked for now were taken, on the clock [`now`]. A system that takes all at once says when it
+    /// did that, however long the scan goes on since then.
+    fn counted_at(&self) -> u64 {
+        now()
+    }
 
     /// The ids of all processes, into an empty list.
     fn processes(&mut self, ids: &mut Vec<u32>) -> io::Result<()>;

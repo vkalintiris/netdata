@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::{
+    io,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use user_names::Names;
+
 use super::*;
 use crate::files::FileKind;
 use crate::{
@@ -59,6 +67,11 @@ impl Rig {
 
     fn name(&self, id: u32) -> &str {
         &self.app(id).name
+    }
+
+    fn user(&self, id: u32) -> &str {
+        let user = self.scanner.table.get(id).unwrap().member.user.unwrap();
+        &self.families.users.targets.get(user).unwrap().name
     }
 }
 
@@ -258,4 +271,30 @@ fn a_user_whose_name_comes_late_gets_a_new_target() {
     let mut last = users(&rig);
     last.sort();
     assert_eq!(last, ["7", "user0"]);
+}
+
+/// On Windows a name can be known only to a server that is gone.
+#[test]
+fn a_name_that_nobody_tells_holds_up_no_scan() {
+    static SERVER: Mutex<()> = Mutex::new(());
+    fn ask(id: u32) -> io::Result<Option<String>> {
+        drop(SERVER.lock());
+        Ok(Some(format!("user{id}")))
+    }
+    let gone = SERVER.lock().unwrap();
+    let mut rig = Rig::new("", 100);
+    rig.names.users = Names::asking(ask).into();
+    let start = Instant::now();
+    for id in 2..50 {
+        rig.system.start(id, 1, "program").status.user = id;
+        rig.scan();
+    }
+    // the first scan waits for a moment, and the others know better
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(rig.user(2), "2");
+    drop(gone);
+    while rig.user(2) != "user2" {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        rig.scan();
+    }
 }

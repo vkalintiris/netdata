@@ -37,6 +37,9 @@ fn a_parent_is_older_than_its_children() {
     // the clock was set back before the child started
     assert_eq!(child(None, Some((150, true))).parent, 9);
 
+    let first = Process::new(record(3, KERNEL, 100), None, Some((150, false)));
+    assert_eq!(first.parent, KERNEL);
+
     let known = child(None, Some((50, false)));
     assert_eq!(child(Some(known), Some((170, true))).parent, 0);
     let known = child(None, None);
@@ -60,6 +63,11 @@ fn we_find_ourselves() {
     let mut ids = Vec::new();
     system.processes(&mut ids).unwrap();
     assert!(ids.contains(&own) && ids.contains(&4) && !ids.contains(&0));
+
+    // whatever the scan waits for, the counters are as old as the list
+    let counted_at = system.counted_at();
+    assert!(counted_at > 0 && counted_at <= now());
+    assert_eq!(system.counted_at(), counted_at);
 
     let stat = system.stat(own).unwrap();
     assert!(stat.command.starts_with(b"apps"), "{:?}", stat.command);
