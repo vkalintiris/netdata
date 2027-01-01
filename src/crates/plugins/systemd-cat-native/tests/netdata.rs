@@ -49,6 +49,34 @@ fn a_notification_reaches_the_journal_with_its_fields() {
     assert!(journal.is_empty());
 }
 
+/// Reads the log of the machine, which takes seconds and an administrator, and which `log` does
+/// not do inside a sandbox: run it with `--ignored`.
+#[test]
+#[ignore = "reads the log of this Mac"]
+#[cfg(target_os = "macos")]
+fn syslog_reaches_the_log_of_macos() {
+    let marker = format!("netdata-test-{}", std::process::id());
+    let output = run(
+        &["-N"],
+        &[("NETDATA_LOG_METHOD", "syslog")],
+        format!("MESSAGE={marker}\n").as_bytes(),
+    );
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let predicate = format!("process == 'systemd-cat-native' AND eventMessage CONTAINS '{marker}'");
+    let found = (0..10).any(|_| {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let log = std::process::Command::new("/usr/bin/log")
+            .args(["show", "--info", "--last", "1m", "--predicate", &predicate])
+            .output()
+            .expect("log runs");
+        String::from_utf8_lossy(&log.stdout).contains(&marker)
+    });
+    assert!(found, "{marker} is not in the log");
+}
+
 #[test]
 fn without_the_environment_of_netdata_it_is_logfmt_on_stderr() {
     let output = run(&["-N"], &[], b"MESSAGE=hello world\n");

@@ -183,12 +183,23 @@ mod fsevents {
             self.0.lock().clear();
         }
 
+        /// Whether a file has this very name: APFS also finds it under a name that differs in
+        /// case only, which is the old one of a rename that changed the case.
+        fn has_name(path: &Path) -> bool {
+            path.symlink_metadata().is_ok_and(|found| {
+                found.is_symlink()
+                    || path
+                        .canonicalize()
+                        .is_ok_and(|real| real.file_name() == path.file_name())
+            })
+        }
+
         /// The event once for each asked path that reaches its file. An event outside every
         /// watched directory stays as it is.
         pub(super) fn as_asked(&self, mut event: Event) -> Vec<Event> {
             // a name of a rename that has a file is a new file, and one without is a removed one
             if event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::Any)) {
-                let there = event.paths.iter().any(|p| p.symlink_metadata().is_ok());
+                let there = event.paths.iter().any(|p| Self::has_name(p));
                 event.kind = if there {
                     EventKind::Create(CreateKind::Any)
                 } else {
@@ -238,6 +249,21 @@ mod fsevents {
             };
             assert_eq!(kind(&there), EventKind::Create(CreateKind::Any));
             assert_eq!(kind(&gone), EventKind::Remove(RemoveKind::Any));
+        }
+
+        #[test]
+        fn a_rename_that_changes_the_case_takes_the_old_name_away() {
+            let dir = tempfile::tempdir().unwrap();
+            let (old, new) = (dir.path().join("name"), dir.path().join("Name"));
+            std::fs::write(&old, b"").unwrap();
+            std::fs::rename(&old, &new).unwrap();
+            let kind = |path: &Path| {
+                let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+                let event = Event::new(renamed).add_path(path.into());
+                Watched::default().as_asked(event)[0].kind
+            };
+            assert_eq!(kind(&old), EventKind::Remove(RemoveKind::Any));
+            assert_eq!(kind(&new), EventKind::Create(CreateKind::Any));
         }
 
         #[test]

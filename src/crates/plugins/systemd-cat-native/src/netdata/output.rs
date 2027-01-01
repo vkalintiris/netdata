@@ -4,9 +4,14 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+use nix::libc;
+
+#[cfg(any(not(target_os = "macos"), test))]
 use nd_text::datetime::rfc3339;
 
 use super::Record;
@@ -22,11 +27,7 @@ pub(super) enum Format {
 
 pub(super) enum Output {
     Journal(journal::Socket, Format),
-    Syslog {
-        socket: UnixDatagram,
-        facility: u8,
-        format: Format,
-    },
+    Syslog { syslog: Syslog, format: Format },
     Stderr(Format),
 }
 
@@ -82,16 +83,9 @@ impl Output {
             }
             complain!("Cannot open the journal. Using stderr.");
         } else if method.as_deref() == Some("syslog") {
-            match syslog_socket() {
-                Ok(socket) => {
-                    return Self::Syslog {
-                        socket,
-                        facility: facility(
-                            &super::var("NETDATA_SYSLOG_FACILITY").unwrap_or_default(),
-                        ),
-                        format,
-                    };
-                }
+            let facility = facility(&super::var("NETDATA_SYSLOG_FACILITY").unwrap_or_default());
+            match Syslog::open(facility) {
+                Ok(syslog) => return Self::Syslog { syslog, format },
                 Err(e) => complain!("Cannot open syslog: {e}. Using stderr."),
             }
         }
@@ -111,14 +105,8 @@ impl Output {
                 }
                 *format
             }
-            Self::Syslog {
-                socket,
-                facility,
-                format,
-            } => {
-                let mut message = syslog_head(*facility, priority);
-                message.extend(text(*format));
-                if socket.send(&message).is_ok() {
+            Self::Syslog { syslog, format } => {
+                if syslog.send(priority, &text(*format)).is_ok() {
                     return;
                 }
                 *format
@@ -132,19 +120,58 @@ impl Output {
     }
 }
 
-fn syslog_socket() -> std::io::Result<UnixDatagram> {
-    let socket = UnixDatagram::unbound()?;
-    if cfg!(target_os = "macos") {
-        socket.connect("/var/run/syslog")?;
-        // without it macOS refuses a message of more than 2 KiB
-        nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::SndBuf, &(1 << 16))?;
-    } else {
+/// The local syslog, through its socket.
+#[cfg(not(target_os = "macos"))]
+pub(super) struct Syslog {
+    socket: UnixDatagram,
+    facility: u8,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Syslog {
+    fn open(facility: u8) -> std::io::Result<Self> {
+        let socket = UnixDatagram::unbound()?;
         socket.connect("/dev/log")?;
+        Ok(Self { socket, facility })
     }
-    Ok(socket)
+
+    fn send(&self, priority: Priority, text: &[u8]) -> std::io::Result<()> {
+        let mut message = syslog_head(self.facility, priority);
+        message.extend_from_slice(text);
+        self.socket.send(&message).map(drop)
+    }
+}
+
+/// macOS keeps syslog in its unified log, which only `syslog(3)` reaches: what is written to
+/// `/var/run/syslog` is taken and shown nowhere.
+#[cfg(target_os = "macos")]
+pub(super) struct Syslog;
+
+#[cfg(target_os = "macos")]
+impl Syslog {
+    fn open(facility: u8) -> std::io::Result<Self> {
+        // SAFETY: without a name of its own it takes that of the program
+        unsafe { libc::openlog(std::ptr::null(), libc::LOG_PID, i32::from(facility) << 3) };
+        Ok(Self)
+    }
+
+    fn send(&self, priority: Priority, text: &[u8]) -> std::io::Result<()> {
+        let length = i32::try_from(text.len()).unwrap_or(i32::MAX);
+        // SAFETY: the format takes `length` bytes, which `text` has
+        unsafe {
+            libc::syslog(
+                i32::from(priority.number()),
+                c"%.*s".as_ptr(),
+                length,
+                text.as_ptr(),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// `<priority>Mmm dd hh:mm:ss name[pid]: `, the start of a message of the local syslog.
+#[cfg(any(not(target_os = "macos"), test))]
 fn syslog_head(facility: u8, priority: Priority) -> Vec<u8> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
