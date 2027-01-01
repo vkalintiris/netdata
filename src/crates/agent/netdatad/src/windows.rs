@@ -40,6 +40,7 @@ pub const HAS_KUBERNETES: bool = false;
 
 /// The allocator of Windows has no such options as that of glibc.
 pub const HAS_MALLOC_OPTIONS: bool = false;
+pub const HAS_MALLOPT: bool = false;
 
 /// Windows has no option for merging equal pages.
 pub const HAS_KSM: bool = false;

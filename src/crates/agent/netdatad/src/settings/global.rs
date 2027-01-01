@@ -4,6 +4,8 @@
 
 use nd_config::{Config, Facts, OnDemand};
 
+use crate::system;
+
 const SECTION: &str = "global";
 
 /// Free memory at the end of an arena goes back from this size on. With the values of C, 32 to 128 KiB, each answer of
@@ -133,7 +135,7 @@ pub fn malloc(config: &Config, facts: &Facts, profile: Profile) -> Malloc {
     let defaults = profile.defaults();
     let cpus = facts.system_cpus.max(1) as i64;
     // the first who asks gives the default, and the place in /netdata.conf
-    if matches!(profile, Profile::Standalone | Profile::Parent) {
+    if system::HAS_MALLOPT && matches!(profile, Profile::Standalone | Profile::Parent) {
         config.get_number(SECTION, OF_THE_DAEMON, cpus.min(MOST));
     }
     let arenas = |name: &str, wanted: i64| {
@@ -149,9 +151,13 @@ pub fn malloc(config: &Config, facts: &Facts, profile: Profile) -> Malloc {
         "glibc malloc arena max for plugins",
         defaults.malloc_arenas as i64,
     );
+    let of_the_daemon = match system::HAS_MALLOPT {
+        true => arenas(OF_THE_DAEMON, for_plugins),
+        false => for_plugins,
+    };
     Malloc {
         arena_max_for_plugins: for_plugins as usize,
-        arena_max: arenas(OF_THE_DAEMON, for_plugins) as usize,
+        arena_max: of_the_daemon as usize,
         trim_threshold: defaults.malloc_trim,
     }
 }
@@ -206,6 +212,8 @@ mod tests {
     use super::*;
     use crate::built;
 
+    // only where the daemon has arenas of its own
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_daemon_has_an_arena_for_each_thread_that_works() {
         let arenas = |setting: Option<&str>, profile: Profile| {

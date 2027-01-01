@@ -1033,6 +1033,8 @@ check_supported_targets error
 # get the date the alarm happened
 
 date=$(date --date=@${when} "${date_format}" 2>/dev/null)
+# the date of macOS takes the time with -r, and refuses an empty format
+[[ -z "${date}" && ${OSTYPE} == darwin* ]] && date=$(date -r "${when}" ${date_format:+"${date_format}"} 2>/dev/null)
 [ -z "${date}" ] && date=$(date "${date_format}" 2>/dev/null)
 [ -z "${date}" ] && date=$(date --date=@${when} 2>/dev/null)
 [ -z "${date}" ] && date=$(date 2>/dev/null)
@@ -1041,6 +1043,7 @@ date=$(date --date=@${when} "${date_format}" 2>/dev/null)
 # get the date in utc the alarm happened
 
 date_utc=$(date --date=@${when} "${date_format}" -u 2>/dev/null)
+[[ -z "${date_utc}" && ${OSTYPE} == darwin* ]] && date_utc=$(date -u -r "${when}" ${date_format:+"${date_format}"} 2>/dev/null)
 [ -z "${date_utc}" ] && date_utc=$(date -u "${date_format}" 2>/dev/null)
 [ -z "${date_utc}" ] && date_utc=$(date -u --date=@${when} 2>/dev/null)
 [ -z "${date_utc}" ] && date_utc=$(date -u 2>/dev/null)
@@ -3029,6 +3032,7 @@ if [ -n "$total_warn_alarms" ]; then
        IFS='=' read -r key val <<<"$pair"
 
        date_w=$(date --date=@${val} "${date_format}" 2>/dev/null)
+       [[ -z "${date_w}" && ${OSTYPE} == darwin* ]] && date_w=$(date -r "${val}" ${date_format:+"${date_format}"} 2>/dev/null)
        [ -z "${date_w}" ] && date_w=$(date "${date_format}" 2>/dev/null)
        [ -z "${date_w}" ] && date_w=$(date --date=@${val} 2>/dev/null)
        [ -z "${date_w}" ] && date_w=$(date 2>/dev/null)
@@ -3099,6 +3103,7 @@ if [ -n "$total_crit_alarms" ]; then
        IFS='=' read -r key val <<<"$pair"
 
        date_c=$(date --date=@${val} "${date_format}" 2>/dev/null)
+       [[ -z "${date_c}" && ${OSTYPE} == darwin* ]] && date_c=$(date -r "${val}" ${date_format:+"${date_format}"} 2>/dev/null)
        [ -z "${date_c}" ] && date_c=$(date "${date_format}" 2>/dev/null)
        [ -z "${date_c}" ] && date_c=$(date --date=@${val} 2>/dev/null)
        [ -z "${date_c}" ] && date_c=$(date 2>/dev/null)

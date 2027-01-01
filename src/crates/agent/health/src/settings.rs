@@ -195,7 +195,8 @@ mod tests {
             stock_files: Some(joined("conf.d", "health.d")),
             enabled_alerts: b"*".into(),
             script: joined("plugins.d", "alarm-notify.sh"),
-            is_script_supported: cfg!(unix),
+            // Windows runs no such script, macOS only with a newer Bash
+            is_script_supported: cfg!(unix) && nd_process::can_start(Path::new("alarm-notify.sh")),
             recipient: b"root".into(),
             editor: settings.editor.clone(),
             silencers_file: joined("lib", "health.silencers.json"),

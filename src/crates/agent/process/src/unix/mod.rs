@@ -3,9 +3,13 @@
 
 mod descriptors;
 mod keeper;
+#[cfg(target_os = "macos")]
+mod newer_bash;
 mod process;
 mod spawn;
 
+#[cfg(not(target_os = "macos"))]
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -54,9 +58,27 @@ fn has_no_reader(pipe: &pipe::Sender) -> bool {
 const SHELL: &str = "/bin/sh";
 
 /// Whether a script or program can be started here. Its start tells.
+#[cfg(not(target_os = "macos"))]
 pub fn can_start(_: &Path) -> bool {
     true
 }
+
+/// The shell that a script needs instead of the one of its first line.
+#[cfg(not(target_os = "macos"))]
+pub fn interpreter_of(_: &Path) -> Option<&'static Path> {
+    None
+}
+
+/// A line of [`Command::shell`] with that shell.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn with_interpreter(line: &[u8]) -> Cow<'_, [u8]> {
+    line.into()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use self::newer_bash::with_interpreter;
+#[cfg(target_os = "macos")]
+pub use self::newer_bash::{can_start, interpreter_of};
 
 /// A line as the shell gets it.
 pub(crate) fn line(line: &[u8]) -> OsString {

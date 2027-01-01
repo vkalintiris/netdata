@@ -20,6 +20,7 @@ mod job;
 mod process;
 mod program;
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::io::{IntoRawHandle as _, OwnedHandle};
@@ -80,6 +81,15 @@ pub(crate) fn exit_of(status: ExitStatus) -> Exit {
 pub fn can_start(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default();
     rules::paths::by_extension(&name.to_string_lossy()).is_some()
+}
+
+/// A script of Windows says by its name what runs it.
+pub fn interpreter_of(_: &Path) -> Option<&'static Path> {
+    None
+}
+
+pub(crate) fn with_interpreter(line: &[u8]) -> Cow<'_, [u8]> {
+    line.into()
 }
 
 /// A line as [`Command::shell`] takes it.

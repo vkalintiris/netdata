@@ -29,7 +29,8 @@ pub(crate) fn script(exec: &[u8]) -> Cow<'_, [u8]> {
 /// `alarm-notify.sh`, and a child.
 pub(crate) const OF_ONE_SCRIPT: u64 = 8 << 20;
 
-/// Whether `script to execute on alarm` can run at all. Here each start tells.
-pub(crate) fn is_supported(_script: &Path) -> bool {
-    true
+/// Whether `script to execute on alarm` can run at all. Here each start tells, except on macOS, where
+/// `alarm-notify.sh` needs a newer Bash than the system has: that is said once, and no alert tries it.
+pub(crate) fn is_supported(script: &Path) -> bool {
+    nd_process::can_start(script)
 }

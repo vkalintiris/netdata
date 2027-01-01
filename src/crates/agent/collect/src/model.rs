@@ -418,6 +418,29 @@ mod tests {
         assert!(reading.get().is_nan());
     }
 
+    /// A collector does not run while the machine sleeps: its next sample is far from the last one.
+    #[test]
+    fn a_sleep_of_the_machine_is_a_gap_and_no_spike() {
+        let f = fixture();
+        let mut chart = f.sink.chart(&chart_spec("slept", &[]));
+        chart.add_dimension(&dimension_spec("rate", Algorithm::Incremental));
+        // 600 s asleep, in which the counter grew as in one second awake
+        for (at, value) in [(0, 0), (1, 100), (2, 200), (602, 300), (603, 400)] {
+            f.at(at);
+            chart.update(&[Some(value)]).unwrap();
+        }
+
+        let points = f.points("test.slept", "rate", 603);
+        let (before, rest) = points.split_at(2);
+        assert_points(before, &[(1, 100.0), (2, 100.0)]);
+        let (asleep, after) = rest.split_at(rest.len() - 2);
+        assert!(asleep.iter().all(|point| point.1.is_nan()), "{asleep:?}");
+        // the first point after the wake is the mean over the whole time
+        assert_eq!(after[0].0, 602);
+        assert!((after[0].1 - 100.0 / 600.0).abs() < 1e-3, "{after:?}");
+        assert_points(&after[1..], &[(603, 100.0)]);
+    }
+
     #[test]
     fn counters_start_again() {
         let f = fixture();

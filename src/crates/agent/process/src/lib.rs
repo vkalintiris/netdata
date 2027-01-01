@@ -27,6 +27,9 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
 )]
 
+// the decisions need no macOS: they are tested on every Unix
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod bash;
 mod child;
 mod command;
 mod env;
@@ -54,7 +57,7 @@ pub use env::{Directories, PluginEnv, Registry, default_path};
 pub use run::{Limits, Output, Pool, RunError};
 pub use stderr::{StderrKind, StderrLimits, StderrLine, StderrLog, TracingLog};
 pub use stdin::Stdin;
-pub use system::{ReadPipe, can_start, native_path};
+pub use system::{ReadPipe, can_start, interpreter_of, native_path};
 
 /// For code of Unix that reads the status of a child. [`Ended::exit`] says it for all systems.
 #[cfg(unix)]

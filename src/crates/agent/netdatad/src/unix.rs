@@ -51,6 +51,9 @@ pub const HAS_KUBERNETES: bool = true;
 /// The options of the allocator of glibc are shown.
 pub const HAS_MALLOC_OPTIONS: bool = true;
 
+/// The daemon has an option for its own arenas too, as C does where there is `mallopt`.
+pub const HAS_MALLOPT: bool = cfg!(not(target_os = "macos"));
+
 /// The option for merging equal pages is shown, as C does where the headers of the system know of it.
 pub const HAS_KSM: bool = cfg!(not(target_os = "macos"));
 

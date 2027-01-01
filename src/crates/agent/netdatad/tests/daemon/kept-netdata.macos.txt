@@ -33,7 +33,6 @@
 	# pthread stack size = <machine>
 	# libuv worker threads = <machine>
 	# host access prefix = 
-	# glibc malloc arena max for netdata = <machine>
 	# glibc malloc arena max for plugins = 1
 	# timezone = <machine>
 	# process scheduling policy = keep

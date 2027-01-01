@@ -120,7 +120,7 @@ impl Script for Running {
 
 impl Scripts for Processes {
     fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
-        let mut command = Command::shell(system::line(line));
+        let mut command = Command::shell(system::line(&system::with_interpreter(line)));
         command
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
             .stderr(Stderr::Log("alarm-notify".into()))

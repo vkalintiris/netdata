@@ -30,7 +30,14 @@ impl Scripts {
         timeout: Duration,
     ) -> Option<Vec<u8>> {
         let script: &Path = &self.path(name);
-        let mut command = Command::new(script);
+        let mut command = match nd_process::interpreter_of(script) {
+            Some(shell) => {
+                let mut command = Command::new(shell);
+                command.arg(script);
+                command
+            }
+            None => Command::new(script),
+        };
         command
             .envs(self.variables.iter().cloned())
             .stderr(Stderr::Log(name.into()));
