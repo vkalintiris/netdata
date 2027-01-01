@@ -133,6 +133,8 @@ the identity is forgotten: if the metric comes back, it is a new one
 | definer | The plugin connection that defined a chart last. Only its end makes the chart obsolete (`ingest/src/definers.rs`). |
 | DynCfg | Dynamic configuration: settings that are changed from the dashboard while the daemon runs (`nd-dyncfg`). |
 | extent | A block of several pages that is compressed and written to a datafile as one unit. |
+| job object | Windows: a group of processes that ends together. Each child of the daemon has one. |
+| performance counters | Windows: the numbers that the system and server roles publish, in objects with instances (`nd-perfdata`). |
 | Function | A named request that a plugin or the daemon answers live, such as the list of processes. |
 | health | The alerts of `health.d` (`nd-health`). |
 | hook | A method of `nd_model::Hooks`: the model tells the engines what happened. |

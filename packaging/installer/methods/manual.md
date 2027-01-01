@@ -163,8 +163,10 @@ options select them, separately:
 
 Both are off by default. The published packages and static builds do not have them. Before you switch, read
 [How the Rust agent differs from the C agent](/packaging/installer/RUST-DIFFERENCES.md).
+On Windows, both options go into the installer: see
+[Build the installer with the Rust daemon and plugins](/packaging/windows/WINDOWS_INSTALLER.md#build-the-installer-with-the-rust-daemon-and-plugins).
 
-You need:
+On Linux and FreeBSD you need:
 
 - Linux or FreeBSD, x86_64.
 - A Rust toolchain, version 1.91 or newer, for example from [rustup](https://rustup.rs), besides the usual build

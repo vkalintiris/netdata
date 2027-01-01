@@ -3,6 +3,7 @@
 This page is for those who switch to the [Rust daemon or plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
 The files, protocols, metrics and API answers are meant to be those of the C agent. These are the differences that you can
 notice.
+Windows has [its own part](#windows) at the end.
 
 ## Your stored data
 
@@ -129,3 +130,96 @@ static build.
 ## systemd-units.plugin
 
 - When systemd does not answer, the Function says so with status 503. Without systemd, there is no Function.
+
+## Windows
+
+For Windows, the Rust agent is an installer that you
+[build yourself](/packaging/windows/WINDOWS_INSTALLER.md#build-the-installer-with-the-rust-daemon-and-plugins). It has the
+daemon and the plugins together: you cannot take one without the other. It uses the directories, the service name, the
+configuration files, the database and the Cloud identity of the C agent, and needs Windows 10, Windows Server 2016 or newer.
+[Your stored data](#your-stored-data) applies too; on Windows, copy `var\cache\netdata` and `var\lib\netdata` below the
+installation directory. Switching between the two installers is not verified yet.
+
+What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say applies as far as it is not about Linux.
+
+### Files and paths
+
+- You can write paths as `C:\dir` or in the MSYS form `/c/dir`, and `/etc/netdata` still means the directory of the
+  installation. The agent writes the Windows form and does not rewrite your files.
+- A file with a byte order mark, as Notepad can save it, is read whole. A UTF-16 file is refused with an error.
+- `etc\netdata` and `var\lib\netdata` are private: only SYSTEM, administrators and the owner can read them. To read or
+  edit them by hand, use an elevated prompt.
+- The MSYS2 shell and `edit-config` are still there, without `pacman`: you cannot add packages to it.
+- After you go back to the C agent, it logs one "Unknown file" for each database tier (the `.lock` file).
+
+### Service, commands and logs
+
+- `netdatacli` needs an elevated prompt ("Run as administrator"). It works only with the agent that came with it.
+- The service shows "Running" only when the API answers. `-d` and `-u` have no effect.
+- The event log has the same publisher, channels and event ids. `wel` in `netdata.conf` means `etw`. The installer sets the
+  channels to 100 MiB, unless you set a size.
+- In events, `UnixErrno` is empty and the error is in `WindowsLastError`. Lines of plugins keep their level, and the log
+  lines of alert notifications are in `Netdata/Health` with all fields.
+- If the event log does not take lines, they go to files in the log directory, each at most 20 MiB with one old copy.
+- After a crash, the status file names the cause, the function and the stack.
+
+### Plugins, scripts and environment
+
+- `command options` of a plugin are plain options, not shell text: `$NAME`, `*` and `;` have no meaning.
+- For plugins, and for scripts that bash does not run, `PATH` has the programs of Windows first and those of Netdata last, so
+  `curl`, `find` and `sort` are those of Windows. Change it in `[environment variables] PATH`.
+- `HOME` of a plugin is that of the account of the service.
+- `nd-run.exe` and `ndsudo.exe` are not installed. A script of yours that calls them no longer works.
+
+### Network, web and streaming
+
+- The web server and statsd have no Unix sockets: they refuse them with a message. A child cannot reach a parent by `unix:`.
+- `web server max sockets` is 16384 by default.
+- Trusted certificates are those of the Windows store, those in the `anchors` directories of the installation, and those of
+  the bundled MSYS2.
+
+### Charts and Functions
+
+- Charts end when their thing is gone: a processor, NUMA node, thermal zone, certification authority, sensor, IIS site, pool
+  or application.
+- The temperature of the processor cores (`cpu.temperature`), which the C agent reads through the Netdata driver, is not
+  collected.
+- A value that cannot be read is a gap, not 0 or the last value. A second sensor with the same name is `<name>_2`.
+- Time zone abbreviation and offset follow `[global] timezone`. At UTC, the abbreviation label is `UTC`.
+- More options of `netdata.conf` take effect, such as `system ram`, `system swap` and `context switches`.
+- IIS: recent failures of workers are a count, not a rate. The title of `iis.website_ftp_file_transfer_rate` is "Website
+  file transfer rate".
+- `requests` of `windows.http_service_queue_request_rate` is a rate, not the total since the start.
+- SMB shares have no `_Total` row.
+- SMB client and MSMQ charts start when their counters appear, without a restart. A role that you install later is found
+  without a restart too.
+- The `fsrm-quotas` Function is offered from the start and answers 503 until the quotas are read.
+
+### Applications (apps.plugin)
+
+- Processes that Windows protects, such as `csrss`, `services` and Defender, have their account, arguments and title. The
+  title names their group: for example `app.csrss` becomes `app.Client_Server_Runtime_Process`, so four groups get new charts.
+- A service that starts after the plugin shows with its display name. An account that cannot be read is `Unknown`.
+
+### Network viewer
+
+- `network-connections` has the columns of Linux, which are more than before. Services of a process are under "Container /
+  Service Name". Columns that Windows cannot measure (round trips, queues) are hidden at first, and an unknown number is empty.
+- Kernel sockets belong to `System`, and some state names differ, such as "close" for "delete".
+- The topology has no user numbers.
+- When Windows does not answer, `network-protocols` gives 504 after 8 seconds, and the others come without service names.
+
+### Windows events
+
+- An event whose publisher is gone shows as "Event 12 of ..." with its id and publisher.
+- After the clock was set back, a narrow time window near that moment can miss events.
+
+### Exchange: not verified
+
+The Exchange collector has never run against an Exchange server. Check its charts against Performance Monitor.
+`exchange.http_proxy_avg_auth_latency` is shown in seconds.
+
+### Faults that are gone
+
+Some values are different because faults of the C agent are not repeated, such as disk I/O and page faults of applications
+(which can be millions of times higher), interrupt time in `system.cpu`, processors above 64, and spikes in counters.

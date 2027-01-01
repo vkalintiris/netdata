@@ -15,7 +15,7 @@ A crate uses only crates of its own layer and of those above it in this table. N
 
 | Layer | Crates |
 |---|---|
-| Values, machine | `base` value types; `text` formats and patterns; `files` opening files as root; `sys` all that the system is asked, one module for each system (Linux, FreeBSD), and calls without a safe wrapper; `storage` traits of a storage engine; `system-info` machine and build; `cli` the program `netdatacli` and its protocol |
+| Values, machine | `base` value types; `text` formats and patterns; `files` opening files as root; `sys` all that the system is asked, one module for each system (Linux, FreeBSD, Windows), and calls without a safe wrapper; `storage` traits of a storage engine; `system-info` machine and build; `cli` the program `netdatacli` and its protocol |
 | Formats, tools | `plugin-proto` lines of plugins and of streaming; `stream-proto` handshake, compression, `stream.conf`; `cloud-proto` protobuf of Cloud; `ml-core` maths and format of the models; `timegroup` averages, percentiles, ...; `perfdata` the performance counters of Windows, from the bytes of the registry; `config` ini files; `tls` what the TLS clients share; `collect-framework` how a collector is written, here and in the plugins of `../plugins`; `sqlite` opens and migrates the databases; `log` the logs; `status-file` how the last run ended |
 | Stores | `dbengine` samples on disk; `memdb` samples in memory; `metadata` hosts, charts, dimensions in SQLite; `registry` agents that a browser has seen |
 | Services | `functions` calls of Functions; `process` plugins and scripts; `http` web server; `mqtt` transport to Cloud; `cloud` claim and connection; `ml` training and detection; `query` samples to a table; `weights` correlations; `promql` PromQL and its API |
@@ -29,6 +29,42 @@ what makes a program of it.
 
 Some engines come from crates outside this directory: `netdata-health-engine` (`../health-engine`), `netdata-alert-rules`
 (`../alert-rules`) and `netdata-promql-engine` (`../promql-engine`).
+
+## Linux, FreeBSD and Windows
+
+- **A crate that differs has one pair of modules**, `unix` and `windows`, with the same names. `lib.rs` (or `main.rs`) picks one,
+  and the rest of the crate calls `system::...` with no `cfg`. The head of a `windows.rs` says what is different there.
+- **Calls of Windows** are in `sys/src/windows` (`nd-sys`), or, for what only one crate asks, in the `windows` module of that
+  crate, such as `process/src/windows` and `log/src/windows`. They use the crate `windows-sys`. Each `unsafe` block is small and
+  says why it is sound; above them all is safe.
+- **What needs no system** (parsing, decisions, states) is written outside of these modules, so that its tests run on Linux.
+- **What may hang** on Windows (WMI, the spooler, dead shares, accounts of a domain) runs on a thread of its own with a time
+  limit.
+- **Collectors** of Windows are modules of the daemon in `collect/src/modules/windows`. Most read performance counters: `perfdata`
+  reads the bytes of the registry, `collect-framework` (`perf`) asks for them. How to add one is at the head of
+  [`mod.rs`](collect/src/modules/windows/mod.rs).
+- **Paths** of Windows and of MSYS (`/c/dir`, `/etc/netdata`) are both read from the configuration (`config/src/paths`).
+
+### Service and console
+
+One program is both (`netdatad/src/windows.rs`). The service manager runs it as the service `Netdata`
+(`netdatad/src/windows/service.rs`); started at a prompt, it runs in the console, and Ctrl-C stops it. The service reports
+"Running" only when the daemon is ready, and rising checkpoints during a long stop. Requests to stop come from the service
+manager or the console (`requests.rs`). There are no signals, so reloading and new log files are asked for with `netdatacli`,
+which talks to a named pipe that only SYSTEM and administrators may open (`netdatad/src/windows/channel.rs`,
+`cli/src/windows.rs`).
+
+### Event log
+
+The logs go to the event log by default (`log/src/windows`), under the publisher `Netdata`, to the channels `Netdata/Daemon`,
+`Netdata/Collectors`, `Netdata/Access` and `Netdata/Health`. The manifest and the messages are in `log/event-log`, and the
+installer registers them. Lines that the event log does not take go to files.
+
+### Record of a crash
+
+There are no signals. `status-file/src/windows/crash.rs` has a thread of its own that waits for a crash, writes the record with
+the stack, and lets the process die of its exception. A panic that ends the process, and `abort()` of C, go the same way.
+The names of the frames need the PDB files of the build.
 
 ## Life of a plugin
 
@@ -47,6 +83,17 @@ An external plugin is a program that prints charts and samples. The daemon super
 5. **Started again or given up** (`policy.rs`). It is given up until the daemon restarts when it sent `DISABLE`, when a signal
    other than SIGTERM, SIGPIPE or a SIGKILL from outside ended it, when it failed and never collected anything, or after more than 10 runs in a row
    that collected nothing. Else it starts again after one interval, or after ten if the run failed or it never collected.
+
+On Windows (`process/src/windows`) the same supervisor works with these differences:
+
+- Plugins are files named `*.plugin.exe`, `*_plugin.exe`, `*-plugin.exe` or `*.plugin`. No shell starts a program: the words of
+  `command options` are its arguments. A `*.plugin` script is run by the bash that the installer puts beside the agent.
+- Each child is started with `CreateProcessW` in a job object of its own, with only its three standard handles. All that it
+  starts ends with the job, and the job ends when the daemon is gone, however that happens.
+- To stop a plugin the daemon writes `QUIT`, closes its stdin, waits, and then ends the job. Nothing else reaches it. A plugin
+  of Rust stops at `QUIT` or at the end of stdin (`../plugins/nd-plugin/src/windows.rs`).
+- There are only exit codes. The code of a crash counts as a crash, and the code of an end that the daemon asked for as a
+  stop (`process/src/rules`).
 
 ## The way of a sample
 

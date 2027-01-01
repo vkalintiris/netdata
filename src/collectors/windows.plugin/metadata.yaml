@@ -2731,7 +2731,7 @@ modules:
               unit: "requests"
               chart_type: line
               dimensions:
-                - name: requests
+                - name: active
             - name: iis.w3svc_w3wp_file_cache_mem_usage
               description: Current memory usage by the worker process
               unit: "bytes"
@@ -4811,7 +4811,7 @@ modules:
               unit: seconds
               chart_type: line
               dimensions:
-                - name: processing_times
+                - name: processing_time
             - name: adcs.cert_retrievals
               description: Total of certificate retrievals
               unit: retrievals/s
@@ -4853,13 +4853,7 @@ modules:
               unit: seconds
               chart_type: line
               dimensions:
-                - name: singing_time
-            - name: adcs.cert_request_policy_module_processing
-              description: Certificate last policy module processing request time
-              unit: seconds
-              chart_type: line
-              dimensions:
-                - name: processing_time
+                - name: signing_time
             - name: adcs.cert_request_policy_module_processing
               description: Certificate last policy module processing request time
               unit: seconds
@@ -4877,25 +4871,13 @@ modules:
               unit: lists/s
               chart_type: line
               dimensions:
-                - name: processing_time
-            - name: adcs.cert_signed_certificate_timestamp_lists
-              description: Certificate Signed Certificate Timestamp Lists processed
-              unit: lists/s
-              chart_type: line
-              dimensions:
-                - name: lists
+                - name: signed_timestamp_list
             - name: adcs.cert_signed_certificate_timestamp_list_processing_time
               description: Certificate last Signed Certificate Timestamp List process time
               unit: seconds
               chart_type: line
               dimensions:
-                - name: processing_time
-            - name: adcs.cert_retrieval_processing_time
-              description: Certificate last retrieval processing time
-              unit: seconds
-              chart_type: line
-              dimensions:
-                - name: processing_time
+                - name: list
   - meta:
       plugin_name: windows.plugin
       module_name: PerflibADFS
@@ -5097,7 +5079,7 @@ modules:
                 - name: failure
             - name: adfs.oauth_password_grant_requests
               description: OAuth password grant requests
-              unit: requests/s
+              unit: authentications/s
               chart_type: line
               dimensions:
                 - name: success
@@ -6202,13 +6184,13 @@ modules:
               unit: requests
               chart_type: line
               dimensions:
-                - name: requests
+                - name: request
             - name: aspnet.compilation_totals
               description: Number of source files dynamically compiled.
               unit: compilations
               chart_type: line
               dimensions:
-                - name: compilations
+                - name: compilation
             - name: aspnet.errors_during_preprocessing
               description: Errors During Preprocessing.
               unit: errors
@@ -6251,7 +6233,7 @@ modules:
               unit: requests
               chart_type: line
               dimensions:
-                - name: executing
+                - name: failed
             - name: aspnet.requests_not_found
               description: Requests for resources that were not found.
               unit: requests
@@ -6294,12 +6276,6 @@ modules:
               chart_type: line
               dimensions:
                 - name: abandoned
-            - name: aspnet.sessions_abandoned
-              description: Sessions explicitly abandoned.
-              unit: sessions
-              chart_type: line
-              dimensions:
-                - name: abandoned
             - name: aspnet.sessions_timed_out
               description: Sessions timed out.
               unit: sessions
@@ -6324,6 +6300,12 @@ modules:
               chart_type: line
               dimensions:
                 - name: pending
+            - name: aspnet.transactions_per_sec
+              description: Transactions Started.
+              unit: transactions
+              chart_type: line
+              dimensions:
+                - name: transactions
             - name: aspnet.events_raised_per_sec
               description: Instrumentation events.
               unit: events
@@ -6354,12 +6336,12 @@ modules:
               chart_type: line
               dimensions:
                 - name: success
-            - name: aspnet.form_authentication_success
+            - name: aspnet.membership_auth_failure
               description: Membership Authentication Failure.
               unit: auth
               chart_type: line
               dimensions:
-                - name: success
+                - name: failure
             - name: aspnet.form_authentication_success
               description: Forms Authentication Success.
               unit: auth

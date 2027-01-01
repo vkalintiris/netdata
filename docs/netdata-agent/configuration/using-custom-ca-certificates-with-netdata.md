@@ -111,6 +111,14 @@ the certificate must be in PEM or DER format with a `.crt` extension.
 
 ## Using custom certificates on Windows
 
+:::note
+
+With the [Rust daemon and plugins](/packaging/windows/WINDOWS_INSTALLER.md#the-rust-daemon-and-plugins), the daemon's own
+connections (Netdata Cloud, claiming, streaming) also trust the Windows certificate store. A certificate in `Local Computer` >
+`Trusted Root Certification Authorities` is enough for them: add it and restart the Agent. The steps below work too.
+
+:::
+
 Currently, Netdata does not provide integration for most components with the system certificate store on
 Windows. Instead, certificates must be installed into the bundled MSYS2 environment shipped as part of Netdata
 using the following instructions:

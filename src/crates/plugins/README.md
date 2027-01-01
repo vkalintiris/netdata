@@ -30,8 +30,19 @@ where they cannot be set the program is setuid root. "setuid" programs are owned
 | `systemd-units.plugin` | `systemd-units-plugin` | Function `systemd-list-units` | Linux | none | `src/main.rs` |
 | `xenstat.plugin` | `xenstat-plugin` | Xen host and domains | Linux | setuid. Loads `libxenstat` | `src/main.rs` |
 
-Two more programs are for Windows only: `windows-events-plugin` (the event log of Windows) and `netdata-claim`
-(`NetdataClaim.exe`, which connects an agent to Netdata Cloud).
+Two more programs are for Windows only: `windows-events-plugin` (installed as `windows-events.plugin.exe`, the event log of
+Windows) and `netdata-claim` (`NetdataClaim.exe`, which writes the claim of the installer into `claim.conf`).
+
+## Windows
+
+A build with `ENABLE_RUST_PLUGINS=On` for Windows has `apps.plugin`, `network-viewer.plugin`, `windows-events.plugin`,
+`log2journal`, `systemd-cat-native` and `NetdataClaim`. `nd-run` and `ndsudo` are not built: Windows has no setuid.
+
+- A crate that differs has a pair of modules, `unix` and `windows`, with the same names. Calls of Windows are in the `windows`
+  module or in `nd-sys`.
+- Nobody sends a signal. A plugin stops at `QUIT` or when its stdin ends, and `nd-plugin` does both. All that it starts is in
+  its job and ends with it. See [Life of a plugin](../agent/ARCHITECTURE.md#life-of-a-plugin).
+- How to check the code from Linux is in [CONTRIBUTING.md](../agent/CONTRIBUTING.md#windows).
 
 ## Shared crates
 

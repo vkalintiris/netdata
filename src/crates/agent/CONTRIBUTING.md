@@ -53,6 +53,28 @@ curl 'http://127.0.0.1:29999/api/v1/data?chart=system.cpu&after=-10'
 The log is `$T/log/daemon.log`. Ctrl-C stops it. Without stock files and a dashboard, it has no stock alerts and no web
 pages. The built-in collectors and the API work.
 
+## Windows
+
+The programs are built for `x86_64-pc-windows-msvc`. The [installer page](/packaging/windows/WINDOWS_INSTALLER.md#build-the-installer-with-the-rust-daemon-and-plugins)
+says how to build an MSI on Windows. Where the code for Windows lives is in
+[ARCHITECTURE.md](ARCHITECTURE.md#linux-freebsd-and-windows).
+
+From Linux you can check that the code compiles and passes clippy, with [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
+It gets the headers and libraries of Microsoft's SDK, about 1 GB at the first run, and Microsoft's licence applies to them.
+Besides cargo-xwin you need the Rust target and the tools of LLVM in `PATH` (`clang-cl`, `lld-link`, `llvm-lib`,
+`llvm-ar`, `llvm-rc`), because SQLite and other C code is compiled too. Debian keeps them in `/usr/lib/llvm-<version>/bin`,
+which is not in `PATH`.
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo install --locked cargo-xwin
+cd src/crates
+cargo xwin clippy --target x86_64-pc-windows-msvc -p netdatad -p nd-cli --all-targets
+```
+
+This runs no test. Tests of the `windows` modules need a Windows machine; put what can be decided without the system into
+other files, whose tests run everywhere.
+
 ## A wrong value
 
 Follow one chart, here `system.cpu` on Linux, from the kernel to the answer.
@@ -86,6 +108,9 @@ For a collector inside the daemon:
    `cargo run -p nd-collect --example record -- 5`.
 5. A new module or option changes `netdata.conf`: see step 4 of "An option of `netdata.conf`".
 6. Describe the charts for users in the `metadata.yaml` of the C plugin whose name they have (`src/collectors/`).
+
+A collector of Windows goes into `collect/src/modules/windows`. For performance counters, follow the head of its
+[`mod.rs`](collect/src/modules/windows/mod.rs), with `objects.rs` as the model.
 
 ## An option of `netdata.conf`
 

@@ -88,6 +88,38 @@ is slower than the interval. Code: `exporting/src/send.rs`.
 **29. A plugin that floods its stderr is slowed down.** Its lines are read at a limited rate, and then the plugin waits, as at any
 full pipe. The alternatives fill the disk or hide lines from who debugs the plugin. Code: `Limits` in `process/src/stderr.rs`.
 
+## Windows
+
+**43. Native programs of Microsoft's target.** `x86_64-pc-windows-msvc` with the C runtime linked in: no MSYS and no DLL beside
+our programs. Windows 10 and Server 2016 or newer. The GNU target of UCRT64 has no maintainers, and its debug data cannot be
+read by the tools of Windows. Cost: the PDB files of each release must be kept, and no code may depend on MSVC so that the
+target can change.
+
+**44. Directories, service and names stay those of the C agent**, so that one installer replaces the other and the way back
+stays open. Paths of MSYS in files of users are read; files of users are not rewritten. Code: `config/src/paths`,
+`sys/src/install.rs`.
+
+**45. Scripts run in a bash that the installer ships**, as a tool and not as a runtime: `alarm-notify.sh`, custom commands and
+shell plugins must not do less than with the C agent. Plugins themselves start without a shell. Code:
+`process/src/windows`.
+
+**46. Secrets are restricted.** The agent and the installer restrict `etc\netdata` and `var\lib\netdata` to SYSTEM,
+administrators and the owner, as modes do nothing on Windows. Cost: reading them by hand needs an elevated prompt. Code:
+`restrict` in `netdatad/src/windows.rs`, `packaging/windows/netdata-rust.wxi`.
+
+**47. Children live in job objects**, made before they run, so that none stays behind a daemon that is gone. There is no
+SIGTERM: a stop is `QUIT`, a closed stdin, a wait, then the end of the job. Code: `process/src/windows`.
+
+**48. Processes of apps.plugin come from `NtQuerySystemInformation`**, one call with all numbers and the creation time, without
+opening each process. Microsoft may change it; Task Manager and its like use it. Code: `plugins/apps-plugin/src/system/windows`.
+
+**49. The collectors of Windows are modules of the daemon**, as they are a thread of the C daemon: a safe parser of the
+performance data (`nd-perfdata`, tested on Linux), the calls in `nd-sys`, one table for each object. PDH is used only where the
+registry gives wrong values, as for SMB shares.
+
+**50. A role that is installed later is found without a restart**, and charts of what is gone end. Code:
+`collect-framework/src/perf`, `collect/src/modules/windows`.
+
 ## Alerts
 
 **18. An alert that is still raised is notified again after a restart.** As C, and also when its last message was delivered: twice

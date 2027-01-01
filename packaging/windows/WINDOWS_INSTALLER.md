@@ -297,6 +297,7 @@ When `msys2.exe` starts, it opens a shell environment for working with the Netda
 ### Writing Windows paths in MSYS format
 
 Netdata configuration files consumed from the MSYS side require MSYS-style paths instead of native Windows drive-letter format.
+The [Rust daemon](#the-rust-daemon-and-plugins) takes both forms.
 
 Conversion pattern:
 
@@ -333,6 +334,59 @@ On Windows, `edit-config` opens files with the `nano` editor.
 | Save                  | `Ctrl + O`, `Enter` to confirm filename        |
 | Exit                  | `Ctrl + X`                                     |
 | Exit with save prompt | `Ctrl + X`, then `Y` to save or `N` to discard |
+
+## The Rust daemon and plugins
+
+The published installers have the C agent. An installer with the Rust daemon and plugins is one that you
+[build yourself](#build-the-installer-with-the-rust-daemon-and-plugins). It needs Windows 10, Windows Server 2016 or newer,
+installs to the same place, and this page applies to it, with
+these differences:
+
+- **Paths** in configuration files can be written as `C:\dir` or in the MSYS form `/c/dir`.
+- **Private files**: only SYSTEM, administrators and the owner can read `etc\netdata` and `var\lib\netdata`. Open them from
+  an elevated prompt.
+- **`netdatacli`** needs an elevated prompt.
+- **Environment**: for plugins, and for scripts that bash does not run, `PATH` has the programs of Windows first and those
+  of Netdata last. `HOME` is that of the account of the service. `command options` of a plugin are not shell text.
+- **MSYS2** is there for `edit-config` and for scripts, without `pacman`.
+
+For everything else that you can notice, see
+[How the Rust agent differs from the C agent](/packaging/installer/RUST-DIFFERENCES.md#windows).
+
+### Build the installer with the Rust daemon and plugins
+
+:::caution
+
+These steps follow the build scripts. They have not yet been run from start to end.
+
+:::
+
+You need 64-bit Windows with:
+
+- Visual Studio or its Build Tools, with the C++ tools for x64 (`Microsoft.VisualStudio.Component.VC.Tools.x86.x64`) and
+  a Windows SDK.
+- Rust for `x86_64-pc-windows-msvc`, version 1.91 or newer, with `cargo` in `PATH`.
+- The .NET SDK, for the WiX toolset.
+- [MSYS2](https://www.msys2.org/) in `C:\msys64`. `install-dependencies.ps1` is meant to install it, its packages and WiX
+  5.0.2; if it cannot install MSYS2, install MSYS2 yourself first.
+
+In PowerShell, at the root of the source tree:
+
+```powershell
+packaging\windows\install-dependencies.ps1
+$env:EXTRA_CMAKE_OPTIONS = '-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On'
+packaging\windows\build.ps1
+packaging\windows\package.ps1
+```
+
+- Set both options or neither: CMake refuses one of the two on Windows.
+- `build.ps1` removes the build directory, builds the parts that are not Rust in MSYS2, and then runs `build-rust.ps1`,
+  which builds the Rust programs with the tools of Microsoft.
+- `package.ps1` writes `packaging\windows\netdata-x64.msi` and `netdata-x64-pdb.zip`. Keep the ZIP file of each build that
+  you give out: without it nobody can name the functions in a crash report.
+- Optional variables: `BUILD_DIR` for the build directory, `CMAKE_BUILD_TYPE`, and `NETDATA_RUST_LTO=off` for a faster
+  build.
+- The installer that you get is not signed.
 
 ## Uninstalling Netdata on Windows
 
