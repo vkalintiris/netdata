@@ -30,6 +30,9 @@ where they cannot be set the program is setuid root. "setuid" programs are owned
 | `systemd-units.plugin` | `systemd-units-plugin` | Function `systemd-list-units` | Linux | none | `src/main.rs` |
 | `xenstat.plugin` | `xenstat-plugin` | Xen host and domains | Linux | setuid. Loads `libxenstat` | `src/main.rs` |
 
+Two more programs are for Windows only: `windows-events-plugin` (the event log of Windows) and `netdata-claim`
+(`NetdataClaim.exe`, which connects an agent to Netdata Cloud).
+
 ## Shared crates
 
 | Crate | What it is |

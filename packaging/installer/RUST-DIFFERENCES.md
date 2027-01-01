@@ -4,10 +4,29 @@ This page is for those who switch to the [Rust daemon or plugins](/packaging/ins
 The files, protocols, metrics and API answers are meant to be those of the C agent. These are the differences that you can
 notice.
 
+## Your stored data
+
+The Rust daemon uses the configuration files, the database and the directories of the C daemon. You convert nothing.
+
+Before you switch, stop Netdata and copy the cache and library directories. By default they are `/var/cache/netdata` and
+`/var/lib/netdata`, and a static installation has them under `/opt/netdata`. On a parent, the history of all its children
+is there too.
+
+**Going back is not free.** The C daemon of today cannot read how the Rust daemon stores counters: metrics that are made from a number
+that only grows, such as CPU time, disk traffic and network traffic. No option changes this. After you go back:
+
+- Counters show gaps for the time that the Rust daemon ran.
+- Other metrics of that time can be lost too.
+- Some of them stay lost if you switch to the Rust daemon again.
+
+Data that the C daemon wrote before the switch is not changed. If you must have a database without these gaps, restore
+your copy. You then lose what was collected after the switch.
+
+To go back, install the C daemon again: run the installer without the two options, or install the published package or
+static build.
+
 ## Before you switch
 
-- To go back to an older C daemon, keep a copy of the database from before. The older daemon can show gaps for data that
-  the Rust daemon wrote.
 - After you go back to the C daemon, users of the dashboard of an Agent may have to sign in again.
 - TLS needs version 1.2 or newer, and `tls ciphers` only gives a warning. A certificate that is verified needs a subject
   alternative name and X.509 version 3.
@@ -24,12 +43,15 @@ notice.
   with `Retry-After`. A disk that is too slow for long makes the database drop its oldest unwritten data, with a log line.
 - Database files that seem damaged are set aside and not deleted. They use disk space until you remove them.
 - A second daemon on the same directories does not start. `netdatacli ping` answers when the start is over.
+- A daemon that runs as root does not start while its directories contain links that other users own. The message names
+  the links and tells how to keep them.
 - A TLS key that only root can read is used, so HTTPS works.
 - Alerts: a lookup without samples gives no value, not 0. After a restart, a CLEAR that was sent is not sent again.
   Notifications go out by urgency, a limited number at once.
 - After a change of the algorithm, or a step of the clock, a counter has a gap and no spike. An obsolete chart stops at once.
 - Exporting waits for the answer of an HTTP receiver, so a slow receiver gets fewer batches.
-- After a restart of a parent, its children connect at once.
+- After a restart of a parent, its children connect at once. For this time the parent can use up to a quarter more
+  memory than the C daemon, and a small request can wait for half a second.
 - A plugin that writes very much to its log output is slowed down.
 - The charts of a mount point keep their interval when it answers late one time. Two late answers one after the other make
   them slower, as one does with the C daemon.
@@ -85,7 +107,9 @@ notice.
 
 ## nd-run and ndsudo
 
-- `ndsudo` refuses unknown arguments, and the `smartctl` device types `jmb39x`, `jms56x` and a few others.
+- `ndsudo` refuses unknown arguments and `smartctl` device types that are not in its list. The types `jmb39x` and
+  `jms56x` (JMicron RAID bridges) are refused, also in forms such as `sat+jmb39x,0`. If `extra_devices` of the go.d
+  `smartctl` collector uses such a type, you get no data for that disk.
 - Commands get no extra open files of the caller.
 
 ## nfacct.plugin

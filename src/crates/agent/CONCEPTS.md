@@ -129,12 +129,20 @@ the identity is forgotten: if the metric comes back, it is a new one
 |---|---|
 | alerts | In names of crates and modules: the PromQL rules of `alerts.d` (`nd-alerts`). |
 | claim | The bond of this agent with a space in Netdata Cloud (`nd-cloud`). |
+| context, instance, metric | A kind of chart, one chart of that kind, one dimension of it, as the catalogue lists them. |
 | definer | The plugin connection that defined a chart last. Only its end makes the chart obsolete (`ingest/src/definers.rs`). |
+| DynCfg | Dynamic configuration: settings that are changed from the dashboard while the daemon runs (`nd-dyncfg`). |
+| extent | A block of several pages that is compressed and written to a datafile as one unit. |
+| Function | A named request that a plugin or the daemon answers live, such as the list of processes. |
 | health | The alerts of `health.d` (`nd-health`). |
 | hook | A method of `nd_model::Hooks`: the model tells the engines what happened. |
 | hop | One step of a sample from daemon to daemon. The host of this daemon has 0, a child 1. |
 | manifest | The list of Functions of a node, for Cloud (`nd-functions`). |
+| ML | Machine learning: the models that mark samples as anomalies (`nd-ml`). |
+| parent, child | A child sends its metrics to a parent. The parent stores them. |
 | part | An engine as the daemon starts and stops it: a module of `netdatad/src/parts`. |
+| replication | A child sends its parent the history that the parent lacks, before live samples. |
+| rotation | The database deletes its oldest datafile, because it is over its limit of time or size. |
 | session | One connection of a plugin, a child, a parent or Cloud, and what is known only as long as it lasts. |
 | slot | A place on a host, chart or dimension where one engine keeps its own data (`model/src/slots.rs`). |
 | step | A stage of the shutdown (`Step` in `netdatad/src/shutdown.rs`). |

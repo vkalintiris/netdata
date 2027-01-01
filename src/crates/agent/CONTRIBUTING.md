@@ -4,6 +4,89 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) first. Guides are in the code, with exam
 `collect-framework/src/lib.rs`, and what is special for one inside of the daemon in `collect/src/lib.rs`; an external plugin in
 `../plugins/nd-plugin/src/lib.rs`; an endpoint in `api/src/lib.rs`; the logs in `log/src/lib.rs`.
 
+A few words of Rust, if you come from C: a *crate* is a library or program with its own directory and `Cargo.toml`. A
+*trait* is an interface, like a struct of function pointers. `cargo` builds and tests them.
+
+## Build and run
+
+You need the Rust toolchain of `src/crates/Cargo.toml` (`rust-version`) or newer, and a C compiler. In `src/crates`:
+
+```sh
+cargo build -p netdatad -p nd-cli      # target/debug/netdata and target/debug/netdatacli
+```
+
+This builds only the daemon. The installer builds and installs the whole agent, with the options `ENABLE_RUST_DAEMON` and
+`ENABLE_RUST_PLUGINS`: see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
+
+Never run a build of yours with the directories or the port of an installed agent. Make a directory, set `T` to it, and in
+it the directories `etc`, `stock`, `data`, `plugins`, `web`, `cache`, `lib`, `log` and `run`. Put this into
+`$T/etc/netdata.conf`, with the full path in place of `/tmp/nd`:
+
+```ini
+[global]
+    crash reports = off
+    hostname = mytest
+[directories]
+    config = /tmp/nd/etc
+    stock config = /tmp/nd/stock
+    stock data = /tmp/nd/data
+    plugins = /tmp/nd/plugins
+    web = /tmp/nd/web
+    cache = /tmp/nd/cache
+    lib = /tmp/nd/lib
+    log = /tmp/nd/log
+    home = /tmp/nd
+    registry = /tmp/nd/lib/registry
+[web]
+    bind to = 127.0.0.1:29999
+[plugins]
+    statsd = no
+```
+
+Then, as an ordinary user (`-D` keeps it in the foreground):
+
+```sh
+DISABLE_TELEMETRY=1 NETDATA_RUN_DIR=$T/run target/debug/netdata -D -c $T/etc/netdata.conf -P $T/run/netdata.pid
+curl 'http://127.0.0.1:29999/api/v1/data?chart=system.cpu&after=-10'
+```
+
+The log is `$T/log/daemon.log`. Ctrl-C stops it. Without stock files and a dashboard, it has no stock alerts and no web
+pages. The built-in collectors and the API work.
+
+## A wrong value
+
+Follow one chart, here `system.cpu` on Linux, from the kernel to the answer.
+
+1. **Who makes it?** `/api/v1/chart?chart=system.cpu` names the plugin and the module: `proc.plugin`, `/proc/stat`.
+   That is a built-in collector, `collect/src/modules/linux/stat/mod.rs` (FreeBSD: `freebsd/processor.rs`). A chart id is
+   written as two fields, `type_id: "system"` and `id: "cpu"`, so search for the title or the context, not for
+   `system.cpu`.
+2. **Is it read correctly?** The same file has the parser (`Cpu::parse`) and the dimensions. To see what the collectors
+   give, without the daemon: `cargo run -p nd-collect --example record -- 5`.
+3. **Is it calculated correctly?** A dimension has an algorithm (`percent_of_incremental` here). The model applies it:
+   `model/src/collect/raw.rs` and `calculate.rs`.
+4. **Is it stored and answered correctly?** Ask for the raw tier with `&tier=0`. If the stored values are right and the
+   answer is wrong, look in `query/` and `api/src/data`.
+
+For a chart of a child or a plugin, start at `ARCHITECTURE.md`, "The way of a sample".
+
+## A collector and a chart
+
+First choose where it runs. Inside the daemon is for what is cheap to read from the system. Use a plugin for what needs
+rights of its own or a library, or can hang or crash: see [the plugins](../plugins/README.md), "A new plugin".
+
+For a collector inside the daemon:
+
+1. Read the head of `collect-framework/src/lib.rs`: a whole module, with a static table of charts (`ChartDef`) and their
+   dimensions. A new chart in a module that exists is one more entry in its table.
+2. Read the head of `collect/src/lib.rs` for what is different inside the daemon (`proc_module`, `freebsd_module`).
+3. Put the file into `collect/src/modules/linux/` or `freebsd/`, or into `common/` when both use it. Add it to `ALL` in
+   the `mod.rs` of each system that has it.
+4. Test it with `Rig` and files in a temporary directory, as the tests in the modules do. Try it on this machine with
+   `cargo run -p nd-collect --example record -- 5`.
+5. A new module or option changes `netdata.conf`: see step 4 of "An option of `netdata.conf`".
+6. Describe the charts for users in the `metadata.yaml` of the C plugin whose name they have (`src/collectors/`).
+
 ## An option of `netdata.conf`
 
 Reading an option also registers it: `/netdata.conf` lists each option that was read, with the default of its **first** reader,
@@ -26,7 +109,9 @@ in the order of the reads. So read an option once, at one place, at each start, 
    name only what they are about.
 4. Tests: one in the engine for the effect. `netdatad/tests/netdata_conf.rs` compares what the daemon reads of the main
    sections with the file of C, and shows a new option there as `only ours`: make an exception for it. The test
-   `netdata_conf_is_as_stored` keeps the whole file of the daemon (`netdatad/tests/daemon/kept.rs` says how to store it).
+   `netdata_conf_is_as_stored` keeps the whole file of the daemon. Store it again and read the difference:
+   `NETDATA_STORE_CONF=1 cargo test -p netdatad --test daemon netdata_conf_is_as_stored`. There is a second file for
+   FreeBSD.
 5. Describe it in the user documentation, `src/daemon/config/README.md` or the page of the feature.
 
 ## An endpoint
@@ -101,9 +186,6 @@ and `src/health/REFERENCE.md`.
 
 ## Smaller things
 
-- **A collector**: the guides. The file goes to `collect/src/modules/linux/` or `freebsd/`, or to `common/` when both use it, and
-  into `ALL` in the `mod.rs` of each system that has it. A new chart also needs its user documentation
-  in the `metadata.yaml` of the C plugin whose name it has (`src/collectors/`).
 - **A Function of the daemon**: a closure over `Invocation` with `nd_functions::local`, registered on the `HostFunctions` of the
   local host. Examples: `introspect/src/lib.rs`, `collect/src/modules/linux/functions.rs`.
 - **A command of streaming, child to parent**: `command.rs`, `parser.rs`, `write.rs` in `plugin-proto`; the parent applies it in

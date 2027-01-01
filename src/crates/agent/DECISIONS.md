@@ -5,7 +5,8 @@ change it. Comments in the code refer to them by number. The numbers never chang
 
 ## What "the same as C" means
 
-**6. Counters have page types of their own.** dbengine reads and writes the page types 3 to 5 for counters, for PromQL. A C daemon
+**6. Counters have page types of their own.** dbengine reads and writes the page types 3 to 5 for counters, for PromQL:
+every dimension with the algorithm `incremental` is stored so, in all tiers, and no option turns it off. A C daemon
 that does not know them shows gaps for these counters, and can lose gauges that lie in the same extent. When it builds the index
 of a file, they stay lost after another upgrade: keep a copy of the database before going back (from the code of C, not tried).
 Code: `dbengine/src/page`.
@@ -58,10 +59,10 @@ went back after each request, and the next one got it again page by page. Small 
 
 **30. A daemon that cannot become the configured user goes on as root, wholly.** It logs that at level `critical`. To refuse the
 start would stop containers that run this way today. Never half: user and groups change together or not at all. Code:
-`netdatad/src/privileges.rs`.
+`netdatad/src/unix/privileges.rs`.
 
 **32. A daemon that is root does not start while links of other users are in its directories.** The files there are its own. The
-message names the links, and says how to keep them: `chown -h root`. Code: `netdatad/src/privileges.rs`, rules in
+message names the links, and says how to keep them: `chown -h root`. Code: `netdatad/src/unix/privileges.rs`, rules in
 `files/src/lib.rs`.
 
 **35. Static builds use mimalloc.** The allocator of musl has one lock, which costs several times the processor time under parallel

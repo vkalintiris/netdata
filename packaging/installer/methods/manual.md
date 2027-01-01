@@ -185,7 +185,7 @@ env NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On" ./n
 ```
 
 The build of the Rust programs uses link time optimization, which takes long. `NETDATA_RUST_LTO=Off` in the environment
-builds the plugins without it.
+builds the Rust programs without it.
 
 For a static build (Linux):
 
