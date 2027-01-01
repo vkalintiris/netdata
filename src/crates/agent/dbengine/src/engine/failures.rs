@@ -825,7 +825,8 @@ fn rotate(tier: &Arc<dyn Tier>, is_done: &AtomicUsize) {
         }
         time += 1;
     }
-    assert!(is_done.load(Relaxed) > 0, "nothing was rotated");
+    // an engine that has ended takes samples faster than the disk takes its last files
+    wait_until("rotation", || is_done.load(Relaxed) > 0);
 }
 
 fn rotating(dir: &Path, on_rotation: impl Fn(usize) + Send + Sync + 'static) -> Engine {
