@@ -57,22 +57,43 @@ impl Filesystems for Kernel {
         Ok(std::fs::metadata(path)?.is_dir())
     }
     fn sizes(&self, path: &Path) -> io::Result<Sizes> {
-        let s = nix::sys::statvfs::statvfs(path)?;
-        // as `df` does
-        let block_size = match s.fragment_size() {
-            0 => s.block_size(),
-            size => size,
-        };
-        Ok(Sizes {
-            block_size,
-            blocks: s.blocks(),
-            free: s.blocks_free(),
-            available: s.blocks_available(),
-            files: s.files(),
-            files_free: s.files_free(),
-            files_available: s.files_available(),
-        })
+        sizes_of(path)
     }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn sizes_of(path: &Path) -> io::Result<Sizes> {
+    let s = nix::sys::statvfs::statvfs(path)?;
+    // as `df` does
+    let block_size = match s.fragment_size() {
+        0 => s.block_size(),
+        size => size,
+    };
+    Ok(Sizes {
+        block_size,
+        blocks: s.blocks(),
+        free: s.blocks_free(),
+        available: s.blocks_available(),
+        files: s.files(),
+        files_free: s.files_free(),
+        files_available: s.files_available(),
+    })
+}
+
+/// `statvfs()` of macOS counts in 32 bits, which a large volume exceeds.
+#[cfg(target_os = "macos")]
+fn sizes_of(path: &Path) -> io::Result<Sizes> {
+    let s = nix::sys::statfs::statfs(path)?;
+    Ok(Sizes {
+        block_size: u64::from(s.block_size()),
+        blocks: s.blocks(),
+        free: s.blocks_free(),
+        available: s.blocks_available(),
+        files: s.files(),
+        files_free: s.files_free(),
+        // nothing is kept for root
+        files_available: s.files_free(),
+    })
 }
 
 /// What is asked of a path. `F` is who answers.

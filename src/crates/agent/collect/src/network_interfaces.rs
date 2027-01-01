@@ -530,6 +530,10 @@ impl NetworkInterfaces {
     }
 
     /// Replaces the rows. The old ones come back in `rows`, for their memory.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "macOS has no such Function")
+    )]
     pub(crate) fn publish(&self, rows: &mut Vec<Row>) {
         let mut all = nd_base::lock(&self.rows);
         std::mem::swap(&mut *all, rows);

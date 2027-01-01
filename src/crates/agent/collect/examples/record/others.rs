@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! FreeBSD and Windows have no Functions of their own here, and no files to read.
+//! FreeBSD, macOS and Windows have no Functions of their own here, and no files to read.
 
 use std::time::Duration;
 

@@ -7,5 +7,5 @@ pub(in crate::modules) mod idlejitter;
 pub(in crate::modules) mod probe;
 #[cfg(unix)]
 pub(in crate::modules) mod timex;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(in crate::modules) mod zfs;

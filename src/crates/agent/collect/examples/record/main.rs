@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg_attr(any(target_os = "freebsd", windows), path = "others.rs")]
+#[cfg_attr(
+    any(target_os = "freebsd", target_os = "macos", windows),
+    path = "others.rs"
+)]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod system;
 
