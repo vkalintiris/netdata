@@ -140,13 +140,13 @@ fn open_files_have_kinds() {
     let mut open = OpenFiles::new(60, 1);
     let mut before = Descriptors::default();
     system.open_files(own, &mut open.walk(&mut before)).unwrap();
-    let _file = File::open("/etc/hosts").unwrap();
-    let _pipe = std::io::pipe().unwrap();
+    // many, since other tests open and close some of their own meanwhile
+    let _files: [_; 50] = std::array::from_fn(|_| File::open("/etc/hosts").unwrap());
+    let _pipes: [_; 50] = std::array::from_fn(|_| std::io::pipe().unwrap());
     system.begin_scan().unwrap();
     let mut after = Descriptors::default();
     system.open_files(own, &mut open.walk(&mut after)).unwrap();
-    // other tests may open some too
     let grown = |kind| after.counts.of(kind as usize) - before.counts.of(kind as usize);
-    assert!(grown(FileKind::File) >= 1);
-    assert!(grown(FileKind::Pipe) >= 2);
+    assert!(grown(FileKind::File) >= 25);
+    assert!(grown(FileKind::Pipe) >= 50);
 }
