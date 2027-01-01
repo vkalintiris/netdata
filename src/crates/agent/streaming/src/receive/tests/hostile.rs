@@ -90,11 +90,12 @@ fn spoiled_requests() {
         random.spoil(&mut request);
         request.extend_from_slice(b"\r\n\r\n");
         let mut socket = TcpStream::connect(parent.address).unwrap();
-        let _ = socket.write_all(&request);
-        let _ = socket.shutdown(std::net::Shutdown::Write);
+        // macOS refuses it once the other side has closed
         socket
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
+        let _ = socket.write_all(&request);
+        let _ = socket.shutdown(std::net::Shutdown::Write);
         let _ = socket.read(&mut [0; 1000]);
     }
     still_works(&parent);

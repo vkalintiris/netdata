@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::family::storage::{
-    create_new, private_file, remove_file, rename_over, sync_directory_of,
+    create_new, private_file, remove_file, rename_over, sync_directory_of, sync_to_medium,
 };
 
 /// Who may use a file that is made. It has these rights before anything is in it. On Windows [`Access::GroupReads`] is as
@@ -69,7 +69,7 @@ impl NewFile {
     /// Gives it its name when the content is on the disk, and returns when the name is there too: a loss of power leaves
     /// the old file or the new one, and after `Ok` the new one. After an error it can be either.
     pub fn replace_synced(self) -> io::Result<()> {
-        self.file.sync_all()?;
+        sync_to_medium(&self.file)?;
         let target = self.target.clone();
         self.replace()?;
         sync_directory_of(&target)

@@ -105,7 +105,7 @@ const BUILT_IN: &[BuildSlot] = {
 };
 
 /// The collectors in the daemon for one system.
-const OF_SYSTEM: [(BuildSlot, &str); 9] = {
+const OF_SYSTEM: [(BuildSlot, &str); 10] = {
     use BuildSlot as S;
     [
         (S::PluginLinuxCgroups, "Linux"),
@@ -115,16 +115,19 @@ const OF_SYSTEM: [(BuildSlot, &str); 9] = {
         (S::PluginTimex, "Linux"),
         (S::PluginFreebsd, "FreeBSD"),
         (S::PluginTimex, "FreeBSD"),
+        (S::PluginMacos, "MacOS"),
         (S::PluginTimex, "MacOS"),
         (S::PluginWindows, "Windows"),
     ]
 };
 
 /// What the other systems do not mention, unlike C.
-const ONLY_ON: [(BuildSlot, &str); 3] = {
+const ONLY_ON: [(BuildSlot, &str); 5] = {
     use BuildSlot as S;
     [
         (S::PluginFreebsd, "FreeBSD"),
+        (S::PluginMacos, "MacOS"),
+        (S::PluginMacosLogs, "MacOS"),
         (S::PluginWindows, "Windows"),
         (S::PluginWindowsEvents, "Windows"),
     ]
@@ -132,7 +135,7 @@ const ONLY_ON: [(BuildSlot, &str); 3] = {
 
 /// The plugins that are programs of their own, under the names of their files. A packaged build has each of them in a
 /// package that may not be installed, so the plugins directories say what there is.
-const PROGRAMS: [(BuildSlot, &str); 13] = {
+const PROGRAMS: [(BuildSlot, &str); 14] = {
     use BuildSlot as S;
     [
         (S::PluginApps, "apps.plugin"),
@@ -144,6 +147,7 @@ const PROGRAMS: [(BuildSlot, &str); 13] = {
         (S::PluginNetworkViewer, "network-viewer.plugin"),
         (S::PluginSystemdJournal, "systemd-journal.plugin"),
         (S::PluginWindowsEvents, "windows-events.plugin"),
+        (S::PluginMacosLogs, "macos-logs.plugin"),
         (S::PluginNfacct, "nfacct.plugin"),
         (S::PluginPerf, "perf.plugin"),
         (S::PluginSlabinfo, "slabinfo.plugin"),

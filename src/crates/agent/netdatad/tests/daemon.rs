@@ -33,6 +33,9 @@ mod kept;
 #[cfg(target_os = "linux")]
 #[path = "daemon/linux.rs"]
 mod linux;
+#[cfg(target_os = "macos")]
+#[path = "daemon/macos.rs"]
+mod macos;
 #[path = "daemon/mcp.rs"]
 mod mcp;
 #[path = "daemon/signals.rs"]

@@ -40,9 +40,15 @@ impl AsFd for Connection {
     }
 }
 
+/// What `poll` is asked for the end of what the other side sends. macOS tells it as `HUP`, and only who asks for that.
+#[cfg(not(target_os = "macos"))]
+const NO_MORE: PollFlags = PollFlags::RDHUP;
+#[cfg(target_os = "macos")]
+const NO_MORE: PollFlags = PollFlags::HUP;
+
 /// Whether the other side has closed the connection, without consuming anything.
 pub(crate) fn peer_closed(socket: &impl AsFd) -> bool {
-    let mut fds = [PollFd::from_borrowed_fd(socket.as_fd(), PollFlags::RDHUP)];
+    let mut fds = [PollFd::from_borrowed_fd(socket.as_fd(), NO_MORE)];
     let now = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -50,7 +56,7 @@ pub(crate) fn peer_closed(socket: &impl AsFd) -> bool {
     poll(&mut fds, Some(&now)).is_ok_and(|n| n > 0)
         && fds[0]
             .revents()
-            .intersects(PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR)
+            .intersects(NO_MORE | PollFlags::HUP | PollFlags::ERR)
 }
 
 /// Whether [`peer_closed`] sees an end that waits behind bytes which nobody has read.

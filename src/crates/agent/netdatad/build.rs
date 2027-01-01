@@ -128,8 +128,10 @@ fn main() {
     resources();
     println!("cargo:rerun-if-env-changed={VARIABLE}");
     println!("cargo:rerun-if-changed=build.rs");
-    // stack traces of signals are named only by the same build, and not every linker writes its id
-    if std::env::var_os("CARGO_CFG_UNIX").is_some() {
+    // stack traces of signals are named only by the same build, and not every linker writes its id. That of Apple does, and
+    // does not know the option
+    let is_apple = std::env::var("CARGO_CFG_TARGET_VENDOR").is_ok_and(|vendor| vendor == "apple");
+    if std::env::var_os("CARGO_CFG_UNIX").is_some() && !is_apple {
         println!("cargo:rustc-link-arg=-Wl,--build-id=sha1");
     }
     let own = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);

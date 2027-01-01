@@ -54,7 +54,9 @@ pub use interrupted::{Interrupted, interrupted};
 pub use crate::system::{
     Pinned, allow_all_to_connect, bind_in, open_descriptors, path_of, reopen_terminal,
 };
+pub use crate::system::{open_uncached, space};
 pub use files::{
     close_from, close_range, close_range_on_exec, duplicate_above, open_directory_of_root,
     set_close_on_exec,
 };
+pub use storage::open_shared;

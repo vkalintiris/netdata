@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! How files are opened, read and made durable on Linux and FreeBSD. `windows.rs` has the same names.
+//! How files are opened, read and made durable on Unix. `windows.rs` has the same names.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -9,8 +9,13 @@ use std::path::Path;
 /// Opens a file that one thread uses at a time. `direct` goes around the cache of the system; a file system that cannot do it
 /// answers with `InvalidInput`. A new file is for this user only.
 pub fn open(options: &OpenOptions, path: &Path, direct: bool) -> io::Result<File> {
-    let flags = if direct { libc::O_DIRECT } else { 0 };
-    options.clone().mode(0o600).custom_flags(flags).open(path)
+    let mut options = options.clone();
+    options.mode(0o600);
+    if direct {
+        nd_sys::unix::open_uncached(&options, path)
+    } else {
+        options.open(path)
+    }
 }
 
 /// A file that many threads read at the same time.

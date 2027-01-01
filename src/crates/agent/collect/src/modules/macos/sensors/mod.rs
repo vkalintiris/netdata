@@ -627,9 +627,13 @@ pub fn table(setup: &Setup, hostname: &str, now: i64) -> Vec<u8> {
 
 /// Whether the user left the module on, with a source to look at.
 fn is_wanted(setup: &Arc<Setup>) -> bool {
+    // the options of a module that is off stay out of the page of the configuration
+    if !MODULE.is_on(&*setup.options) {
+        return false;
+    }
     let options = setup.env(&MODULE).options();
-    let has_source = options.boolean("SMC sensors", true) || options.boolean("IOHID sensors", true);
-    MODULE.is_on(&*setup.options) && options.boolean("enabled", true) && has_source
+    options.boolean("enabled", true)
+        && (options.boolean("SMC sensors", true) || options.boolean("IOHID sensors", true))
 }
 
 /// Offers the Function, on a machine that has sensors.

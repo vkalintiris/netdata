@@ -348,12 +348,13 @@ fn check_log(entry: &Entry, user: Option<u32>, stat: Option<&FileStat>) -> io::R
 }
 
 fn append_to(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    let mut options = OpenOptions::new();
+    options
         .append(true)
         .create(true)
         .mode(0o664)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    nd_sys::unix::open_shared(|| options.open(path))
 }
 
 fn open_known(known: Known) -> io::Result<Log> {

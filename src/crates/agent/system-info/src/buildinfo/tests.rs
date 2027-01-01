@@ -78,6 +78,7 @@ fn categories_and_keys_are_those_of_c() {
         if category == "plugins" {
             keys.extend(match nd_sys::BUILT_FOR {
                 "FreeBSD" => &["freebsd"][..],
+                "MacOS" => &["macos", "macos-logs"],
                 "Windows" => &["windows", "windows-events"],
                 _ => &[],
             });
@@ -162,6 +163,10 @@ fn the_plugins_are_those_of_the_system_and_of_the_directories() {
     assert_eq!(plugins["network-viewer"], false);
     assert_eq!(plugins["timex"], !cfg!(windows));
     assert_eq!(plugins["proc"], cfg!(target_os = "linux"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(plugins["macos"], true);
+        assert_eq!(plugins["macos-logs"], false);
+    }
     if cfg!(windows) {
         assert_eq!(plugins["windows"], true);
         assert_eq!(plugins["windows-events"], false);

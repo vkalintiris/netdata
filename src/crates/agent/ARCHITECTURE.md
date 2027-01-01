@@ -15,7 +15,7 @@ A crate uses only crates of its own layer and of those above it in this table. N
 
 | Layer | Crates |
 |---|---|
-| Values, machine | `base` value types; `text` formats and patterns; `files` opening files as root; `sys` all that the system is asked, one module for each system (Linux, FreeBSD, Windows), and calls without a safe wrapper; `storage` traits of a storage engine; `system-info` machine and build; `cli` the program `netdatacli` and its protocol |
+| Values, machine | `base` value types; `text` formats and patterns; `files` opening files as root; `sys` all that the system is asked, one module for each system (Linux, FreeBSD, macOS, Windows), and calls without a safe wrapper; `storage` traits of a storage engine; `system-info` machine and build; `cli` the program `netdatacli` and its protocol |
 | Formats, tools | `plugin-proto` lines of plugins and of streaming; `stream-proto` handshake, compression, `stream.conf`; `cloud-proto` protobuf of Cloud; `ml-core` maths and format of the models; `timegroup` averages, percentiles, ...; `perfdata` the performance counters of Windows, from the bytes of the registry; `config` ini files; `tls` what the TLS clients share; `collect-framework` how a collector is written, here and in the plugins of `../plugins`; `sqlite` opens and migrates the databases; `log` the logs; `status-file` how the last run ended |
 | Stores | `dbengine` samples on disk; `memdb` samples in memory; `metadata` hosts, charts, dimensions in SQLite; `registry` agents that a browser has seen |
 | Services | `functions` calls of Functions; `process` plugins and scripts; `http` web server; `mqtt` transport to Cloud; `cloud` claim and connection; `ml` training and detection; `query` samples to a table; `weights` correlations; `promql` PromQL and its API |
@@ -30,7 +30,7 @@ what makes a program of it.
 Some engines come from crates outside this directory: `netdata-health-engine` (`../health-engine`), `netdata-alert-rules`
 (`../alert-rules`) and `netdata-promql-engine` (`../promql-engine`).
 
-## Linux, FreeBSD and Windows
+## Linux, FreeBSD, macOS and Windows
 
 - **A crate that differs has one pair of modules**, `unix` and `windows`, with the same names. `lib.rs` (or `main.rs`) picks one,
   and the rest of the crate calls `system::...` with no `cfg`. The head of a `windows.rs` says what is different there.
@@ -66,6 +66,21 @@ installer registers them. Lines that the event log does not take go to files.
 There are no signals. `status-file/src/windows/crash.rs` has a thread of its own that waits for a crash, writes the record with
 the stack, and lets the process die of its exception. A panic that ends the process, and `abort()` of C, go the same way.
 The names of the frames need the PDB files of the build.
+
+### macOS
+
+It is a Unix, and uses the modules `unix`. What is different:
+
+- **No copies of the process.** The frameworks of Apple do not work after a `fork()` without an `exec()`. A start without `-D`
+  starts the program again, and that process is the daemon from the beginning (`netdatad/src/unix/background.rs`).
+- **Some calls start threads**, such as the one for the groups of a user. They come after the last step that needs a process with
+  one thread.
+- **The names of a crash** come from the headers of the loaded images (`status-file/src/unix/macho.rs`), and the walk over the stack
+  follows the frame pointers.
+- **`fsync()` leaves data in the cache of the drive.** `nd_sys::sync_to_medium` is for files that must not be lost,
+  `nd_sys::sync_to_drive` for those that are written often.
+- **`open()` with `O_CREAT`** can say that there is no such file when several make it at once: `nd_sys::unix::open_shared` tries
+  again.
 
 ## Life of a plugin
 

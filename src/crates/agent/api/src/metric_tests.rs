@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::data::{AlertInfo, DataRequest};
 use crate::endpoints::{Badge, BadgeRequest, Data, MetricWeights, WeightsRequest, WeightsShape};
 use crate::selection::{AlertValue, Health};
-use crate::testing::{World, differences};
+use crate::testing::{World, differences, local};
 use crate::{ApiError, Caller, Control, Operation, Params, Transactions};
 
 /// The rows of the fixture begin this long before its `now`.
@@ -192,7 +192,8 @@ fn compare(fixture: &str) -> Vec<String> {
         match (&c["body"], serde_json::from_str::<Value>(&reply.body)) {
             (Value::String(c), _) => {
                 // the layout of scripts does not matter, and their signature is the time of the answer
-                let (ours, c) = (squeezed(&reply.body), squeezed(c));
+                let c = local(c, recorded - HISTORY);
+                let (ours, c) = (squeezed(&reply.body), squeezed(&c));
                 if ours != c {
                     let same = ours
                         .bytes()

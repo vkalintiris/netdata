@@ -2,9 +2,10 @@
 //! A daemon for tests of metric data: hosts, charts and samples of the model over the memory engine, their catalogue of
 //! contexts, and the comparison of an answer with one of C.
 
+use std::fmt::Display;
 use std::sync::{Arc, OnceLock};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use nd_base::{Algorithm, ChartType, DbMode, SnFlags};
 use nd_contexts::{
     Backend, Catalogue, ChartRow, ContextRecord, DimensionRow, Identity, Settings, Span, Stored,
@@ -390,7 +391,7 @@ pub(crate) fn differences(
                 out.push(format!("{path}: {a} | {b}"));
             }
         }
-        (Value::String(a), Value::String(b)) if *a == local(b, first_row) => {}
+        (Value::String(a), Value::String(b)) if a == b || *a == local(b, first_row) => {}
         // C cuts it
         (Value::String(a), Value::String(b))
             if key == "id" && b.len() > 250 && a.starts_with(b.as_str()) => {}
@@ -399,18 +400,23 @@ pub(crate) fn differences(
     }
 }
 
-/// Text of C with the times of the rows from `first_row` on as this machine writes them.
+/// Text of C with the times of the ten minutes from `first_row` on as this machine writes them.
 pub(crate) fn local(text: &str, first_row: i64) -> String {
-    (first_row..first_row + 4).fold(text.to_string(), |text, t| {
+    (first_row..first_row + 601).fold(text.to_string(), |text, t| {
         let utc = DateTime::from_timestamp(t, 0).unwrap();
         let here = utc.with_timezone(&Local);
-        ["%Y-%m-%d %H:%M:%S", "Date(%Y,%-m,%-d,%-H,%-M,%-S)"]
-            .iter()
-            .fold(text, |text, format| {
-                text.replace(
-                    &utc.format(format).to_string(),
-                    &here.format(format).to_string(),
-                )
-            })
+        text.replace(&date(&utc), &date(&here))
+            .replace(&js_date(&utc), &js_date(&here))
     })
+}
+
+fn date<T: TimeZone<Offset: Display>>(time: &DateTime<T>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// JavaScript counts months from 0.
+fn js_date<T: TimeZone<Offset: Display>>(time: &DateTime<T>) -> String {
+    let month = time.month0();
+    let format = format!("Date(%Y,{month},%-d,%-H,%-M,%-S)");
+    time.format(&format).to_string()
 }

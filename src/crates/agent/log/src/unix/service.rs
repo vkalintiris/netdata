@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The journal and syslog: sockets that take one datagram for each line.
+//! The journal and syslog: sockets that take one datagram for each line. On macOS a function of the system takes them.
 
+#[cfg(target_os = "macos")]
+use std::ffi::CString;
 use std::io;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::FileTypeExt as _;
@@ -53,6 +55,9 @@ pub(crate) enum Connection {
         facility: Facility,
         program: String,
     },
+    /// The log of macOS, which gets the name of the program from the system.
+    #[cfg(target_os = "macos")]
+    Unified(Facility),
 }
 
 impl Connection {
@@ -68,6 +73,10 @@ impl Connection {
             Service::Journal => {
                 find_journal(&settings.host_prefix, settings.journal_socket.as_deref())
                     .map(Self::Journal)
+            }
+            #[cfg(target_os = "macos")]
+            Service::Syslog if settings.syslog_socket == Path::new(super::SYSLOG_SOCKET) => {
+                Some(Self::Unified(config.facility))
             }
             Service::Syslog => Some(Self::Syslog {
                 socket: Datagrams::connect(&settings.syslog_socket).ok()?,
@@ -98,13 +107,22 @@ impl Connection {
                 };
                 let mut message = format!(
                     "<{}>{} {program}[{}]: ",
-                    u32::from(facility.code()) * 8 + u32::from(priority.number()),
+                    code(*facility, priority),
                     syslog_date(logged),
                     std::process::id()
                 )
                 .into_bytes();
                 message.extend(format::logfmt(record));
                 socket.send(&message, false)
+            }
+            #[cfg(target_os = "macos")]
+            Self::Unified(facility) => {
+                // no value of `logfmt` has a zero in it
+                let Ok(line) = CString::new(format::logfmt(record)) else {
+                    return false;
+                };
+                nd_sys::macos::syslog(code(*facility, priority), &line);
+                true
             }
         }
     }
@@ -128,8 +146,15 @@ impl Connection {
                 socket.path.display().to_string(),
             )),
             Self::Syslog { .. } => None,
+            #[cfg(target_os = "macos")]
+            Self::Unified(_) => None,
         }
     }
+}
+
+/// The facility and the priority in one number, as syslog takes them.
+fn code(facility: Facility, priority: Priority) -> i32 {
+    i32::from(facility.code()) * 8 + i32::from(priority.number())
 }
 
 /// The longest datagram that is tried, in bytes.

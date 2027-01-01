@@ -461,8 +461,8 @@ fn the_library_limits_its_heap() {
     init_library().unwrap();
 }
 
-/// C pastes the bytes of the cache directory into its `ATTACH`.
-#[cfg(unix)]
+/// C pastes the bytes of the cache directory into its `ATTACH`. The disks of macOS have no such names.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_directory_that_is_not_utf8() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};

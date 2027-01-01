@@ -1,0 +1,344 @@
+# netdata configuration
+#
+# You can download the latest version of this file, using:
+#
+#  wget -O /etc/netdata/netdata.conf http://localhost:19999/netdata.conf
+# or
+#  curl -o /etc/netdata/netdata.conf http://localhost:19999/netdata.conf
+#
+# You can uncomment and change any of the options below.
+# The value shown in the commented settings, is the default value.
+#
+
+# global netdata configuration
+
+[global]
+
+	#| >>> [global].crash reports <<<
+	#| datatype: text, default value: off
+	crash reports = off
+
+	#| >>> [global].hostname <<<
+	#| datatype: text, default value: <machine>
+	hostname = tester
+
+	#| >>> [global].profile <<<
+	#| datatype: text, default value: <machine>
+	profile = standalone
+
+	#| >>> [global].cpu cores <<<
+	#| datatype: number (integer), default value: <machine>
+	cpu cores = 2
+	# run as user = <machine>
+	# pthread stack size = <machine>
+	# libuv worker threads = <machine>
+	# host access prefix = 
+	# glibc malloc arena max for netdata = <machine>
+	# glibc malloc arena max for plugins = 1
+	# timezone = <machine>
+	# process scheduling policy = keep
+	# is ephemeral node = no
+	# has unstable connection = no
+
+[db]
+	# update every = 1s
+	# db = dbengine
+	# cleanup orphan hosts after = 1h
+	# cleanup ephemeral hosts after = off
+	# cleanup obsolete charts after = 1h
+	# gap when lost iterations above = 1
+	# dbengine page type = gorilla
+	# dbengine page cache size = 32MiB
+	# dbengine extent cache size = off
+	# dbengine enable journal integrity check = no
+	# dbengine use all ram for caches = no
+	# dbengine out of memory protection = <machine>
+	# dbengine use direct io = yes
+	# dbengine journal v2 unmount time = 2m
+	# dbengine pages per extent = 109
+	# storage tiers = 3
+	# dbengine tier backfill = new
+	# dbengine tier 1 update every iterations = 60
+	# dbengine tier 2 update every iterations = 60
+	# dbengine tier 0 retention size = 1024MiB
+	# dbengine tier 0 retention time = 14d
+	# dbengine tier 1 retention size = 1024MiB
+	# dbengine tier 1 retention time = 3mo
+	# dbengine tier 2 retention size = 1024MiB
+	# dbengine tier 2 retention time = 2y
+	# replication threads = 1
+	# extreme cardinality protection = yes
+	# extreme cardinality keep instances = 1000
+	# extreme cardinality min ephemerality = 50
+	# enable replication = yes
+	# replication period = 1d
+	# replication step = 1h
+
+[directories]
+
+	#| >>> [directories].config <<<
+	#| datatype: path, default value: /etc/netdata
+	config = <dir>/etc
+
+	#| >>> [directories].stock config <<<
+	#| datatype: path, default value: /usr/lib/netdata/conf.d
+	stock config = <dir>/stock
+
+	#| >>> [directories].stock data <<<
+	#| datatype: path, default value: /usr/share/netdata
+	stock data = <dir>/data
+
+	#| >>> [directories].plugins <<<
+	#| datatype: text, default value: "/usr/libexec/netdata/plugins.d" "/etc/netdata/custom-plugins.d"
+	plugins = <dir>/plugins
+
+	#| >>> [directories].web <<<
+	#| datatype: path, default value: /usr/share/netdata/web
+	web = <dir>/web
+
+	#| >>> [directories].cache <<<
+	#| datatype: path, default value: /var/cache/netdata
+	cache = <dir>/cache
+
+	#| >>> [directories].lib <<<
+	#| datatype: path, default value: /var/lib/netdata
+	lib = <dir>/lib
+
+	#| >>> [directories].log <<<
+	#| datatype: path, default value: /var/log/netdata
+	log = <dir>/log
+
+	#| >>> [directories].home <<<
+	#| datatype: path, default value: <machine>
+	home = <dir>
+
+	#| >>> [directories].registry <<<
+	#| datatype: path, default value: <dir>/lib/registry
+	registry = <dir>/lib/registry
+	# cloud.d = <dir>/lib/cloud.d
+	# health config = <dir>/etc/health.d
+	# stock health config = <dir>/stock/health.d
+	# alerts config = <dir>/etc/alerts.d
+	# stock alerts config = <dir>/stock/alerts.d
+
+[logs]
+	# facility = daemon
+	# logs flood protection period = 1m
+	# logs to trigger flood protection = 1000
+	# level = info
+	# daemon = <dir>/log/daemon.log
+	# collector = <dir>/log/collector.log
+	# access = <dir>/log/access.log
+	# health = <dir>/log/health.log
+
+[environment variables]
+	# TZ = :/etc/localtime
+	# PATH = /usr/bin:/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+	# PYTHONPATH = 
+
+[host labels]
+	# name = value
+
+[cloud]
+	# conversation log = no
+	# scope = full
+	# query threads = 6
+	# proxy = env
+
+[ml]
+	# enabled = auto
+	# training window = 6h
+	# min training window = 15m
+	# max training vectors = 1440
+	# max samples to smooth = 3
+	# train every = 3h
+	# number of models per dimension = 18
+	# delete models older than = 7d
+	# num samples to diff = 1
+	# num samples to lag = 5
+	# maximum number of k-means iterations = 1000
+	# dimension anomaly score threshold = 0.99000
+	# host anomaly rate threshold = 1.00000
+	# anomaly detection grouping method = average
+	# anomaly detection grouping duration = 5m
+	# num training threads = 1
+	# flush models batch size = 256
+	# dimension anomaly rate suppression window = 15m
+	# dimension anomaly rate suppression threshold = 450
+	# enable statistics charts = yes
+	# hosts to skip from training = !*
+	# charts to skip from training = netdata.*
+	# stream anomaly detection charts = yes
+
+[health]
+	# enabled = yes
+	# enable stock health configuration = yes
+	# use summary for notifications = yes
+	# default repeat warning = off
+	# default repeat critical = off
+	# in memory max health log entries = 1000
+	# health log retention = 5d
+	# script to execute on alarm = <dir>/plugins/alarm-notify.sh
+	# enabled alarms = *
+	# run at least every = 10s
+	# postpone alarms during hibernation for = 1m
+	# notification execution timeout = 2m
+	# silencers file = <dir>/lib/health.silencers.json
+
+[web]
+
+	#| >>> [web].bind to <<<
+	#| datatype: text, default value: *
+	bind to = unix:<dir>/run/web.sock
+	# mode = static-threaded
+	# ssl key = <dir>/etc/ssl/key.pem
+	# ssl certificate = <dir>/etc/ssl/cert.pem
+	# tls version = 1.3
+	# tls ciphers = none
+	# listen backlog = 4096
+	# default port = 19999
+	# ssl skip certificate verification = no
+	# disconnect idle clients after = 1m
+	# timeout for first request = 1m
+	# accept a streaming request every = off
+	# respect do not track policy = no
+	# x-frame-options response header = 
+	# allow connections from = localhost *
+	# allow connections by dns = heuristic
+	# allow dashboard from = localhost *
+	# allow dashboard by dns = heuristic
+	# allow mcp from = localhost *
+	# allow mcp by dns = heuristic
+	# allow badges from = *
+	# allow badges by dns = heuristic
+	# allow streaming from = *
+	# allow streaming by dns = heuristic
+	# allow netdata.conf from = localhost fd* 10.* 192.168.* 172.16.* 172.17.* 172.18.* 172.19.* 172.20.* 172.21.* 172.22.* 172.23.* 172.24.* 172.25.* 172.26.* 172.27.* 172.28.* 172.29.* 172.30.* 172.31.* UNKNOWN
+	# allow netdata.conf by dns = no
+	# allow management from = localhost
+	# allow management by dns = heuristic
+	# enable gzip compression = yes
+	# gzip compression strategy = default
+	# gzip compression level = 3
+	# web server max sockets = <machine>
+	# web server threads = 6
+	# custom dashboard_info.js = 
+	# bearer token protection = no
+	# ses max tg_des_window = 15
+	# des max tg_des_window = 15
+
+[promql]
+	# experimental functions = no
+	# binary fill modifiers = no
+	# extended range selectors = no
+	# start timestamps = no
+	# delayed metric name removal = no
+	# lookback delta = 5m
+	# default subquery step = 1m
+	# pin window pages = no
+
+[registry]
+	# allow from = *
+	# allow by dns = heuristic
+	# registry hostname = tester
+	# enabled = no
+	# registry db file = <dir>/lib/registry/registry.db
+	# registry log file = <dir>/lib/registry/registry-log.db
+	# registry save db every new entries = 1000000
+	# registry expire idle persons = 1y
+	# registry domain = 
+	# registry to announce = https://registry.my-netdata.io
+	# verify browser cookies support = yes
+	# enable cookies SameSite and Secure = yes
+	# max URL length = 1024
+	# max URL name length = 50
+	# netdata management api key file = <dir>/lib/netdata.api.key
+
+[pulse]
+	# extended = no
+	# update every = 1s
+
+[plugins]
+
+	#| >>> [plugins].idlejitter <<<
+	#| datatype: yes or no, default value: yes
+	idlejitter = no
+	# netdata pulse = yes
+	# profile = no
+	# macos = yes
+	# timex = yes
+	# statsd = yes
+	# check for new plugins every = 1m
+	# enable running new plugins = yes
+	# slabinfo = no
+	# otelcol = no
+	# freeipmi = yes
+	# ipmi = yes
+
+[statsd]
+
+	#| >>> [statsd].bind to <<<
+	#| datatype: text, default value: udp:localhost tcp:localhost
+	bind to = unix:<dir>/run/statsd.sock
+	# update every (flushInterval) = 1s
+	# create private charts for metrics matching = *
+	# max private charts hard limit = 1000
+	# set charts as obsolete after = off
+	# decimal detail = 1000
+	# disconnect idle tcp clients after = 10m
+	# private charts hidden = no
+	# histograms and timers percentile (percentThreshold) = 95.00000
+	# dictionaries max unique dimensions = 200
+	# add dimension for number of events received = no
+	# gaps on gauges (deleteGauges) = no
+	# gaps on counters (deleteCounters) = no
+	# gaps on meters (deleteMeters) = no
+	# gaps on sets (deleteSets) = no
+	# gaps on histograms (deleteHistograms) = no
+	# gaps on timers (deleteTimers) = no
+	# gaps on dictionaries (deleteDictionaries) = no
+	# statsd server max TCP sockets = <machine>
+	# listen backlog = 4096
+	# default port = 8125
+
+[plugin:macos]
+
+	#| >>> [plugin:macos].sysctl <<<
+	#| datatype: yes or no, default value: yes
+	sysctl = no
+
+	#| >>> [plugin:macos].mach system management interface <<<
+	#| datatype: yes or no, default value: yes
+	mach system management interface = no
+
+	#| >>> [plugin:macos].power sources <<<
+	#| datatype: yes or no, default value: yes
+	power sources = no
+
+	#| >>> [plugin:macos].iokit <<<
+	#| datatype: yes or no, default value: yes
+	iokit = no
+
+	#| >>> [plugin:macos].nvme smart <<<
+	#| datatype: yes or no, default value: yes
+	nvme smart = no
+
+	#| >>> [plugin:macos].gpu <<<
+	#| datatype: yes or no, default value: yes
+	gpu = no
+
+	#| >>> [plugin:macos].sensors <<<
+	#| datatype: yes or no, default value: yes
+	sensors = no
+
+	#| >>> [plugin:macos].powermetrics <<<
+	#| datatype: yes or no, default value: yes
+	powermetrics = no
+
+[plugin:apps]
+	# jvm = <machine>
+
+[plugin:timex]
+	# update every = 10s
+	# clock synchronization state = yes
+	# time offset = yes

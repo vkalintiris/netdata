@@ -80,12 +80,13 @@ pub use system::{
     anonymous_memory, is_single_threaded, memory_of_process, open_files, peak_memory, thread_id,
     thread_name, thread_stack_size, threads,
 };
-pub use types::{Allocator, ProcessMemory, Thread};
+pub use types::{Allocator, ProcessMemory, Space, Thread};
 
 // files on disks, and sockets of the network
 pub use family::sockets::reuse_closing_address;
 pub use family::storage::{
-    DirLock, free_space, private_file, read_at, read_exact_at, write_all_at,
+    DirLock, free_space, private_file, read_at, read_exact_at, sync_to_drive, sync_to_medium,
+    write_all_at,
 };
 pub use replace::{Access, NewFile, replace_file, write_private_file};
 

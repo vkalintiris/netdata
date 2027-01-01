@@ -2,6 +2,8 @@
 //! What the daemon does in the way of Unix; `windows.rs` has the same names. The start and the stop that all systems
 //! share call them from [`crate::start`] and [`crate::daemon`].
 
+#[cfg(target_os = "macos")]
+mod background;
 mod channel;
 #[cfg(test)]
 mod crashes;
@@ -24,8 +26,12 @@ use std::time::Duration;
 use nd_config::sections::directories::Directories;
 use nd_status_file::{DiskSpace, ExitReason, Locations};
 use nix::sys::signal::Signal;
-use nix::sys::wait::{WaitStatus, waitpid};
-use nix::unistd::{AccessFlags, ForkResult, access};
+use nix::unistd::{AccessFlags, access};
+#[cfg(not(target_os = "macos"))]
+use nix::{
+    sys::wait::{WaitStatus, waitpid},
+    unistd::ForkResult,
+};
 
 use crate::cmdline;
 use crate::daemon::Phase;
@@ -45,8 +51,8 @@ pub const HAS_KUBERNETES: bool = true;
 /// The options of the allocator of glibc are shown.
 pub const HAS_MALLOC_OPTIONS: bool = true;
 
-/// The option for merging equal pages is shown.
-pub const HAS_KSM: bool = true;
+/// The option for merging equal pages is shown, as C does where the headers of the system know of it.
+pub const HAS_KSM: bool = cfg!(not(target_os = "macos"));
 
 /// Runs the program, which gets its arguments.
 pub fn main(run: fn(Vec<OsString>) -> u8) -> ExitCode {
@@ -58,11 +64,19 @@ pub fn begin(arguments: &[String]) {
     if !cmdline::keeps_open_files(arguments) {
         sys::close_inherited_files(cmdline::open_configuration(arguments.to_vec()));
     }
+    #[cfg(target_os = "macos")]
+    background::begin();
 }
 
 /// Once it is known that this is to be the daemon: what the command line asks for instead ends on signals as every
 /// program does.
-pub fn prepare_process() {
+pub fn prepare_process(arguments: Vec<String>, foreground: bool) {
+    #[cfg(target_os = "macos")]
+    if !foreground {
+        background::start(arguments);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (arguments, foreground);
     if let Err(e) = sys::ignore(Signal::SIGPIPE) {
         tracing::error!("Cannot ignore SIGPIPE: {e}");
     }
@@ -111,6 +125,20 @@ pub fn after_panic(_: &PanicHookInfo<'_>) {}
 
 /// Does `work` while the daemon must have no threads, in a child process that may have them. `false` also when that cannot
 /// be.
+///
+/// On macOS a thread does it: the frameworks of Apple, which the network needs, do not work in such a child, and the daemon
+/// copies itself no more when this is called (see `background`).
+#[cfg(target_os = "macos")]
+pub fn apart(work: impl FnOnce() -> bool + Send) -> bool {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().spawn_scoped(scope, work);
+        thread.is_ok_and(|thread| thread.join().unwrap_or(false))
+    })
+}
+
+/// Does `work` while the daemon must have no threads, in a child process that may have them. `false` also when that cannot
+/// be.
+#[cfg(not(target_os = "macos"))]
 pub fn apart(work: impl FnOnce() -> bool) -> bool {
     match sys::fork() {
         Some(Ok(ForkResult::Child)) => exit_now(i32::from(!work())),
@@ -139,24 +167,24 @@ pub fn is_usable(dir: &Path) -> bool {
 /// Opens the file of a lock, or makes it. The directory belongs to the user of the daemon, and this can be root: no link is
 /// followed.
 pub fn open_lock(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    let mut options = OpenOptions::new();
+    options
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(path)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    nd_sys::unix::open_shared(|| options.open(path))
 }
 
 pub fn disk_space(dir: &Path) -> Option<DiskSpace> {
-    let stat = nix::sys::statvfs::statvfs(dir).ok()?;
-    let fragment = stat.fragment_size();
+    let found = nd_sys::unix::space(dir).ok()?;
     Some(DiskSpace {
-        total: stat.blocks().saturating_mul(fragment),
-        free: stat.blocks_available().saturating_mul(fragment),
-        inodes_total: stat.files(),
-        inodes_free: stat.files_available(),
-        read_only: stat.flags().contains(nix::sys::statvfs::FsFlags::ST_RDONLY),
+        total: found.total,
+        free: found.available,
+        inodes_total: found.files,
+        inodes_free: found.files_available,
+        read_only: found.read_only,
     })
 }
 

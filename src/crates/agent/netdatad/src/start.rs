@@ -12,6 +12,7 @@
 //!    fails would never report why.
 //! 6. The directories, then the sockets, which can need root for a port below 1024.
 //! 7. On Unix the daemon goes to the background, and becomes the user it runs as. `fork()` copies only the calling thread.
+//!    On macOS it is there from the beginning, and only lets go of who started it.
 //! 8. The runtime with its threads, which all have the credentials, the limits and the scheduling of the process.
 
 use std::cell::Cell;
@@ -163,11 +164,11 @@ fn program(arguments: Vec<OsString>) -> u8 {
         eprintln!("Cannot log: {e}");
         return 1;
     }
-    let launch = match cmdline::parse(arguments) {
+    let launch = match cmdline::parse(arguments.clone()) {
         Outcome::Run(launch) => *launch,
         Outcome::Exit(code) => return code,
     };
-    system::prepare_process();
+    system::prepare_process(arguments, launch.foreground);
     let known = Arc::new(OnceLock::new());
     log_panics(known.clone());
     let run = std::panic::AssertUnwindSafe(|| {

@@ -45,6 +45,7 @@ pub mod smc;
 pub mod sockets;
 pub mod statistics;
 mod storage;
+mod syslog;
 pub mod thermal;
 mod user;
 mod volfs;
@@ -70,7 +71,8 @@ pub use process::{
 pub use sched::{scheduler, set_scheduler};
 pub use semaphore::{semaphore_limits, semaphores_used};
 pub use signals::{harmless_signals, signal_code_name};
-pub use storage::free_space;
+pub use storage::{open_uncached, space, sync_to_drive, sync_to_medium};
+pub use syslog::syslog;
 
 pub(crate) use crate::unix::bsd::process::clear_environment;
 #[cfg(test)]

@@ -52,7 +52,7 @@ pub fn begin(_: &[String]) {
 }
 
 /// Once it is known that this is to be the daemon: a Ctrl-C during the start is kept for its end.
-pub fn prepare_process() {
+pub fn prepare_process(_: Vec<String>, _: bool) {
     requests::prepare();
 }
 

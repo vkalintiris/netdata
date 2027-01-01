@@ -83,6 +83,7 @@ pub enum BuildSlot {
     PluginLinuxTc,
     PluginLinuxDiskspace,
     PluginFreebsd,
+    PluginMacos,
     PluginWindows,
     PluginStatsd,
     PluginTimex,
@@ -95,6 +96,7 @@ pub enum BuildSlot {
     PluginNetworkViewer,
     PluginSystemdJournal,
     PluginWindowsEvents,
+    PluginMacosLogs,
     PluginNfacct,
     PluginPerf,
     PluginSlabinfo,
@@ -151,7 +153,7 @@ const fn entry(
 use BuildSlot as S;
 
 #[rustfmt::skip]
-pub(super) const TABLE: [Entry; 108] = [
+pub(super) const TABLE: [Entry; 110] = [
     entry(S::PackagingNetdataVersion, Packaging, true, None, "Netdata Version", "version"),
     entry(S::PackagingInstallType, Packaging, true, None, "Installation Type", "type"),
     entry(S::PackagingArchitecture, Packaging, true, None, "Package Architecture", "arch"),
@@ -226,6 +228,7 @@ pub(super) const TABLE: [Entry; 108] = [
     entry(S::PluginLinuxTc, Plugins, false, None, "tc (monitor Linux network QoS)", "tc"),
     entry(S::PluginLinuxDiskspace, Plugins, false, None, "diskspace (monitor Linux mount points)", "diskspace"),
     entry(S::PluginFreebsd, Plugins, false, None, "freebsd (monitor FreeBSD systems)", "freebsd"),
+    entry(S::PluginMacos, Plugins, false, None, "macos (monitor MacOS systems)", "macos"),
     entry(S::PluginWindows, Plugins, false, None, "windows (monitor Windows systems)", "windows"),
     entry(S::PluginStatsd, Plugins, false, None, "statsd (collect custom application metrics)", "statsd"),
     entry(S::PluginTimex, Plugins, false, None, "timex (check system clock synchronization)", "timex"),
@@ -238,6 +241,7 @@ pub(super) const TABLE: [Entry; 108] = [
     entry(S::PluginNetworkViewer, Plugins, false, Some("NETWORK-VIEWER"), "network-viewer (monitor TCP/UDP IPv4/6 sockets)", "network-viewer"),
     entry(S::PluginSystemdJournal, Plugins, false, Some("SYSTEMD-JOURNAL"), "systemd-journal (monitor journal logs)", "systemd-journal"),
     entry(S::PluginWindowsEvents, Plugins, false, Some("WINDOWS-EVENTS"), "windows-events (monitor Windows events)", "windows-events"),
+    entry(S::PluginMacosLogs, Plugins, false, Some("MACOS-LOGS"), "macos-logs (monitor macOS unified logs)", "macos-logs"),
     entry(S::PluginNfacct, Plugins, false, Some("NFACCT"), "nfacct (gather netfilter accounting)", "nfacct"),
     entry(S::PluginPerf, Plugins, false, Some("perf"), "perf (collect kernel performance events)", "perf"),
     entry(S::PluginSlabinfo, Plugins, false, Some("slabinfo"), "slabinfo (monitor kernel object caching)", "slabinfo"),

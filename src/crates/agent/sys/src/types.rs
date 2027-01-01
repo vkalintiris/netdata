@@ -9,6 +9,17 @@ pub struct Memory {
     pub available: u64,
 }
 
+/// What a file system has room for. Sizes are in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub total: u64,
+    /// What this user can still write.
+    pub available: u64,
+    pub files: u64,
+    pub files_available: u64,
+    pub read_only: bool,
+}
+
 /// A value that the firmware tells about the machine (SMBIOS).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareValue {

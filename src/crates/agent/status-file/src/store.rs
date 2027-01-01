@@ -103,8 +103,8 @@ fn replace(
     let mut new = NewFile::create(temporary, dir.join(filename), Access::EverybodyReads)?;
     new.write_all(data)?;
     if sync {
-        // the content only: when the disk learns of the name does not matter
-        new.file().sync_all()?;
+        // the content only: when the disk learns of the name does not matter. It is saved often, so macOS gets its quick way
+        nd_sys::sync_to_drive(new.file())?;
     }
     match crash {
         Some(crash) => crash

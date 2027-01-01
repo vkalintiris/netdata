@@ -48,13 +48,21 @@ impl std::error::Error for NotBecome {}
 /// Takes the groups, the group and the user, in this order: root that fails is root still. Then it tries to become root
 /// again, which must fail.
 ///
+/// Root that stays root goes on without the groups when they cannot be set, as in a container without the right to do it, and
+/// this error comes at the end.
+///
 /// A process that is not root can only become itself; its groups stay as they are. It makes system calls only, so a child may
 /// use it after a `fork`.
 pub fn become_user(uid: u32, gid: u32, groups: &[u32]) -> Result<(), NotBecome> {
     let not = |what| move |error| NotBecome { what, error };
     let was_root = nix::unistd::geteuid().is_root();
+    let mut without_groups = Ok(());
     if was_root {
-        crate::system::set_groups(groups).map_err(not(Identity::Groups))?;
+        without_groups = crate::system::set_groups(groups).map_err(not(Identity::Groups));
+        if uid != 0 {
+            without_groups?;
+            without_groups = Ok(());
+        }
     }
     crate::system::set_group(gid).map_err(not(Identity::Group))?;
     crate::system::set_user(uid).map_err(not(Identity::User))?;
@@ -63,7 +71,7 @@ pub fn become_user(uid: u32, gid: u32, groups: &[u32]) -> Result<(), NotBecome> 
             "setuid(0) succeeded",
         )));
     }
-    Ok(())
+    without_groups
 }
 
 #[cfg(test)]

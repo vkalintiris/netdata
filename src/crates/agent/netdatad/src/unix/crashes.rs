@@ -69,6 +69,21 @@ fn read_invalid() {
     black_box(unsafe { std::ptr::read_volatile(black_box(8 as *const u64)) });
 }
 
+/// How compilers end a program that went wrong.
+#[cfg(target_os = "macos")]
+#[inline(never)]
+fn trap() {
+    // SAFETY: none; the test wants the crash.
+    unsafe { std::arch::asm!("brk #1") };
+}
+
+#[cfg(target_os = "macos")]
+#[inline(never)]
+fn illegal_instruction() {
+    // SAFETY: none; the test wants the crash.
+    unsafe { std::arch::asm!("udf #0") };
+}
+
 /// What the handler does before it walks the stack: nothing, crash or hang.
 static IN_HANDLER: AtomicU8 = AtomicU8::new(0);
 const CRASH: u8 = 1;
@@ -98,6 +113,15 @@ fn crash(kind: &str) {
         "abort" => std::process::abort(),
         "stack overflow" => {
             black_box(recurse(0));
+        }
+        #[cfg(target_os = "macos")]
+        "trap" => trap(),
+        #[cfg(target_os = "macos")]
+        "illegal instruction" => illegal_instruction(),
+        // the processor divides by zero without a fault
+        #[cfg(target_os = "macos")]
+        "arithmetic" => {
+            let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGFPE);
         }
         "in the allocator" => {
             CRASH_IN_ALLOC.set(true);
@@ -223,8 +247,8 @@ fn check(kind: &str, signal: i32, expected: i32, saved: &Status, named: &Status,
     assert!(saved.fatal.signal_code.starts_with("SIG"), "{kind}");
     // an abort is sent by the process itself: it has no address of a fault
     let address = match kind {
-        "abort" => "",
-        "stack overflow" => &saved.fatal.fault_address,
+        "abort" | "arithmetic" => "",
+        "stack overflow" | "trap" | "illegal instruction" => &saved.fatal.fault_address,
         _ => "0x8",
     };
     assert_eq!(saved.fatal.fault_address, address, "{kind}");
@@ -254,11 +278,23 @@ fn check(kind: &str, signal: i32, expected: i32, saved: &Status, named: &Status,
 
 #[test]
 fn a_crash_leaves_the_stack_of_the_thread_at_fault() {
+    // the guard page of a thread is mapped there, without rights
+    let of_overflow = if cfg!(target_os = "macos") {
+        libc::SIGBUS
+    } else {
+        libc::SIGSEGV
+    };
     for (kind, expected, frame) in [
         ("null", libc::SIGSEGV, "read_invalid"),
         ("abort", libc::SIGABRT, "crash"),
-        ("stack overflow", libc::SIGSEGV, "recurse"),
+        ("stack overflow", of_overflow, "recurse"),
         ("in the allocator", libc::SIGSEGV, "read_invalid"),
+        #[cfg(target_os = "macos")]
+        ("trap", libc::SIGTRAP, "trap"),
+        #[cfg(target_os = "macos")]
+        ("illegal instruction", libc::SIGILL, "illegal_instruction"),
+        #[cfg(target_os = "macos")]
+        ("arithmetic", libc::SIGFPE, "raise"),
     ] {
         let started = Instant::now();
         let (signal, saved, named) = run(kind);

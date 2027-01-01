@@ -30,7 +30,7 @@ pub use crate::unix::not_apple::{
     pinned::Pinned,
     policy::{scheduler, set_scheduler},
     process::thread_processor_time,
-    storage::free_space,
+    storage::{open_uncached, space, sync_to_drive, sync_to_medium},
 };
 pub use files::{bind_in, open_descriptors, path_of};
 pub use hardware::Hardware;

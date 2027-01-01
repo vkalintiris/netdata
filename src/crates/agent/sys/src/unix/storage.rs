@@ -8,9 +8,27 @@ use std::path::Path;
 
 use crate::replace::Access;
 
-pub use crate::system::free_space;
+pub use crate::system::{space, sync_to_drive, sync_to_medium};
 // a file without the right to write it is removed like any other
 pub(crate) use std::fs::remove_file;
+
+/// The bytes that this user can still write to the file system of `path`.
+pub fn free_space(path: &Path) -> io::Result<u64> {
+    Ok(space(path)?.available)
+}
+
+/// Opens a file that others may make at the same moment, such as that of a lock. `open` is called again when macOS answers
+/// that there is no such file: it does so to those who come second, although they would make it too.
+pub fn open_shared<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    // the next one finds it, so a few are plenty; without the directory the answer stays
+    let mut left = if cfg!(target_os = "macos") { 10 } else { 0 };
+    loop {
+        match open() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && left > 0 => left -= 1,
+            opened => return opened,
+        }
+    }
+}
 
 /// Reads once at `offset`, whatever the position of the file is: threads can share a file. It can be less than asked for;
 /// zero is the end of the file.
@@ -69,7 +87,7 @@ pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
 /// Returns when the disk knows the names in the directory of `path`.
 pub(crate) fn sync_directory_of(path: &Path) -> io::Result<()> {
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-    match File::open(directory.unwrap_or(Path::new(".")))?.sync_all() {
+    match sync_to_medium(&File::open(directory.unwrap_or(Path::new(".")))?) {
         // some file systems cannot do it, and there is nothing else to be done
         Err(error)
             if matches!(
@@ -125,6 +143,27 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, symlink};
 
     use super::*;
+
+    #[test]
+    fn a_file_that_many_make_at_once_is_there_for_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        for round in 0..50 {
+            let path = dir.path().join(round.to_string());
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        open_shared(|| options.open(&path)).unwrap();
+                    });
+                }
+            });
+        }
+        let nowhere = open_shared(|| options.open(dir.path().join("none/file")));
+        assert_eq!(nowhere.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn a_private_file_is_new() {

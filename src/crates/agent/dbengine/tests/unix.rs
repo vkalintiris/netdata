@@ -285,6 +285,10 @@ fn an_index_that_cannot_be_read_for_now_is_neither_replaced_nor_moved() {
 /// A write that fails leaves no file behind. `/dev/full` answers every write with `ENOSPC`.
 #[test]
 fn failed_writes_leave_nothing() {
+    if !Path::new("/dev/full").exists() {
+        eprintln!("failed_writes_leave_nothing: not run, macOS has no such device");
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let dir = TierDir::new(temp.path(), false);
     for kind in [FileKind::Datafile, FileKind::Journal] {

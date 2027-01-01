@@ -117,7 +117,28 @@ fn has_open(pid: u32, number: i32, file: &str) -> bool {
         let link = fs::read_link(format!("/proc/{pid}/fd/{number}"));
         return link.is_ok_and(|target| target == Path::new(file));
     }
-    let mut list = std::process::Command::new("procstat");
+    if cfg!(target_os = "macos") {
+        let mut list = Command::new("/usr/sbin/lsof");
+        // it ends with 1 when there is none
+        let output = list
+            .args([
+                "-a",
+                "-p",
+                &pid.to_string(),
+                "-d",
+                &number.to_string(),
+                "-F",
+                "n",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.is_empty() || output.status.code() == Some(1));
+        return text
+            .lines()
+            .any(|line| line.strip_prefix('n') == Some(file));
+    }
+    let mut list = Command::new("procstat");
     let output = list
         .args(["-h", "files", &pid.to_string()])
         .output()

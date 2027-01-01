@@ -13,10 +13,11 @@ use nd_config::Config;
 use nd_config::sections::directories::Directories;
 use nd_files::Owner;
 use nd_log::{Logger, fatal};
+use nd_sys::unix::{Identity, NotBecome, become_user, groups_of};
 use nix::errno::Errno;
 use nix::sys::stat::{Mode, umask};
 use nix::sys::wait::{WaitStatus, waitpid};
-use nix::unistd::{ForkResult, Uid, User, getgrouplist, setgroups, setresgid, setresuid, setsid};
+use nix::unistd::{ForkResult, Uid, User};
 
 use super::sys;
 use crate::settings;
@@ -51,6 +52,7 @@ pub fn raise_open_files() {
 
 /// Goes to the background as a session leader's child, so that no terminal can become its controlling one. Only the
 /// daemon returns. Needs a process with one thread.
+#[cfg(not(target_os = "macos"))]
 fn detach(mut step: impl FnMut(&str)) {
     for (name, last) in [("fork1", false), ("fork2", true)] {
         step(name);
@@ -60,10 +62,17 @@ fn detach(mut step: impl FnMut(&str)) {
             Some(Err(e)) => fatal!("cannot fork: {e}"),
             None => fatal!("cannot fork: threads run already"),
         }
-        if !last && let Err(e) = setsid() {
+        if !last && let Err(e) = nix::unistd::setsid() {
             fatal!("Cannot become session leader: {e}");
         }
     }
+}
+
+/// The process runs in the background already, see [`super::background`]: its parent may end now.
+#[cfg(target_os = "macos")]
+fn detach(mut step: impl FnMut(&str)) {
+    step("setsid");
+    super::background::detach();
 }
 
 /// Where a crash may be told of. A handler opens the file by its path: as root only where nobody else decides what is
@@ -359,29 +368,45 @@ fn look_up(name: &str) -> Result<User, String> {
     }
 }
 
-/// Takes the user, its group and its other groups. The user comes last: root that fails is root still.
-fn switch_to(user: &User) -> Result<(), String> {
-    let name = CString::new(user.name.as_str()).map_err(|e| e.to_string())?;
-    if let Err(e) = getgrouplist(&name, user.gid).and_then(|groups| setgroups(&groups))
-        // only root may have other groups, and root needs none
-        && Uid::effective().is_root()
-    {
-        if !user.uid.is_root() {
-            return Err(format!("cannot set its groups: {e}"));
-        }
-        tracing::error!("Cannot set the groups of the user '{}': {e}", user.name);
+/// The groups that root takes for a user. A directory service can know them, which a process that is a copy may not ask; on
+/// macOS the question starts a thread.
+fn groups_for(user: &User) -> Result<Vec<u32>, String> {
+    if !Uid::effective().is_root() {
+        // only root may change them
+        return Ok(Vec::new());
     }
-    setresgid(user.gid, user.gid, user.gid)
-        .map_err(|e| format!("cannot switch to its group (gid: {}): {e}", user.gid))?;
-    setresuid(user.uid, user.uid, user.uid)
-        .map_err(|e| format!("cannot switch to it (uid: {}): {e}", user.uid))
+    CString::new(user.name.as_str())
+        .map_err(io::Error::from)
+        .and_then(|name| groups_of(&name, user.gid.as_raw()))
+        .map_err(|e| format!("cannot find its groups: {e}"))
+}
+
+/// Takes the user, its group and these other groups. Root that fails is root still.
+fn take(user: &User, groups: &[u32]) -> Result<(), String> {
+    match become_user(user.uid.as_raw(), user.gid.as_raw(), groups) {
+        // root needs none
+        Err(NotBecome {
+            what: Identity::Groups,
+            error,
+        }) if user.uid.is_root() => {
+            tracing::error!("Cannot set the groups of the user '{}': {error}", user.name);
+            Ok(())
+        }
+        done => done.map_err(|e| format!("{e} (uid: {}, gid: {})", user.uid, user.gid)),
+    }
+}
+
+fn switch_to(user: &User) -> Result<(), String> {
+    take(user, &groups_for(user)?)
 }
 
 /// Whether root can become a user: a child process does it, and says why not.
 fn try_switch(user: &User) -> Result<(), String> {
+    let groups = groups_for(user)?;
+    let name = &user.name;
     // without an answer the real switch tells
     let unknown = |e: &dyn Display| {
-        tracing::error!("Cannot try to become the user '{}': {e}", user.name);
+        tracing::error!("Cannot try to become the user '{name}': {e}");
     };
     let (mut answer, mut to_parent) = match io::pipe() {
         Ok(pipe) => pipe,
@@ -392,7 +417,7 @@ fn try_switch(user: &User) -> Result<(), String> {
     };
     let child = match sys::fork() {
         Some(Ok(ForkResult::Child)) => {
-            let tried = switch_to(user);
+            let tried = take(user, &groups);
             if let Err(why) = &tried {
                 // the exit code says it too
                 let _ = to_parent.write_all(why.as_bytes());
@@ -469,7 +494,8 @@ impl Account {
     /// The user of `[global] run as user`, if this process can become it.
     pub fn find(name: &str) -> Self {
         let user = look_up(name).and_then(|user| {
-            if Uid::effective().is_root() && !user.uid.is_root() {
+            // macOS has no containers, where root may not do it. To ask for the groups would start a thread there too early
+            if !cfg!(target_os = "macos") && Uid::effective().is_root() && !user.uid.is_root() {
                 try_switch(&user)?;
             }
             Ok(user)

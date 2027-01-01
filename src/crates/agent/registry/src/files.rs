@@ -142,7 +142,7 @@ impl Db {
         let mut out = BufWriter::new(new.file());
         write_store(&self.store, &mut out)?;
         // the disk has all of it before anything else changes
-        out.into_inner()?.sync_all()?;
+        nd_sys::sync_to_medium(out.into_inner()?)?;
         remove_if_there(&old_tmp)?;
         match fs::hard_link(&self.db_file, &old_tmp) {
             Ok(()) => {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a change of the structure must not change: the netdata.conf that the daemon tells, and the order of its stop.
 //!
-//! The stored netdata.conf is `kept-netdata.txt`, and `kept-netdata.freebsd.txt` for FreeBSD. After a change that is meant, store it anew, read the diff, and
-//! commit it:
+//! The stored netdata.conf is `kept-netdata.txt`, and `kept-netdata.freebsd.txt` and `kept-netdata.macos.txt` for these
+//! systems. After a change that is meant, store it anew, read the diff, and commit it:
 //!
 //! ```sh
 //! NETDATA_STORE_CONF=1 cargo test -p netdatad --test daemon netdata_conf_is_as_stored
@@ -27,6 +27,11 @@ const STORED: &str = if cfg!(target_os = "freebsd") {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/daemon/kept-netdata.freebsd.txt"
+    )
+} else if cfg!(target_os = "macos") {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/daemon/kept-netdata.macos.txt"
     )
 } else {
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/daemon/kept-netdata.txt")
@@ -63,7 +68,7 @@ fn profile(agent: &Agent) {
         }
     }
     // `timex` stays: it reads nothing of the machine, and shows that options read on a thread are waited for
-    for section in ["plugin:proc", "plugin:freebsd"] {
+    for section in ["plugin:proc", "plugin:freebsd", "plugin:macos"] {
         let modules = || all.iter().filter(|m| m.switch_section == section);
         if modules().next().is_some() {
             lines += &format!("[{section}]\n");

@@ -11,7 +11,7 @@ workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-nix = { workspace = true, features = ["feature", "fs", "net", "process", "resource", "socket", "term", "time", "user"] }
+nix = { workspace = true, features = ["feature", "fs", "mount", "net", "process", "resource", "socket", "term", "time", "user"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # the walk over the stack; std has it, but offers it to no signal handler

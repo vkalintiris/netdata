@@ -64,6 +64,17 @@ pub fn set_environment(name: &str, value: &OsStr) -> bool {
     true
 }
 
+/// As [`set_environment`], for a variable that is to go away.
+#[cfg(target_os = "macos")]
+pub fn remove_environment(name: &str) -> bool {
+    if !is_single_threaded() {
+        return false;
+    }
+    // SAFETY: as in `set_environment`.
+    unsafe { std::env::remove_var(name) };
+    true
+}
+
 /// Ends the process at once, without the exit handlers of C libraries: they could wait for threads that still run.
 pub fn exit_now(code: i32) -> ! {
     nd_log::flush();
@@ -228,8 +239,8 @@ fn die_of(signal: c_int) {
 /// must not allocate, lock, or log. When it crashes itself, or takes longer than [`WATCHDOG_S`], the process dies of
 /// the first signal.
 ///
-/// Only for `SIGSEGV`, which a stack overflow raises (on macOS `SIGBUS` too), does the handler run on the alternate stack that Rust gives each
-/// thread. That has 8 KiB on most processors, of which the kernel's copy of the registers takes over 3: there is room
+/// Only for `SIGSEGV`, which a stack overflow raises, does the handler run on the alternate stack that Rust gives each
+/// thread; on macOS for `SIGBUS` too, which it is there on all threads but the first. That has 8 KiB on most processors, of which the kernel's copy of the registers takes over 3: there is room
 /// for one record and its stack trace, not for a second signal on top. So the other signals use the stack of the
 /// thread, and a fault inside their handler finds the alternate one empty. A fault inside the handler of `SIGSEGV`
 /// ends in `SIGSEGV` also when there is no room.
@@ -263,7 +274,8 @@ fn reason_of(signal: c_int) -> ExitReason {
         Ok(Signal::SIGBUS) => ExitReason::SIGBUS,
         Ok(Signal::SIGFPE) => ExitReason::SIGFPE,
         Ok(Signal::SIGILL) => ExitReason::SIGILL,
-        Ok(Signal::SIGABRT) => ExitReason::SIGABRT,
+        // where a trap is how a compiler ends a program that went wrong, as on Windows
+        Ok(Signal::SIGABRT | Signal::SIGTRAP) => ExitReason::SIGABRT,
         Ok(Signal::SIGSYS) => ExitReason::SIGSYS,
         Ok(Signal::SIGXCPU) => ExitReason::SIGXCPU,
         Ok(Signal::SIGXFSZ) => ExitReason::SIGXFSZ,
@@ -276,6 +288,8 @@ pub fn watch_crashes(writer: Arc<CrashWriter>, exit: Arc<ExitTracker>) -> io::Re
     // everything that the trace needs is made now
     let tracer = Tracer::new();
     let buffer = Mutex::new(vec![0; 4096]);
+    // on macOS the first lock takes memory
+    drop(nd_base::lock(&buffer));
     let on_deadly = move |signal: &Deadly<'_>| {
         let reason = reason_of(signal.signal);
         exit.add(reason);

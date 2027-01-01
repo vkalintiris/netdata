@@ -130,6 +130,16 @@ pub fn private_file(path: &Path) -> io::Result<File> {
     Descriptor::private()?.create_file(path)
 }
 
+/// Returns when the content is on the disk.
+pub fn sync_to_medium(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// The same: only macOS has a cheaper way.
+pub fn sync_to_drive(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 /// Returns when the disk knows the names in the directory of `path`.
 pub(crate) fn sync_directory_of(path: &Path) -> io::Result<()> {
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty());

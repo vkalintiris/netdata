@@ -57,7 +57,7 @@ pages. The built-in collectors and the API work.
 
 The programs are built for `x86_64-pc-windows-msvc`. The [installer page](/packaging/windows/WINDOWS_INSTALLER.md#build-the-installer-with-the-rust-daemon-and-plugins)
 says how to build an MSI on Windows. Where the code for Windows lives is in
-[ARCHITECTURE.md](ARCHITECTURE.md#linux-freebsd-and-windows).
+[ARCHITECTURE.md](ARCHITECTURE.md#linux-freebsd-macos-and-windows).
 
 From Linux you can check that the code compiles and passes clippy, with [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
 It gets the headers and libraries of Microsoft's SDK, about 1 GB at the first run, and Microsoft's licence applies to them.

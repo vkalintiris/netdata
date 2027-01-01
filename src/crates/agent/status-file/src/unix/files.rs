@@ -19,12 +19,19 @@ use crate::store::Locations;
 /// Readable by the group, whatever the umask is.
 const MODE: Mode = Mode::from_bits_truncate(0o664);
 
+/// The last place, for a file that is written before there is another.
+const RUN: &str = if cfg!(target_os = "macos") {
+    "/var/run"
+} else {
+    "/run"
+};
+
 impl Locations {
     /// The directories where the C daemon keeps its files. `user` is the one that the daemon runs as.
     pub fn new(varlib_dir: impl Into<PathBuf>, cache_dir: impl Into<PathBuf>, user: u32) -> Self {
         Self {
             primary: varlib_dir.into(),
-            fallbacks: vec![cache_dir.into(), "/tmp".into(), "/run".into()],
+            fallbacks: vec![cache_dir.into(), "/tmp".into(), RUN.into()],
             user,
         }
     }

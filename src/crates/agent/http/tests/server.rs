@@ -538,9 +538,9 @@ fn nothing_outside_the_web_directory_is_served() {
             "{target}: {code}"
         );
     }
-    // names have no case on Windows
+    // names have no case on Windows, nor on most disks of macOS
     let (header, body) = get(server.tcp, "/APP.JS");
-    if cfg!(windows) {
+    if cfg!(windows) || cfg!(target_os = "macos") && status(&header) == 200 {
         assert_eq!(body, "x()");
     } else {
         assert_eq!(status(&header), 404);

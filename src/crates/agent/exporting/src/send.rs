@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(interface_index("3"), Some(3));
         #[cfg(target_os = "linux")]
         let loopback = "lo";
-        #[cfg(target_os = "freebsd")]
+        #[cfg(any(target_os = "freebsd", target_os = "macos"))]
         let loopback = "lo0";
         #[cfg(windows)]
         let loopback = "loopback_0";
