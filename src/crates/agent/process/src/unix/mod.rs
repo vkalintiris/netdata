@@ -162,8 +162,8 @@ pub(crate) fn adapt_variables(_: &mut Vec<(String, OsString)>) {}
 /// Changes the variables of plugins where this system differs.
 #[cfg(target_os = "macos")]
 pub(crate) fn adapt_variables(variables: &mut Vec<(String, OsString)>) {
-    // else the allocator keeps large blocks that are free: up to 2 GB in `macos-logs`, which the framework of the log gives
-    // back at once
+    // else the allocator of macOS keeps large blocks that were freed: `macos-logs` held up to 2 GB of what the framework of
+    // the log had freed
     variables.push(("MallocLargeCache".to_owned(), "0".into()));
 }
 

@@ -10,20 +10,25 @@ use std::time::{Duration, Instant};
 
 use crate::bash;
 
-/// A `bash` that does not answer holds up the start no longer.
+/// A `bash` that does not answer holds up the daemon this long at most.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// Looked for at the first question, which the daemon asks after it became its own user.
+/// The newer Bash, if there is one. Looked for at the first question, which the daemon asks after it became its own user.
 fn bash() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     let found = FOUND.get_or_init(|| {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let as_root = nix::unistd::geteuid().is_root();
         let found = bash::find(&path, |bash| {
-            (!as_root || is_of_root_alone(bash)) && is_version_4(bash)
+            (!as_root || is_of_root_alone(bash)) && is_new_enough(bash)
         });
         match &found {
             Some(bash) => tracing::info!("alarm-notify.sh runs with {}", bash.display()),
+            None if as_root => tracing::warn!(
+                "HEALTH: alarm-notify.sh sends no alert notifications: it needs Bash 4 or later (macOS has 3.2), and an \
+                 Agent that runs as root takes only one that nobody but root can change, which that of Homebrew is not. \
+                 Install one, for example with 'port install bash', and restart the Agent."
+            ),
             None => tracing::warn!(
                 "HEALTH: alarm-notify.sh sends no alert notifications: it needs Bash 4 or later, and none was found \
                  (macOS has 3.2). Install one, for example with 'brew install bash', and restart the Agent."
@@ -43,7 +48,8 @@ fn is_of_root_alone(program: &Path) -> bool {
     })
 }
 
-fn is_version_4(program: &Path) -> bool {
+/// Runs `program` to see whether it is Bash 4 or later.
+fn is_new_enough(program: &Path) -> bool {
     if !program.is_file() {
         return false;
     }
@@ -98,8 +104,8 @@ mod tests {
 
     #[test]
     fn the_bash_of_apple_is_too_old() {
-        assert!(!is_version_4(Path::new("/bin/bash")));
-        assert!(!is_version_4(Path::new("/nonexistent/bash")));
+        assert!(!is_new_enough(Path::new("/bin/bash")));
+        assert!(!is_new_enough(Path::new("/nonexistent/bash")));
         assert!(is_of_root_alone(Path::new("/bin/bash")));
     }
 }

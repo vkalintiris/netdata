@@ -20,13 +20,13 @@ pub(crate) fn is_needed(script: &Path) -> bool {
     script.file_name() == Some(OsStr::new(SCRIPT))
 }
 
-/// The first of the `bash` of the directories of `path` and of the usual places that passes `is_new`.
-pub(crate) fn find(path: &OsStr, is_new: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+/// The first `bash` that passes `is_new_enough`: from the directories of `path`, then from the usual places.
+pub(crate) fn find(path: &OsStr, is_new_enough: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join("bash"))
         .chain(PLACES.map(PathBuf::from))
-        .find(|bash| is_new(bash))
+        .find(|bash| is_new_enough(bash))
 }
 
 /// A line `exec 'SCRIPT' ...` with `bash` before the script. `None` for every other line, and for a Bash that has a
