@@ -91,6 +91,19 @@ fn typed_values() {
 }
 
 #[test]
+fn values_of_the_command_line_are_respelled() {
+    let config = Config::new();
+    config.set_default("health", "run at least every", "60");
+    assert_eq!(
+        config.get_duration_seconds("health", "run at least every", 10),
+        60
+    );
+    let text = config.generate(false);
+    assert!(text.contains("reformatted from: 60\n"), "{text}");
+    assert!(text.contains("run at least every = 1m\n"), "{text}");
+}
+
+#[test]
 fn exporting_connectors() {
     let dir = Dir::new("exporting");
     let file = dir.file(

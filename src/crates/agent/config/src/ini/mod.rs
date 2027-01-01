@@ -25,7 +25,7 @@ struct Entry {
     changed: bool,
     /// `[section].name` before the first move.
     moved_from: Option<String>,
-    /// The value of the file, when a read respelled it.
+    /// The value of the file or the command line, when a read respelled it.
     reformatted_from: Option<String>,
 }
 
@@ -109,7 +109,8 @@ impl Config {
         nd_base::lock(&self.inner)
     }
 
-    /// The core of every read with a default. `respell` gives the official spelling of a value of the file.
+    /// The core of every read with a default. `respell` gives the official spelling of a value, whether the file or the
+    /// command line gave it. Defaults come in that spelling.
     fn read(
         &self,
         section: &str,
@@ -121,8 +122,7 @@ impl Config {
         let mut inner = self.lock();
         let entry = inner.entry(section, name, default);
         entry.used = true;
-        if entry.loaded
-            && let Some(official) = respell(&entry.value)
+        if let Some(official) = respell(&entry.value)
             && official != entry.value
         {
             let written = std::mem::replace(&mut entry.value, official);

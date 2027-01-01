@@ -43,6 +43,16 @@ fn names(path: &str) -> impl Iterator<Item = &str> {
     path.split('\\').filter(|name| !name.is_empty())
 }
 
+/// A character of a name that Windows forbids, as MSYS stores it: `a:b` of a user is the file `a\u{f03a}b`.
+fn stored(c: char) -> char {
+    match c {
+        '"' | '*' | ':' | '<' | '>' | '?' | '|' => {
+            char::from_u32(0xf000 + u32::from(c)).unwrap_or(c)
+        }
+        _ => c,
+    }
+}
+
 fn drive_letter(name: &str) -> Option<char> {
     let mut chars = name.chars();
     let letter = chars.next().filter(char::is_ascii_alphabetic)?;
@@ -50,20 +60,23 @@ fn drive_letter(name: &str) -> Option<char> {
 }
 
 /// One path of the configuration. `/d/x` is `D:\x`, `/bin` is where `/usr/bin` is, every other `/x` is below `prefix`,
-/// `//server/share` is a share. Paths of Windows stay what they are, `\x` of the current drive included.
+/// `//server/share` is a share, and `/dev/null` the device. Paths of Windows stay what they are, `\x` of the current
+/// drive included; `C:x` is `C:\x`, as MSYS has it, and not a file of the current directory.
 pub(crate) fn to_windows(value: &str, prefix: &str) -> String {
+    if value == "/dev/null" {
+        return r"\\.\NUL".to_string();
+    }
     let path = value.replace('/', "\\");
-    if let Some(share) = path.strip_prefix(r"\\") {
+    // more than two of them are one
+    if let Some(share) = path.strip_prefix(r"\\")
+        && !share.starts_with('\\')
+    {
         return format!(r"\\{}", share.trim_end_matches('\\'));
     }
     if let Some((drive, rest)) = path.split_once(':')
         && let Some(letter) = drive_letter(drive)
     {
-        // `C:x` is below the current directory of the drive, and stays so
-        return match rest.strip_prefix('\\') {
-            Some(rest) => below(&format!("{letter}:"), names(rest)),
-            None => format!("{letter}:{rest}"),
-        };
+        return below(&format!("{letter}:"), names(rest));
     }
     if !value.starts_with('/') {
         return match path.trim_end_matches('\\') {
@@ -71,6 +84,7 @@ pub(crate) fn to_windows(value: &str, prefix: &str) -> String {
             relative => relative.to_string(),
         };
     }
+    let path: String = path.chars().map(stored).collect();
     let mut all = names(&path).peekable();
     match all.peek().copied() {
         Some("bin") => below(prefix, ["usr"].into_iter().chain(all)),
