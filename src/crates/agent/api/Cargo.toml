@@ -43,6 +43,7 @@ twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
+nd-process = { workspace = true }
 nd-config = { workspace = true }
 nd-dbengine = { workspace = true }
 nd-ingest = { workspace = true }

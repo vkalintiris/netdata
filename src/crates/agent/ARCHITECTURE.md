@@ -88,8 +88,8 @@ An external plugin is a program that prints charts and samples. The daemon super
 On Windows (`process/src/windows`) the same supervisor works with these differences:
 
 - Plugins are files named `*.plugin.exe`, `*_plugin.exe`, `*-plugin.exe` or `*.plugin`. No shell starts a program: the words of
-  `command options` are its arguments. PowerShell and batch files run too. Shell scripts need a bash in `usr\bin` of the installation, and the
-  installer brings none: see [decision 45](DECISIONS.md).
+  `command options` are its arguments. PowerShell and batch files run too, shell scripts do not: see
+  [decision 45](DECISIONS.md).
 - Each child is started with `CreateProcessW` in a job object of its own, with only its three standard handles. All that it
   starts ends with the job, and the job ends when the daemon is gone, however that happens.
 - To stop a plugin the daemon writes `QUIT`, closes its stdin, waits, and then ends the job. Nothing else reaches it. A plugin
@@ -165,7 +165,7 @@ The two kinds are separate engines. They share the notification script, the sile
 | One pass over a node: get the data, decide, store, notify | `node.rs`; tier 0 of one chart, by `query` | `entry.rs`; PromQL over all nodes |
 | What is raised is decided by | `netdata-health-engine` | `netdata-alert-rules` |
 | History | `log.rs`: `health_log`, `health_log_detail` in `netdata-meta.db` | `store.rs`: `alerts.db` |
-| Notification | `messages.rs`, most urgent first -> `scripts.rs` | `mail.rs`, `post.rs` -> `script.rs` |
+| Notification | `messages.rs`, most urgent first -> `process/src/scripts.rs` | `mail.rs`, `post.rs` -> `process/src/scripts.rs` |
 | To Cloud | `cloud.rs`, `cloud/queues.rs`: `alert_queue` waits a while, then `aclk_queue` | `cloud.rs`: into the same tables |
 | Seen by the API | `shown.rs`, `answers.rs` | `published.rs`, `readers.rs`; joined by the trait `OtherAlerts` |
 

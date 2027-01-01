@@ -27,7 +27,7 @@ pub enum Stderr {
 #[derive(Clone, Debug)]
 pub(crate) enum Program {
     File(PathBuf),
-    /// A line for the shell.
+    /// See [`Command::shell`].
     Line(OsString),
 }
 
@@ -52,8 +52,8 @@ impl Command {
         Self::with(Program::File(program.into()))
     }
 
-    /// A line for the [shell](crate::shell), as C runs plugins and scripts. It takes no arguments beside it. On Windows a
-    /// line that only names a program or script of Windows and its arguments needs no shell, see `rules::line`.
+    /// A line for the shell, as C runs plugins and scripts. It takes no arguments beside it. Windows has no such shell: a line
+    /// there can only name a program or script and its arguments, see `rules::line::command`.
     pub fn shell(line: impl Into<OsString>) -> Self {
         Self::with(Program::Line(line.into()))
     }

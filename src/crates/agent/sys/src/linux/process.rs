@@ -41,6 +41,10 @@ pub fn thread_id() -> u64 {
     nix::unistd::gettid().as_raw().unsigned_abs().into()
 }
 
+/// For the tests: here the standard library has named the thread already.
+#[cfg(test)]
+pub(crate) fn name_for_test(_: &str) {}
+
 /// The name of the calling thread, written to `buffer`. Async-signal-safe.
 pub fn thread_name(buffer: &mut [u8; 32]) -> &str {
     // SAFETY: PR_GET_NAME writes at most 16 bytes, with the NUL. prctl() only makes a system call.

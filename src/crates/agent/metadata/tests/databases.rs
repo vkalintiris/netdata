@@ -14,8 +14,8 @@ use nd_sqlite::{Config, Database, Location, Settings, open_context, open_meta};
 use std::{
     collections::HashSet,
     fs,
+    io::{Seek as _, SeekFrom, Write as _},
     ops::ControlFlow,
-    os::unix::fs::FileExt,
     path::Path,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -991,13 +991,14 @@ fn damage_that_a_reader_sees_requests_a_recovery() {
         )
         .unwrap();
     }
-    let file = fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .open(daemon._dir.path().join("netdata-meta.db"))
         .unwrap();
     let garbage = vec![0xAB; page_size as usize];
     for page in roots {
-        file.write_all_at(&garbage, (page - 1) * page_size).unwrap();
+        file.seek(SeekFrom::Start((page - 1) * page_size)).unwrap();
+        file.write_all(&garbage).unwrap();
     }
 
     let marker = daemon._dir.path().join(".netdata-meta.db.recover");

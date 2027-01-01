@@ -99,10 +99,10 @@ target can change.
 stays open. Paths of MSYS in files of users are read; files of users are not rewritten. Code: `config/src/paths.rs`,
 `sys/src/install.rs`.
 
-**45. No shell is shipped.** Nothing of MSYS2 is in our installer, so `alarm-notify.sh` and other shell scripts do not run on
-Windows. Alerts still work and reach Netdata Cloud, one line in the log says what is missing, and programs, PowerShell and batch
-files of users run. Cost: the agent itself sends no notifications there, as the C agent does. `edit-config` is a PowerShell
-script. Code: `is_supported` in `health/src/windows.rs`, `process/src/windows/program.rs`.
+**45. No shell on Windows.** Nothing of MSYS2 is in our installer, and the daemon looks for no bash either, so `alarm-notify.sh`
+and other shell scripts do not run there. Alerts still work and reach Netdata Cloud, one line in the log says what is missing,
+and programs, PowerShell and batch files of users run. Cost: the agent itself sends no notifications there, as the C agent does.
+`edit-config` is a PowerShell script. Code: `is_supported` in `health/src/windows.rs`, `process/src/windows/program.rs`.
 
 **46. Secrets are restricted.** The agent and the installer restrict `etc\netdata` and `var\lib\netdata` to SYSTEM,
 administrators and the owner, as modes do nothing on Windows. Cost: reading them by hand needs an elevated prompt. Code:

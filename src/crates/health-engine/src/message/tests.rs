@@ -62,10 +62,6 @@ fn the_arguments_and_their_order() {
         .replace("'$this'", "'_this > 80'")
         .replace("'[ ]'", "'[ _this = 80.5 ]'");
     assert_eq!(line(&command()), expected);
-    assert_eq!(
-        script_of(expected.as_bytes()),
-        "'/usr/libexec/alarm-notify.sh'"
-    );
 }
 
 #[test]

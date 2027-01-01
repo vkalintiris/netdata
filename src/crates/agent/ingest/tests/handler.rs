@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A real plugin process under the supervisor of `nd-process`.
-
+//! A real plugin process under the supervisor of `nd-process`. The plugins are shell scripts.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
 mod support;

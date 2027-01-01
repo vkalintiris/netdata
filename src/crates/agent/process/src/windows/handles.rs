@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsHandle, AsRawHandle as _, HandleOrInvalid, OwnedHandle};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use nd_sys::windows::with_private_access;
+use nd_sys::windows::{check, text::wide, with_private_access};
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE_FLAG_INHERIT, SetHandleInformation,
 };
@@ -46,7 +46,7 @@ pub(super) fn pipe(direction: Direction) -> io::Result<Pipe> {
         r"\\.\pipe\netdata-child-{}-{count}-{random:016x}",
         std::process::id()
     );
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let wide = wide(&name)?;
     // the other end gets the rights that `CreatePipe` gives; the runtimes of some languages ask what it is
     let (ours, theirs) = match direction {
         Direction::ToChild => (PIPE_ACCESS_OUTBOUND, GENERIC_READ | FILE_WRITE_ATTRIBUTES),
@@ -92,17 +92,14 @@ pub(super) fn copy(stream: &impl AsHandle) -> io::Result<OwnedHandle> {
 
 fn inheritable(handle: OwnedHandle) -> io::Result<OwnedHandle> {
     // SAFETY: the handle is open
-    let result = unsafe {
+    check(unsafe {
         SetHandleInformation(
             handle.as_raw_handle(),
             HANDLE_FLAG_INHERIT,
             HANDLE_FLAG_INHERIT,
         )
-    };
-    match result {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(handle),
-    }
+    })?;
+    Ok(handle)
 }
 
 #[cfg(test)]

@@ -1,34 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The processes that tell people of alerts.
+//! The scripts that tell people of alerts: started by a thread that does not wait for them, and asked later how they ended.
+//! Those of `health.d` and of `alerts.d` both run here.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io;
 use std::time::Duration;
 
-use nd_process::{Command, Exit, Grace, Spawner, Stderr, Stdout};
-use netdata_health_engine::message::script_of;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+
+use crate::{Command, Exit, Grace, Spawner, Stderr, system};
 
 /// What a script that was stopped, or that nobody could wait for, is stored with.
 pub const STOPPED: i32 = 128;
 
-/// What a shell ends with when it cannot find the program. Windows starts some scripts without one.
+/// What a shell ends with when it cannot find the program. Windows starts scripts without one.
 const NOT_FOUND: i32 = 127;
 
 /// How long a script has to end after its signal.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
 /// Starts the scripts. Tests have one that only writes down the lines.
-pub trait Scripts: Send + Sync {
-    /// Has the shell run a line. `None` if that did not work, but may the next time; the log
-    /// has the reason.
+pub trait Scripts {
+    /// Runs a line of [`Command::shell`]. `None` if that did not work, but may the next time; the log has the reason.
     fn start(&self, line: &[u8]) -> Option<Box<dyn Script>>;
 }
 
 /// A script that was started. Dropping it stops the script, and does not wait for that.
 pub trait Script: Send {
-    fn id(&self) -> Option<u32>;
+    /// `None` when there is no process.
+    fn id(&self) -> Option<u32> {
+        None
+    }
 
     /// The exit code, once it ended. It does not wait.
     fn result(&mut self) -> Option<i32>;
@@ -42,8 +46,8 @@ pub struct Processes {
 }
 
 impl Processes {
-    /// `environment`: what the scripts get besides that of the daemon, see [`nd_process::PluginEnv`]. The runtime must have
-    /// threads of its own.
+    /// `environment`: what the scripts get besides that of the daemon, see [`PluginEnv`](crate::PluginEnv). The runtime must
+    /// have threads of its own.
     pub fn new(spawner: Spawner, runtime: Handle, environment: Vec<(String, OsString)>) -> Self {
         Self {
             spawner,
@@ -81,14 +85,19 @@ fn is_hopeless(error: &io::Error) -> bool {
     )
 }
 
+/// The script of a line, in its quotes, to name it in the log.
+fn script_of(line: &[u8]) -> Cow<'_, str> {
+    const BETWEEN: &[u8] = b"' '";
+    let start = line.strip_prefix(b"exec ").unwrap_or(line);
+    let end = start.windows(BETWEEN.len()).position(|at| at == BETWEEN);
+    let script = end.and_then(|end| start.get(..=end)).unwrap_or(start);
+    String::from_utf8_lossy(script)
+}
+
 /// A script that never ran.
 struct NotStarted;
 
 impl Script for NotStarted {
-    fn id(&self) -> Option<u32> {
-        None
-    }
-
     fn result(&mut self) -> Option<i32> {
         Some(NOT_FOUND)
     }
@@ -111,10 +120,9 @@ impl Script for Running {
 
 impl Scripts for Processes {
     fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
-        let mut command = Command::shell(crate::system::line(line));
+        let mut command = Command::shell(system::line(line));
         command
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
-            .stdout(Stdout::Null)
             .stderr(Stderr::Log("alarm-notify".into()))
             // what a script of the user leaves in the background sends the message
             .keep_background();
@@ -145,5 +153,17 @@ impl Scripts for Processes {
             ended,
             _stop: stop,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_names_the_script() {
+        let line = b"exec '/usr/libexec/alarm-notify.sh' 'sysadmin' 'host' >/dev/null";
+        assert_eq!(script_of(line), "'/usr/libexec/alarm-notify.sh'");
+        assert_eq!(script_of(b"exit 3"), "exit 3");
     }
 }

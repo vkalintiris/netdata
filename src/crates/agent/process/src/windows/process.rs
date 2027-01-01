@@ -11,6 +11,7 @@ use std::process::ExitStatus;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use nd_sys::windows::check;
 use tokio::sync::Notify;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Threading::{
@@ -45,7 +46,7 @@ pub(crate) struct Process {
 
 pub(crate) fn start(command: &Command, _: &Arc<Guardian>) -> io::Result<Started> {
     let launch = program::launch(command)?;
-    let environment = environment(command, &launch)?;
+    let environment = environment(command)?;
 
     let (mut our_stdin, mut our_stdout, mut our_stderr) = (None, None, None);
     let stdin = if command.stdin {
@@ -105,14 +106,13 @@ pub(crate) async fn start_aside(
         .unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
-fn environment(command: &Command, launch: &Launch) -> io::Result<Vec<u16>> {
+fn environment(command: &Command) -> io::Result<Vec<u16>> {
     // without it many programs of Windows cannot start, so also a child with an empty environment gets it
     const NEEDED: &str = "SystemRoot";
     let needed = std::env::var_os(NEEDED).map(|value| (NEEDED.into(), value));
     let variables = needed
         .into_iter()
         .chain(command.variables())
-        .chain(launch.variable.clone())
         .map(|(name, value)| (name.encode_wide().collect(), value.encode_wide().collect()));
     rules::environment::block(variables).ok_or_else(|| {
         io::Error::new(
@@ -137,19 +137,16 @@ impl<'a> Attributes<'a> {
         unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
         let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
         // SAFETY: the list has the size that was asked for
-        let result = unsafe {
+        check(unsafe {
             InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), count, 0, &raw mut size)
-        };
-        if result == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        })?;
         let mut all = Self {
             list,
             values: PhantomData,
         };
         for (attribute, handles) in attributes {
             // SAFETY: the list is initialized and has room for all; the handles are borrowed for as long as it lives
-            let result = unsafe {
+            check(unsafe {
                 UpdateProcThreadAttribute(
                     all.list.as_mut_ptr().cast(),
                     0,
@@ -159,10 +156,7 @@ impl<'a> Attributes<'a> {
                     ptr::null_mut(),
                     ptr::null(),
                 )
-            };
-            if result == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            })?;
         }
         Ok(all)
     }
@@ -203,7 +197,7 @@ fn create(
     let mut made = PROCESS_INFORMATION::default();
     // SAFETY: both texts end in zero and the block of variables in two; the startup information is the extended one, as the
     // flag says; all of it lives until the call returns
-    let result = unsafe {
+    check(unsafe {
         CreateProcessW(
             launch.application.as_ptr(),
             line.as_mut_ptr(),
@@ -216,10 +210,7 @@ fn create(
             &raw const startup.StartupInfo,
             &raw mut made,
         )
-    };
-    if result == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     // SAFETY: the call made both handles for us. That of the thread is closed here
     let (process, _thread) = unsafe {
         (
@@ -253,7 +244,7 @@ impl Exit {
         let told = Arc::new(Notify::new());
         let mut wait = ptr::null_mut();
         // SAFETY: the process is open and `told` exists, both until the wait was taken back in `drop`
-        let result = unsafe {
+        check(unsafe {
             RegisterWaitForSingleObject(
                 &raw mut wait,
                 process.as_raw_handle(),
@@ -262,15 +253,12 @@ impl Exit {
                 INFINITE,
                 WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE,
             )
-        };
-        match result {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(Self {
-                process,
-                wait,
-                told,
-            }),
-        }
+        })?;
+        Ok(Self {
+            process,
+            wait,
+            told,
+        })
     }
 
     /// Only once. `None` when Windows does not tell the code.

@@ -8,6 +8,9 @@ use std::path::Path;
 
 use crate::replace::Access;
 
+// a file without the right to write it is removed like any other
+pub(crate) use std::fs::remove_file;
+
 /// Reads once at `offset`, whatever the position of the file is: threads can share a file. It can be less than asked for;
 /// zero is the end of the file.
 pub fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {

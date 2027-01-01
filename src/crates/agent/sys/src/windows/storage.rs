@@ -68,7 +68,8 @@ pub(crate) fn create_new(path: &Path, access: Access, replaced: &Path) -> io::Re
 }
 
 /// Renames a file over another. Programs that look at every new file, such as virus scanners, hold one for a moment, and then
-/// Windows refuses it: it is tried again for half a second.
+/// Windows refuses it: it is tried again for half a second. Server 2016 refuses it while anybody has the file open, also who
+/// would allow it, so there a reader of ours delays a replacement as well.
 pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     const PAUSES_MS: [u64; 6] = [10, 20, 40, 80, 150, 200];
     let mut result = fs::rename(from, to);
@@ -95,6 +96,16 @@ fn is_refused(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
         || is_held(error)
         || is(error, ERROR_USER_MAPPED_FILE)
+}
+
+/// Removes a file, also one that is marked "read-only": Windows before 1809, so Server 2016, does not remove it as it is.
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && make_writable(path) => {
+            fs::remove_file(path)
+        }
+        result => result,
+    }
 }
 
 /// Takes the mark "read-only" from a file, which keeps it from being replaced: the C agent leaves it on files of mode 0444.

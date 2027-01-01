@@ -29,6 +29,8 @@ pub use machine::{
     boot_id, check_host_prefix, cpus, cpuset, is_null_device, machine_id, memory, memory_in_reach,
     physical_memory, since_boot,
 };
+#[cfg(test)]
+pub(crate) use process::name_for_test;
 pub use process::{
     anonymous_memory, has_rights_of_its_file, is_single_threaded, memory_of_process, oom_score,
     open_files, peak_memory, set_oom_score, thread_id, thread_name, thread_stack_size, threads,

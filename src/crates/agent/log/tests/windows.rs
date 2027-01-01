@@ -7,6 +7,7 @@ mod common;
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{lines, logger, settings};
@@ -24,6 +25,15 @@ const CHANNELS: [(&str, &str); 5] = [
     ("health", "Health"),
     ("aclk", "Aclk"),
 ];
+
+/// The tests that read a channel take turns: a burst pushes the events of another test out of it, and that test adds one to
+/// the count of the burst.
+fn the_channels() -> MutexGuard<'static, ()> {
+    static CHANNELS_IN_USE: Mutex<()> = Mutex::new(());
+    CHANNELS_IN_USE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 fn is_registered() -> bool {
     let publisher = Command::new("wevtutil").args(["gp", "Netdata"]).output();
@@ -155,6 +165,7 @@ fn events(channel: &str) -> String {
 
 #[test]
 fn each_channel_has_its_events() {
+    let _turn = the_channels();
     if !is_registered() {
         println!("not tested: the publisher is not registered");
         return;
@@ -227,6 +238,7 @@ fn newest(channel: &str) -> (u64, String) {
 /// daemon that is claimed logs to the channel of the Cloud connection, so nothing else writes there meanwhile.
 #[test]
 fn a_burst_loses_no_event() {
+    let _turn = the_channels();
     if !is_registered() {
         println!("not tested: the publisher is not registered");
         return;

@@ -63,7 +63,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(!peer_closed(&server));
         drop(client);
-        assert!(soon(&server));
+        // Server 2016 does not tell the state of a connection, so there the end hides behind those bytes
+        if crate::system::sees_past_unread(&server) {
+            assert!(soon(&server));
+        }
 
         // a reset, which a close with no linger sends
         let (client, server) = pair();

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From netdata-alerts/src/post.rs at 5e09cda807. Changed: the daemon says who sends, and the scripts are
-// [`Script`](crate::Script)s.
+// From netdata-alerts/src/post.rs at 5e09cda807. Changed: the daemon says who sends, and the scripts
+// are those of `nd-process`.
 //! Sends the messages with `alarm-notify.sh`, or with the script of the user.
 use crate::{
     Sender,
     definition::text_of,
     files::DASHBOARD,
     mail::{Post, Told},
-    script::{self, STOPPED, Scripts},
     transition::Transition,
 };
+use nd_process::scripts::{self, STOPPED, Scripts};
 use netdata_alert_rules::{engine::Reason, settings::Level};
 use netdata_health_engine::message::{ARGUMENT_SIZE, Command, edit_line, fitted};
 use std::{
@@ -84,7 +84,7 @@ pub(crate) struct Script<'a> {
 
 /// A script that was started. It is stopped when the letter is dropped.
 struct Running {
-    script: Box<dyn script::Script>,
+    script: Box<dyn scripts::Script>,
     /// When it is stopped, if there is a limit.
     end: Option<Instant>,
     alert: String,
@@ -258,7 +258,7 @@ impl Post for Script<'_> {
             );
             return Some(Letter(None));
         };
-        let Some(script) = self.daemon.scripts().start(line) else {
+        let Some(script) = self.daemon.scripts().start(&line) else {
             tracing::error!(
                 source = "health",
                 "ALERT RULES: cannot start the notification script, and tries again later, for the alert '{alert}'"

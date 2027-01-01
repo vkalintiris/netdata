@@ -5,9 +5,10 @@
 #![allow(dead_code)]
 
 use nd_alerts::{
-    Alerts, Change, Chart, Clocks, CloudTables, Daemon, Held, Node, Options, OtherAlerts, Script,
-    Scripts, Sender, Stopper, Which, page,
+    Alerts, Change, Chart, Clocks, CloudTables, Daemon, Held, Node, Options, OtherAlerts, Sender,
+    Stopper, Which, page,
 };
+use nd_process::scripts::{Script, Scripts};
 use nd_promql::fake::{Fake, FakeAgent};
 use nd_sqlite::{Database, Location};
 use std::{
@@ -118,10 +119,10 @@ fn words(line: &str) -> Vec<String> {
 }
 
 impl Scripts for TestDaemon {
-    fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>> {
+    fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
         let mut state = self.state.borrow_mut();
         let now = state.now;
-        let words = words(&String::from_utf8_lossy(&line));
+        let words = words(&String::from_utf8_lossy(line));
         state.scripts.push((now, words));
         if let Some((count, stopper)) = &state.stop_at_scripts
             && state.scripts.len() >= *count

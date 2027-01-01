@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the rules need of the daemon: the clock, the nodes, the data and who tells people.
 
-use crate::{Chart, Clocks, Node, cloud::CloudTables, page::Page, script::Scripts};
+use crate::{Chart, Clocks, Node, cloud::CloudTables, page::Page};
 use nd_promql::{catalogue::Catalogue, storage::PageStore};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -42,8 +42,8 @@ pub trait Daemon {
     /// What each message says of the daemon and of a node, by its GUID. A node that is not known is the daemon's own.
     fn sender(&self, node: &str) -> Sender;
 
-    /// Runs the notification script, see [`Processes`](crate::Processes).
-    fn scripts(&self) -> &dyn Scripts;
+    /// Runs the notification script, see [`Processes`](nd_process::scripts::Processes).
+    fn scripts(&self) -> &dyn nd_process::scripts::Scripts;
 
     fn page(&self) -> &dyn Page;
 

@@ -5,6 +5,7 @@
 //!   or file descriptor of the daemon. A child is stopped with [`Child::stop`].
 //! - [`Spawner::run`] and [`Pool`] run a command once and collect its output within [`Limits`].
 //! - [`PluginEnv`] is the environment of plugins and scripts.
+//! - [`scripts::Processes`] runs the scripts that tell people of alerts.
 //! - [`plugins::Supervisor`] finds the plugins in their directories and keeps them running.
 //!
 //! # What the daemon must do
@@ -34,7 +35,7 @@ pub mod plugins;
 #[cfg(any(windows, test))]
 mod rules;
 mod run;
-mod shell_text;
+pub mod scripts;
 mod stderr;
 mod stdin;
 #[cfg(unix)]
@@ -53,7 +54,7 @@ pub use env::{Directories, PluginEnv, Registry, default_path};
 pub use run::{Limits, Output, Pool, RunError};
 pub use stderr::{StderrKind, StderrLimits, StderrLine, StderrLog, TracingLog};
 pub use stdin::Stdin;
-pub use system::{ReadPipe, native_path, shell, shell_word};
+pub use system::{ReadPipe, can_start, native_path};
 
 /// For code of Unix that reads the status of a child. [`Ended::exit`] says it for all systems.
 #[cfg(unix)]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::arguments::{batch_line, command_line};
-use super::line::{without_shell, words};
+use super::line::{command, words};
 use super::paths::{Kind, kind, native};
 use super::*;
 
@@ -200,29 +200,16 @@ fn options_become_words() {
 }
 
 #[test]
-fn lines_that_need_no_shell() {
-    let some = |words: &[&str]| Some(words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+fn the_line_of_an_alert() {
     for (line, expected) in [
         (
-            r"exec 'C:\my scripts\notify.ps1' 'root' 'it'\''s $5 & more' ''",
-            some(&[r"C:\my scripts\notify.ps1", "root", "it's $5 & more", ""]),
+            r"exec 'C:/my scripts/notify.ps1' 'root' 'it'\''s $5 & more' '' >/dev/null",
+            &["C:/my scripts/notify.ps1", "root", "it's $5 & more", ""][..],
         ),
-        (r"C:\x\send.EXE -v", some(&[r"C:\x\send.EXE", "-v"])),
-        (
-            r#""C:\Program Files (x86)\x.cmd" "a&b""#,
-            some(&[r"C:\Program Files (x86)\x.cmd", "a&b"]),
-        ),
-        // what only a shell can do
-        (r"C:/x/send.exe -v | tee log", None),
-        (r#"C:/x/send.exe "$HOME""#, None),
-        (r"C:/x/send.exe $(date)", None),
-        ("send.bat >log", None),
-        // what only a shell finds or runs
-        ("exec '/c/x/alarm-notify.sh' 'root'", None),
-        ("mail -s x root", None),
-        ("", None),
+        ("exec 'x.exe' 'a >/dev/null'", &["x.exe", "a >/dev/null"]),
+        ("", &[]),
     ] {
-        assert_eq!(without_shell(line), expected, "{line}");
+        assert_eq!(command(line), expected, "{line}");
     }
 }
 
@@ -250,14 +237,14 @@ fn one_form_of_a_path() {
 #[test]
 fn how_files_are_started() {
     for (name, start, expected) in [
-        ("go.d.plugin.exe", "MZ", Kind::Program),
-        ("X.PS1", "", Kind::PowerShell),
-        ("x.bat", "", Kind::Batch),
-        ("x.cmd", "", Kind::Batch),
-        ("alarm-notify.sh", "", Kind::Shell),
-        ("charts.d.plugin", "#!/usr/bin/env bash", Kind::Shell),
-        ("x.plugin", "MZ", Kind::Program),
-        ("x", "#!/bin/sh", Kind::Shell),
+        ("go.d.plugin.exe", "MZ", Some(Kind::Program)),
+        ("X.PS1", "", Some(Kind::PowerShell)),
+        ("x.bat", "", Some(Kind::Batch)),
+        ("x.cmd", "", Some(Kind::Batch)),
+        ("alarm-notify.sh", "", None),
+        ("charts.d.plugin", "#!/usr/bin/env bash", None),
+        ("x.plugin", "MZ", Some(Kind::Program)),
+        ("x", "#!/bin/sh", None),
     ] {
         let kind = kind(name, |with| start.as_bytes().starts_with(with));
         assert_eq!(kind, expected, "{name}");

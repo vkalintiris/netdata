@@ -87,6 +87,31 @@ pub fn thread_name(buffer: &mut [u8; 32]) -> &str {
     unsafe { name_of(GetCurrentThread(), buffer) }
 }
 
+/// Names the calling thread for a test. The standard library does not do it on Server 2016: it looks for the call of Windows
+/// in `kernel32.dll`, which that version has in `kernelbase.dll` only. So there no thread of a program in Rust has a name.
+#[cfg(test)]
+pub(crate) fn name_for_test(name: &str) {
+    use windows_sys::Wdk::System::Threading::NtSetInformationThread;
+
+    let mut units: Vec<u16> = name.encode_utf16().collect();
+    let bytes = (units.len() * 2) as u16;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: units.as_mut_ptr(),
+    };
+    // SAFETY: the handle stands for the calling thread, and the characters live over the call
+    let status = unsafe {
+        NtSetInformationThread(
+            GetCurrentThread(),
+            ThreadNameInformation,
+            (&raw const name).cast(),
+            size_of_val(&name) as u32,
+        )
+    };
+    assert!(status >= 0);
+}
+
 /// The name of any thread, by the number that the system gives it, as much as fits into `buffer`; empty when it has none or
 /// is gone. A process that dies may call it: it takes no memory and no lock.
 pub fn name_of_thread(id: u32, buffer: &mut [u8]) -> &str {
@@ -248,8 +273,8 @@ mod tests {
     #[test]
     fn a_thread_is_known_by_its_name() {
         let name = |length: usize, room: usize| {
-            let thread = std::thread::Builder::new().name("\u{e9}".repeat(length));
-            let asked = thread.spawn(move || {
+            let asked = std::thread::Builder::new().spawn(move || {
+                name_for_test(&"\u{e9}".repeat(length));
                 let mut buffer = vec![0; room];
                 name_of_thread(thread_id() as u32, &mut buffer).to_owned()
             });

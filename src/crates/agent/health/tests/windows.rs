@@ -11,7 +11,7 @@ mod windows {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use nd_health::{Processes, Script, Scripts as _};
+    use nd_process::scripts::{Processes, Script, Scripts as _};
     use nd_process::{Spawner, StderrLimits, TracingLog};
     use netdata_health_engine::message::Command;
 
@@ -216,7 +216,7 @@ mod windows {
         );
         failed += usize::from(!was_running || is_running);
 
-        // nothing would change with another try. This program is in no installation, so there is no shell either
+        // nothing would change with another try
         for name in ["missing.ps1", "notify.sh"] {
             let script = processes.start(&line(&scripts.join(name)));
             let code = script.and_then(|mut script| script.result());

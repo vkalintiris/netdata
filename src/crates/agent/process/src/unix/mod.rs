@@ -6,7 +6,7 @@ mod keeper;
 mod process;
 mod spawn;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
@@ -50,11 +50,17 @@ fn has_no_reader(pipe: &pipe::Sender) -> bool {
             .any(|p| p.revents().is_some_and(|e| e.intersects(gone)))
 }
 
+/// The program that runs shell lines.
 const SHELL: &str = "/bin/sh";
 
-/// The program that runs shell lines.
-pub fn shell() -> io::Result<PathBuf> {
-    Ok(SHELL.into())
+/// Whether a script or program can be started here. Its start tells.
+pub fn can_start(_: &Path) -> bool {
+    true
+}
+
+/// A line as the shell gets it.
+pub(crate) fn line(line: &[u8]) -> OsString {
+    OsString::from_vec(line.to_vec())
 }
 
 pub(crate) fn exit_of(status: ExitStatus) -> Exit {
@@ -94,8 +100,22 @@ fn plugin_line(path: &Path, update_every: u32, options: &str) -> OsString {
 }
 
 /// A path as one word of a shell line.
-pub fn shell_word(path: impl AsRef<OsStr>) -> OsString {
-    OsString::from_vec(crate::shell_text::quote(path.as_ref().as_bytes()))
+fn shell_word(path: &Path) -> OsString {
+    let text = path.as_os_str().as_bytes();
+    let plain = |c: &u8| c.is_ascii_alphanumeric() || b"/._-+:@%,=".contains(c);
+    if !text.is_empty() && text.iter().all(plain) {
+        return path.into();
+    }
+    let mut out = vec![b'\''];
+    for &c in text {
+        if c == b'\'' {
+            out.extend_from_slice(b"'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(b'\'');
+    OsString::from_vec(out)
 }
 
 /// What `PATH` ends with after what the daemon inherited.

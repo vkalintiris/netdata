@@ -53,6 +53,12 @@ pub(crate) fn peer_closed(socket: &impl AsFd) -> bool {
             .intersects(PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR)
 }
 
+/// Whether [`peer_closed`] sees an end that waits behind bytes which nobody has read.
+#[cfg(test)]
+pub(crate) fn sees_past_unread(_: &impl AsFd) -> bool {
+    true
+}
+
 /// Binds a socket that has [`nd_sys::reuse_closing_address`]. Here an address is never taken for a while after its
 /// listener, so there is nothing to wait for.
 pub fn bind_address(socket: &NewSocket, address: SocketAddr, _until: Instant) -> io::Result<()> {

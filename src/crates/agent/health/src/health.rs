@@ -22,10 +22,10 @@ use crate::messages::Messages;
 use crate::others::OtherAlerts;
 use crate::page::Page;
 use crate::rules::RuleSet;
-use crate::scripts::Scripts;
 use crate::settings::Settings;
 use crate::silencers::Silenced;
 use crate::sql::Refused;
+use nd_process::scripts::Scripts;
 
 /// What the alerts need of the daemon.
 pub struct Parts {
@@ -35,7 +35,7 @@ pub struct Parts {
     pub hosts: Arc<Hosts>,
     /// `netdata-meta.db`.
     pub database: Arc<Database>,
-    pub scripts: Arc<dyn Scripts>,
+    pub scripts: Arc<dyn Scripts + Send + Sync>,
     /// `Arc::new(())` without dynamic configuration, and without Netdata Cloud.
     pub page: Arc<dyn Page>,
     pub cloud: Arc<dyn Cloud>,
@@ -54,7 +54,7 @@ pub struct Health {
     pub(crate) clock: Arc<dyn Clock>,
     database: Arc<Database>,
     pub(crate) busy: Busy,
-    pub(crate) scripts: Arc<dyn Scripts>,
+    pub(crate) scripts: Arc<dyn Scripts + Send + Sync>,
     pub(crate) page: Arc<dyn Page>,
     pub(crate) cloud: Arc<dyn Cloud>,
     others: OnceLock<Arc<dyn OtherAlerts>>,

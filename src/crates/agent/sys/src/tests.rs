@@ -27,6 +27,7 @@ fn this_process_is_known() {
     let other = std::thread::Builder::new()
         .name("OTHER[1]".into())
         .spawn(move || {
+            crate::system::name_for_test("OTHER[1]");
             let mut buffer = [0; 32];
             let name = thread_name(&mut buffer).to_owned();
             tell.send((name, thread_id())).unwrap();

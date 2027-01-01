@@ -25,10 +25,11 @@ use crate::page::{self, Command, Item, ROOT, Request, id_of};
 use crate::player::{Setup, Stage, TestClock};
 use crate::sql::{each, number};
 use crate::{
-    Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Rounds, STOPPED,
-    Sums, ToCloud, Which,
+    Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Rounds, Sums,
+    ToCloud, Which,
 };
 use nd_base::lock;
+use nd_process::scripts::STOPPED;
 
 /// The queue of the messages.
 mod queue;
@@ -825,39 +826,6 @@ fn others_write_while_a_log_is_read() {
     );
     daemon.run(1, 1);
     assert_eq!(*lock(&is_free), Some(true));
-}
-
-#[cfg(unix)] // a shell and signals of Unix; `tests/windows.rs` has the scripts of Windows
-#[test]
-fn processes_end_with_a_code() {
-    use crate::{Processes, Scripts};
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let log = Arc::new(nd_process::TracingLog::new(|_| {}));
-    let _inside = runtime.enter();
-    let spawner = nd_process::Spawner::new(log, nd_process::StderrLimits::default()).unwrap();
-    let environment = vec![("NETDATA_TEST".into(), "7".into())];
-    let processes = Processes::new(spawner, runtime.handle().clone(), environment);
-    for (line, code) in [
-        ("exit 3", 3),
-        ("exit $NETDATA_TEST", 7),
-        ("kill -TERM $$", 0),
-        ("kill -PIPE $$", 0),
-        ("kill -KILL $$", -1),
-        // what stays in the background is not waited for
-        ("sleep 5 & exit 0", 0),
-    ] {
-        let mut script = processes.start(line.as_bytes()).unwrap();
-        let result = (0..400).find_map(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            script.result()
-        });
-        assert_eq!(result, Some(code), "{line}");
-    }
 }
 
 /// Counts messages, and takes them unless told otherwise.

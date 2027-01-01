@@ -132,8 +132,12 @@ fn difference(c: &Value, ours: &Value, at: &str) -> Option<String> {
 #[test]
 fn answers_as_c_did() {
     let dir = tempfile::tempdir().unwrap();
-    let config =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/alerts_support/config");
+    // with the drive, where the test was built on another system
+    let config = std::path::absolute(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/alerts_support/config"
+    ))
+    .unwrap();
     let setup = Setup {
         config,
         state: dir.path().join("state"),

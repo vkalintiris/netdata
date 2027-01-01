@@ -6,8 +6,8 @@
 //!   system ends the children when the daemon is gone, in whatever way, and nothing like the keeper of Unix is needed.
 //! - **The pipes** are named pipes, the only ones that can be read and written without a thread for each.
 //! - **There are no signals.** A child is asked by `QUIT` and the end of its stdin, and then its job is ended.
-//! - **There is no interpreter in the system.** `program` finds the one of a script. Those of Unix need a shell,
-//!   which the installer does not bring: they run only if somebody has put a bash beside the agent.
+//! - **There is no interpreter in the system.** `program` finds the one of a script, and refuses those that need a shell of
+//!   Unix.
 //!
 //! Other ways to start a process hand all inheritable handles down, and could catch one of a child that starts at the same
 //! moment: its pipe would stay open after its end. So everything in the daemon starts children through this crate.
@@ -20,7 +20,7 @@ mod job;
 mod process;
 mod program;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::os::windows::io::{IntoRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -32,8 +32,8 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 pub(crate) use self::process::{Process, start, start_aside};
 use crate::child::Exit;
 use crate::command::Command;
+use crate::rules;
 pub(crate) use crate::rules::PLUGIN_SUFFIXES;
-use crate::{rules, shell_text};
 
 /// None of the plugins that run only when somebody enables them exists here.
 pub(crate) const OFF_BY_DEFAULT: &[&str] = &[];
@@ -41,7 +41,7 @@ pub(crate) const OFF_BY_DEFAULT: &[&str] = &[];
 /// Neither `ipmi.plugin` nor `freeipmi.plugin` exists here.
 pub(crate) const HAS_IPMI: bool = false;
 
-/// A shell script of older agents, in place of which go.d has a collector. There may be no shell to run it.
+/// A shell script of older agents, in place of which go.d has a collector.
 pub(crate) const OBSOLETE: &[&str] = &["ioping"];
 
 /// On Unix a process watches over the children. Here their jobs do.
@@ -76,16 +76,15 @@ pub(crate) fn exit_of(status: ExitStatus) -> Exit {
         .map_or(Exit::Unknown, |code| rules::exit_of(code.cast_unsigned()))
 }
 
-/// The program that runs shell lines: a bash below the installation, if somebody has put one there. The installer brings
-/// none, which the error says.
-pub fn shell() -> io::Result<PathBuf> {
-    let root = install_root().unwrap_or_default();
-    let bash = Path::new(root).join(r"usr\bin\bash.exe");
-    if bash.is_file() {
-        return Ok(bash);
-    }
-    let text = format!("no shell for scripts: there is no '{}'", bash.display());
-    Err(io::Error::new(io::ErrorKind::NotFound, text))
+/// Whether a script or program can be started here, by the extension of its name.
+pub fn can_start(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    rules::paths::by_extension(&name.to_string_lossy()).is_some()
+}
+
+/// A line as [`Command::shell`] takes it.
+pub(crate) fn line(line: &[u8]) -> OsString {
+    String::from_utf8_lossy(line).into_owned().into()
 }
 
 /// Windows has no such mark on a file.
@@ -100,16 +99,6 @@ pub(crate) fn plugin_command(path: &Path, update_every: u32, options: &str) -> C
         .arg(update_every.to_string())
         .args(rules::line::words(options));
     command
-}
-
-/// A path as one word of a shell line. The shell looks for a name without `/` in its `PATH`.
-pub fn shell_word(path: impl AsRef<OsStr>) -> OsString {
-    let Some(path) = path.as_ref().to_str() else {
-        // no shell can be told such a name; it will say that there is no such file
-        return path.as_ref().to_owned();
-    };
-    let quoted = shell_text::quote(path.replace('\\', "/").as_bytes());
-    String::from_utf8_lossy(&quoted).into_owned().into()
 }
 
 pub(crate) const PATH_OF_NOBODY: &str = r"C:\Windows\System32;C:\Windows";

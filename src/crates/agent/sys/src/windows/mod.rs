@@ -76,6 +76,8 @@ pub use machine::{
 };
 pub use pdh::{PdhCounters, PdhRows};
 pub use performance::{perf_data, perf_names};
+#[cfg(test)]
+pub(crate) use process::name_for_test;
 pub use process::{
     anonymous_memory, is_single_threaded, memory_of_process, name_of_thread, open_files,
     peak_memory, thread_id, thread_name, thread_stack_size, threads,

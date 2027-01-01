@@ -116,7 +116,7 @@ impl<T: Daemon> post::Daemon for T {
         Daemon::sender(self, node)
     }
 
-    fn scripts(&self) -> &dyn crate::Scripts {
+    fn scripts(&self) -> &dyn nd_process::scripts::Scripts {
         Daemon::scripts(self)
     }
 }

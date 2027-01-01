@@ -73,6 +73,10 @@ pub fn thread_id() -> u64 {
     id.unsigned_abs().into()
 }
 
+/// For the tests: here the standard library has named the thread already.
+#[cfg(test)]
+pub(crate) fn name_for_test(_: &str) {}
+
 /// The name of the calling thread, written to `buffer`. Async-signal-safe.
 pub fn thread_name(buffer: &mut [u8; 32]) -> &str {
     // SAFETY: it writes at most the size of the buffer, with the NUL. For the calling thread it takes no lock.

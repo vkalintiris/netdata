@@ -61,7 +61,6 @@ mod prometheus;
 mod published;
 mod readers;
 mod schedule;
-mod script;
 mod slow;
 mod store;
 mod transition;
@@ -85,7 +84,6 @@ pub use nodes::Node;
 pub use place::Chart;
 pub use prometheus::{AlertJson, Data, Endpoint, Filter, GroupJson, Map, RuleJson, State, write};
 pub use schedule::Clocks;
-pub use script::{Processes, STOPPED, Script, Scripts};
 
 /// What the answers of the daemon about alerts of both kinds are written from.
 pub use netdata_health_engine::answers;

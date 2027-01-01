@@ -2,7 +2,6 @@
 //! The command that tells people of an alert. It runs `alarm-notify.sh`, or a script of the user: scripts depend on the number
 //! and the order of the arguments, and on how each is written.
 
-use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::Write;
 
@@ -94,13 +93,6 @@ impl Command<'_> {
         line.0.extend_from_slice(b" >/dev/null");
         Some(line.0)
     }
-}
-
-/// The script of a line, in its quotes, to name it in the log.
-pub fn script_of(line: &[u8]) -> Cow<'_, str> {
-    let start = line.strip_prefix(b"exec ").unwrap_or(line);
-    let end = position(start, b"' '").map_or(start.len(), |at| at + 1);
-    String::from_utf8_lossy(&start[..end])
 }
 
 /// A text for an argument of the script, which writes it into JSON as it is: a quote or a backslash would break the message.

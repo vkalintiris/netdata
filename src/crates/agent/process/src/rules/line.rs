@@ -26,37 +26,11 @@ pub(crate) fn words(line: &str) -> Vec<String> {
     words
 }
 
-/// Whether a shell would do more with the line than split it.
-fn needs_shell(line: &str) -> bool {
-    let mut quote = None;
-    line.chars().any(|c| match (quote, c) {
-        (Some(open), c) if c == open => {
-            quote = None;
-            false
-        }
-        (Some('\''), _) => false,
-        (Some(_), c) => "$`".contains(c),
-        (None, '"' | '\'') => {
-            quote = Some(c);
-            false
-        }
-        (None, c) => "|&;<>$`()\r\n".contains(c),
-    })
-}
-
-/// The words of a shell line that needs no shell: a program or script of Windows, given by its name with the extension, and
-/// its arguments. The shell of Unix tools cannot run a `.ps1`, and a user with only such commands needs no shell at all.
-pub(crate) fn without_shell(line: &str) -> Option<Vec<String>> {
-    // how a shell line has a single quote between single quotes: here the same with double quotes around it
-    let line = line.trim().replace(r"'\''", r#"'"'"'"#);
-    let line = line.strip_prefix("exec ").unwrap_or(&line);
-    if needs_shell(line) {
-        return None;
-    }
-    let words = words(line);
-    let (_, extension) = words.first()?.rsplit_once('.')?;
-    ["exe", "com", "ps1", "bat", "cmd"]
-        .iter()
-        .any(|known| extension.eq_ignore_ascii_case(known))
-        .then_some(words)
+/// The words of a line that the alerts write for the shell of Unix: `exec`, the script and its arguments, each in single
+/// quotes, and the redirection of its output, which is discarded anyway.
+pub(crate) fn command(line: &str) -> Vec<String> {
+    let line = line.strip_prefix("exec ").unwrap_or(line);
+    let line = line.strip_suffix(" >/dev/null").unwrap_or(line);
+    // how the line has a single quote between single quotes: here the same with double quotes around it
+    words(&line.replace(r"'\''", r#"'"'"'"#))
 }

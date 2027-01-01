@@ -23,6 +23,7 @@ use nd_health::{Child as HealthChild, Health};
 use nd_ingest::{Outward, Session};
 use nd_model::collect::Now;
 use nd_model::{Chart, Dimension, Hooks, HostData, HostSpec, HostTier, Hosts, LabelSource, Labels};
+use nd_process::scripts::{Script, Scripts};
 use nd_promql_store::{Contexts, Samples};
 use nd_sqlite::{Database, Location};
 use nd_system_info::{BuildInfo, BuildInputs, Directories};
@@ -74,35 +75,16 @@ pub struct Told(pub Mutex<Vec<String>>);
 
 struct Ended;
 
-impl nd_health::Script for Ended {
-    fn id(&self) -> Option<u32> {
-        None
-    }
+impl Script for Ended {
     fn result(&mut self) -> Option<i32> {
         Some(0)
     }
 }
 
-impl nd_alerts::Script for Ended {
-    fn result(&mut self) -> Option<i32> {
-        Some(0)
-    }
-}
-
-impl nd_health::Scripts for Told {
-    fn start(&self, line: &[u8]) -> Option<Box<dyn nd_health::Script>> {
+impl Scripts for Told {
+    fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
         let line = String::from_utf8_lossy(line).into_owned();
         self.0.lock().unwrap().push(line);
-        Some(Box::new(Ended))
-    }
-}
-
-struct Shell(Arc<Told>);
-
-impl nd_alerts::Scripts for Shell {
-    fn start(&self, line: Vec<u8>) -> Option<Box<dyn nd_alerts::Script>> {
-        let line = String::from_utf8_lossy(&line).into_owned();
-        self.0.0.lock().unwrap().push(line);
         Some(Box::new(Ended))
     }
 }
@@ -214,7 +196,7 @@ pub struct Rules {
     catalogue: Contexts,
     pages: Samples,
     time: Arc<dyn Time>,
-    scripts: Shell,
+    scripts: Arc<Told>,
     started_ms: i64,
 }
 
@@ -278,8 +260,8 @@ impl Daemon for Rules {
             editor: "sudo /etc/netdata/edit-config".into(),
         }
     }
-    fn scripts(&self) -> &dyn nd_alerts::Scripts {
-        &self.scripts
+    fn scripts(&self) -> &dyn Scripts {
+        &*self.scripts
     }
     fn page(&self) -> &dyn nd_alerts::page::Page {
         &NoPage
@@ -549,7 +531,8 @@ impl Agent {
         config.load(&setup.config.join("netdata.conf"), true);
         let stock = if setup.stock { "yes" } else { "no" };
         config.set("health", "enable stock health configuration", stock);
-        config.set("health", "script to execute on alarm", "/bin/true");
+        // the extension is for Windows; nothing starts it
+        config.set("health", "script to execute on alarm", "/bin/true.exe");
         let silencers = setup.state.join("health.silencers.json");
         config.set("health", "silencers file", &silencers.to_string_lossy());
         let settings = nd_health::Settings::load(
@@ -601,7 +584,7 @@ impl Agent {
             catalogue: Contexts::new(hosts.clone(), contexts.clone()),
             pages: Samples::new(hosts.clone(), engine.clone()),
             time: time.clone(),
-            scripts: Shell(told.clone()),
+            scripts: told.clone(),
             started_ms: started * 1000,
         };
         let options = nd_alerts::Options {

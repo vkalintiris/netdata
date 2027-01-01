@@ -16,6 +16,7 @@ use nd_model::{
     Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec, HostTier, Hosts,
     LabelSource, Labels,
 };
+use nd_process::scripts::{Script, Scripts};
 use nd_sqlite::{Database, Location};
 use netdata_health_engine::definition::uuid;
 use netdata_health_engine::engine::{ChartId, Node as _, Reading, Status};
@@ -28,7 +29,7 @@ use crate::life::Changes;
 use crate::messages::MOST_AT_ONCE;
 use crate::node::{Agent, in_words};
 use crate::sql::each;
-use crate::{Clock, Health, Parts, Paths, Rounds, Script, Scripts, Settings};
+use crate::{Clock, Health, Parts, Paths, Rounds, Settings};
 use nd_base::lock;
 
 const SECOND_US: u64 = 1_000_000;
@@ -168,10 +169,6 @@ impl Drop for Ended {
 }
 
 impl Script for Ended {
-    fn id(&self) -> Option<u32> {
-        None
-    }
-
     fn result(&mut self) -> Option<i32> {
         self.code
     }

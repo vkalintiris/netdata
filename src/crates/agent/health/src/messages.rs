@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use nd_process::scripts::{STOPPED, Script};
 use netdata_health_engine::engine::{Message, Status};
 use netdata_health_engine::log::{Entry, State, flags};
 use netdata_health_engine::message::{Command, edit_command};
@@ -16,7 +17,6 @@ use crate::clock::EngineTime;
 use crate::host::Pinned;
 use crate::log::NodeLog;
 use crate::node::in_words;
-use crate::scripts::{STOPPED, Script};
 use crate::sql::Id;
 use crate::system::OF_ONE_SCRIPT;
 use nd_base::lock;

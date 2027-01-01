@@ -19,8 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_dyncfg::DynCfg;
-use nd_health::{Health, Paths, Processes, SystemClock};
+use nd_health::{Health, Paths, SystemClock};
 use nd_model::Hosts;
+use nd_process::scripts::Processes;
 use tokio::runtime::Handle;
 
 use super::alerts;

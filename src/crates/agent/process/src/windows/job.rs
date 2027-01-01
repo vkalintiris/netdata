@@ -5,6 +5,7 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, HandleOrNull, OwnedHandle, RawHandle};
 use std::ptr;
 
+use nd_sys::windows::check;
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -30,18 +31,14 @@ impl Job {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = flags;
         // SAFETY: the job is open, and the structure is the one of this class and has this size
-        let result = unsafe {
+        check(unsafe {
             SetInformationJobObject(
                 self.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size_of_val(&limits) as u32,
             )
-        };
-        match result {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        }
+        })
     }
 
     /// Lets what still runs in it go on without the job.
@@ -52,10 +49,7 @@ impl Job {
     /// Ends all that runs in it, as C does: as if somebody had pressed Ctrl-C.
     pub fn end(&self) -> io::Result<()> {
         // SAFETY: the job is open
-        match unsafe { TerminateJobObject(self.as_raw_handle(), STOPPED) } {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        }
+        check(unsafe { TerminateJobObject(self.as_raw_handle(), STOPPED) })
     }
 }
 

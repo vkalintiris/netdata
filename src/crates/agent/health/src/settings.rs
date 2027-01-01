@@ -97,7 +97,7 @@ impl Settings {
 
         let default = paths.plugins.join("alarm-notify.sh");
         let script = config.get_filename(SECTION, "script to execute on alarm", &default);
-        let is_script_supported = system::is_supported(&script, &default);
+        let is_script_supported = system::is_supported(&script);
         let enabled_alerts = config.get(SECTION, "enabled alarms", "*").into_bytes();
         let round_every = seconds(config, "run at least every", 10).max(1);
         let pause_after_sleep = seconds(config, "postpone alarms during hibernation for", 60);

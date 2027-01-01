@@ -9,20 +9,17 @@ use std::path::{Path, PathBuf, absolute};
 
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
-use super::{shell, shell_word};
+use super::can_start;
 use crate::command::{Command, Program};
 use crate::rules::arguments::{batch_line, command_line};
-use crate::rules::line::without_shell;
+use crate::rules::line;
 use crate::rules::paths::{Kind, kind};
-use crate::shell_text;
 
 pub(super) struct Launch {
     /// Ends in zero.
     pub application: Vec<u16>,
     /// Ends in zero.
     pub line: Vec<u16>,
-    /// One more for the child.
-    pub variable: Option<(OsString, OsString)>,
 }
 
 fn invalid(text: &str) -> io::Error {
@@ -38,11 +35,7 @@ impl Launch {
         }
         application.push(0);
         line.push(0);
-        Ok(Self {
-            application,
-            line,
-            variable: None,
-        })
+        Ok(Self { application, line })
     }
 
     fn program(application: &Path, args: &[OsString]) -> io::Result<Self> {
@@ -66,21 +59,34 @@ pub(super) fn launch(command: &Command) -> io::Result<Launch> {
             let line = line
                 .to_str()
                 .ok_or_else(|| invalid("a shell line is not valid Unicode"))?;
-            match without_shell(line).as_deref() {
-                Some([program, args @ ..]) => {
-                    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-                    file(program.as_ref(), &args)
-                }
-                _ => shell_line(line),
+            let words = line::command(line);
+            let (program, args) = words
+                .split_first()
+                .ok_or_else(|| invalid("a line names no program"))?;
+            let program = Path::new(program);
+            if !can_start(program) {
+                return Err(unsupported(program));
             }
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            file(program, &args)
         }
     }
+}
+
+fn unsupported(path: &Path) -> io::Error {
+    invalid(&format!(
+        "'{}' is no program (.exe, .com) and no script of Windows (.ps1, .bat, .cmd)",
+        path.display()
+    ))
 }
 
 fn file(path: &Path, args: &[OsString]) -> io::Result<Launch> {
     let path = find(path)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    match kind(&name, |with| starts_with(&path, with)) {
+    let Some(kind) = kind(&name, |with| starts_with(&path, with)) else {
+        return Err(unsupported(&path));
+    };
+    match kind {
         Kind::Program => Launch::program(&path, args),
         Kind::PowerShell => {
             let powershell = system_directory()?.join(r"WindowsPowerShell\v1.0\powershell.exe");
@@ -104,33 +110,7 @@ fn file(path: &Path, args: &[OsString]) -> io::Result<Launch> {
             })?;
             Launch::new(&cmd, line)
         }
-        Kind::Shell => {
-            let mut line = OsString::from("exec ");
-            line.push(shell_word(&path));
-            for arg in args {
-                let arg = arg
-                    .to_str()
-                    .ok_or_else(|| invalid("an argument of a script is not valid Unicode"))?;
-                line.push(" ");
-                let quoted = shell_text::quote(arg.as_bytes());
-                line.push(&*String::from_utf8_lossy(&quoted));
-            }
-            shell_line(&line.to_string_lossy())
-        }
     }
-}
-
-/// The shell gets its line in a variable: programs built on MSYS read a command line in their own way, and make one
-/// backslash of two. The tools beside the shell go before those of Windows, which has others named `find` and `sort`.
-fn shell_line(line: &str) -> io::Result<Launch> {
-    const VARIABLE: &str = "NETDATA_SHELL_LINE";
-    const RUN: &str =
-        r#"PATH="/usr/bin:$PATH"; eval "unset NETDATA_SHELL_LINE;$NETDATA_SHELL_LINE""#;
-    let launch = Launch::program(&shell()?, &["-c".into(), RUN.into()])?;
-    Ok(Launch {
-        variable: Some((VARIABLE.into(), line.into())),
-        ..launch
-    })
 }
 
 /// The file of a program, whose name may lack the `.exe`. Only the directories of `PATH` are searched: Windows would look

@@ -96,7 +96,7 @@ impl AsSocket for Connection {
     }
 }
 
-/// The state of a TCP connection. Windows 10 1703 and newer tell it.
+/// The state of a TCP connection. Windows 10 1703 and newer tell it, Server 2016 (1607) does not.
 fn tcp_state(socket: &impl AsSocket) -> Option<TCPSTATE> {
     let version: u32 = 0;
     let mut info = TCP_INFO_v0::default();
@@ -137,6 +137,12 @@ pub(crate) fn peer_closed(socket: &impl AsSocket) -> bool {
         Ok(read) => read == 0,
         Err(error) => error.kind() != io::ErrorKind::WouldBlock,
     }
+}
+
+/// Whether [`peer_closed`] sees an end that waits behind bytes which nobody has read.
+#[cfg(test)]
+pub(crate) fn sees_past_unread(socket: &impl AsSocket) -> bool {
+    tcp_state(socket).is_some()
 }
 
 /// Binds a socket that has [`nd_sys::reuse_closing_address`]. The address of a listener that just ended can be refused

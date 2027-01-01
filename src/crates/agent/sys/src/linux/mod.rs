@@ -18,6 +18,8 @@ pub use machine::{
     since_boot,
 };
 pub use memory::{memory, memory_in_reach};
+#[cfg(test)]
+pub(crate) use process::name_for_test;
 pub use process::{
     anonymous_memory, has_rights_of_its_file, is_single_threaded, memory_of_process, oom_score,
     open_files, peak_memory, set_oom_score, thread_id, thread_name, thread_stack_size, threads,

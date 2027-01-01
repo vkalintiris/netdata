@@ -2,7 +2,6 @@
 //! The part of the crate for Unix; `windows.rs` has the same names.
 
 use std::borrow::Cow;
-use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
@@ -26,16 +25,11 @@ pub(crate) fn script(exec: &[u8]) -> Cow<'_, [u8]> {
     exec.into()
 }
 
-/// The line as the shell gets it.
-pub(crate) fn line(line: &[u8]) -> OsString {
-    OsString::from_vec(line.to_vec())
-}
-
 /// Memory of one script. Measured, one that waits has 5.6 MiB of its own, without the program that sends: a shell that has read
 /// `alarm-notify.sh`, and a child.
 pub(crate) const OF_ONE_SCRIPT: u64 = 8 << 20;
 
 /// Whether `script to execute on alarm` can run at all. Here each start tells.
-pub(crate) fn is_supported(_script: &Path, _default: &Path) -> bool {
+pub(crate) fn is_supported(_script: &Path) -> bool {
     true
 }

@@ -19,13 +19,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use nd_alerts::{
-    Alerts, Change, Chart, Clocks, CloudTables, Daemon, Held, Node, Options, OtherAlerts,
-    Processes, Scripts, Sender,
+    Alerts, Change, Chart, Clocks, CloudTables, Daemon, Held, Node, Options, OtherAlerts, Sender,
 };
 use nd_cloud_nodes::Nodes;
 use nd_dyncfg::DynCfg;
 use nd_health::{Clock, Cloud as _, Health, SystemClock};
 use nd_model::{ChartFlags, Host, Hosts};
+use nd_process::scripts::{Processes, Scripts};
 use nd_promql_store::{Contexts as Catalogue, Samples};
 use nd_sqlite::Database;
 use tokio::runtime::Handle;

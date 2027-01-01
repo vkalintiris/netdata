@@ -28,23 +28,23 @@ pub(crate) enum Kind {
     Program,
     PowerShell,
     Batch,
-    /// By the shell, which looks for the interpreter that the first line names.
-    Shell,
 }
 
-/// By its extension, else by how it starts.
-pub(crate) fn kind(name: &str, starts_with: impl FnOnce(&[u8]) -> bool) -> Kind {
-    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    let is = |known: &str| extension.is_some_and(|have| have.eq_ignore_ascii_case(known));
-    if is("exe") || is("com") {
-        Kind::Program
-    } else if is("ps1") {
-        Kind::PowerShell
-    } else if is("bat") || is("cmd") {
-        Kind::Batch
-    } else if is("sh") || starts_with(b"#!") {
-        Kind::Shell
-    } else {
-        Kind::Program
-    }
+pub(crate) fn by_extension(name: &str) -> Option<Kind> {
+    let (_, extension) = name.rsplit_once('.')?;
+    let kind = match extension.to_ascii_lowercase().as_str() {
+        "exe" | "com" => Kind::Program,
+        "ps1" => Kind::PowerShell,
+        "bat" | "cmd" => Kind::Batch,
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// By its extension, else by how it starts. None for a script of Unix, which nothing here can run.
+pub(crate) fn kind(name: &str, starts_with: impl FnOnce(&[u8]) -> bool) -> Option<Kind> {
+    by_extension(name).or_else(|| {
+        let is_script = name.to_ascii_lowercase().ends_with(".sh") || starts_with(b"#!");
+        (!is_script).then_some(Kind::Program)
+    })
 }

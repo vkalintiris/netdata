@@ -6,7 +6,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::family::storage::{create_new, private_file, rename_over, sync_directory_of};
+use crate::family::storage::{
+    create_new, private_file, remove_file, rename_over, sync_directory_of,
+};
 
 /// Who may use a file that is made. It has these rights before anything is in it. On Windows [`Access::GroupReads`] is as
 /// [`private_file`], and [`Access::EverybodyReads`] as [`Access::Usual`], which there is what the directory says.
@@ -39,7 +41,7 @@ impl NewFile {
         let create = || create_new(&temporary, access, &target);
         let file = match create() {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                fs::remove_file(&temporary)?;
+                remove_file(&temporary)?;
                 create()
             }
             result => result,
@@ -104,7 +106,7 @@ pub fn replace_file(path: &Path, content: &[u8], access: Access) -> io::Result<(
 /// Makes a [`private_file`] with this content, in the place of what has the name, even a link. So nobody can have it open
 /// from before. It is not there for a moment, and nothing is left of one that cannot be written.
 pub fn write_private_file(path: &Path, content: &[u8]) -> io::Result<()> {
-    match fs::remove_file(path) {
+    match remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
@@ -133,13 +135,21 @@ mod tests {
         let path = dir.path().join("file");
         replace_file(&path, b"a longer first text", Access::Usual).unwrap();
         let mut reader = File::open(&path).unwrap();
-        replace_file(&path, b"second", Access::Usual).unwrap();
+        match replace_file(&path, b"second", Access::Usual) {
+            // who has the old one open keeps it
+            Ok(()) => assert_eq!(
+                io::read_to_string(&mut reader).unwrap(),
+                "a longer first text"
+            ),
+            // Server 2016 replaces no file that is open
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(names(dir.path()), ["file"]);
+                drop(reader);
+                replace_file(&path, b"second", Access::Usual).unwrap();
+            }
+        }
         assert_eq!(fs::read(&path).unwrap(), b"second");
-        // who has the old one open keeps it
-        assert_eq!(
-            io::read_to_string(&mut reader).unwrap(),
-            "a longer first text"
-        );
         assert_eq!(names(dir.path()), ["file"]);
     }
 

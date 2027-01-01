@@ -629,12 +629,12 @@ fn site(
 /// Asks `alarm-notify.sh` which methods the user configured. It is slow, so nobody waits for it.
 fn ask_notification_methods(parts: &mut Parts, scripts: Scripts, told: Arc<OnceLock<String>>) {
     const SCRIPT: &str = "alarm-notify.sh";
-    if !scripts.path(SCRIPT).exists() {
-        tracing::info!("Alarm notify script {SCRIPT} not found.");
+    // health has said what that means
+    if !nd_process::can_start(SCRIPT.as_ref()) {
         return;
     }
-    // on Windows there may be none, and health has said what that means
-    if nd_process::shell().is_err() {
+    if !scripts.path(SCRIPT).exists() {
+        tracing::info!("Alarm notify script {SCRIPT} not found.");
         return;
     }
     parts.task(

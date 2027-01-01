@@ -4,7 +4,6 @@
 
 #![cfg(windows)]
 
-use std::ffi::OsString;
 use std::fs::{File, TryLockError};
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -352,7 +351,7 @@ async fn programs_and_scripts_of_windows() {
         assert_eq!(text.trim(), all);
         assert_eq!(output.ended.exit(), Exit::Code(5));
 
-        // as health writes the line of a script: no shell is needed
+        // as the alerts write the line of a script
         let line = format!("exec '{}' 'a b' 'c' 'd'", path.display());
         let output = run(Command::shell(line)).await;
         let text = String::from_utf8_lossy(&output.stdout);
@@ -413,52 +412,30 @@ async fn arguments_go_through_a_batch_file_and_run_nothing() {
     assert!(error.to_string().contains("end of line"), "{error}");
 }
 
-/// Skipped where no bash is installed. `NETDATA_CYGWIN_BASE_PATH` can name an installation.
 #[tokio::test]
-async fn scripts_of_the_shell() {
+async fn scripts_of_unix_are_refused() {
     let directory = tempfile::tempdir().unwrap();
-    let text =
-        "#!/usr/bin/env bash\nprintf '[%s]' \"$@\" \"${NETDATA_SHELL_LINE-unset}\"\nexit 5\n";
-    let path = script(directory.path(), "it's a.plugin", text);
-    let args = [
-        "a b",
-        r"\\server\x",
-        "it's",
-        "*",
-        "$HOME",
-        "two\nlines",
-        "'; echo no; '",
-        "`echo no`$(echo no)",
-        r#"%PATH% \"&echo no"#,
-    ];
-    let mut command = Command::new(&path);
-    command.args(args);
-    if let Err(error) = nd_process::shell() {
-        let result = spawner().run(command, LIMITS).await;
-        let Err(RunError::Spawn(told)) = result else {
-            panic!("it ran without a shell");
+    let plugin = script(directory.path(), "x.plugin", "#!/usr/bin/env bash\n");
+    let notify = script(directory.path(), "notify.sh", "echo\n");
+    // also where a program has the name without the extension
+    script(directory.path(), "send.exe", "");
+    let send = directory.path().join("send");
+    let line = |path: &Path| Command::shell(format!("exec '{}' 'a b'", path.display()));
+    for command in [
+        Command::new(&plugin),
+        Command::new(&notify),
+        line(&notify),
+        line(&send),
+    ] {
+        let Err(RunError::Spawn(error)) = spawner().run(command, LIMITS).await else {
+            panic!("it started");
         };
-        assert_eq!(told.to_string(), error.to_string());
-        eprintln!("SKIPPED: {error}");
-        return;
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(
+            error.to_string().contains("no script of Windows"),
+            "{error}"
+        );
     }
-    let output = run(command).await;
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        args.map(|arg| format!("[{arg}]")).concat() + "[unset]"
-    );
-    assert_eq!(output.ended.exit(), Exit::Code(5));
-
-    let mut line = OsString::from("x=$(echo 'a\\\\b' | sort); exec ");
-    line.push(nd_process::shell_word(&path));
-    line.push(" \"$x\"");
-    let output = run(Command::shell(line)).await;
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "[a\\\\b][unset]");
-
-    // longer than a command line of Windows can be
-    let long = "x".repeat(50_000);
-    let output = run(Command::shell(format!("printf %s '{long}'"))).await;
-    assert!(output.stdout == long.as_bytes(), "{}", output.ended);
 }
 
 #[tokio::test]
