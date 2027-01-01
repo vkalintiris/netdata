@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `stat` and `statvfs` of mount points. On a network filesystem whose server is gone they do not return, so a helper
-//! thread makes the calls, and whoever wants the answers only watches it.
+//! Calls that may hang, as `stat` and `statvfs` of a mount point whose server is gone: a helper thread makes them, and
+//! whoever wants the answers only watches it.
 //!
 //! - One job is all the calls that one pass has, made in order. A handoff to another thread for each call would cost
 //!   several times the call.
@@ -23,11 +23,13 @@ use crate::Stop;
 use nd_base::lock;
 
 /// The most threads that calls may hold, each of them in one call. Far more than the mounts of a server that is gone.
+#[cfg(unix)]
 pub(in crate::modules) const MAX_HELPERS: usize = 512;
 /// How long a stop of the collectors may go unnoticed by who waits.
 const LOOK: Duration = Duration::from_millis(100);
 
 /// What `statvfs` says, in blocks of `block_size`.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::modules) struct Sizes {
     pub block_size: u64,
@@ -40,13 +42,16 @@ pub(in crate::modules) struct Sizes {
     pub files_available: u64,
 }
 
+#[cfg(unix)]
 pub(in crate::modules) trait Filesystems: Send + Sync + 'static {
     fn is_dir(&self, path: &Path) -> io::Result<bool>;
     fn sizes(&self, path: &Path) -> io::Result<Sizes>;
 }
 
+#[cfg(unix)]
 pub(in crate::modules) struct Kernel;
 
+#[cfg(unix)]
 impl Filesystems for Kernel {
     fn is_dir(&self, path: &Path) -> io::Result<bool> {
         Ok(std::fs::metadata(path)?.is_dir())
@@ -70,8 +75,8 @@ impl Filesystems for Kernel {
     }
 }
 
-/// What is asked of a path.
-pub(in crate::modules) type Ask<T> = fn(&dyn Filesystems, &Path) -> io::Result<T>;
+/// What is asked of a path. `F` is who answers.
+pub(in crate::modules) type Ask<F, T> = fn(&F, &Path) -> io::Result<T>;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -107,13 +112,13 @@ impl<T> Job<T> {
     }
 
     /// The work of the helper. `free` puts it back among the idle ones, before who waits can see that it is done.
-    fn run(&self, filesystems: &dyn Filesystems, ask: Ask<T>, free: impl FnOnce()) {
+    fn run<F: ?Sized>(&self, answers: &F, ask: Ask<F, T>, free: impl FnOnce()) {
         let mut progress = self.progress();
         for path in &self.paths {
             let start = Instant::now();
             progress.since = start;
             drop(progress);
-            let result = ask(filesystems, path);
+            let result = ask(answers, path);
             let taken = start.elapsed();
             progress = self.progress();
             progress.answers.push(Some((result, taken)));
@@ -171,18 +176,18 @@ struct Helpers {
     started: usize,
 }
 
-/// The helper threads.
-pub(in crate::modules) struct Prober {
-    filesystems: Arc<dyn Filesystems>,
+/// The helper threads, and who answers what they ask.
+pub(in crate::modules) struct Prober<F: ?Sized> {
+    asked: Arc<F>,
     stop: Arc<Stop>,
     limit: usize,
     helpers: Arc<Mutex<Helpers>>,
 }
 
-impl Prober {
-    pub fn new(filesystems: Arc<dyn Filesystems>, stop: Arc<Stop>, limit: usize) -> Self {
+impl<F: ?Sized + Send + Sync + 'static> Prober<F> {
+    pub fn new(asked: Arc<F>, stop: Arc<Stop>, limit: usize) -> Self {
         Self {
-            filesystems,
+            asked,
             stop,
             limit,
             helpers: Arc::default(),
@@ -214,7 +219,7 @@ impl Prober {
     }
 
     /// Gives the calls to a helper. None when there is none for them.
-    fn job<T: Send + 'static>(&self, paths: Vec<PathBuf>, ask: Ask<T>) -> Option<Arc<Job<T>>> {
+    fn job<T: Send + 'static>(&self, paths: Vec<PathBuf>, ask: Ask<F, T>) -> Option<Arc<Job<T>>> {
         if self.stop.is_set() {
             return None;
         }
@@ -229,10 +234,10 @@ impl Prober {
             ended: Condvar::new(),
             stop: self.stop.clone(),
         });
-        let (filesystems, theirs) = (self.filesystems.clone(), job.clone());
+        let (asked, theirs) = (self.asked.clone(), job.clone());
         let (again, helpers) = (helper.clone(), Arc::downgrade(&self.helpers));
         let work: Work = Box::new(move || {
-            theirs.run(&*filesystems, ask, || {
+            theirs.run(&*asked, ask, || {
                 if let Some(helpers) = helpers.upgrade() {
                     lock(&helpers).idle.push(again);
                 }
@@ -243,7 +248,7 @@ impl Prober {
     }
 
     /// One call, to be waited for. None when there is no thread for it.
-    pub fn call<T: Send + 'static>(&self, path: &Path, ask: Ask<T>) -> Option<Call<T>> {
+    pub fn call<T: Send + 'static>(&self, path: &Path, ask: Ask<F, T>) -> Option<Call<T>> {
         let job = self.job(vec![path.to_owned()], ask)?;
         Some(Call { job, index: 0 })
     }
@@ -252,7 +257,7 @@ impl Prober {
     pub fn call_all<T: Send + 'static>(
         &self,
         mut paths: Vec<PathBuf>,
-        ask: Ask<T>,
+        ask: Ask<F, T>,
         patience: Duration,
     ) -> Vec<Wait<T>> {
         let mut all = Vec::with_capacity(paths.len());

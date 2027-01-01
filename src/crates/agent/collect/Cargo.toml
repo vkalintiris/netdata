@@ -20,6 +20,10 @@ nd-text = { workspace = true }
 tracing = { workspace = true }
 twox-hash = { workspace = true, features = ["xxhash3_64"] }
 
+[target.'cfg(windows)'.dependencies]
+serde = { workspace = true, features = ["derive"] }
+wmi = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal", "time", "user"] }

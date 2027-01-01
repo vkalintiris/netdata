@@ -7,7 +7,9 @@
 
 mod accounts;
 mod adapters;
+mod battery;
 pub(crate) mod clock;
+mod disks;
 mod hardware;
 mod install;
 pub(crate) mod limits;
@@ -21,14 +23,19 @@ mod programs;
 pub mod registry;
 pub(crate) mod sched;
 mod security;
+mod sensors;
 mod services;
 pub(crate) mod sockets;
+mod spooler;
 pub(crate) mod storage;
 mod text;
 mod topology;
+mod volumes;
 
 pub use accounts::{Account, account_of, enable_debug_privilege, enable_security_privilege};
 pub use adapters::{Adapter, network_adapters};
+pub use battery::{Battery, BatteryStatus, batteries};
+pub use disks::{Disk, disks};
 pub use hardware::Hardware;
 pub use install::{INSTALL_ROOT_VARIABLE, install_root};
 pub use machine::{
@@ -43,11 +50,17 @@ pub use process::{
 };
 
 pub use crate::sid::Sid;
-pub use processes::{Process, command_line, process_user, processes};
+pub use processes::{Process, ProcessList, command_line, process_user, processes};
 pub use programs::{file_description, process_path};
 pub use security::{create_private_directory, make_private, with_private_access};
+pub use sensors::{Report, Sensor, SensorManager, SensorValue};
 pub use services::{Service, ServiceState, services};
+pub use spooler::{PrintJob, Printer, printers};
 pub use topology::{NumaNode, ProcessorTopology, processor_topology};
+pub use volumes::{
+    DriveKind, FileSystem, Space, Volumes, device_of_volume, drive_kind, file_system,
+    paths_of_volume, volume_at, volume_space, volumes,
+};
 
 /// The system in the information about the build.
 pub const BUILT_FOR: &str = "Windows";

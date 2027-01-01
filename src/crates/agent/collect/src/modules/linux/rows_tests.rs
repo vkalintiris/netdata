@@ -25,6 +25,7 @@ fn publish(env: &Env) {
         speed: None,
         mtu: None,
         traffic: Arc::default(),
+        friendly_name: None,
     }]);
     shared.block_devices.put(
         "sda",

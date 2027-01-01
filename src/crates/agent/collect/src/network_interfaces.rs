@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Function `network-interfaces`: what the module of `/proc/net/dev` last saw, as a table.
+//! The Function `network-interfaces`: what the module of the interfaces last saw, as a table. Each system answers with
+//! the columns that C has there: a [`Layout`] says which they are.
 
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +16,6 @@ use nd_text::{
 use crate::{Reading, Setup};
 
 const NAME: &str = "network-interfaces";
-const HELP: &str = "Shows real-time network interface performance including traffic rates, packet counts, drops, and link status.";
 
 /// The stored rates of one interface, from its own side: in a container, "received" is what the container received.
 #[derive(Default)]
@@ -29,6 +29,8 @@ pub(crate) struct Traffic {
     pub multicast: Reading,
     pub drops_inbound: Reading,
     pub drops_outbound: Reading,
+    /// Kilobits per second; Windows reads the speed of the link from its chart.
+    pub speed: Reading,
 }
 
 pub(crate) struct Row {
@@ -44,142 +46,360 @@ pub(crate) struct Row {
     pub speed: Option<u64>,
     pub mtu: Option<u64>,
     pub traffic: Arc<Traffic>,
+    /// The name that the user of Windows sees and can change.
+    pub friendly_name: Option<Arc<str>>,
 }
 
 /// The interfaces that the Function shows.
-#[derive(Default)]
-pub struct NetworkInterfaces(Mutex<Vec<Row>>);
+pub struct NetworkInterfaces {
+    rows: Mutex<Vec<Row>>,
+    layout: &'static Layout,
+}
 
+impl Default for NetworkInterfaces {
+    /// With the columns of Linux and FreeBSD.
+    fn default() -> Self {
+        Self::with(&UNIX)
+    }
+}
+
+/// What a column holds of a row.
 #[derive(Clone, Copy)]
-enum Column {
-    /// Text; whether it is shown at first and whether its row is found by it.
+enum Cell {
+    Name,
+    Kind,
+    Owner,
+    Carrier,
+    /// Null when empty.
+    OperState,
+    Duplex,
+    FriendlyName,
+    /// [`Row::speed`].
+    Speed,
+    /// [`Traffic::speed`].
+    StoredSpeed,
+    Mtu,
+    Rate(usize),
+    /// Nothing tells it.
+    Null,
+    RowOptions,
+}
+
+/// How the dashboard shows a column.
+#[derive(Clone, Copy)]
+enum Look {
     Text {
         visible: bool,
         sticky: bool,
+        unique: bool,
     },
-    Value(&'static str),
-    Rate {
+    /// A number of the hidden kind of Linux, by which rows are filtered.
+    Size(&'static str),
+    /// A number that is shown.
+    Number(&'static str),
+    Bar {
         units: &'static str,
         visible: bool,
-        rate: usize,
     },
     RowOptions,
 }
 
-const fn rate(units: &'static str, visible: bool, rate: usize) -> Column {
-    Column::Rate {
-        units,
-        visible,
-        rate,
+#[derive(Clone, Copy)]
+struct Column {
+    key: &'static str,
+    name: &'static str,
+    cell: Cell,
+    look: Look,
+}
+
+/// The answer of one system: C's columns, in C's order.
+struct Layout {
+    help: &'static str,
+    access: Access,
+    /// None: that of the host.
+    update_every: Option<u32>,
+    columns: &'static [Column],
+    /// The charts over the rows, with their two columns.
+    charts: &'static [(&'static str, [&'static str; 2])],
+    /// The columns by which the chart `Traffic` is shown at first.
+    default_charts: &'static [&'static str],
+    group_by: &'static [&'static str],
+    /// A row whose drops are not known has no severity; else it is `normal`.
+    severity_needs_drops: bool,
+}
+
+const fn column(key: &'static str, name: &'static str, cell: Cell, look: Look) -> Column {
+    Column {
+        key,
+        name,
+        cell,
+        look,
     }
 }
-const SHOWN: Column = Column::Text {
+const SHOWN: Look = Look::Text {
     visible: true,
     sticky: false,
+    unique: true,
 };
-const HIDDEN: Column = Column::Text {
+const HIDDEN: Look = Look::Text {
     visible: false,
     sticky: false,
+    unique: true,
+};
+const FIRST: Look = Look::Text {
+    visible: true,
+    sticky: true,
+    unique: true,
+};
+const fn bar(units: &'static str, visible: bool) -> Look {
+    Look::Bar { units, visible }
+}
+
+/// The rates of a row.
+const RATES: usize = 8;
+/// Their maxima, and after them that of the speed.
+const MAXIMA: usize = RATES + 1;
+
+static UNIX: Layout = Layout {
+    help: "Shows real-time network interface performance including traffic rates, packet counts, drops, and link status.",
+    access: Access::ANY,
+    update_every: None,
+    columns: &[
+        column("Interface", "Network Interface Name", Cell::Name, FIRST),
+        column("Type", "Network Interface Type", Cell::Kind, SHOWN),
+        column(
+            "UsedBy",
+            "Indicates whether the network interface is used by a cgroup or by the host system",
+            Cell::Owner,
+            SHOWN,
+        ),
+        column("PhState", "Current Physical State", Cell::Carrier, SHOWN),
+        column(
+            "OpState",
+            "Current Operational State",
+            Cell::OperState,
+            HIDDEN,
+        ),
+        column("Duplex", "Current Duplex Mode", Cell::Duplex, HIDDEN),
+        column(
+            "Speed",
+            "Current Link Speed",
+            Cell::Speed,
+            Look::Size("Mbit"),
+        ),
+        column(
+            "MTU",
+            "Maximum Transmission Unit",
+            Cell::Mtu,
+            Look::Size("Octets"),
+        ),
+        column("In", "Traffic Received", Cell::Rate(0), bar("Mbit", true)),
+        column("Out", "Traffic Sent", Cell::Rate(1), bar("Mbit", true)),
+        column(
+            "Total",
+            "Traffic Received and Sent",
+            Cell::Rate(2),
+            bar("Mbit", false),
+        ),
+        column(
+            "PktsIn",
+            "Received Packets",
+            Cell::Rate(3),
+            bar("Kpps", true),
+        ),
+        column("PktsOut", "Sent Packets", Cell::Rate(4), bar("Kpps", true)),
+        column(
+            "McastIn",
+            "Multicast Received Packets",
+            Cell::Rate(5),
+            bar("Kpps", false),
+        ),
+        column(
+            "DropsIn",
+            "Dropped Inbound Packets",
+            Cell::Rate(6),
+            bar("Drops", true),
+        ),
+        column(
+            "DropsOut",
+            "Dropped Outbound Packets",
+            Cell::Rate(7),
+            bar("Drops", true),
+        ),
+        column(
+            "rowOptions",
+            "rowOptions",
+            Cell::RowOptions,
+            Look::RowOptions,
+        ),
+    ],
+    charts: &[
+        ("Traffic", ["In", "Out"]),
+        ("Packets", ["PktsIn", "PktsOut"]),
+    ],
+    default_charts: &["Interface", "Type"],
+    group_by: &["Type", "UsedBy"],
+    severity_needs_drops: false,
 };
 
-/// The rates of a row, in the order of their columns.
-const RATES: usize = 8;
+static WINDOWS: Layout = Layout {
+    help: "Shows current Windows network interface traffic, packets, drops, and operational state.",
+    // `signed-in` and `same-space`: names of virtual interfaces are what an administrator typed
+    access: Access(0x3),
+    update_every: Some(1),
+    columns: &[
+        column("Interface", "Network Interface Name", Cell::Name, FIRST),
+        column("Type", "Network Interface Type", Cell::Kind, SHOWN),
+        column("UsedBy", "Interface owner", Cell::Owner, SHOWN),
+        column(
+            "PhState",
+            "Physical carrier state, if available",
+            Cell::Null,
+            HIDDEN,
+        ),
+        column("OpState", "Operational state", Cell::OperState, SHOWN),
+        column("Duplex", "Duplex mode, if available", Cell::Null, HIDDEN),
+        column(
+            "Speed",
+            "Link speed",
+            Cell::StoredSpeed,
+            Look::Number("Mbit/s"),
+        ),
+        column(
+            "MTU",
+            "Maximum transmission unit",
+            Cell::Mtu,
+            Look::Number("Octets"),
+        ),
+        column("In", "Traffic received", Cell::Rate(0), bar("Mbit/s", true)),
+        column("Out", "Traffic sent", Cell::Rate(1), bar("Mbit/s", true)),
+        column(
+            "Total",
+            "Traffic received and sent",
+            Cell::Rate(2),
+            bar("Mbit/s", false),
+        ),
+        column(
+            "PktsIn",
+            "Received packets",
+            Cell::Rate(3),
+            bar("Kpps", true),
+        ),
+        column("PktsOut", "Sent packets", Cell::Rate(4), bar("Kpps", true)),
+        column(
+            "McastIn",
+            "Multicast received packets, if available",
+            Cell::Null,
+            bar("Kpps", false),
+        ),
+        column(
+            "DropsIn",
+            "Dropped inbound packets",
+            Cell::Rate(6),
+            bar("Drops", true),
+        ),
+        column(
+            "DropsOut",
+            "Dropped outbound packets",
+            Cell::Rate(7),
+            bar("Drops", true),
+        ),
+        column(
+            "FriendlyName",
+            "Windows adapter friendly name",
+            Cell::FriendlyName,
+            Look::Text {
+                visible: true,
+                sticky: false,
+                unique: false,
+            },
+        ),
+        column(
+            "rowOptions",
+            "rowOptions",
+            Cell::RowOptions,
+            Look::RowOptions,
+        ),
+    ],
+    charts: &[
+        ("Traffic", ["In", "Out"]),
+        ("Packets", ["PktsIn", "PktsOut"]),
+        ("Drops", ["DropsIn", "DropsOut"]),
+    ],
+    default_charts: &["Interface"],
+    group_by: &["Type"],
+    severity_needs_drops: true,
+};
 
-/// Keys, names and kinds, in the order of the values of a row.
-const COLUMNS: [(&str, &str, Column); 17] = [
-    (
-        "Interface",
-        "Network Interface Name",
-        Column::Text {
-            visible: true,
-            sticky: true,
-        },
-    ),
-    ("Type", "Network Interface Type", SHOWN),
-    (
-        "UsedBy",
-        "Indicates whether the network interface is used by a cgroup or by the host system",
-        SHOWN,
-    ),
-    ("PhState", "Current Physical State", SHOWN),
-    ("OpState", "Current Operational State", HIDDEN),
-    ("Duplex", "Current Duplex Mode", HIDDEN),
-    ("Speed", "Current Link Speed", Column::Value("Mbit")),
-    ("MTU", "Maximum Transmission Unit", Column::Value("Octets")),
-    ("In", "Traffic Received", rate("Mbit", true, 0)),
-    ("Out", "Traffic Sent", rate("Mbit", true, 1)),
-    ("Total", "Traffic Received and Sent", rate("Mbit", false, 2)),
-    ("PktsIn", "Received Packets", rate("Kpps", true, 3)),
-    ("PktsOut", "Sent Packets", rate("Kpps", true, 4)),
-    (
-        "McastIn",
-        "Multicast Received Packets",
-        rate("Kpps", false, 5),
-    ),
-    ("DropsIn", "Dropped Inbound Packets", rate("Drops", true, 6)),
-    (
-        "DropsOut",
-        "Dropped Outbound Packets",
-        rate("Drops", true, 7),
-    ),
-    ("rowOptions", "rowOptions", Column::RowOptions),
-];
-
-fn field<'a>(key: &'a str, name: &'a str, column: Column, maxima: &[f64; RATES]) -> Field<'a> {
-    let unique = |visible, sticky| FieldOptions {
-        unique_key: true,
-        visible,
-        sticky,
-        ..FieldOptions::default()
-    };
+fn field(column: &Column, maxima: &[f64; MAXIMA]) -> Field<'static> {
     let descending = FieldSort {
         descending: true,
         fixed: false,
     };
     let base = Field {
-        key,
-        name,
+        key: column.key,
+        name: column.name,
         summary: FieldSummary::Count,
         ..Field::default()
     };
-    match column {
-        Column::Text { visible, sticky } => Field {
+    let max = match column.cell {
+        Cell::Rate(rate) => maxima.get(rate).copied(),
+        Cell::StoredSpeed => maxima.get(RATES).copied(),
+        _ => None,
+    };
+    let number = |units| Field {
+        kind: FieldType::BarWithInteger,
+        visual: FieldVisual::Value,
+        transform: FieldTransform::Number,
+        units: Some(units),
+        max,
+        sort: descending,
+        ..base
+    };
+    match column.look {
+        Look::Text {
+            visible,
+            sticky,
+            unique,
+        } => Field {
             kind: FieldType::String,
             visual: FieldVisual::Value,
             filter: FieldFilter::Multiselect,
-            options: unique(visible, sticky),
+            options: FieldOptions {
+                unique_key: unique,
+                visible,
+                sticky,
+                ..FieldOptions::default()
+            },
             ..base
         },
-        Column::Value(units) => Field {
-            kind: FieldType::BarWithInteger,
-            visual: FieldVisual::Value,
-            transform: FieldTransform::Number,
-            units: Some(units),
-            sort: descending,
+        Look::Size(units) => Field {
             filter: FieldFilter::Multiselect,
-            options: unique(false, false),
-            ..base
+            options: FieldOptions {
+                unique_key: true,
+                visible: false,
+                ..FieldOptions::default()
+            },
+            ..number(units)
         },
-        Column::Rate {
-            units,
-            visible,
-            rate,
-        } => Field {
-            kind: FieldType::BarWithInteger,
+        Look::Number(units) => Field {
+            options: FieldOptions {
+                visible: true,
+                ..FieldOptions::default()
+            },
+            ..number(units)
+        },
+        Look::Bar { units, visible } => Field {
             visual: FieldVisual::Bar,
-            transform: FieldTransform::Number,
             decimal_points: 2,
-            units: Some(units),
-            max: maxima.get(rate).copied(),
-            sort: descending,
             summary: FieldSummary::Sum,
             options: FieldOptions {
                 visible,
                 ..FieldOptions::default()
             },
-            ..base
+            ..number(units)
         },
-        Column::RowOptions => Field {
+        Look::RowOptions => Field {
             visual: FieldVisual::RowOptions,
             sort: FieldSort {
                 descending: false,
@@ -194,7 +414,7 @@ fn field<'a>(key: &'a str, name: &'a str, column: Column, maxima: &[f64; RATES])
     }
 }
 
-fn add_row(wb: &mut JsonWriter, row: &Row, maxima: &mut [f64; RATES]) {
+fn add_row(wb: &mut JsonWriter, layout: &Layout, row: &Row, maxima: &mut [f64; MAXIMA]) {
     let of = &row.traffic;
     // the columns show sizes, so the sign of the chart does not matter
     let get = |reading: &Reading, divisor: f64| (reading.get() / divisor).abs();
@@ -202,6 +422,7 @@ fn add_row(wb: &mut JsonWriter, row: &Row, maxima: &mut [f64; RATES]) {
     let sent = get(&of.sent, 1000.0);
     let drops_in = get(&of.drops_inbound, 1.0);
     let drops_out = get(&of.drops_outbound, 1.0);
+    let speed = get(&of.speed, 1000.0);
     let rates: [f64; RATES] = [
         received,
         sent,
@@ -212,33 +433,52 @@ fn add_row(wb: &mut JsonWriter, row: &Row, maxima: &mut [f64; RATES]) {
         drops_in,
         drops_out,
     ];
-    for (max, value) in maxima.iter_mut().zip(rates) {
+    for (max, value) in maxima.iter_mut().zip(rates.into_iter().chain([speed])) {
         // NaN is not larger than anything
         *max = max.max(value);
     }
 
     let positive = |value: Option<u64>| value.filter(|v| *v > 0).map_or(f64::NAN, |v| v as f64);
     wb.add_array_item_array();
-    wb.add_array_item_string(&*row.name);
-    wb.add_array_item_string(row.kind);
-    wb.add_array_item_string(if row.in_container { "cgroup" } else { "host" });
-    wb.add_array_item_string(row.carrier);
-    wb.add_array_item_string(row.operstate);
-    wb.add_array_item_string(row.duplex);
-    wb.add_array_item_double(positive(row.speed));
-    wb.add_array_item_double(positive(row.mtu));
-    for value in rates {
-        wb.add_array_item_double(value);
+    for column in layout.columns {
+        match column.cell {
+            Cell::Name => wb.add_array_item_string(&*row.name),
+            Cell::Kind => wb.add_array_item_string(row.kind),
+            Cell::Owner => {
+                wb.add_array_item_string(if row.in_container { "cgroup" } else { "host" });
+            }
+            Cell::Carrier => wb.add_array_item_string(row.carrier),
+            Cell::OperState if row.operstate.is_empty() => wb.add_array_item_double(f64::NAN),
+            Cell::OperState => wb.add_array_item_string(row.operstate),
+            Cell::Duplex => wb.add_array_item_string(row.duplex),
+            Cell::FriendlyName => match &row.friendly_name {
+                Some(name) => wb.add_array_item_string(&**name),
+                None => wb.add_array_item_double(f64::NAN),
+            },
+            Cell::Speed => wb.add_array_item_double(positive(row.speed)),
+            Cell::StoredSpeed => wb.add_array_item_double(speed),
+            Cell::Mtu => wb.add_array_item_double(positive(row.mtu)),
+            Cell::Rate(rate) => {
+                wb.add_array_item_double(rates.get(rate).copied().unwrap_or(f64::NAN));
+            }
+            // a number that is not one is written as null
+            Cell::Null => wb.add_array_item_double(f64::NAN),
+            Cell::RowOptions => {
+                wb.add_array_item_object();
+                let unknown = drops_in.is_nan() || drops_out.is_nan();
+                if !(unknown && layout.severity_needs_drops) {
+                    let dropping = drops_in + drops_out > 0.0;
+                    wb.member_add_string("severity", if dropping { "warning" } else { "normal" });
+                }
+                wb.object_close();
+            }
+        }
     }
-    wb.add_array_item_object();
-    let dropping = drops_in + drops_out > 0.0;
-    wb.member_add_string("severity", if dropping { "warning" } else { "normal" });
-    wb.object_close();
     wb.array_close();
 }
 
 /// What the dashboard does with the columns at first.
-fn presentation(wb: &mut JsonWriter) {
+fn presentation(wb: &mut JsonWriter, layout: &Layout) {
     let strings = |wb: &mut JsonWriter, items: &[&str]| {
         for item in items {
             wb.add_array_item_string(item);
@@ -248,28 +488,25 @@ fn presentation(wb: &mut JsonWriter) {
     wb.member_add_string("default_sort_column", "Total");
 
     wb.member_add_object("charts");
-    for (id, columns) in [
-        ("Traffic", ["In", "Out"]),
-        ("Packets", ["PktsIn", "PktsOut"]),
-    ] {
+    for (id, columns) in layout.charts {
         wb.member_add_object(id);
         wb.member_add_string("name", id);
         wb.member_add_string("type", "stacked-bar");
         wb.member_add_array("columns");
-        strings(wb, &columns);
+        strings(wb, columns);
         wb.object_close();
     }
     wb.object_close();
 
     wb.member_add_array("default_charts");
-    for column in ["Interface", "Type"] {
+    for column in layout.default_charts {
         wb.add_array_item_array();
         strings(wb, &["Traffic", column]);
     }
     wb.array_close();
 
     wb.member_add_object("group_by");
-    for group in ["Type", "UsedBy"] {
+    for group in layout.group_by {
         wb.member_add_object(group);
         wb.member_add_string("name", group);
         wb.member_add_array("columns");
@@ -280,30 +517,42 @@ fn presentation(wb: &mut JsonWriter) {
 }
 
 impl NetworkInterfaces {
+    fn with(layout: &'static Layout) -> Self {
+        Self {
+            rows: Mutex::default(),
+            layout,
+        }
+    }
+
+    /// With the columns of Windows.
+    pub fn of_windows() -> Self {
+        Self::with(&WINDOWS)
+    }
+
     /// Replaces the rows. The old ones come back in `rows`, for their memory.
-    // take the attribute away with the module of the interfaces of Windows
-    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn publish(&self, rows: &mut Vec<Row>) {
-        let mut all = nd_base::lock(&self.0);
+        let mut all = nd_base::lock(&self.rows);
         std::mem::swap(&mut *all, rows);
     }
 
     /// The response of the Function. `now` is the time in seconds since the epoch.
     pub fn table(&self, hostname: &str, update_every: u32, now: i64) -> Vec<u8> {
+        let layout = self.layout;
         let mut wb = JsonWriter::new(JsonOptions::MINIFY);
-        table_begin(&mut wb, Some(hostname), update_every.into(), HELP);
-        let mut maxima = [0.0; RATES];
+        let update_every = layout.update_every.unwrap_or(update_every);
+        table_begin(&mut wb, Some(hostname), update_every.into(), layout.help);
+        let mut maxima = [0.0; MAXIMA];
         wb.member_add_array("data");
-        for row in nd_base::lock(&self.0).iter() {
-            add_row(&mut wb, row, &mut maxima);
+        for row in nd_base::lock(&self.rows).iter() {
+            add_row(&mut wb, layout, row, &mut maxima);
         }
         wb.array_close();
         wb.member_add_object("columns");
-        for (at, (key, name, column)) in COLUMNS.into_iter().enumerate() {
-            add_field(&mut wb, at, &field(key, name, column, &maxima));
+        for (at, column) in layout.columns.iter().enumerate() {
+            add_field(&mut wb, at, &field(column, &maxima));
         }
         wb.object_close();
-        presentation(&mut wb);
+        presentation(&mut wb, layout);
         finalize_with_expiry(wb, now + 1)
     }
 }
@@ -314,6 +563,7 @@ pub fn register_network_interfaces(
     setup: &Arc<Setup>,
     hostname: String,
 ) -> bool {
+    let layout = setup.shared.network_interfaces.layout;
     let setup = setup.clone();
     let provider = local(move |_| {
         let now = nd_base::now_s();
@@ -325,10 +575,10 @@ pub fn register_network_interfaces(
     });
     let definition = Definition {
         name: NAME.as_bytes(),
-        help: HELP.as_bytes(),
+        help: layout.help.as_bytes(),
         tags: b"top",
         timeout_s: 10,
-        access: Access::ANY,
+        access: layout.access,
         ..Definition::default()
     };
     functions.register(Origin::Daemon, definition, provider)

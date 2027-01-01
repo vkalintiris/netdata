@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The web sites: an instance of `Web Service` for each. Windows counts all of it for the site already.
+
+use nd_collect_framework::perf::{Object, Row};
+
+use nd_collect_framework::ChartType;
+
+use crate::{ChartDef, Dim, Value, dim};
+
+pub(super) static SITES: Object = Object {
+    name: "Web Service",
+    counters: &[
+        "Total Bytes Received",
+        "Total Bytes Sent",
+        "Total Files Received",
+        "Total Files Sent",
+        "Current Connections",
+        "Total Connection Attempts (all instances)",
+        "Current Anonymous Users",
+        "Current NonAnonymous Users",
+        "Current ISAPI Extension Requests",
+        "Total ISAPI Extension Requests",
+        "Total Locked Errors",
+        "Total Not Found Errors",
+        "Total Logon Attempts",
+        "Service Uptime",
+        "Options Requests/sec",
+        "Get Requests/sec",
+        "Post Requests/sec",
+        "Head Requests/sec",
+        "Put Requests/sec",
+        "Delete Requests/sec",
+        "Trace Requests/sec",
+        "Move Requests/sec",
+        "Copy Requests/sec",
+        "Mkcol Requests/sec",
+        "Propfind Requests/sec",
+        "Proppatch Requests/sec",
+        "Search Requests/sec",
+        "Lock Requests/sec",
+        "Unlock Requests/sec",
+        "Other Request Methods/sec",
+        "Current Blocked Async I/O Requests",
+        "Current CGI Requests",
+        "Total Anonymous Users",
+        "Total NonAnonymous Users",
+        "Total Blocked Async I/O Requests",
+        "Total CGI Requests",
+        "Total Rejected Async I/O Requests",
+    ],
+};
+
+/// One counter for each method of HTTP; their sum is the rate of all requests.
+const METHODS: [&str; 16] = [
+    "Options Requests/sec",
+    "Get Requests/sec",
+    "Post Requests/sec",
+    "Head Requests/sec",
+    "Put Requests/sec",
+    "Delete Requests/sec",
+    "Trace Requests/sec",
+    "Move Requests/sec",
+    "Copy Requests/sec",
+    "Mkcol Requests/sec",
+    "Propfind Requests/sec",
+    "Proppatch Requests/sec",
+    "Search Requests/sec",
+    "Lock Requests/sec",
+    "Unlock Requests/sec",
+    "Other Request Methods/sec",
+];
+
+fn all_requests(site: &Row) -> Value {
+    let counts = METHODS
+        .iter()
+        .map(|method| site.sample(method).map(|s| s.value));
+    Value::or_gap(counts.sum::<Option<u64>>())
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn chart(
+    id: &'static str,
+    context: &'static str,
+    family: &'static str,
+    title: &'static str,
+    units: &'static str,
+    priority: i32,
+    kind: ChartType,
+    dims: &'static [Dim<Row>],
+) -> ChartDef<Row> {
+    ChartDef {
+        type_id: "iis",
+        id,
+        context,
+        family,
+        title,
+        units,
+        priority,
+        kind,
+        dims,
+        ..ChartDef::LINE
+    }
+}
+
+pub(super) static SITE_CHARTS: [ChartDef<Row>; 18] = [
+    chart(
+        "website_{}_traffic",
+        "iis.website_traffic",
+        "traffic",
+        "Website traffic",
+        "bytes/s",
+        21002,
+        ChartType::Area,
+        &[
+            dim("received").incremental(|s: &Row| s.raw("Total Bytes Received")),
+            dim("sent")
+                .scale(-1, 1)
+                .incremental(|s: &Row| s.raw("Total Bytes Sent")),
+        ],
+    ),
+    chart(
+        "website_{}_ftp_file_transfer_rate",
+        "iis.website_ftp_file_transfer_rate",
+        "traffic",
+        "Website file transfer rate",
+        "files/s",
+        21003,
+        ChartType::Line,
+        &[
+            dim("received").incremental(|s: &Row| s.raw("Total Files Received")),
+            dim("sent")
+                .scale(-1, 1)
+                .incremental(|s: &Row| s.raw("Total Files Sent")),
+        ],
+    ),
+    chart(
+        "website_{}_active_connections_count",
+        "iis.website_active_connections_count",
+        "connections",
+        "Website active connections",
+        "connections",
+        21004,
+        ChartType::Line,
+        &[dim("active").absolute(|s: &Row| s.raw("Current Connections"))],
+    ),
+    chart(
+        "website_{}_connection_attempts_rate",
+        "iis.website_connection_attempts_rate",
+        "connections",
+        "Website connections attempts",
+        "attempts/s",
+        21005,
+        ChartType::Line,
+        &[dim("connection")
+            .incremental(|s: &Row| s.raw("Total Connection Attempts (all instances)"))],
+    ),
+    chart(
+        "website_{}_users_count",
+        "iis.website_users_count",
+        "requests",
+        "Website users with pending requests",
+        "users",
+        21006,
+        ChartType::Stacked,
+        &[
+            dim("anonymous").absolute(|s: &Row| s.raw("Current Anonymous Users")),
+            dim("non_anonymous").absolute(|s: &Row| s.raw("Current NonAnonymous Users")),
+        ],
+    ),
+    chart(
+        "website_{}_isapi_extension_requests_count",
+        "iis.website_isapi_extension_requests_count",
+        "requests",
+        "ISAPI extension requests",
+        "requests",
+        21007,
+        ChartType::Line,
+        &[dim("isapi").absolute(|s: &Row| s.raw("Current ISAPI Extension Requests"))],
+    ),
+    chart(
+        "website_{}_isapi_extension_requests_rate",
+        "iis.website_isapi_extension_requests_rate",
+        "requests",
+        "Website extensions request",
+        "requests/s",
+        21008,
+        ChartType::Line,
+        &[dim("isapi").incremental(|s: &Row| s.raw("Total ISAPI Extension Requests"))],
+    ),
+    chart(
+        "website_{}_errors_rate",
+        "iis.website_errors_rate",
+        "requests",
+        "Website errors",
+        "errors/s",
+        21009,
+        ChartType::Stacked,
+        &[
+            dim("document_locked").incremental(|s: &Row| s.raw("Total Locked Errors")),
+            dim("document_not_found").incremental(|s: &Row| s.raw("Total Not Found Errors")),
+        ],
+    ),
+    chart(
+        "website_{}_logon_attempts_rate",
+        "iis.website_logon_attempts_rate",
+        "logon",
+        "Website logon attempts",
+        "attempts/s",
+        21010,
+        ChartType::Line,
+        &[dim("logon").incremental(|s: &Row| s.raw("Total Logon Attempts"))],
+    ),
+    chart(
+        "website_{}_uptime",
+        "iis.website_uptime",
+        "uptime",
+        "Website uptime",
+        "seconds",
+        21011,
+        ChartType::Line,
+        &[dim("uptime").absolute(|s: &Row| s.raw("Service Uptime"))],
+    ),
+    chart(
+        "website_{}_requests_rate",
+        "iis.website_requests_rate",
+        "requests",
+        "Website requests rate",
+        "requests/s",
+        21000,
+        ChartType::Line,
+        &[dim("requests").incremental(|s: &Row| all_requests(s))],
+    ),
+    chart(
+        "website_{}_requests_by_type_rate",
+        "iis.website_requests_by_type_rate",
+        "requests",
+        "Website requests rate",
+        "requests/s",
+        21001,
+        ChartType::Stacked,
+        &[
+            dim("options").incremental(|s: &Row| s.raw("Options Requests/sec")),
+            dim("get").incremental(|s: &Row| s.raw("Get Requests/sec")),
+            dim("post").incremental(|s: &Row| s.raw("Post Requests/sec")),
+            dim("head").incremental(|s: &Row| s.raw("Head Requests/sec")),
+            dim("put").incremental(|s: &Row| s.raw("Put Requests/sec")),
+            dim("delete").incremental(|s: &Row| s.raw("Delete Requests/sec")),
+            dim("trace").incremental(|s: &Row| s.raw("Trace Requests/sec")),
+            dim("move").incremental(|s: &Row| s.raw("Move Requests/sec")),
+            dim("copy").incremental(|s: &Row| s.raw("Copy Requests/sec")),
+            dim("mkcol").incremental(|s: &Row| s.raw("Mkcol Requests/sec")),
+            dim("propfind").incremental(|s: &Row| s.raw("Propfind Requests/sec")),
+            dim("proppatch").incremental(|s: &Row| s.raw("Proppatch Requests/sec")),
+            dim("search").incremental(|s: &Row| s.raw("Search Requests/sec")),
+            dim("lock").incremental(|s: &Row| s.raw("Lock Requests/sec")),
+            dim("unlock").incremental(|s: &Row| s.raw("Unlock Requests/sec")),
+            dim("other").incremental(|s: &Row| s.raw("Other Request Methods/sec")),
+        ],
+    ),
+    chart(
+        "iis_site_{}_blocked_async_io",
+        "iis.website_blocked_async_io_requests",
+        "requests",
+        "Website blocked async I/O requests",
+        "requests",
+        25000,
+        ChartType::Line,
+        &[dim("blocked").absolute(|s: &Row| s.raw("Current Blocked Async I/O Requests"))],
+    ),
+    chart(
+        "iis_site_{}_cgi_requests",
+        "iis.website_cgi_requests",
+        "requests",
+        "Website active CGI requests",
+        "requests",
+        25001,
+        ChartType::Line,
+        &[dim("active").absolute(|s: &Row| s.raw("Current CGI Requests"))],
+    ),
+    chart(
+        "iis_site_{}_users_total",
+        "iis.website_users_total_rate",
+        "users",
+        "Website total user counts",
+        "users/s",
+        25002,
+        ChartType::Line,
+        &[
+            dim("anonymous").incremental(|s: &Row| s.raw("Total Anonymous Users")),
+            dim("non_anonymous").incremental(|s: &Row| s.raw("Total NonAnonymous Users")),
+        ],
+    ),
+    chart(
+        "iis_site_{}_blocked_async_io_total",
+        "iis.website_blocked_async_io_requests_rate",
+        "requests",
+        "Website total blocked async I/O requests",
+        "requests/s",
+        25003,
+        ChartType::Line,
+        &[dim("requests").incremental(|s: &Row| s.raw("Total Blocked Async I/O Requests"))],
+    ),
+    chart(
+        "iis_site_{}_cgi_requests_total",
+        "iis.website_cgi_requests_rate",
+        "requests",
+        "Website CGI requests",
+        "requests/s",
+        25004,
+        ChartType::Line,
+        &[dim("requests").incremental(|s: &Row| s.raw("Total CGI Requests"))],
+    ),
+    chart(
+        "iis_site_{}_rejected_async_io_total",
+        "iis.website_rejected_async_io_requests_rate",
+        "requests",
+        "Website rejected async I/O requests",
+        "requests/s",
+        25006,
+        ChartType::Line,
+        &[dim("requests").incremental(|s: &Row| s.raw("Total Rejected Async I/O Requests"))],
+    ),
+];

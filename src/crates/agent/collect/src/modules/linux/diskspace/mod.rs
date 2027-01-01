@@ -412,7 +412,7 @@ struct Diskspace {
     both: Arc<Both>,
     env: Env,
     table: Table<Usage>,
-    prober: Arc<Prober>,
+    prober: Arc<Prober<dyn Filesystems>>,
     patience: Duration,
     mounts: Vec<Mount>,
     read_at: Option<Duration>,
@@ -649,7 +649,7 @@ impl Module for Diskspace {
 /// The part of the thread of the slow mount points.
 struct Slow {
     both: Arc<Both>,
-    prober: Arc<Prober>,
+    prober: Arc<Prober<dyn Filesystems>>,
     patience: Duration,
 }
 

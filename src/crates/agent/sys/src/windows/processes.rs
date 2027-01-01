@@ -117,35 +117,44 @@ struct ThreadRecord {
 }
 
 /// A buffer for a call that fills it with a structure and the texts to which that points.
+#[derive(Debug)]
 struct Answer {
-    /// Aligned for every structure.
+    /// Aligned for every structure. Behind the last answer is what was there before.
     words: Vec<u64>,
 }
 
 impl Answer {
+    fn with_room(size: usize) -> Self {
+        Self {
+            words: vec![0; size.div_ceil(size_of::<u64>())],
+        }
+    }
+
     /// Calls `ask` with an address, a size and a place for the needed size, until there is room.
-    fn of(
-        size: usize,
+    fn fill(
+        &mut self,
         mut ask: impl FnMut(*mut core::ffi::c_void, u32, *mut u32) -> NTSTATUS,
-    ) -> io::Result<Self> {
+    ) -> io::Result<()> {
         const LARGEST: usize = 256 << 20;
-        let mut words = vec![0u64; size.div_ceil(size_of::<u64>())];
         loop {
-            let size = size_of_val(words.as_slice());
+            let size = size_of_val(self.words.as_slice());
             let mut needed = 0;
             let status = ask(
-                words.as_mut_ptr().cast(),
+                self.words.as_mut_ptr().cast(),
                 u32::try_from(size).unwrap_or(u32::MAX),
                 &raw mut needed,
             );
             match status {
-                0.. => return Ok(Self { words }),
+                0.. => return Ok(()),
                 STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL | STATUS_BUFFER_OVERFLOW
                     if size < LARGEST =>
                 {
                     // processes can start between two calls
-                    let wanted = (needed as usize + (needed as usize >> 3)).max(size * 2);
-                    words.resize(wanted.div_ceil(size_of::<u64>()), 0);
+                    let wanted = match needed as usize {
+                        needed if needed > size => needed + needed / 8,
+                        _ => size * 2,
+                    };
+                    *self = Self::with_room(wanted);
                 }
                 _ => {
                     // SAFETY: always safe to call
@@ -191,51 +200,70 @@ impl Answer {
     }
 }
 
-/// Shows each process to `visit` with what Windows told and its place there, until that returns `true`.
-fn find(mut visit: impl FnMut(&Answer, usize, &Record) -> bool) -> io::Result<()> {
-    let answer = Answer::of(512 << 10, |buffer, size, needed| {
-        // SAFETY: the buffer has the size that is given
-        unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer, size, needed) }
-    })?;
-    let mut offset = 0;
-    // SAFETY: the structure has only numbers and pointers
-    while let Some(record) = unsafe { answer.read::<Record>(offset) } {
-        if visit(&answer, offset, &record) || record.NextEntryOffset == 0 {
-            break;
-        }
-        offset += record.NextEntryOffset as usize;
+/// The list of all processes. Who asks again and again keeps it: with many processes, finding out how much room the answer
+/// takes costs as much as the answer.
+#[derive(Debug)]
+pub struct ProcessList(Answer);
+
+impl Default for ProcessList {
+    fn default() -> Self {
+        Self(Answer::with_room(512 << 10))
     }
-    Ok(())
 }
 
-/// All processes, the idle process (0) and the kernel (4) too.
+impl ProcessList {
+    /// Shows each process to `visit` with what Windows told and its place there, until that returns `true`.
+    fn find(&mut self, mut visit: impl FnMut(&Answer, usize, &Record) -> bool) -> io::Result<()> {
+        let Self(answer) = self;
+        answer.fill(|buffer, size, needed| {
+            // SAFETY: the buffer has the size that is given
+            unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer, size, needed) }
+        })?;
+        let mut offset = 0;
+        // SAFETY: the structure has only numbers and pointers
+        while let Some(record) = unsafe { answer.read::<Record>(offset) } {
+            if visit(answer, offset, &record) || record.NextEntryOffset == 0 {
+                break;
+            }
+            offset += record.NextEntryOffset as usize;
+        }
+        Ok(())
+    }
+
+    /// All processes now, the idle process (0) and the kernel (4) too.
+    pub fn read(&mut self) -> io::Result<Vec<Process>> {
+        let mut processes = Vec::new();
+        self.find(|answer, _, record| {
+            processes.push(Process {
+                // these are numbers in the size of a pointer
+                id: record.UniqueProcessId as u32,
+                parent: record.InheritedFromUniqueProcessId as u32,
+                started: record.CreateTime,
+                name: answer.text(&record.ImageName),
+                threads: record.NumberOfThreads,
+                handles: record.HandleCount,
+                user: record.UserTime,
+                system: record.KernelTime,
+                page_faults: record.PageFaultCount,
+                hard_faults: record.HardFaultCount,
+                virtual_size: record.VirtualSize as u64,
+                working_set: record.WorkingSetSize as u64,
+                private_working_set: record.WorkingSetPrivateSize,
+                committed: record.PagefileUsage as u64,
+                read_operations: record.ReadOperationCount,
+                write_operations: record.WriteOperationCount,
+                read_bytes: record.ReadTransferCount,
+                written_bytes: record.WriteTransferCount,
+            });
+            false
+        })?;
+        Ok(processes)
+    }
+}
+
+/// [`ProcessList::read`] for those who ask once.
 pub fn processes() -> io::Result<Vec<Process>> {
-    let mut processes = Vec::new();
-    find(|answer, _, record| {
-        processes.push(Process {
-            // these are numbers in the size of a pointer
-            id: record.UniqueProcessId as u32,
-            parent: record.InheritedFromUniqueProcessId as u32,
-            started: record.CreateTime,
-            name: answer.text(&record.ImageName),
-            threads: record.NumberOfThreads,
-            handles: record.HandleCount,
-            user: record.UserTime,
-            system: record.KernelTime,
-            page_faults: record.PageFaultCount,
-            hard_faults: record.HardFaultCount,
-            virtual_size: record.VirtualSize as u64,
-            working_set: record.WorkingSetSize as u64,
-            private_working_set: record.WorkingSetPrivateSize,
-            committed: record.PagefileUsage as u64,
-            read_operations: record.ReadOperationCount,
-            write_operations: record.WriteOperationCount,
-            read_bytes: record.ReadTransferCount,
-            written_bytes: record.WriteTransferCount,
-        });
-        false
-    })?;
-    Ok(processes)
+    ProcessList::default().read()
 }
 
 /// The ids of the threads of this process. Windows lists those of all processes, so it is some work, but the list that it
@@ -243,7 +271,7 @@ pub fn processes() -> io::Result<Vec<Process>> {
 pub(super) fn thread_ids() -> io::Result<Vec<u32>> {
     let own = std::process::id() as usize;
     let mut ids = Vec::new();
-    find(|answer, offset, record| {
+    ProcessList::default().find(|answer, offset, record| {
         if record.UniqueProcessId != own {
             return false;
         }
@@ -271,7 +299,8 @@ pub(super) fn open(process: u32) -> io::Result<OwnedHandle> {
 /// [`super::enable_debug_privilege`].
 pub fn command_line(process: u32) -> io::Result<String> {
     let process = open(process)?;
-    let answer = Answer::of(1024, |buffer, size, needed| {
+    let mut answer = Answer::with_room(1024);
+    answer.fill(|buffer, size, needed| {
         // SAFETY: the process is open, and the buffer has the size that is given
         unsafe {
             NtQueryInformationProcess(
@@ -339,6 +368,20 @@ mod tests {
         assert!(crate::windows::account_of(&user).is_ok());
         drop(child.stdin.take());
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_list_grows_once_and_is_read_again() {
+        let mut list = ProcessList(Answer::with_room(8));
+        let has_own = |all: &[Process]| all.iter().any(|p| p.id == std::process::id());
+        assert!(has_own(&list.read().unwrap()));
+        let room = list.0.words.len();
+        assert!(room > 1000);
+        for _ in 0..3 {
+            assert!(has_own(&list.read().unwrap()));
+        }
+        // not twice as large, for the same list
+        assert!(list.0.words.len() < room * 2);
     }
 
     #[test]

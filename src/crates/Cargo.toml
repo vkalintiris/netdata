@@ -404,6 +404,7 @@ siphasher = "1"
 static_assertions = "1.1"
 walkdir = "2.5"
 windows-sys = { version = "0.61", default-features = false }
+wmi = { version = "0.18", default-features = false }
 
 # External crates: NetFlow only.
 

@@ -1,0 +1,58 @@
+memory|vm_memory_physical 20020 line [bytes] assigned=100*1048576/1 | VM assigned memory
+memory|vm_memory_physical_guest_visible 20030 line [bytes] visible=101*1048576/1 available=102*1048576/1 | VM guest visible memory
+memory|vm_memory_pressure_current 20040 line [percentage] pressure=103*1/1 | VM Memory Pressure
+memory|vm_memory_pressure_limits 20045 line [percentage] max=104*1/1 min=105*1/1 | VM memory pressure limits
+memory|vm_memory_operations 20046 line [operations/s] add=106*1/1+ remove=107*-1/1+ | VM dynamic memory operations
+memory|vm_memory_added_removed 20047 area [bytes/s] added=108*1048576/1+ removed=109*-1048576/1+ | VM dynamic memory adjustments
+vid_partition|vm_vid_physical_pages_allocated 20050 line [pages] allocated=100*1/1 | VM physical pages allocated
+vid_partition|vm_vid_remote_physical_pages 20060 line [pages] remote_physical=101*1/1 | VM physical pages not allocated from the preferred NUMA node
+vid_partition|vm_vid_preferred_numa_node 20065 line [node] index=102*1/1 | VM preferred NUMA node index
+health|hyperv_health_status 20170 stacked [vms] ok=100*1/1 critical=101*1/1 | Virtual machines health status
+root_partition|root_partition_device_space_pages 20700 line [pages] 4K=100*1/1 2M=101*1/1 1G=102*1/1 | Root partition device space pages
+root_partition|root_partition_gpa_space_pages 20690 line [pages] 4K=103*1/1 2M=104*1/1 1G=105*1/1 | Root partition GPA space pages
+root_partition|root_partition_gpa_space_modifications 20710 line [modifications/s] gpa=106*1/1+ | Root partition GPA space modifications
+root_partition|root_partition_attached_devices 20640 line [devices] attached=107*1/1 | Root partition attached devices
+root_partition|root_partition_deposited_pages 20680 line [pages] gpa=108*1/1 | Root partition deposited pages
+root_partition|root_partition_device_dma_errors 20650 line [requests] illegal_dma=109*1/1 | Root partition illegal DMA requests
+root_partition|root_partition_device_interrupt_errors 20660 line [requests] illegal_interrupt=110*1/1 | Root partition illegal interrupt requests
+root_partition|root_partition_device_interrupt_mappings 20720 line [mappings] mappings=111*1/1 | Root partition device interrupt mappings
+root_partition|root_partition_device_interrupt_throttle_events 20670 line [events] throttling=112*1/1 | Root partition throttled interrupts
+root_partition|root_partition_gpa_pages 20730 line [pages] gpa=113*1/1 | Root partition GPA pages
+root_partition|root_partition_io_tlb_flush_cost 20740 line [ns] cost=114*1/1 | Root partition I/O TLB flush cost
+root_partition|root_partition_io_tlb_flush 20600 line [flushes/s] gpa=115*1/1+ | Root partition flushes of I/O TLBs
+root_partition|root_partition_address_space 20630 line [address spaces] address_spaces=116*1/1 | Root partition address spaces in the virtual TLB
+root_partition|root_partition_recommended_virtual_tlb_size 20750 line [pages] recommended=117*1/1 | Root partition recommended virtual TLB size
+root_partition|root_partition_skipped_timer_ticks 20760 line [ticks] skipped=118*1/1 | Root partition skipped timer ticks
+root_partition|root_partition_virtual_tlb_pages 20620 line [pages] used=119*1/1 | Root partition pages used by the virtual TLB
+root_partition|root_partition_virtual_tlb_flush_entries 20610 line [flushes/s] flushes=120*1/1+ | Root partition flushes of entire virtual TLB
+storage_device|vm_storage_device_operations 20160 line [operations/s] read=100*1/1+ write=101*-1/1+ | VM storage device IOPS
+storage_device|vm_storage_device_bytes 20140 area [bytes/s] read=102*1/1+ write=103*-1/1+ | VM storage device IO
+storage_device|vm_storage_device_errors 20150 line [errors/s] errors=104*1/1+ | VM storage device errors
+storage_device|vm_storage_device_queue_length 20161 line [requests] device=105*1/1 lower=106*1/1 | VM storage device queue length
+storage_device|vm_storage_device_latency 20162 line [seconds] device=107*1/1000000 lower=108*1/1000000 | VM storage device latency
+storage_device|vm_storage_device_throughput 20163 line [transfers/s] throughput=109*1/1+ | VM storage device throughput
+storage_device|vm_storage_device_normalized_throughput 20164 line [transfers] normalized=110*1/1 | VM storage device normalized throughput
+storage_device|vm_storage_device_io_quota_replenishment_rate 20165 line [quota] replenishment=111*1/1 | VM storage device IO quota replenishment rate
+switch|vswitch_total_traffic 20390 line [kilobits/s] total=100*8/1000+ | Virtual switch total traffic
+switch|vswitch_traffic 20400 area [kilobits/s] received=101*8/1000+ sent=102*-8/1000+ | Virtual switch traffic
+switch|vswitch_total_packets 20395 line [packets/s] total=103*1/1+ | Virtual switch total packets
+switch|vswitch_packets 20410 line [packets/s] received=104*1/1+ sent=105*-1/1+ | Virtual switch packets
+switch|vswitch_directed_packets 20440 line [packets/s] received=106*1/1+ sent=107*-1/1+ | Virtual switch directed packets
+switch|vswitch_broadcast_packets 20420 line [packets/s] received=108*1/1+ sent=109*-1/1+ | Virtual switch broadcast packets
+switch|vswitch_multicast_packets 20430 line [packets/s] received=110*1/1+ sent=111*-1/1+ | Virtual switch multicast packets
+switch|vswitch_dropped_packets 20460 line [drops/s] incoming=112*1/1+ outgoing=113*-1/1+ | Virtual switch dropped packets
+switch|vswitch_extensions_dropped_packets 20470 line [drops/s] incoming=114*1/1+ outgoing=115*-1/1+ | Virtual switch extensions dropped packets
+switch|vswitch_packets_flooded 20450 line [packets/s] flooded=116*1/1+ | Virtual switch flooded packets
+switch|vswitch_learned_mac_addresses 20470 line [mac addresses/s] learned=117*1/1+ | Virtual switch learned MAC addresses
+switch|vswitch_purged_mac_addresses 20480 line [mac addresses/s] purged=118*1/1+ | Virtual switch purged MAC addresses
+switch|vswitch_send_channel_moves 20490 line [moves/s] moves=119*1/1+ | Virtual switch send channel moves
+switch|vswitch_vmq_moves 20500 line [moves/s] moves=120*1/1+ | Virtual switch VMQ moves
+network_adapter|vm_net_interface_packets_dropped 20130 line [drops/s] incoming=100*1/1+ outgoing=101*-1/1+ | VM interface packets dropped
+network_adapter|vm_net_interface_packets 20090 line [packets/s] received=102*1/1+ sent=103*-1/1+ | VM interface packets
+network_adapter|vm_net_interface_traffic 20070 area [kilobits/s] received=104*8/1000+ sent=105*-8/1000+ | VM interface traffic
+network_adapter|vm_net_interface_ipsec_traffic 20080 area [kilobits/s] received=106*8/1000+ sent=107*-8/1000+ | VM interface IPSec traffic
+network_adapter|vm_net_interface_directed_packets 20120 line [packets/s] received=108*1/1+ sent=109*-1/1+ | VM interface directed packets
+network_adapter|vm_net_interface_broadcast_packets 20100 line [packets/s] received=110*1/1+ sent=111*-1/1+ | VM interface broadcast
+network_adapter|vm_net_interface_multicast_packets 20110 line [packets/s] received=112*1/1+ sent=113*-1/1+ | VM interface multicast
+processor|vm_cpu_usage 20000 area [percentage] usage=100*1/100000+ | VM CPU usage
+processor|vm_cpu_usage_by_run_context 20010 stacked [percentage] guest=101*1/100000+ hypervisor=102*1/100000+ remote=103*1/100000+ | VM CPU usage by run context

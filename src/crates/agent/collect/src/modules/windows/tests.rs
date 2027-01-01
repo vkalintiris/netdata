@@ -45,7 +45,10 @@ const OF_C: &[(&str, bool, u32)] = &[
 #[test]
 fn modules_have_the_options_of_c_in_its_order() {
     let mut of_c = OF_C.iter();
-    for module in ALL.iter().filter(|m| m.plugin == "windows.plugin") {
+    // one of C may be several of ours, which share its option and its section
+    let ours = ALL.iter().filter(|m| m.plugin == "windows.plugin");
+    for same in ours.collect::<Vec<_>>().chunk_by(|a, b| a.name == b.name) {
+        let module = same[0];
         let name = module.name;
         let Some((_, enabled, every)) = of_c.find(|(of_c, ..)| *of_c == name) else {
             panic!("{name} is no module of C, or not at its place");

@@ -168,7 +168,7 @@ struct Mounts {
     config: Config,
     table: Table<Sizes>,
     points: Devices<PathBuf, Point>,
-    prober: Prober,
+    prober: Prober<dyn Filesystems>,
     patience: Duration,
     list: fn() -> io::Result<Vec<Mount>>,
 }
@@ -265,7 +265,7 @@ impl Module for Mounts {
                     // a file system that is read only from the start is full by design
                     None if mount.read_only && point.made_for.is_none() => continue,
                     None => {
-                        let ask: Ask<Sizes> = |fs, path| fs.sizes(path);
+                        let ask: Ask<dyn Filesystems, Sizes> = |fs, path| fs.sizes(path);
                         match prober.call(&mount.point, ask) {
                             Some(call) => call.wait(Instant::now() + *patience),
                             None => Wait::Unasked,

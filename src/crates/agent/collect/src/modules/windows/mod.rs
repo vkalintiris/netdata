@@ -30,15 +30,44 @@
 //! own, which the tests reach everywhere, and the calls with the `Collector` into one file behind `#[cfg(windows)]`; its
 //! line in [`ALL`] gets the same attribute. What may hang gets a thread: [`Env::spawn`], or another `thread` in the entry.
 
-// for printers, queues and paging files; take the attribute away with the first of them
-#[cfg_attr(windows, allow(dead_code))]
+mod ad;
+mod adcs;
+mod adfs;
+mod aspnet;
+mod dns;
+mod exchange;
+mod fsrm;
+mod http_queues;
+mod hyperv;
+mod iis;
+mod memory;
+mod msmq;
 mod names;
+mod netframework;
+mod network;
+mod nps;
+mod numa;
 mod objects;
+mod pagefile;
+mod power_supply;
+mod printers;
 mod processes;
+mod processor;
 #[cfg(windows)]
 mod ram;
+mod sensors;
+mod services;
+#[cfg(windows)]
+mod services_and_devices;
+mod smb;
+mod smb_client;
+mod storage;
+mod summed;
+mod tables;
+mod terminal_services;
 #[cfg(test)]
 mod tests;
+mod thermal_zone;
 mod uptime;
 
 use std::sync::Arc;
@@ -64,8 +93,42 @@ pub const ALL: &[ModuleDef] = &[
     uptime::MODULE,
     #[cfg(windows)]
     ram::MODULE,
+    #[cfg(windows)]
+    services_and_devices::POWER_SUPPLY,
+    #[cfg(windows)]
+    services_and_devices::SENSORS,
+    #[cfg(windows)]
+    services_and_devices::SERVICES,
+    #[cfg(windows)]
+    printers::MODULE,
     processes::MODULE,
+    processor::MODULE,
+    memory::MODULE,
+    storage::DISKS,
+    storage::VOLUMES,
+    network::MODULE,
+    #[cfg(windows)]
+    smb::MODULE,
+    smb_client::MODULE,
+    terminal_services::MODULE,
+    dns::MODULE,
     objects::MODULE,
+    hyperv::MODULE,
+    thermal_zone::MODULE,
+    iis::MODULE,
+    http_queues::MODULE,
+    netframework::MODULE,
+    ad::MODULE,
+    adcs::MODULE,
+    adfs::MODULE,
+    exchange::MODULE,
+    msmq::MODULE,
+    numa::MODULE,
+    aspnet::MODULE,
+    pagefile::MODULE,
+    nps::MODULE,
+    #[cfg(windows)]
+    fsrm::MODULE,
     #[cfg(windows)]
     idlejitter::MODULE,
 ];
@@ -150,6 +213,8 @@ pub struct Shared {
     perflib: Arc<Perflib>,
     /// The rows of the Function `network-interfaces`.
     pub network_interfaces: NetworkInterfaces,
+    /// The rows of the Function `fsrm-quotas`.
+    pub fsrm_quotas: fsrm::Published,
     /// What the counters are in a test, on every system.
     #[cfg(test)]
     machine: nd_collect_framework::perf::Fake,
@@ -160,7 +225,8 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             perflib: Perflib::of_this_machine(),
-            network_interfaces: NetworkInterfaces::default(),
+            network_interfaces: NetworkInterfaces::of_windows(),
+            fsrm_quotas: Default::default(),
         }
     }
 }
@@ -173,7 +239,8 @@ impl Default for Shared {
         machine.set([]);
         Self {
             perflib: Perflib::new(machine.clone()),
-            network_interfaces: NetworkInterfaces::default(),
+            network_interfaces: NetworkInterfaces::of_windows(),
+            fsrm_quotas: Default::default(),
             machine,
         }
     }
@@ -194,4 +261,9 @@ pub fn variables_of_children(_: &dyn Options) -> Vec<(String, String)> {
 
 /// Registers the Functions of the modules that are not switched off.
 #[cfg(windows)]
-pub fn register_functions(_setup: &Arc<Setup>, _host: &HostFunctions, _hostname: &str) {}
+pub fn register_functions(setup: &Arc<Setup>, host: &HostFunctions, hostname: &str) {
+    if network::MODULE.is_on(&*setup.options) {
+        crate::register_network_interfaces(host, setup, hostname.to_owned());
+    }
+    fsrm::register(setup, host, hostname);
+}

@@ -341,7 +341,8 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
         make_private(&file).unwrap();
-        assert_eq!(access(&file), PRIVATE);
+        // where the directory above inherits too, Windows adds the mark AI, which changes nothing for a protected list
+        assert_eq!(access(&file).replacen("D:PAI", "D:P", 1), PRIVATE);
         let missing = make_private(&dir.path().join("missing")).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     }

@@ -62,7 +62,7 @@ mod tests {
     fn charts_add_up_to_what_the_machine_has() {
         let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
         rig.collect().unwrap();
-        assert_eq!(rig.recorder.live(), ["system.ram", "mem.swap"]);
+        assert_eq!(rig.recorder.live(), ["mem.swap", "system.ram"]);
         for (chart, total) in [
             ("system.ram", nd_sys::physical_memory()),
             ("mem.swap", nd_sys::windows::commit().unwrap().total),

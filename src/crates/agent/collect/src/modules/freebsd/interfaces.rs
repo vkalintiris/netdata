@@ -370,6 +370,7 @@ impl Interface {
                 multicast: of("net.packets", "multicast_received"),
                 drops_inbound: of("net.drops", "inbound"),
                 drops_outbound: of("net.drops", "outbound"),
+                ..Traffic::default()
             });
             self.traffic_of = Some(self.charts.generation());
         }
@@ -393,6 +394,7 @@ impl Interface {
             speed: last.speed.map(|bits| bits / 1_000_000),
             mtu: Some(last.counters.mtu.into()),
             traffic: self.traffic.clone(),
+            friendly_name: None,
         })
     }
 }

@@ -554,6 +554,7 @@ impl Interface {
             multicast: of(packets, "multicast"),
             drops_inbound: of(drops, "inbound"),
             drops_outbound: of(drops, "outbound"),
+            ..Traffic::default()
         }
     }
 
@@ -582,6 +583,7 @@ impl Interface {
             speed: last.speed,
             mtu: last.mtu,
             traffic: self.traffic.clone(),
+            friendly_name: None,
         })
     }
 }
