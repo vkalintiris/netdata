@@ -287,6 +287,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, other) = (dir.path().join("file"), dir.path().join("other"));
         std::fs::write(&other, "").unwrap();
+        // `AI`, that Windows passed the entries on, is there or not, by where the directory is
+        let access = |path| access(path).replacen("D:AI", "D:", 1);
         let usual = access(&other);
         for (asked, expected) in [
             (Access::Kept, usual.as_str()),

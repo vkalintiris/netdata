@@ -143,7 +143,8 @@ fn plugin() -> ! {
                     Function::new("slow", "Works until nobody waits", |call| {
                         while !call.is_over() {
                             call.progress(1, 10);
-                            std::thread::sleep(Duration::from_millis(20));
+                            // it sees the end of its time before the timer that answers for it
+                            std::thread::sleep(Duration::from_micros(50));
                         }
                         Answer::json("{}", 0)
                     }),

@@ -322,6 +322,7 @@ impl Answering {
     async fn answer(&self, context: FunctionCallContext, call: &FunctionCall) -> Answer {
         let cancelled = context.cancellation.clone();
         let deadline = context.deadline.clone();
+        let too_late = || Answer::error(504, "the Function took too long");
         let (answer, shop) = (self.answer.clone(), self.shop.clone());
         let state = Arc::new(Mutex::new(Work::Waits));
         let own_state = state.clone();
@@ -352,12 +353,18 @@ impl Answering {
             // First whether the call is over: a function that saw it may have returned with half of its work.
             biased;
             () = cancelled.cancelled() => Answer::error(499, "the call was cancelled"),
-            () = over(deadline) => {
+            () = over(deadline.clone()) => {
                 // the function that answers sees it at its next look
                 cancelled.cancel();
-                Answer::error(504, "the Function took too long")
+                too_late()
             }
-            answer = work => return answer,
+            answer = work => {
+                // the timer of `over` can be a little late
+                if Instant::now() < deadline.get() {
+                    return answer;
+                }
+                return too_late();
+            }
         };
         tokio::spawn(self.shop.clone().look_after(call.name.clone(), state));
         early
