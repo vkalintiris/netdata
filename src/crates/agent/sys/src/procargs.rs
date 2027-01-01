@@ -136,6 +136,14 @@ mod tests {
         let whole = answer(2, "/bin/a", &["a", "b"]);
         assert_eq!(parse(&whole[..whole.len() - 1]).unwrap().arguments, b"");
         assert_eq!(parse(&whole[..6]), None);
+        // cut anywhere: never more than the arguments
+        let whole = answer(1, "/bin/a", &["x", "SECRET=s"]);
+        for size in 0..whole.len() {
+            let cut = parse(&whole[..size]);
+            assert!(
+                cut.is_none_or(|found| found.arguments.is_empty() || found.arguments == b"x\0")
+            );
+        }
         for answer in [&b""[..], &[1, 0], &[0; 4], &[0; 40]] {
             assert_eq!(parse(answer), None);
         }

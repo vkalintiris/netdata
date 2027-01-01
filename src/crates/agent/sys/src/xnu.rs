@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Two answers of the kernel of macOS about a process, read from their bytes: a socket (`struct socket_fdinfo` of
-//! `sys/proc_info.h`) and the arguments (`KERN_PROCARGS2`). It needs no system, so its tests run everywhere.
+//! What the kernel of macOS answers about a socket of a process (`struct socket_fdinfo` of `sys/proc_info.h`), read
+//! from its bytes. It needs no system, so its tests run everywhere.
 //!
-//! The kernel may give less than asked for, and the bytes of the arguments are whatever the process has in its memory:
-//! no length is trusted.
+//! The kernel may give less than asked for: no length is trusted.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -123,42 +122,6 @@ fn without_scope(mut address: [u8; 16]) -> Ipv6Addr {
     address.into()
 }
 
-/// The arguments from the value of `KERN_PROCARGS2`, each with a zero at its end, and no more than `limit` bytes.
-///
-/// The value is the number of arguments, the path of the program, zeros up to a multiple of eight, the arguments, and
-/// then the environment with no mark in between. So exactly as many strings are taken as there are arguments, empty ones
-/// too. `None` when the value does not look like that: then nothing of it is shown.
-///
-/// A process that writes over its own arguments changes where they end; `ps` has no other way either.
-pub fn arguments(value: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let (count, rest) = value.split_first_chunk()?;
-    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
-    let path = rest.iter().position(|byte| *byte == 0)?;
-    // without a path this is the end of a value that did not fit
-    if count == 0 || path == 0 {
-        return None;
-    }
-    // the first argument may be empty, so the zeros before it cannot just be skipped
-    let first = (path + 1).next_multiple_of(8);
-    if rest.get(path..first)?.iter().any(|byte| *byte != 0) {
-        return None;
-    }
-    let mut strings = rest.get(first..)?.split_inclusive(|byte| *byte == 0);
-    let mut arguments = Vec::new();
-    for _ in 0..count {
-        // a string without its zero is not whole
-        let Some(string) = strings.next().filter(|string| string.ends_with(&[0])) else {
-            break;
-        };
-        arguments.extend_from_slice(string);
-        if arguments.len() >= limit {
-            arguments.truncate(limit);
-            break;
-        }
-    }
-    Some(arguments)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,55 +226,5 @@ mod tests {
         let mut anonymous = good.clone();
         put(&mut anonymous, 160, &0u64.to_ne_bytes());
         assert_eq!(socket(&anonymous), None);
-    }
-
-    /// A value of `KERN_PROCARGS2`: the path, its padding, and the strings.
-    fn value(count: i32, path: &str, strings: &[&str]) -> Vec<u8> {
-        let mut value = count.to_ne_bytes().to_vec();
-        value.extend(path.bytes());
-        value.resize(4 + (path.len() + 1).next_multiple_of(8), 0);
-        for string in strings {
-            value.extend(string.bytes());
-            value.push(0);
-        }
-        value
-    }
-
-    #[test]
-    fn arguments_end_at_their_number() {
-        let of = |count, path, strings: &[&str]| arguments(&value(count, path, strings), 100);
-        let environment = "SECRET=1";
-        for (count, strings, expected) in [
-            (2, &["sleep", "5", environment][..], &b"sleep\x005\0"[..]),
-            (2, &["", "5", environment], b"\x005\0"),
-            (4, &["", "", "a", "", environment], b"\0\0a\0\0"),
-            (1, &["", environment], b"\0"),
-        ] {
-            for path in ["/bin/x", "/bin/seven!", "/bin/eight!!"] {
-                assert_eq!(of(count, path, strings).as_deref(), Some(expected));
-            }
-        }
-        // fewer strings than it says
-        assert_eq!(of(9, "/bin/x", &["a"]).as_deref(), Some(&b"a\0"[..]));
-    }
-
-    #[test]
-    fn a_value_that_looks_otherwise_gives_nothing() {
-        let good = value(1, "/bin/x", &["x", "SECRET=1"]);
-        assert_eq!(arguments(&good, 100).as_deref(), Some(&b"x\0"[..]));
-        // cut anywhere: never more than the arguments
-        for size in 0..good.len() {
-            let cut = arguments(&good[..size], 100);
-            assert!(cut.is_none_or(|found| found.is_empty() || found == b"x\0"));
-        }
-        // the end of a value that did not fit has no path
-        assert_eq!(arguments(&[1, 0, 0, 0, 0, 0, 0, 0, b'S', 0], 100), None);
-        // no zeros up to the multiple of eight
-        assert_eq!(arguments(b"\x01\0\0\0/x\0SECRET=1\0", 100), None);
-        for count in [0, -1] {
-            assert_eq!(arguments(&value(count, "/bin/x", &["x"]), 100), None);
-        }
-        let long = value(2, "/bin/x", &["aaaa", "bbbb"]);
-        assert_eq!(arguments(&long, 3).as_deref(), Some(&b"aaa"[..]));
     }
 }

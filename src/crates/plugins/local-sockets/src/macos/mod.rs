@@ -7,9 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::sync::Arc;
 
+use nd_sys::macos::processes;
 use nd_sys::macos::sockets::{self, OpenSocket, Transport};
 
 use crate::by_process::{ByProcess, Holder, rank, state};
@@ -29,25 +31,25 @@ pub struct System {
 impl System {
     /// Looks at the descriptors of all processes.
     pub fn open(_host_prefix: &Path) -> Result<Self, Error> {
-        let mut pids = sockets::pids().map_err(Error::Processes)?;
-        pids.sort_unstable_by_key(|pid| rank(*pid));
+        let mut all = processes::all().map_err(Error::Processes)?;
+        // the kernel is no process here
+        all.retain(|process| process.pid > 0);
+        all.sort_unstable_by_key(|process| rank(process.pid));
         let mut system = Self {
-            held: ByProcess::new(pids.len()),
+            held: ByProcess::new(all.len()),
             unknown: 0,
         };
-        for pid in pids {
-            match sockets::of_process(pid) {
+        for process in all {
+            match sockets::of_process(process.pid) {
                 Ok(found) => {
                     system.unknown += found.unknown;
-                    // a process that has ended since is left out
-                    if !found.open.is_empty()
-                        && let Ok(process) = sockets::process(pid)
-                    {
+                    if !found.open.is_empty() {
+                        let name = process.long_name();
                         let holder = Holder {
-                            pid,
-                            parent: process.parent,
+                            pid: process.pid,
+                            parent: process.parent.cast_unsigned(),
                             uid: process.uid,
-                            name: short(process.name),
+                            name: short(String::from_utf8_lossy(&name).into_owned()),
                             started: process.started,
                         };
                         system.held.add(holder, found.open, |socket| socket.id);
@@ -87,10 +89,14 @@ impl System {
     }
 }
 
-/// Those of the process, or else the path of its program, which the kernel tells to everybody.
+/// Those of the process, or else, when it is not sure which they are, the path of its program, which the kernel tells to
+/// everybody.
 fn arguments(pid: i32) -> Vec<u8> {
-    sockets::arguments(pid, crate::command_line::MAX)
-        .or_else(|_| sockets::program(pid))
+    let given = processes::arguments(pid).ok();
+    let given = given.filter(|arguments| !arguments.is_empty());
+    let program = || processes::path(pid).ok();
+    given
+        .or_else(|| program().map(|path| path.into_os_string().into_vec()))
         .unwrap_or_default()
 }
 

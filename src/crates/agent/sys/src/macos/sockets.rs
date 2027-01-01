@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The TCP and UDP sockets that processes have open, and what is shown of the process that has one. The kernel gives of
-//! the processes of other users only `process`, to root all. What a process is gone with gives an error.
+//! The TCP and UDP sockets that processes have open. Those of processes of other users take root. A process that has
+//! ended gives an error. Who the processes are, [`super::processes`] tells.
 
 use std::ffi::c_int;
-use std::{io, ptr};
+use std::io;
 
 use nix::errno::Errno;
 
-use super::{proc, sysctl};
+use super::proc;
 use crate::xnu;
 pub use crate::xnu::{OpenSocket, Transport};
 
-/// How often a list that grows meanwhile is asked for again.
-const TRIES: usize = 8;
-const PROC_ALL_PIDS: u32 = 1;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 
 /// The sockets of one process.
@@ -22,47 +19,6 @@ pub struct Sockets {
     pub open: Vec<OpenSocket>,
     /// Sockets that the kernel described in a form that is not known.
     pub unknown: usize,
-}
-
-/// What the kernel tells of every process.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Process {
-    pub pid: i32,
-    pub parent: u32,
-    /// The effective one.
-    pub uid: u32,
-    /// At most 31 bytes.
-    pub name: String,
-    /// Microseconds since the epoch.
-    pub started: u64,
-}
-
-/// The numbers of all processes, in no particular order.
-pub fn pids() -> io::Result<Vec<i32>> {
-    let list = |buffer: *mut libc::pid_t, size: usize| {
-        let size = c_int::try_from(size).unwrap_or(c_int::MAX);
-        // SAFETY: the buffer is null with the size 0, which asks for the size, or has room for `size` bytes
-        let filled = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, buffer.cast(), size) };
-        match usize::try_from(filled) {
-            Ok(filled @ 1..) => Ok(filled),
-            _ => Err(io::Error::last_os_error()),
-        }
-    };
-    const ONE: usize = size_of::<libc::pid_t>();
-    let mut room = list(ptr::null_mut(), 0)? / ONE;
-    for _ in 0..TRIES {
-        room += room / 8 + 16;
-        let mut pids = vec![0; room];
-        let filled = list(pids.as_mut_ptr(), room * ONE)? / ONE;
-        // a full buffer may have cut the list
-        if filled < room {
-            pids.truncate(filled);
-            pids.retain(|pid| *pid > 0);
-            return Ok(pids);
-        }
-        room *= 2;
-    }
-    Err(io::Error::other("the list grows faster than it is read"))
 }
 
 /// The sockets of a process. For one of another user it takes root: `PermissionDenied` without.
@@ -97,71 +53,9 @@ pub fn of_process(pid: i32) -> io::Result<Sockets> {
     Ok(sockets)
 }
 
-/// Also of the processes of others.
-pub fn process(pid: i32) -> io::Result<Process> {
-    let found: libc::proc_bsdinfo = proc::info(pid, libc::PROC_PIDTBSDINFO, 0)?;
-    let mut name = sysctl::text_in(&found.pbi_name);
-    if name.is_empty() {
-        name = sysctl::text_in(&found.pbi_comm);
-    }
-    Ok(Process {
-        pid,
-        parent: found.pbi_ppid,
-        uid: found.pbi_uid,
-        name: String::from_utf8_lossy(&name).into_owned(),
-        started: found
-            .pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(found.pbi_start_tvusec),
-    })
-}
-
-/// The arguments, each with a zero at its end, at most `limit` bytes. Never the environment. Of a process of another user
-/// it takes root.
-pub fn arguments(pid: i32, limit: usize) -> io::Result<Vec<u8>> {
-    // A buffer that is too small gets the end of the memory, which is the environment. None is larger than this.
-    let size = sysctl::number(c"kern.argmax").unwrap_or(1 << 20);
-    let mut value = vec![0u8; usize::try_from(size).map_err(io::Error::other)?];
-    let mut filled = value.len();
-    let mut numbers = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    // SAFETY: there are three numbers, and room for `filled` bytes. Nothing is set.
-    let result = unsafe {
-        libc::sysctl(
-            numbers.as_mut_ptr(),
-            3,
-            value.as_mut_ptr().cast(),
-            &raw mut filled,
-            ptr::null_mut(),
-            0,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let value = value.get(..filled).filter(|_| filled < value.len());
-    let arguments = value.and_then(|value| xnu::arguments(value, limit));
-    arguments.ok_or_else(|| io::Error::other("the arguments of the process are not as expected"))
-}
-
-/// The path of the program, which the kernel tells of every process.
-pub fn program(pid: i32) -> io::Result<Vec<u8>> {
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: there is room for as many bytes as is said
-    let filled = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-    match usize::try_from(filled) {
-        Ok(filled @ 1..) => {
-            path.truncate(filled);
-            Ok(path)
-        }
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-    use std::os::unix::process::CommandExt;
-    use std::process::Command;
 
     use super::*;
 
@@ -232,52 +126,5 @@ mod tests {
         assert_eq!(of_place[0].id, of_place[1].id);
         assert_eq!(of_place[0].transport, Transport::Udp);
         assert!(of_place[0].received >= 5);
-    }
-
-    #[test]
-    fn this_process_is_told_of() {
-        assert!(pids().unwrap().contains(&own()));
-        let found = process(own()).unwrap();
-        assert_eq!(
-            found.parent,
-            nix::unistd::getppid().as_raw().cast_unsigned()
-        );
-        assert_eq!(found.uid, nix::unistd::geteuid().as_raw());
-        assert!(!found.name.is_empty() && found.started > 0);
-        let program = std::env::args().next().unwrap();
-        assert!(
-            arguments(own(), 4096)
-                .unwrap()
-                .starts_with(program.as_bytes())
-        );
-        assert!(!super::program(own()).unwrap().is_empty());
-        assert!(arguments(i32::MAX, 4096).is_err());
-        assert!(process(i32::MAX).is_err());
-    }
-
-    /// The child of the next test: this program once more, which waits to be ended.
-    #[test]
-    fn a_child_that_waits() {
-        if std::env::var_os("ND_SYS_WAIT").is_some() {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-        }
-    }
-
-    #[test]
-    fn an_empty_first_argument_shows_no_environment() {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .arg0("")
-            .args(["--exact", "macos::sockets::tests::a_child_that_waits", ""])
-            .env("ND_SYS_WAIT", "1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let found = arguments(child.id().cast_signed(), 4096);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert_eq!(
-            found.unwrap(),
-            b"\0--exact\0macos::sockets::tests::a_child_that_waits\0\0"
-        );
     }
 }
