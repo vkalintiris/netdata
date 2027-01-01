@@ -16,7 +16,9 @@ set(CLAIM_WINDOWS_FILES
 # The claim helper's resource script; it embeds the manifest configured below.
 set(NETDATA_CLAIM_RES_FILES "packaging/windows/resources/netdata_claim.rc")
 
-if(OS_WINDOWS)
+if(NetdataClaim IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_add_rust_program(NetdataClaim PACKAGE netdata-claim) # NetdataSystemFiles installs it
+elseif(OS_WINDOWS)
         configure_file(packaging/windows/resources/netdata_claim.manifest.in ${CMAKE_SOURCE_DIR}/packaging/windows/resources/netdata_claim.manifest @ONLY)
 
         add_executable(NetdataClaim ${CLAIM_WINDOWS_FILES} ${NETDATA_CLAIM_RES_FILES})

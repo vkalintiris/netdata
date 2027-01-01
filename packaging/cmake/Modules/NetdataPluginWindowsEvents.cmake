@@ -34,7 +34,9 @@ set(WINDOWS_EVENTS_PLUGIN_FILES
         src/collectors/windows-events.plugin/windows-events-query-evt-variant.c
 )
 
-if(OS_WINDOWS)
+if(windows-events-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(windows-events-plugin COMPONENT plugin-windows-events DESTINATION ${PLUGINS_DEST})
+elseif(OS_WINDOWS)
         add_executable(windows-events.plugin ${WINDOWS_EVENTS_PLUGIN_FILES})
         target_link_libraries(windows-events.plugin libnetdata wevtapi)
 

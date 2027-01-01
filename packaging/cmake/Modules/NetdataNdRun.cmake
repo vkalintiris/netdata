@@ -31,7 +31,7 @@ endif()
 
 if(nd-run IN_LIST NETDATA_RUST_PROGRAMS)
   netdata_install_rust_program(nd-run COMPONENT netdata DESTINATION "${BINDIR}")
-else()
+elseif(NETDATA_BUILD_C)
   add_executable(nd-run ${NDRUN_FILES})
   target_include_directories(nd-run PRIVATE ${CMAKE_BINARY_DIR})
   install(TARGETS nd-run

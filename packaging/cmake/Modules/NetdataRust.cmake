@@ -6,6 +6,11 @@
 
 include_guard()
 
+if(OS_WINDOWS)
+    include(NetdataRustWindows) # not by Corrosion, and not by the compiler of MSYS2
+    return()
+endif()
+
 if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW OR ENABLE_RUST_DAEMON OR ENABLE_RUST_PLUGINS)
     # Check for the toolchain before fetching Corrosion: without this, a missing
     # rustc surfaces as an error deep inside Corrosion's FindRust with no hint of

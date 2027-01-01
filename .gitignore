@@ -214,6 +214,7 @@ src/go/testdata
 
 # ignore files used with msi installer
 packaging/windows/*.msi
+packaging/windows/*-pdb.zip
 
 # agent-events build artifacts and test files
 packaging/tools/agent-events/agent-events

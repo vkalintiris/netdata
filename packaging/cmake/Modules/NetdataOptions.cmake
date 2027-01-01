@@ -190,13 +190,13 @@ set(NETDATA_SENTRY_DSN "" CACHE STRING "Sentry DSN crash events are submitted to
 mark_as_advanced(NETDATA_SENTRY_ENVIRONMENT NETDATA_SENTRY_DIST NETDATA_SENTRY_DSN)
 
 # Only netdata and netdatacli change; ENABLE_RUST_PLUGINS is for the plugins and helpers.
-option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux and FreeBSD, x86_64)" OFF)
+option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux, FreeBSD and Windows, x86_64)" OFF)
 if(ENABLE_RUST_DAEMON)
-  if(NOT (OS_LINUX OR OS_FREEBSD) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux and FreeBSD, x86_64. Pass -DENABLE_RUST_DAEMON=Off.")
+  if(NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux, FreeBSD and Windows, x86_64. Pass -DENABLE_RUST_DAEMON=Off.")
   endif()
-  # Its default "run as user" is fixed, so another account would be silently ignored.
-  if(NOT NETDATA_USER STREQUAL "netdata")
+  # Its default "run as user" is fixed, so another account would be silently ignored. Windows has no such setting.
+  if(NOT OS_WINDOWS AND NOT NETDATA_USER STREQUAL "netdata")
     message(FATAL_ERROR "ENABLE_RUST_DAEMON supports only the user 'netdata', not NETDATA_USER='${NETDATA_USER}'.")
   endif()
   foreach(_nd_option ENABLE_ML ENABLE_DBENGINE ENABLE_EXPORTER_PROMETHEUS_REMOTE_WRITE)
@@ -212,14 +212,18 @@ if(ENABLE_RUST_DAEMON)
   endif()
 endif()
 
-option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux and FreeBSD, x86_64)" OFF)
+option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux, FreeBSD and Windows, x86_64)" OFF)
 # The packages of src/crates/plugins that are built. The module of each program asks this list which one to install.
 set(NETDATA_RUST_PROGRAMS "")
 # False when no enabled component is in C, so that libnetdata and the libraries it needs are left out.
 set(NETDATA_BUILD_C TRUE)
+# On Windows a C program runs on MSYS2 and a Rust one does not: they write paths differently, so they cannot be mixed.
+if(OS_WINDOWS AND ((ENABLE_RUST_DAEMON AND NOT ENABLE_RUST_PLUGINS) OR (ENABLE_RUST_PLUGINS AND NOT ENABLE_RUST_DAEMON)))
+  message(FATAL_ERROR "On Windows ENABLE_RUST_DAEMON and ENABLE_RUST_PLUGINS are both On or both Off.")
+endif()
 if(ENABLE_RUST_PLUGINS)
-  if(NOT (OS_LINUX OR OS_FREEBSD) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux and FreeBSD, x86_64. Pass -DENABLE_RUST_PLUGINS=Off.")
+  if(NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux, FreeBSD and Windows, x86_64. Pass -DENABLE_RUST_PLUGINS=Off.")
   endif()
   if(STATIC_BUILD AND (ENABLE_PLUGIN_FREEIPMI OR ENABLE_PLUGIN_XENSTAT))
     message(FATAL_ERROR "The Rust freeipmi and xenstat plugins load their libraries when they start, which a static program cannot. Pass -DENABLE_PLUGIN_FREEIPMI=Off -DENABLE_PLUGIN_XENSTAT=Off.")
@@ -228,6 +232,11 @@ if(ENABLE_RUST_PLUGINS)
   set(NETDATA_RUST_PROGRAMS apps-plugin cgroup-network cups-plugin debugfs-plugin ebpf-plugin freeipmi-plugin
       local-listeners log2journal nd-run ndsudo network-viewer-plugin nfacct-plugin perf-plugin slabinfo-plugin
       systemd-cat-native systemd-units-plugin xenstat-plugin)
+  if(OS_WINDOWS)
+    # ndsudo and nd-run exist for setuid and capabilities, which Windows does not have.
+    set(NETDATA_RUST_PROGRAMS apps-plugin log2journal NetdataClaim network-viewer-plugin systemd-cat-native
+        windows-events-plugin)
+  endif()
   if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
     set(NETDATA_BUILD_C FALSE)
   endif()

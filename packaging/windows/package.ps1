@@ -37,3 +37,8 @@ if ($LastExitcode -ne 0) {
 }
 
 Pop-Location
+
+# Without them nobody can name the functions in a crash of a Rust program, so they must be kept with each release.
+if (Test-Path "$builddir\pdb") {
+    Compress-Archive -Force -Path "$builddir\pdb\*" -DestinationPath "$PSScriptRoot\netdata-$wixarch-pdb.zip"
+}

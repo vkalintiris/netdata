@@ -14,3 +14,9 @@ $env:CHERE_INVOKING = 'yes'
 if ($LastExitcode -ne 0) {
     exit 1
 }
+
+& "$PSScriptRoot\build-rust.ps1"
+
+if ($LastExitcode -ne 0) {
+    exit 1
+}

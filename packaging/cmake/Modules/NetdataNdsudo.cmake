@@ -14,7 +14,7 @@ include_guard()
 if(OS_MACOS OR ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_SCRIPTS OR ENABLE_PLUGIN_JAVA)
     if(ndsudo IN_LIST NETDATA_RUST_PROGRAMS)
         netdata_install_rust_program(ndsudo COMPONENT netdata DESTINATION ${PLUGINS_DEST})
-    else()
+    elseif(NETDATA_BUILD_C)
         set(NDSUDO_FILES
             src/collectors/utils/ndsudo.c
             src/collectors/utils/ndsudo-supervisor.c

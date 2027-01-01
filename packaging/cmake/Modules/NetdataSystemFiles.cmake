@@ -63,7 +63,11 @@ string(JOIN " " CONFIGURE_COMMAND "cmake" ${CONFIGURE_OPTIONS})
 if(ENABLE_RUST_DAEMON)
     # A semicolon would split the value into two arguments.
     string(REPLACE ";" " " _nd_rust_configure "${CONFIGURE_COMMAND}")
-    corrosion_set_env_vars(netdata "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
+    if(OS_WINDOWS)
+        netdata_set_rust_env(NETDATA_BUILD_CONFIGURE "${_nd_rust_configure}")
+    else()
+        corrosion_set_env_vars(netdata "NETDATA_BUILD_CONFIGURE=${_nd_rust_configure}")
+    endif()
     unset(_nd_rust_configure)
 endif()
 
@@ -76,7 +80,10 @@ configure_file(packaging/cmake/config.cmake.h.in config.h)
 # install
 #
 
-if(ENABLE_RUST_DAEMON)
+if(ENABLE_RUST_DAEMON AND OS_WINDOWS)
+    netdata_install_rust_program(netdata PACKAGE netdatad COMPONENT netdata DESTINATION "${BINDIR}")
+    netdata_install_rust_program(netdatacli PACKAGE nd-cli COMPONENT netdata DESTINATION "${BINDIR}")
+elseif(ENABLE_RUST_DAEMON)
     corrosion_install(TARGETS netdata netdatacli
             RUNTIME DESTINATION "${BINDIR}"
             COMPONENT netdata
@@ -822,10 +829,12 @@ endif()
 #
 
 if(OS_WINDOWS)
-        install(FILES /usr/bin/msys-protobuf-32.dll
-                      /usr/bin/msys-yaml-0-2.dll
-                      /usr/bin/msys-uv-1.dll
-                      DESTINATION "${BINDIR}")
+        if(NETDATA_BUILD_C)
+                install(FILES /usr/bin/msys-protobuf-32.dll
+                              /usr/bin/msys-yaml-0-2.dll
+                              /usr/bin/msys-uv-1.dll
+                              DESTINATION "${BINDIR}")
+        endif()
 
         # user-facing support-bundle tool (Windows PowerShell implementation)
         install(PROGRAMS packaging/installer/netdata-support-bundle.ps1

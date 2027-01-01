@@ -2,6 +2,19 @@
 
 <?define HAPlugin = @NETDATA_MSI_HA_PLUGIN@ ?>
 
+<!-- 1 when the agent in it is the Rust one. What is corrected only there: when the old version is removed, two actions
+     that get their command line too late to run, and the contents of netdata-rust.wxi. -->
+<?define RustAgent = @NETDATA_MSI_RUST@ ?>
+<?if $(var.RustAgent) = 1 ?>
+<?define RemoveOldVersion = afterInstallInitialize ?>
+<?define SetStopDriverBefore = NDStopDriverSrv ?>
+<?define SetRemoveDriverBefore = NDRemoveDriverSrv ?>
+<?else?>
+<?define RemoveOldVersion = afterInstallValidate ?>
+<?define SetStopDriverBefore = NDConfigureServiceRecovery ?>
+<?define SetRemoveDriverBefore = NDConfigureServiceRecovery ?>
+<?endif?>
+
 <Wix
     xmlns="http://wixtoolset.org/schemas/v4/wxs"
     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
@@ -16,7 +29,7 @@
             <Media Id="1" Cabinet="netdata" EmbedCab="yes" />
 
             <!-- Modified: Changed schedule to handle service shutdown more gracefully and allow downgrades -->
-            <MajorUpgrade Schedule="afterInstallValidate" AllowDowngrades="yes" />
+            <MajorUpgrade Schedule="$(var.RemoveOldVersion)" AllowDowngrades="yes" />
             <Icon Id="NetdataIcon.ico" SourceFile="NetdataWhite.ico"/>
             <Property Id="ARPPRODUCTICON" Value="NetdataIcon.ico" />
 
@@ -151,7 +164,7 @@
             <SetProperty
                 Id="NDStopDriverSrv"
                 Value="&quot;[WindowsFolder]System32\sc.exe&quot; stop &quot;NetdataDriver&quot;"
-                Before="NDConfigureServiceRecovery"
+                Before="$(var.SetStopDriverBefore)"
                 Sequence="execute"
             />
             <CustomAction
@@ -166,7 +179,7 @@
             <SetProperty
                 Id="NDRemoveDriverSrv"
                 Value="&quot;[WindowsFolder]System32\sc.exe&quot; delete &quot;NetdataDriver&quot;"
-                Before="NDConfigureServiceRecovery"
+                Before="$(var.SetRemoveDriverBefore)"
                 Sequence="execute"
             />
             <CustomAction
@@ -185,6 +198,10 @@
                 <Custom Action="NDStopDriverSrv" After="NDKillProcess" />
                 <Custom Action="NDRemoveDriverSrv" After="RemoveFiles" />
             </InstallExecuteSequence>
+
+            <?if $(var.RustAgent) = 1 ?>
+            <?include netdata-rust.wxi ?>
+            <?endif?>
     </Package>
 
     <Fragment>
