@@ -4,11 +4,11 @@
 use crate::page::{Page, PageRow, RowClock, insert_page_row, page_accepts};
 use crate::presentation::Fields;
 use crate::run::Control;
-use crate::source::{Field, FieldId, FieldRole, Source};
+use crate::source::{Field, FieldId, FieldRole, LogSource, Source};
 use crate::values::{FieldValues, ValueId};
 use crate::{
-    Direction, HISTOGRAM_SLOTS, Histogram, MAX_VALUE_LENGTH, PageCounter, Request, SearchPattern,
-    UNSET_VALUE, cut_value, first_match,
+    Direction, Filter, HISTOGRAM_SLOTS, Histogram, MAX_VALUE_LENGTH, PageCounter, Request,
+    SearchPattern, UNSET_VALUE, cut_value, first_match,
 };
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -217,6 +217,23 @@ impl<H> Scan<H> {
             .collect()
     }
 
+    /// Exchanges values with the log: it hears of those that were found, and a query that left the
+    /// filters to it lists those that it knows.
+    pub fn share_values(&mut self, log: &impl LogSource) {
+        if !self.request.wants_counts() {
+            return;
+        }
+        for tracked in &mut self.tracked {
+            let field = String::from_utf8_lossy(&tracked.name);
+            log.found_values(&field, &tracked.values.counted());
+            if self.request.slice {
+                for value in log.known_values(&field) {
+                    tracked.values.find(cut_value(&value, MAX_VALUE_LENGTH));
+                }
+            }
+        }
+    }
+
     fn matches_search(&self, values: &[(FieldId, &[u8])]) -> bool {
         let mut is_found = self.patterns.iter().all(|pattern| pattern.negative);
         for (_, value) in values {
@@ -326,6 +343,19 @@ pub struct Rows<'r, 'c, H> {
 }
 
 impl<H> Rows<'_, '_, H> {
+    /// The filters that the log may apply itself, so that it reads fewer rows. Rows that do not pass
+    /// them do no harm. There are none when the request also wants the rows that they leave out
+    /// counted.
+    pub fn filters(&self) -> &[Filter] {
+        let request = &self.scan.request;
+        if request.slice { &request.filters } else { &[] }
+    }
+
+    /// Says how many of the [`LogSource::progress_parts`] of this source are done.
+    pub fn set_progress(&mut self, parts: usize) {
+        self.control.set_progress(parts);
+    }
+
     /// Adds a row; `handle` is called only when the row is on the page so far. Break means that no
     /// more rows of this source are needed.
     pub fn add(

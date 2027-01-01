@@ -4,7 +4,7 @@
 use crate::answer::{Answer, AnswerDetails, Found, Items, Message, NoteStatus, TableRow};
 use crate::presentation::{Fields, Presentation};
 use crate::scan::{Scan, Stop};
-use crate::source::{Field, FieldRole, LogSource, ReadWindow, Source};
+use crate::source::{Field, FieldRole, LogSource, ReadWindow, Source, SourceOption};
 use crate::sources::SourceChoices;
 use crate::{Direction, LogsFunction, Request, info_answer};
 use serde_json::{Value, json};
@@ -31,10 +31,35 @@ pub struct Control<'a> {
     /// Asked for at every check, because it may move while the query runs.
     pub deadline: &'a dyn Fn() -> Instant,
     pub is_cancelled: &'a dyn Fn() -> bool,
-    /// Gets the number of the current source, from one, and of all sources.
+    /// Gets how much is done, and of how much: the number of the current source, from one, and of all
+    /// sources. When sources have [`LogSource::progress_parts`], it gets the finished and all parts.
     pub on_progress: &'a mut dyn FnMut(usize, usize),
-    progress: (usize, usize),
+    progress: Progress,
     reported: Instant,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    /// From zero.
+    source: usize,
+    sources: usize,
+    /// The parts of each source.
+    parts: usize,
+    /// The finished parts of the current source.
+    done: usize,
+}
+
+impl Progress {
+    fn numbers(&self) -> (usize, usize) {
+        if self.parts <= 1 {
+            (self.source + 1, self.sources)
+        } else {
+            (
+                self.source * self.parts + self.done,
+                self.sources * self.parts,
+            )
+        }
+    }
 }
 
 impl<'a> Control<'a> {
@@ -47,7 +72,7 @@ impl<'a> Control<'a> {
             deadline,
             is_cancelled,
             on_progress,
-            progress: (0, 0),
+            progress: Progress::default(),
             reported: Instant::now(),
         }
     }
@@ -63,14 +88,30 @@ impl<'a> Control<'a> {
 
     pub(crate) fn report_progress(&mut self) {
         if self.reported.elapsed() >= PROGRESS_INTERVAL {
-            self.start_source(self.progress);
+            self.send_progress();
         }
     }
 
-    fn start_source(&mut self, progress: (usize, usize)) {
-        self.progress = progress;
+    fn start_source(&mut self, source: usize, sources: usize, parts: usize) {
+        self.progress = Progress {
+            source,
+            sources,
+            parts,
+            done: 0,
+        };
+        self.send_progress();
+    }
+
+    /// Progress never goes back.
+    pub(crate) fn set_progress(&mut self, done: usize) {
+        let progress = &mut self.progress;
+        progress.done = progress.done.max(done.min(progress.parts));
+    }
+
+    fn send_progress(&mut self) {
         self.reported = Instant::now();
-        (self.on_progress)(progress.0, progress.1);
+        let (done, all) = self.progress.numbers();
+        (self.on_progress)(done, all);
     }
 }
 
@@ -93,11 +134,14 @@ pub fn run<S: LogSource>(
     };
     request.limit = request.limit.min(MAX_PAGE_ROWS);
     if request.info {
-        let options = source_options(function, &log.sources());
+        let options = match log.source_options() {
+            Some(options) => options.iter().map(option_json).collect(),
+            None => source_options(function, &log.sources()),
+        };
         return info_answer(function, request.echo, log.sources_version(), options);
     }
 
-    let sources = selected_sources(log.sources(), &request);
+    let sources = selected_sources(log, &request);
     // A source that does not know its last row may have a new one.
     let has_news = |source: &Source| {
         source
@@ -125,6 +169,16 @@ pub fn run<S: LogSource>(
         return Answer::no_useful_data();
     }
     answer(function, presentation, log, &request, scan, outcome)
+}
+
+fn option_json(option: &SourceOption) -> Value {
+    json!({
+        "id": option.id,
+        "name": option.name,
+        "info": option.info,
+        "pill": option.pill,
+        "default_selected": option.default_selected,
+    })
 }
 
 /// Says which part of a request is too big to answer.
@@ -165,14 +219,15 @@ fn source_options(function: &LogsFunction, sources: &[Source]) -> Vec<Value> {
 }
 
 /// The sources to read, in the order in which they are most likely to fill the page.
-fn selected_sources(sources: Vec<Source>, request: &Request) -> Vec<Source> {
-    let mut sources: Vec<Source> = sources
+fn selected_sources(log: &impl LogSource, request: &Request) -> Vec<Source> {
+    let mut sources: Vec<Source> = log
+        .sources()
         .into_iter()
         .filter(|source| {
             let slack = source.disorder_usec;
             let first = source.facts.first_usec.unwrap_or(0);
             let last = source.facts.last_usec.unwrap_or(u64::MAX);
-            request.sources.includes(source.groups, source.names())
+            log.is_selected(source, &request.sources)
                 && request.window_overlaps(first.saturating_sub(slack), last.saturating_add(slack))
         })
         .collect();
@@ -219,7 +274,7 @@ fn read_sources<S: LogSource>(
             outcome.is_timed_out = true;
             break;
         }
-        control.start_source((index + 1, sources.len()));
+        control.start_source(index, sources.len(), log.progress_parts());
         let started = Instant::now();
         let (examined, matched) = (scan.examined, scan.matched);
         let mut rows = scan.rows(source.disorder_usec, control);
@@ -312,7 +367,7 @@ fn answer<S: LogSource>(
     presentation: &dyn Presentation,
     log: &S,
     request: &Request,
-    scan: Scan<S::Handle>,
+    mut scan: Scan<S::Handle>,
     outcome: Outcome,
 ) -> Answer {
     let (examined, matched, newest) = (scan.examined, scan.matched, scan.newest_usec);
@@ -323,6 +378,7 @@ fn answer<S: LogSource>(
     };
     let is_partial = outcome.is_partial();
     let message = message(function, &outcome, &scan.others());
+    scan.share_values(log);
     let (facets, histogram, kept) = scan.into_found();
     let schema = log.fields();
     let rows: Vec<Row> = kept

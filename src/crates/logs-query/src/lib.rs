@@ -49,7 +49,7 @@ pub use request::{Filter, Request};
 pub use run::{Control, MAX_PAGE_ROWS, run};
 pub use scan::Rows;
 pub use search::{SearchPattern, SearchTerm, first_match, parse_search};
-pub use source::{Field, FieldId, FieldRole, LogSource, ReadWindow, Source};
+pub use source::{Field, FieldId, FieldRole, LogSource, ReadWindow, Source, SourceOption};
 pub use sources::{ALL_SOURCES, SourceChoices, SourceFacts, SourceSelection, SourceSummary};
 pub use text::{human_binary_size, human_duration_seconds};
 pub use words::{Words, help_text, parse_words};

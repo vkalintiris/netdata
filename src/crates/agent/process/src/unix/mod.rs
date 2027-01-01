@@ -134,7 +134,16 @@ pub fn native_path(path: &Path) -> PathBuf {
 }
 
 /// Changes the variables of plugins where this system differs.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn adapt_variables(_: &mut Vec<(String, OsString)>) {}
+
+/// Changes the variables of plugins where this system differs.
+#[cfg(target_os = "macos")]
+pub(crate) fn adapt_variables(variables: &mut Vec<(String, OsString)>) {
+    // else the allocator keeps large blocks that are free: up to 2 GB in `macos-logs`, which the framework of the log gives
+    // back at once
+    variables.push(("MallocLargeCache".to_owned(), "0".into()));
+}
 
 #[cfg(test)]
 mod tests;

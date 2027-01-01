@@ -135,6 +135,7 @@ members = [
     "plugins/local-listeners",
     "plugins/local-sockets",
     "plugins/log2journal",
+    "plugins/macos-logs-plugin",
     "plugins/nd-plugin",
     "plugins/nd-plugin-test",
     "plugins/nd-run",
@@ -310,9 +311,12 @@ memmap2 = "0.9"
 mimalloc = "0.1.52"
 nix = { version = "0.30" }
 notify = "8.2"
-# the frameworks of macOS; only `nd-sys` uses them
+# the frameworks of macOS; `nd-sys` and `macos-logs-plugin` use them
+objc2 = { version = "0.6.5", features = ["exception"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString", "CFUUID", "CFPlugInCOM"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDate", "NSEnumerator", "NSError", "NSPredicate", "NSString", "NSValue"] }
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "ps"] }
+objc2-os-log = "0.3.2"
 proptest = "1.9"
 prost = "0.14"
 regex = "1.10"

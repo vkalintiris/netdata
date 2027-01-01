@@ -37,6 +37,9 @@ fn the_variables_of_c() {
     let mut names: Vec<&str> = variables.iter().map(|(n, _)| n.as_str()).collect();
     names.sort_unstable();
     let mut expected: Vec<&str> = OF_C.split_whitespace().collect();
+    if cfg!(target_os = "macos") {
+        expected.push("MallocLargeCache");
+    }
     expected.sort_unstable();
     assert_eq!(names, expected);
     let dirs = variables

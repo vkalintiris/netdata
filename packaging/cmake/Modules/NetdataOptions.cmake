@@ -252,10 +252,10 @@ if(ENABLE_RUST_PLUGINS)
     # ndsudo and nd-run exist for setuid and capabilities, which Windows does not have.
     set(NETDATA_RUST_PROGRAMS apps-plugin log2journal NetdataClaim network-viewer-plugin systemd-cat-native
         windows-events-plugin)
+  elseif(OS_MACOS)
+    list(APPEND NETDATA_RUST_PROGRAMS macos-logs-plugin)
   endif()
-  # macos-logs.plugin is in C and links libnetdata, until macos-logs-plugin is in the list above.
-  if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT
-     AND (NOT OS_MACOS OR macos-logs-plugin IN_LIST NETDATA_RUST_PROGRAMS))
+  if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
     set(NETDATA_BUILD_C FALSE)
   endif()
 endif()

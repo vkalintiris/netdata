@@ -1,0 +1,26 @@
+[package]
+name = "macos-logs-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "The unified log of macOS as a table of logs"
+
+[lints]
+workspace = true
+
+# Cargo does not accept a dot in the name of a program. The build installs it as `macos-logs.plugin`.
+[[bin]]
+name = "macos-logs-plugin"
+path = "src/main.rs"
+
+[dependencies]
+logs-query = { workspace = true }
+nd-plugin = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-os-log = { workspace = true }

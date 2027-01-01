@@ -134,6 +134,15 @@ impl FieldValues {
         }
     }
 
+    /// The values that were counted in any row.
+    pub fn counted(&self) -> Vec<&[u8]> {
+        self.values
+            .iter()
+            .filter(|counted| counted.count != 0 && counted.value != UNSET_VALUE)
+            .map(|counted| counted.value.as_slice())
+            .collect()
+    }
+
     /// The rows that no listed value counts.
     pub fn rows_of_others(&self) -> u64 {
         self.others.count
