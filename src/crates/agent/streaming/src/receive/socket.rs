@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The socket of a child: its addresses, and how the kernel finds out that the child is gone.
 
-use std::{io, net::SocketAddr, os::fd::AsFd, time::Duration};
+use std::{io, net::SocketAddr, time::Duration};
 
 use nd_stream_proto::conf::Keepalive;
 use socket2::{SockRef, TcpKeepalive};
@@ -14,8 +14,8 @@ const IDLE_MIN: u32 = 30;
 const IDLE_MAX: u32 = 3600;
 
 /// None for a local socket.
-pub(super) fn ends(socket: &impl AsFd) -> Option<Ends> {
-    let socket = SockRef::from(socket);
+pub(super) fn ends<'a>(socket: impl Into<SockRef<'a>>) -> Option<Ends> {
+    let socket = socket.into();
     let plain = |address: socket2::SockAddr| {
         let address = address.as_socket()?;
         Some(SocketAddr::new(address.ip().to_canonical(), address.port()))
@@ -39,8 +39,11 @@ pub(super) fn keepalive_idle(conf: Keepalive, update_every: Option<u32>) -> Opti
     }
 }
 
-pub(super) fn set_keepalive(socket: &impl AsFd, idle: Option<u32>) -> io::Result<()> {
-    let socket = SockRef::from(socket);
+pub(super) fn set_keepalive<'a>(
+    socket: impl Into<SockRef<'a>>,
+    idle: Option<u32>,
+) -> io::Result<()> {
+    let socket = socket.into();
     let Some(idle) = idle else {
         return socket.set_keepalive(false);
     };
@@ -65,10 +68,14 @@ mod tests {
         let options = SockRef::from(&stream);
         set_keepalive(&stream, Some(77)).unwrap();
         assert!(options.keepalive().unwrap());
-        let idle = options.tcp_keepalive_time().unwrap();
-        assert_eq!(idle, Duration::from_secs(77));
-        assert_eq!(options.tcp_keepalive_interval().unwrap(), PROBE_EVERY);
-        assert_eq!(options.tcp_keepalive_retries().unwrap(), PROBES);
+        // Windows does not tell its times
+        #[cfg(unix)]
+        {
+            let idle = options.tcp_keepalive_time().unwrap();
+            assert_eq!(idle, Duration::from_secs(77));
+            assert_eq!(options.tcp_keepalive_interval().unwrap(), PROBE_EVERY);
+            assert_eq!(options.tcp_keepalive_retries().unwrap(), PROBES);
+        }
         set_keepalive(&stream, None).unwrap();
         assert!(!options.keepalive().unwrap());
         assert_eq!(ends(&stream).unwrap().peer, listener.local_addr().unwrap());

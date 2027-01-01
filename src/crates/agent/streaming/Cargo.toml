@@ -20,6 +20,7 @@ nd-model = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-storage = { workspace = true }
 nd-stream-proto = { workspace = true }
+nd-sys = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 nd-tls = { workspace = true }
@@ -36,6 +37,14 @@ uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }

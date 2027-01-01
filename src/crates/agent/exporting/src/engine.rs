@@ -721,6 +721,8 @@ mod tests {
         task.abort();
     }
 
+    // Windows drops what was received when the connection is reset, so the refusal is not seen there
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_refusal_before_the_body_is_read_counts() {
         let (listener, queue) = http(&[]).await;
@@ -760,6 +762,8 @@ mod tests {
         task.abort();
     }
 
+    // Windows takes a write of any size at once, so none ends part way there
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_write_that_ends_part_way_resumes_at_a_line() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

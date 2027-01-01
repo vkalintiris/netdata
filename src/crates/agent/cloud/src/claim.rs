@@ -249,7 +249,7 @@ impl Claimer {
         request: &ClaimRequest,
         conf: &mut CloudConf,
     ) -> Result<Uuid, ClaimError> {
-        std::fs::create_dir_all(&self.cloud_dir).map_err(|e| {
+        nd_files::create_private_dir(&self.cloud_dir, 0o777).map_err(|e| {
             fail(
                 format!("cannot create '{}': {e}", self.cloud_dir.display()),
                 false,

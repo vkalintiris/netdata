@@ -25,13 +25,14 @@ use tracing::Instrument as _;
 use super::{
     Shared,
     commands::{Commands, replication_steps},
-    connect::{Connection, Stream, interface_of},
+    connect::{Connection, Stream},
     host::{HostStream, Session},
     outbox::{ByTraffic, Chunk},
     parents::Place,
     probe,
     sending::{Facts, Run, Step},
 };
+use crate::system;
 use nd_base::unless_panicked;
 
 /// For each step of asking a parent what it has.
@@ -300,7 +301,7 @@ impl<'a> Task<'a> {
     ) -> Result<Accepted, Refused> {
         if host.is_localhost
             && let Some(ends) = connection.ends
-            && let Some(interface) = interface_of(ends.local.ip())
+            && let Some(interface) = system::interface_of(ends.local.ip())
         {
             host.change_labels(|labels| {
                 labels.add("_stream_egress_iface", &interface, LabelSource::AUTO);

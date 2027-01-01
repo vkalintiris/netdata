@@ -11,11 +11,11 @@ use crate::{
     migrate, recover, schema,
     settings::Settings,
     stats::Counters,
+    system,
 };
 use rusqlite::{Connection, OpenFlags, ffi};
 use std::{
     fs, io,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -266,9 +266,8 @@ pub fn open_context(config: &Config) -> Result<Database, ContextInitError> {
         let meta = config
             .path(META_FILE)
             .unwrap_or_else(|| PathBuf::from(":memory:"));
-        // a blob keeps the bytes of a path that is not UTF-8, which C pastes into the statement as they are
-        let meta = meta.as_os_str().as_bytes();
-        conn.execute_uncached("ATTACH DATABASE ?1 as meta", [meta])
+        system::attach_name(&meta)
+            .and_then(|name| conn.execute_uncached("ATTACH DATABASE ?1 as meta", [name]))
             .map_err(|error| {
                 tracing::error!("Failed to attach the metadata database: {error}");
                 conn.init_failure(&error, "context", "#0".into())

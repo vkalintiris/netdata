@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use nd_dyncfg::{
     Action, Agent, Cmds, ConfigType, Configurable, Declaration, DynCfg, Request, Settings,
@@ -500,7 +500,11 @@ async fn an_unusable_file_keeps_the_job_waiting() {
     ];
     for (case, name, content) in cases {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("lib/config").join(name);
+        // a `:` in a name is not the file's on Windows, but a stream of another file
+        let path = dir
+            .path()
+            .join("lib/config")
+            .join(&*nd_files::name_on_disk(name));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         match content {
             Some(content) => fs::write(&path, content).unwrap(),
@@ -564,8 +568,11 @@ async fn a_job_over_an_unusable_file_is_not_added() {
 }
 
 /// The temporary file is made next to the target of a link, which may be on another file system.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_linked_file_is_replaced_from_its_own_directory() {
+    use std::time::SystemTime;
+
     let dir = TempDir::new().unwrap();
     let config = dir.path().join("lib/config");
     let elsewhere = dir.path().join("elsewhere");

@@ -46,6 +46,15 @@ mod stats;
 mod sys;
 mod vacuum;
 
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
+
 pub use alerts::{open_alerts, open_alerts_reader, set_alerts_aside};
 pub use conn::Conn;
 pub use database::{Database, Guard, ReaderError, Unavailable};

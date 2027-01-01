@@ -34,12 +34,24 @@
 //!
 //! To read the code, begin with [`send`] and [`receive`]: each shows the life of a connection.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+// the calls of Windows, in the module `windows` alone
+#![deny(unsafe_code)]
 
 mod environment;
 pub mod link;
 pub mod receive;
 pub mod send;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 pub use environment::{Agent, Environment, Features, HostCalls, News};
 pub use link::Link;

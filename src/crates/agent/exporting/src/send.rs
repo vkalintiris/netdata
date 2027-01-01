@@ -462,6 +462,8 @@ mod tests {
         let loopback = "lo";
         #[cfg(target_os = "freebsd")]
         let loopback = "lo0";
+        #[cfg(windows)]
+        let loopback = "loopback_0";
         assert!(interface_index(loopback).is_some());
     }
 

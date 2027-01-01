@@ -472,7 +472,7 @@ fn claiming_needs_the_key_of_the_file() {
         docker: false,
     };
     let site = site(Router::new().on(Endpoint::Claim, endpoint));
-    let key_file = dir.path().join("lib/netdata_random_session_id");
+    let key_file = dir.path().join("lib").join("netdata_random_session_id");
     let key = || {
         std::fs::read_to_string(&key_file)
             .unwrap()

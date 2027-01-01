@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+use nd_files::{name_of_disk, name_on_disk};
 use nd_functions::Access;
 use nd_plugin_proto::LINE_MAX;
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType};
@@ -25,7 +25,9 @@ const FILE_MAX: u64 = PAYLOAD_MAX + 64 * 1024;
 pub(crate) fn escape_id(id: &str) -> String {
     let mut out = String::with_capacity(id.len());
     for c in id.bytes() {
-        if !c.is_ascii_graphic() || b"`$/:|".contains(&c) {
+        // `\` separates the names of a path on Windows
+        if !c.is_ascii_graphic() || b"`$/:|".contains(&c) || std::path::is_separator(char::from(c))
+        {
             out.push_str(&format!("%{c:02X}"));
         } else {
             out.push(char::from(c));
@@ -124,9 +126,8 @@ impl Store {
             names: BTreeMap::new(),
             incomplete: true,
         };
-        if let Err(e) = fs::DirBuilder::new().mode(0o755).create(&store.dir)
-            && e.kind() != io::ErrorKind::AlreadyExists
-        {
+        // the payloads can hold the passwords of jobs
+        if let Err(e) = nd_files::create_private_dir(&store.dir, 0o755) {
             tracing::error!(dir = %store.dir.display(), "DYNCFG: cannot create the directory: {e}");
         }
         let mut nodes = Vec::new();
@@ -139,8 +140,9 @@ impl Store {
             Ok(mut names) => {
                 names.sort();
                 for name in names.iter().filter_map(|n| n.to_str()) {
+                    let name = name_of_disk(name);
                     if name.ends_with(SUFFIX) {
-                        nodes.extend(store.load_one(name));
+                        nodes.extend(store.load_one(&name));
                     }
                 }
                 store.incomplete = false;
@@ -152,6 +154,11 @@ impl Store {
             ),
         }
         (store, nodes)
+    }
+
+    /// Where the file of this name is. The names that are kept here are those that the names on the disk stand for.
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(&*name_on_disk(name))
     }
 
     fn claim(&mut self, name: String, id: &str, alias: Option<String>, unsafe_: bool) {
@@ -169,7 +176,7 @@ impl Store {
 
     /// Every file claims its names, also one that tells nothing: what users saved in it is unknown, not absent.
     fn load_one(&mut self, name: &str) -> Option<(String, Node)> {
-        let mut record = match read(&self.dir.join(name)) {
+        let mut record = match read(&self.path(name)) {
             Ok(bytes) => parse(&bytes),
             Err(e) => {
                 tracing::error!("DYNCFG: cannot read the saved configuration '{name}': {e}");
@@ -247,7 +254,7 @@ impl Store {
 
     /// What removes the file of `id`; `None` when it may not be touched. [`Self::forget`] follows.
     pub(crate) fn delete(&mut self, id: &str) -> Option<FileOp> {
-        let path = self.dir.join(self.target(id)?);
+        let path = self.path(&self.target(id)?);
         // a file that no scan has seen is not ours to remove
         Some(match self.is_present(id) {
             true => FileOp::Delete(path),
@@ -271,7 +278,7 @@ impl Store {
         }
         let name = self.target(id)?;
         let new = !self.is_present(id);
-        let path = self.dir.join(&name);
+        let path = self.path(&name);
 
         let modified_ut = nd_base::now_us();
         let created_ut = match node.saved.created_ut {
@@ -506,11 +513,12 @@ pub(crate) fn schema(dirs: [&Path; 2], id: &str) -> Option<Vec<u8>> {
     // the plain id must not leave the directory
     let names = [
         Some(escaped.as_str()),
-        Some(id).filter(|i| !i.contains('/')),
+        Some(id).filter(|i| !i.contains(std::path::is_separator)),
     ];
     dirs.iter().find_map(|dir| {
         names.into_iter().flatten().find_map(|name| {
-            let data = read(&dir.join("schema.d").join(format!("{name}.json"))).ok()?;
+            let file = format!("{name}.json");
+            let data = read(&dir.join("schema.d").join(&*name_on_disk(&file))).ok()?;
             (data.len() as u64 <= PAYLOAD_MAX).then_some(data)
         })
     })

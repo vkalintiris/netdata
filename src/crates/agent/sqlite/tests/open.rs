@@ -10,11 +10,9 @@ use nd_sqlite::{
     *,
 };
 use std::{
-    ffi::OsStr,
     fs,
     io::{Seek, SeekFrom, Write},
     ops::ControlFlow,
-    os::unix::ffi::OsStrExt,
     path::Path,
     sync::{Arc, mpsc},
     thread,
@@ -168,10 +166,11 @@ fn a_missing_directory_is_reported_with_the_os_error() {
     let failure = open_meta(&config(&dir.path().join("nothing")))
         .err()
         .unwrap();
-    // SQLITE_CANTOPEN and ENOENT
+    // SQLITE_CANTOPEN, and what the system says of such a path: ENOENT on Unix
+    let missing = fs::File::create(dir.path().join("nothing").join(META)).unwrap_err();
     assert_eq!(
-        (failure.stage, failure.code, failure.os_errno),
-        ("meta_open", 14, 2)
+        (failure.stage, failure.code, Some(failure.os_errno)),
+        ("meta_open", 14, missing.raw_os_error())
     );
 }
 
@@ -463,8 +462,11 @@ fn the_library_limits_its_heap() {
 }
 
 /// C pastes the bytes of the cache directory into its `ATTACH`.
+#[cfg(unix)]
 #[test]
 fn a_directory_that_is_not_utf8() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
     let parent = tempfile::tempdir().unwrap();
     let dir = parent.path().join(OsStr::from_bytes(b"cache-\xff"));
     fs::create_dir(&dir).unwrap();

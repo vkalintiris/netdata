@@ -1043,7 +1043,9 @@ async fn long_delay(daemon: &Daemon) {
 async fn a_reload_does_not_end_a_delay_that_cloud_asked_for() {
     let (mut fake, mut daemon, id) = connected().await;
     command(&fake, id, "DisconnectReq", field_number(1, 3600));
-    daemon.online(false).await;
+    // all of the goodbye is there: the daemon is offline before the broker has read it
+    fake.expect("the end", |s| matches!(s, Seen::Closed).then_some(()))
+        .await;
     long_delay(&daemon).await;
     fake.drain();
     for _ in 0..3 {

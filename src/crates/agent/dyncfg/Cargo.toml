@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 nd-base = { workspace = true }
+nd-files = { workspace = true }
 nd-functions = { workspace = true }
 nd-log = { workspace = true }
 nd-plugin-proto = { workspace = true }

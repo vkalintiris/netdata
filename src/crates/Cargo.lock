@@ -3272,7 +3272,6 @@ version = "0.1.3"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
- "libc",
  "nd-alerts",
  "nd-base",
  "nd-cloud",
@@ -3281,6 +3280,7 @@ dependencies = [
  "nd-dbengine",
  "nd-dyncfg",
  "nd-exporting",
+ "nd-files",
  "nd-functions",
  "nd-health",
  "nd-http",
@@ -3490,6 +3490,7 @@ name = "nd-dyncfg"
 version = "0.1.3"
 dependencies = [
  "nd-base",
+ "nd-files",
  "nd-functions",
  "nd-log",
  "nd-plugin-proto",
@@ -3529,6 +3530,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3671,10 +3673,10 @@ dependencies = [
 name = "nd-mcp"
 version = "0.1.3"
 dependencies = [
- "libc",
  "nd-api",
  "nd-base",
  "nd-contexts",
+ "nd-files",
  "nd-functions",
  "nd-http",
  "nd-memdb",
@@ -3897,6 +3899,7 @@ dependencies = [
  "nix",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3916,8 +3919,8 @@ name = "nd-registry"
 version = "0.1.3"
 dependencies = [
  "indexmap",
- "libc",
  "nd-base",
+ "nd-files",
  "nd-sys",
  "nd-text",
  "serde",
@@ -4030,6 +4033,7 @@ dependencies = [
  "nd-plugin-proto",
  "nd-storage",
  "nd-stream-proto",
+ "nd-sys",
  "nd-system-info",
  "nd-text",
  "nd-tls",
@@ -4046,6 +4050,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4100,6 +4105,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-native-certs",
+ "tempfile",
  "tracing",
 ]
 

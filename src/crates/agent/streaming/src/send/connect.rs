@@ -11,12 +11,14 @@ use dns_lookup::{AddrInfoHints, SockType, getaddrinfo};
 use rustls::pki_types::ServerName;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{TcpStream, UnixStream, lookup_host},
+    net::{TcpStream, lookup_host},
     sync::OnceCell,
     task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_rustls::TlsConnector;
+
+use crate::system;
 
 use super::{
     address::{Address, Port, Target},
@@ -88,7 +90,7 @@ impl Connector {
     async fn connect_unlimited(&self, address: &Address) -> Result<Connection, ConnectError> {
         match address.target.as_ref().ok_or(ConnectError::NoHost)? {
             Target::Socket(path) => {
-                let stream = UnixStream::connect(path)
+                let stream = system::connect_local(path)
                     .await
                     .map_err(|_| ConnectError::Refused)?;
                 self.secure(address.tls, "localhost", stream, None).await
@@ -188,7 +190,7 @@ async fn resolve(
             .collect(),
     };
     let scope = interface.and_then(|name| {
-        let index = nix::net::if_::if_nametoindex(name).ok();
+        let index = system::interface_index(name);
         if index.is_none() {
             tracing::error!("there is no network interface '{name}': going on without it");
         }
@@ -257,22 +259,10 @@ async fn first_to_answer(addresses: Vec<SocketAddr>) -> Result<TcpStream, Connec
     }
 }
 
-/// The network interface with this address. It tells the parent which uplink of a machine with several is used.
-pub(crate) fn interface_of(address: IpAddr) -> Option<String> {
-    nix::ifaddrs::getifaddrs().ok()?.find_map(|entry| {
-        let of = entry.address?;
-        let ip = match (of.as_sockaddr_in(), of.as_sockaddr_in6()) {
-            (Some(v4), _) => IpAddr::V4(v4.ip()),
-            (_, Some(v6)) => IpAddr::V6(v6.ip()),
-            _ => return None,
-        };
-        (ip == address.to_canonical()).then_some(entry.interface_name)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::interface_of;
 
     #[test]
     fn families_alternate() {

@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use common::*;
@@ -71,7 +70,9 @@ async fn a_claim_sends_the_request_and_writes_cloud_d() {
             "{line:?} in {conf}"
         );
     }
+    #[cfg(unix)]
     for name in ["private.pem", "cloud.conf", "claimed_id"] {
+        use std::os::unix::fs::PermissionsExt;
         let path = daemon.dir.path().join("lib/cloud.d").join(name);
         let mode = std::fs::metadata(path).unwrap().permissions().mode();
         assert_eq!(mode & 0o007, 0, "{name}");
@@ -336,7 +337,11 @@ fn answer(reply: ClaimApiReply) -> (u16, Option<bool>, String) {
 async fn the_claim_api() {
     let mut fake = FakeCloud::start().await;
     let daemon = daemon(&fake, |_| {});
-    let file = daemon.dir.path().join("lib/netdata_random_session_id");
+    let file = daemon
+        .dir
+        .path()
+        .join("lib")
+        .join("netdata_random_session_id");
     let key = || std::fs::read_to_string(&file).unwrap().trim().to_string();
     let url = fake.url();
     put(
@@ -470,6 +475,11 @@ async fn socks_is_socks4_as_for_libcurl() {
     assert_eq!(version.await.unwrap(), 4);
 }
 
+/// The words of the system: "Connection refused" on Unix, "actively refused it" on Windows.
+fn refused(error: &str) -> bool {
+    error.contains("refused")
+}
+
 #[tokio::test]
 async fn a_failed_request_says_why() {
     let fake = FakeCloud::start().await;
@@ -477,7 +487,7 @@ async fn a_failed_request_says_why() {
     let mut request = Daemon::request(&fake);
     request.url = "https://127.0.0.1:1".into();
     let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
-    assert!(error.contains("Connection refused"), "{error}");
+    assert!(refused(&error), "{error}");
 
     request.url = "https://nowhere.invalid".into();
     let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
@@ -486,7 +496,7 @@ async fn a_failed_request_says_why() {
     request.url = fake.url();
     request.proxy = "http://bob:secret@127.0.0.1:1".into();
     let error = daemon.cloud.claim(&request).await.unwrap_err().reason;
-    assert!(error.contains("Connection refused"), "{error}");
+    assert!(refused(&error), "{error}");
     assert!(!error.contains("secret"), "{error}");
 
     std::fs::remove_file(daemon.dir.path().join("lib/cloud.d/trusted.pem")).unwrap();
@@ -649,7 +659,13 @@ async fn the_dashboard_does_not_wait_for_another_claim() {
     let claiming = tokio::spawn(async move { cloud.load_claiming_state().await });
     silent.accept().await.unwrap();
 
-    let key = std::fs::read_to_string(daemon.dir.path().join("lib/netdata_random_session_id"));
+    let key = std::fs::read_to_string(
+        daemon
+            .dir
+            .path()
+            .join("lib")
+            .join("netdata_random_session_id"),
+    );
     let key = key.unwrap();
     let fake_url = fake.url();
     let request = ClaimApiRequest {
@@ -677,7 +693,7 @@ async fn a_key_file_that_could_not_be_written_is_written_when_asked_for() {
     let fake = FakeCloud::start().await;
     let dir = tempfile::tempdir().unwrap();
     prepare(dir.path(), &fake);
-    let file = dir.path().join("lib/netdata_random_session_id");
+    let file = dir.path().join("lib").join("netdata_random_session_id");
     std::fs::create_dir(&file).unwrap();
     let daemon = start(config(dir.path(), &fake), dir);
     std::fs::remove_dir(&file).unwrap();

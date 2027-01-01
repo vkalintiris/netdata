@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use nd_sys::{ProcessMemory, Thread};
 
 /// The kinds of threads. A thread belongs to one by the start of its name.
-const PREFIXES: [(&str, &str); 22] = [
+const PREFIXES: [(&str, &str); 23] = [
     ("DBENGINE", "storage"),
     ("METASYNC", "metadata"),
     ("DYNCFG", "metadata"),
@@ -27,6 +27,7 @@ const PREFIXES: [(&str, &str); 22] = [
     ("LOG[", "logging"),
     // the status file of a crash and the watch on a shutdown
     ("CRASHER", "main"),
+    ("CRASHES", "main"),
     ("EXIT_WATCHER", "main"),
     ("CGDISCOVER", "collectors"),
     ("netdata", "main"),

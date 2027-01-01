@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The opener of `alerts.db`.
 
-use nd_sqlite::{
-    Config, Location, Settings, open_alerts, open_alerts_reader,
-    rusqlite::{Connection, types::Value},
-};
-use std::{fs, ops::ControlFlow, os::unix::fs::PermissionsExt, path::Path};
+use nd_sqlite::{Config, Location, Settings, open_alerts, rusqlite::types::Value};
+use std::{fs, path::Path};
 use tempfile::TempDir;
 
 const TABLES: [&str; 1] = ["CREATE TABLE IF NOT EXISTS state (name TEXT)"];
@@ -14,11 +11,12 @@ fn config(dir: &Path) -> Config {
     Config::new(Location::Directory(dir.into()), Settings::default())
 }
 
+#[cfg(unix)]
 fn names(conn: &nd_sqlite::Conn) -> Vec<String> {
     let mut found = Vec::new();
     conn.query("SELECT name FROM state", [], |row| {
         found.push(row.get(0).unwrap());
-        ControlFlow::Continue(())
+        std::ops::ControlFlow::Continue(())
     })
     .unwrap();
     found
@@ -55,8 +53,12 @@ fn a_damaged_file_is_marked_and_the_next_open_sets_it_aside() {
     assert!(!dir.path().join(".alerts.db.delete").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_reader_reads_what_nobody_can_write() {
+    use nd_sqlite::{open_alerts_reader, rusqlite::Connection};
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = TempDir::new().unwrap();
     let config = config(dir.path());
     let database = open_alerts(&config, &TABLES).unwrap();

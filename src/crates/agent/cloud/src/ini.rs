@@ -41,7 +41,7 @@ impl Ini {
 
     /// `Ok(None)` when there is no such file.
     pub(crate) fn load(path: &Path) -> io::Result<Option<Self>> {
-        match nd_files::read_text(path, FILE_LIMIT) {
+        match nd_files::read_users_text(path, FILE_LIMIT) {
             Ok(text) => Ok(Some(Self::parse(&text))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),

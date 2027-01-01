@@ -29,11 +29,15 @@ fn config(dir: &Path) -> Config {
 /// A directory with the files of the C daemon.
 fn from_c() -> TempDir {
     let dir = TempDir::new().unwrap();
-    for name in ["registry.db", "registry-log.db"] {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name);
-        fs::copy(fixture, dir.path().join(name)).unwrap();
+    let files: [(&str, &[u8]); 2] = [
+        ("registry.db", include_bytes!("fixtures/registry.db")),
+        (
+            "registry-log.db",
+            include_bytes!("fixtures/registry-log.db"),
+        ),
+    ];
+    for (name, content) in files {
+        fs::write(dir.path().join(name), content).unwrap();
     }
     dir
 }

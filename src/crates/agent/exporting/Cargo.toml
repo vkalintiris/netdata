@@ -33,6 +33,12 @@ tracing = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["resource", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 nd-memdb = { workspace = true }
 nd-system-info = { workspace = true }

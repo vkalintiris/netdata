@@ -2,31 +2,21 @@
 //! The small private files of the API. Some of them give rights to who can write them, such as
 //! the tokens, so their directories are not writable for the group.
 
-use std::fs::{DirBuilder, File};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
 pub(crate) fn ensure_dir(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
-    DirBuilder::new().recursive(true).mode(0o750).create(path)
+    nd_files::create_private_dir(path, 0o750)
 }
 
 /// Reads a regular file of at most `max` bytes.
 pub(crate) fn read(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     // a FIFO must not block the open
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
+    let file = nd_files::open_regular(path, File::options().read(true), nd_files::Links::Followed)?;
     let mut data = Vec::new();
     file.take(max + 1).read_to_end(&mut data)?;
     if data.len() as u64 > max {

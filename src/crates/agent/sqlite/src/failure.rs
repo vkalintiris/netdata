@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Why opening a database failed, for the fatal message and the status file. No SQL text and no paths.
 
+use crate::system;
 use rusqlite::ffi;
 use std::fmt;
 
@@ -46,12 +47,13 @@ impl fmt::Display for InitFailure {
         let space = if self.statement.is_empty() { "" } else { " " };
         write!(
             f,
-            "{}{space}{} failed: SQLite rc {}, extended {} ({}), OS errno {}{recovery}",
+            "{}{space}{} failed: SQLite rc {}, extended {} ({}), {} {}{recovery}",
             self.stage,
             self.statement,
             self.code,
             self.extended_code,
             ffi::code_to_str(self.extended_code),
+            system::OS_ERROR,
             self.os_errno,
         )
     }
@@ -116,6 +118,7 @@ mod tests {
             text.starts_with("meta_open failed: SQLite rc 14, extended 14 ("),
             "{text}"
         );
-        assert!(text.ends_with("), OS errno 2"), "{text}");
+        let os = format!("), {} 2", system::OS_ERROR);
+        assert!(text.ends_with(&os), "{text}");
     }
 }

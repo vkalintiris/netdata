@@ -7,7 +7,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nd_sys::{Access, NewFile};
@@ -37,8 +36,7 @@ impl Db {
     pub fn open(config: &Config) -> Self {
         for file in [&config.db_file, &config.log_file] {
             let Some(dir) = file.parent() else { continue };
-            let mut builder = fs::DirBuilder::new();
-            if let Err(e) = builder.recursive(true).mode(0o770).create(dir) {
+            if let Err(e) = nd_files::create_private_dir(dir, 0o770) {
                 tracing::error!("REGISTRY: cannot create directory '{}': {e}", dir.display());
             }
         }
@@ -412,16 +410,7 @@ fn for_each_line(file: File, path: &Path, limit: u64, mut f: impl FnMut(usize, &
 /// Opens only plain files: a FIFO or a device in the place of a registry file would block or never end
 /// (`registry_fopen_regular()`).
 fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    match fs::metadata(path) {
-        Ok(m) if !m.is_file() => return Err(not_regular()),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let file = options.custom_flags(libc::O_NONBLOCK).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(not_regular());
-    }
-    Ok(file)
+    nd_files::open_regular(path, options, nd_files::Links::Followed)
 }
 
 /// A crash or a full disk can leave half a line: the next entry must not continue it.
@@ -436,10 +425,6 @@ fn end_last_line(file: &mut File) -> io::Result<()> {
         file.write_all(b"\n")?;
     }
     Ok(())
-}
-
-fn not_regular() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {

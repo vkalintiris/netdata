@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Service names as ports, which C resolves with `getaddrinfo()`.
 
+use crate::system;
+
 /// The port of `name` in the text of a services database: `name port/protocol [alias...] [# comment]`.
 pub(super) fn port_in(services: &str, name: &str, udp: bool) -> Option<u16> {
     let protocol = if udp { "udp" } else { "tcp" };
@@ -17,7 +19,11 @@ pub(super) fn port_in(services: &str, name: &str, udp: bool) -> Option<u16> {
 
 /// The port of `name` on this system.
 pub(super) fn port(name: &str, udp: bool) -> Option<u16> {
-    port_in(&std::fs::read_to_string("/etc/services").ok()?, name, udp)
+    port_in(
+        &std::fs::read_to_string(system::services_file()).ok()?,
+        name,
+        udp,
+    )
 }
 
 #[cfg(test)]

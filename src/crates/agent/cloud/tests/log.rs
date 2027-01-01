@@ -64,7 +64,7 @@ async fn a_claim_without_cloud_conf_is_warned_of_once() {
     let _guard = tracing::subscriber::set_default(log.clone());
     let fake = FakeCloud::start().await;
     let daemon = daemon(&fake, |_| {});
-    let cloud_dir = daemon.dir.path().join("lib/cloud.d");
+    let cloud_dir = daemon.dir.path().join("lib").join("cloud.d");
     std::fs::write(
         cloud_dir.join("claimed_id"),
         uuid::Uuid::new_v4().to_string(),

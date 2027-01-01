@@ -9,7 +9,9 @@
 //!
 //! The MongoDB connector needs the cargo feature `mongodb`; without it such an instance is logged and left out.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+// the calls of Windows, in the module `windows` alone
+#![deny(unsafe_code)]
 
 mod config;
 mod cpu;
@@ -25,6 +27,16 @@ mod send;
 mod source;
 mod stats;
 mod value;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 #[cfg(test)]
 pub(crate) use config::DataSource;

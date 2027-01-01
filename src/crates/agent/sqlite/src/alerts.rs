@@ -11,13 +11,12 @@ use crate::{
     failure::codes,
     marker::{self, Marker},
     open::Config,
+    system,
 };
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::{
-    ffi::OsString,
     fs,
     io::{self, ErrorKind},
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -105,7 +104,10 @@ pub fn open_alerts_reader(config: &Config) -> rusqlite::Result<Conn> {
         if !is_closed_to_us || has_wal {
             return Err(error);
         }
-        open(&immutable(&path), OpenFlags::SQLITE_OPEN_URI)
+        match immutable(&path) {
+            Some(uri) => open(&uri, OpenFlags::SQLITE_OPEN_URI),
+            None => Err(error),
+        }
     })
 }
 
@@ -135,14 +137,37 @@ fn named(path: &Path, end: &str) -> PathBuf {
 }
 
 /// The URI that reads the file as one that nothing changes.
-fn immutable(path: &Path) -> PathBuf {
+fn immutable(path: &Path) -> Option<PathBuf> {
     let mut uri = b"file:".to_vec();
-    for &byte in path.as_os_str().as_bytes() {
+    for byte in system::uri_name(path)? {
         match byte {
             b'%' | b'?' | b'#' => uri.extend(format!("%{byte:02X}").bytes()),
             byte => uri.push(byte),
         }
     }
     uri.extend(b"?immutable=1");
-    OsString::from_vec(uri).into()
+    system::from_uri(uri)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_uri_names_the_file_whatever_is_in_the_name() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path().join("a #%20 dir");
+        fs::create_dir(&dir)?;
+        let path = dir.join(FILE);
+        Connection::open(&path)?.execute_batch("CREATE TABLE t(a)")?;
+        let uri = immutable(&path).ok_or("no URI")?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let tables: i64 = Connection::open_with_flags(uri, flags)?.query_row(
+            "SELECT count(*) FROM sqlite_schema",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(tables, 1);
+        Ok(())
+    }
 }

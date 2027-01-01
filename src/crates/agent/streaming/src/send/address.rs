@@ -72,7 +72,8 @@ impl Target {
         if let Some(path) = text.strip_prefix("unix:") {
             return Some(Self::Socket(path.into()));
         }
-        if Path::new(text).is_absolute() {
+        // a path of Unix has no drive, and is one on Windows too, so that the log says that it cannot be used there
+        if text.starts_with('/') || Path::new(text).is_absolute() {
             return Some(Self::Socket(text.into()));
         }
         let text = text.strip_prefix("tcp:").unwrap_or(text);

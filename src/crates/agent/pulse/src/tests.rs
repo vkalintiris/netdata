@@ -512,6 +512,7 @@ fn names_of_threads() {
 /// The names that the sources of the daemon give to threads: the literals next to the calls that make threads, up to
 /// their closures. Names start with two capitals, which parts and options do not. A name that only a variable holds
 /// at the call is not found.
+#[cfg(unix)]
 fn names_in_sources() -> Vec<String> {
     const CALLS: [&str; 6] = [
         "thread_name(",
@@ -561,6 +562,8 @@ fn names_in_sources() -> Vec<String> {
     found
 }
 
+// it reads the sources, which the machine of Windows does not have
+#[cfg(unix)]
 #[test]
 fn every_thread_of_the_daemon_has_a_subsystem() {
     let names = names_in_sources();

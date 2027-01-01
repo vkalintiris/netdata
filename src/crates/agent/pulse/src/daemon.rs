@@ -5,8 +5,8 @@ use std::{collections::HashMap, time::Duration};
 
 use nd_collect::{ChartDef, Cx, Dim, Every, Factor, Instance, Table, Value, dim};
 use nd_sys::{ProcessMemory, since_boot};
-use nix::sys::resource::{UsageWho, getrusage};
 
+use crate::system;
 use crate::{
     Counters, Figures, MlCharts, Queue, Runtime,
     counters::Taken,
@@ -300,16 +300,8 @@ impl Charts {
     }
 
     pub fn collect(&mut self, cx: &Cx<'_>, counters: &Counters, figures: &Figures, extended: bool) {
-        if let Ok(usage) = getrusage(UsageWho::RUSAGE_SELF) {
-            let micros = |time: nix::sys::time::TimeVal| {
-                let seconds = u64::try_from(time.tv_sec()).unwrap_or(0);
-                seconds * 1_000_000 + u64::try_from(time.tv_usec()).unwrap_or(0)
-            };
-            let sample = Cpu {
-                user: micros(usage.user_time()),
-                system: micros(usage.system_time()),
-            };
-            self.cpu.update(cx, &sample);
+        if let Some((user, system)) = system::process_time() {
+            self.cpu.update(cx, &Cpu { user, system });
         }
         for (kind, sample) in self.process.threads() {
             self.threads.update(cx, kind, sample);

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Salvages a damaged database into a new file (`recover_database()`), see `vendor/recover.c`.
 
-use std::{ffi::CString, fs, os::unix::ffi::OsStrExt, path::Path};
+use std::{ffi::CString, fs, path::Path};
 
-use crate::sys;
+use crate::{sys, system};
 
 /// Recovers `database` into `scratch` and renames that over it. Failures are only logged, as in C.
 pub(crate) fn recover_database(database: &Path, scratch: &Path) {
-    let c_path = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (Ok(input), Ok(output)) = (c_path(database), c_path(scratch)) else {
-        tracing::error!("Cannot recover a database whose path has a NUL byte");
+    let c_path = |path: &Path| CString::new(system::name_bytes(path)?).ok();
+    let (Some(input), Some(output)) = (c_path(database), c_path(scratch)) else {
+        tracing::error!("Cannot recover a database whose path SQLite cannot take");
         return;
     };
     tracing::info!("Recover {}", database.display());

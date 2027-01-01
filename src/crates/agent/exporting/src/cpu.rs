@@ -7,8 +7,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use nix::sys::resource::{UsageWho, getrusage};
-use nix::sys::time::TimeValLike as _;
+use crate::system;
 
 /// Microseconds since the start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,15 +22,6 @@ pub(crate) struct Meter {
     system: AtomicU64,
 }
 
-/// Of this thread.
-fn now() -> CpuTime {
-    let microseconds = |time: nix::sys::time::TimeVal| time.num_microseconds().unsigned_abs();
-    getrusage(UsageWho::RUSAGE_THREAD).map_or(CpuTime::default(), |usage| CpuTime {
-        user: microseconds(usage.user_time()),
-        system: microseconds(usage.system_time()),
-    })
-}
-
 impl Meter {
     pub(crate) fn time(&self) -> CpuTime {
         CpuTime {
@@ -41,9 +31,9 @@ impl Meter {
     }
 
     pub(crate) fn measure<T>(&self, work: impl FnOnce() -> T) -> T {
-        let before = now();
+        let before = system::thread_time();
         let done = work();
-        let after = now();
+        let after = system::thread_time();
         let user = after.user.saturating_sub(before.user);
         let system = after.system.saturating_sub(before.system);
         self.user.fetch_add(user, Ordering::Relaxed);
@@ -68,8 +58,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn burn() {
-        let used = now().user + now().system;
-        while now().user + now().system < used + 30_000 {}
+        let total = || {
+            let time = system::thread_time();
+            time.user + time.system
+        };
+        let used = total();
+        while total() < used + 30_000 {}
     }
 
     #[tokio::test]

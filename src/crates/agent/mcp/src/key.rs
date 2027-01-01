@@ -4,7 +4,6 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -22,18 +21,7 @@ pub struct PreviewKey {
 
 /// Opens a regular file; a pipe or a device in its place would block or lose the key.
 fn open(path: &Path) -> io::Result<File> {
-    let not_a_file = || io::Error::other("the key file is not a regular file");
-    if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
-        return Err(not_a_file());
-    }
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(not_a_file());
-    }
-    Ok(file)
+    nd_files::open_regular(path, File::options().read(true), nd_files::Links::Followed)
 }
 
 fn load(path: &Path) -> io::Result<Option<String>> {
@@ -96,8 +84,6 @@ impl PreviewKey {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     #[test]
@@ -106,8 +92,12 @@ mod tests {
         let first = PreviewKey::open(directory.path(), || true).unwrap();
         let text = fs::read_to_string(first.path()).unwrap();
         assert_eq!(text, format!("{}\n", first.key));
-        let mode = fs::metadata(first.path()).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(first.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         let again = PreviewKey::open(directory.path(), || true).unwrap();
         assert!(again.verify(first.key.as_bytes()));

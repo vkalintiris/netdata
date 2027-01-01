@@ -12,15 +12,13 @@ workspace = true
 [dependencies]
 indexmap = { workspace = true }
 nd-base = { workspace = true }
+nd-files = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

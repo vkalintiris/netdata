@@ -1,51 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The certificates that the system trusts.
+//! The certificates that the system trusts: how files and variables name them. Where a system keeps them is in
+//! `unix.rs` and `windows.rs`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rustls::pki_types::CertificateDer;
+#[cfg(any(windows, test))]
+use rustls::pki_types::pem::PemObject;
 
-/// The `openssldir` of the OpenSSL that C links into its static build, set when a static package is compiled. It is
-/// then the only default: the installer links it to the store of the system, or to the one in the package.
-const OPENSSL_DIR: Option<&str> = option_env!("NETDATA_BUILD_SSL_DIR");
+use crate::system;
 
-/// What every TLS client of the daemon trusts: `SSL_CTX_set_default_verify_paths()`.
-/// [`rustls_native_certs::load_native_certs`] is not it: there, either variable replaces both places. It reads
-/// files, so call it outside a busy async context.
+/// What every TLS client of the daemon trusts: `SSL_CTX_set_default_verify_paths()`. It reads files, so call it outside
+/// a busy async context.
 pub fn system_roots() -> Vec<CertificateDer<'static>> {
-    let (default_file, default_dirs) = default_locations(OPENSSL_DIR.map(Path::new));
-    let (file, dirs) = system_locations(
-        std::env::var_os("SSL_CERT_FILE"),
-        std::env::var_os("SSL_CERT_DIR"),
-        default_file,
-        default_dirs,
-    );
-    load_roots(file.as_deref(), &dirs)
+    system::system_roots()
 }
 
-/// The places of an `openssldir`, or else those the system is known to use.
-fn default_locations(openssl_dir: Option<&Path>) -> (Option<PathBuf>, Vec<PathBuf>) {
-    match openssl_dir {
-        // OpenSSL says nothing about a place that is not there
-        Some(dir) => (
-            Some(dir.join("cert.pem")).filter(|file| file.exists()),
-            Some(dir.join("certs"))
-                .into_iter()
-                .filter(|certs| certs.is_dir())
-                .collect(),
-        ),
-        // the probe answers with the variable when it is set, which is not used then
-        None => (
-            openssl_probe::probe().cert_file,
-            openssl_probe::candidate_cert_dirs()
-                .map(PathBuf::from)
-                .collect(),
-        ),
-    }
+/// The places of an `openssldir`.
+pub(crate) fn openssl_dir_locations(dir: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+    // OpenSSL says nothing about a place that is not there
+    (
+        Some(dir.join("cert.pem")).filter(|file| file.exists()),
+        Some(dir.join("certs"))
+            .into_iter()
+            .filter(|certs| certs.is_dir())
+            .collect(),
+    )
 }
 
-fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'static>> {
+pub(crate) fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'static>> {
     let file = file
         .iter()
         .map(|f| rustls_native_certs::load_certs_from_paths(Some(f), None));
@@ -59,6 +43,10 @@ fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'stat
         }
         certs.extend(loaded.certs);
     }
+    each_once(certs)
+}
+
+pub(crate) fn each_once(mut certs: Vec<CertificateDer<'static>>) -> Vec<CertificateDer<'static>> {
     certs.sort_unstable_by(|a, b| a.cmp(b));
     certs.dedup();
     certs
@@ -66,7 +54,7 @@ fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'stat
 
 /// The certificate file and directories to load: each variable, when set, stands in for its own
 /// default only.
-fn system_locations(
+pub(crate) fn system_locations(
     file_variable: Option<OsString>,
     dir_variable: Option<OsString>,
     default_file: Option<PathBuf>,
@@ -85,30 +73,40 @@ fn system_locations(
     (file, dirs)
 }
 
+/// The directory in which an agent is installed on Windows: the one that holds `usr`, where its programs are.
+#[cfg(any(windows, test))]
+pub(crate) fn install_root(program: &Path) -> Option<&Path> {
+    program.ancestors().skip(1).find_map(|dir| {
+        let is_usr = dir.file_name()?.eq_ignore_ascii_case("usr");
+        if is_usr { dir.parent() } else { None }
+    })
+}
+
+/// The certificates of a directory where an administrator puts those of private authorities, each file in PEM or in
+/// DER. A directory that is not there has none.
+#[cfg(any(windows, test))]
+pub(crate) fn anchors(dir: &Path) -> Vec<CertificateDer<'static>> {
+    let mut certs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return certs;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if !path.is_file() {
+            continue;
+        }
+        match std::fs::read(&path) {
+            // the first byte of every certificate in DER, which PEM and notes do not start with
+            Ok(bytes) if bytes.starts_with(&[0x30, 0x82]) => certs.push(bytes.into()),
+            Ok(bytes) => certs.extend(CertificateDer::pem_slice_iter(&bytes).flatten()),
+            Err(error) => tracing::warn!("cannot read '{}': {error}", path.display()),
+        }
+    }
+    certs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_static_build_looks_in_its_openssl_directory() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("nd-openssldir-{}", std::process::id()));
-        let certs = dir.join("certs");
-        std::fs::create_dir_all(&certs)?;
-        // nothing there yet: OpenSSL skips a missing file in silence
-        assert_eq!(default_locations(Some(&dir)), (None, vec![certs.clone()]));
-
-        let of_file = rcgen::generate_simple_self_signed(["file.test".to_string()])?.cert;
-        let of_dir = rcgen::generate_simple_self_signed(["dir.test".to_string()])?.cert;
-        std::fs::write(dir.join("cert.pem"), of_file.pem())?;
-        std::fs::write(certs.join("ca-certificates.crt"), of_dir.pem())?;
-        let (file, dirs) = default_locations(Some(&dir));
-        let loaded = load_roots(file.as_deref(), &dirs);
-        std::fs::remove_dir_all(&dir)?;
-
-        assert_eq!(loaded.len(), 2);
-        assert!(loaded.contains(of_file.der()) && loaded.contains(of_dir.der()));
-        Ok(())
-    }
 
     /// The behaviour of OpenSSL's `X509_STORE_set_default_paths()`.
     #[test]
@@ -121,6 +119,11 @@ mod tests {
                 vec!["/default".into()],
             )
         };
+        // `:` on Unix, `;` on Windows
+        let joined = std::env::join_paths(["/a", "", "/b"])
+            .unwrap()
+            .into_string()
+            .unwrap();
         let paths = |dirs: &[&str]| dirs.iter().map(PathBuf::from).collect::<Vec<_>>();
         let default_file = Some(PathBuf::from("/default.pem"));
         let own = Some(PathBuf::from("/own.pem"));
@@ -134,7 +137,7 @@ mod tests {
             (own.clone(), paths(&["/default"]))
         );
         assert_eq!(
-            locations(None, Some("/a::/b")),
+            locations(None, Some(&joined)),
             (default_file.clone(), paths(&["/a", "/b"]))
         );
         assert_eq!(
@@ -144,5 +147,33 @@ mod tests {
         // set but empty: nothing from that place, the other one stays
         assert_eq!(locations(None, Some("")), (default_file, paths(&[])));
         assert_eq!(locations(Some(""), None), (None, paths(&["/default"])));
+    }
+
+    #[test]
+    fn the_agent_of_windows_is_below_its_directory() {
+        let root = Path::new("/opt/netdata");
+        for program in [
+            "usr/bin/netdata.exe",
+            "Usr/libexec/netdata/plugins.d/a.plugin.exe",
+        ] {
+            assert_eq!(install_root(&root.join(program)), Some(root));
+        }
+        assert_eq!(install_root(Path::new("/opt/netdata/bin/netdata")), None);
+    }
+
+    #[test]
+    fn anchors_are_read_in_both_forms() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let pem = rcgen::generate_simple_self_signed(["pem.test".to_string()])?.cert;
+        let der = rcgen::generate_simple_self_signed(["der.test".to_string()])?.cert;
+        std::fs::write(dir.path().join("a.pem"), pem.pem())?;
+        std::fs::write(dir.path().join("b.cer"), der.der())?;
+        std::fs::write(dir.path().join("README"), "put certificates here")?;
+        std::fs::create_dir(dir.path().join("more"))?;
+        let found = anchors(dir.path());
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(pem.der()) && found.contains(der.der()));
+        assert!(anchors(&dir.path().join("none")).is_empty());
+        Ok(())
     }
 }

@@ -3,8 +3,6 @@
 //! The answers were compared with those of the C daemon by `examples/compare.rs` against `examples/serve.rs`.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -419,13 +417,19 @@ fn settings_keep_the_version_and_stay_in_their_file() {
     // a link where the new file is made does not lead out of the directory
     let victim = site.dir.path().join("victim");
     fs::write(&victim, "precious").unwrap();
-    symlink(&victim, site.dir.path().join("settings/default.new")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&victim, site.dir.path().join("settings/default.new")).unwrap();
     assert_eq!(site.put(url, r#"{"version":2}"#).0, 200);
     assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
     assert_eq!(site.json(url).1, json!({"version": 3}));
 
-    let directory = fs::metadata(site.dir.path().join("settings")).unwrap();
-    assert_eq!(directory.mode() & 0o022, 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = fs::metadata(site.dir.path().join("settings")).unwrap();
+        assert_eq!(directory.mode() & 0o022, 0);
+    }
     // a C daemon would take a deeper file as damaged
     let nested = |n| format!(r#"{{"version":3,"x":{}{}}}"#, "[".repeat(n), "]".repeat(n));
     assert_eq!(site.put(url, &nested(40)).0, 400);
@@ -584,8 +588,11 @@ fn progress_of_a_running_and_a_finished_request() {
     assert_eq!(site.json("/api/v3/progress").0, 400);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_key_file_that_is_a_link_is_left_alone() {
+    use std::{os::unix::fs::symlink, path::Path};
+
     let dir = tempfile::tempdir().unwrap();
     let victim = dir.path().join("victim");
     fs::write(&victim, "precious").unwrap();

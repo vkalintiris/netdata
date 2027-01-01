@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 nd-base = { workspace = true }
 nd-api = { workspace = true }
+nd-files = { workspace = true }
 nd-functions = { workspace = true }
 nd-http = { workspace = true }
 nd-query = { workspace = true }
@@ -23,9 +24,6 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
 
 [dev-dependencies]
 nd-contexts = { workspace = true }
