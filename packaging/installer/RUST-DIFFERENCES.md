@@ -168,7 +168,8 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 
 ### Service, commands and logs
 
-- `netdatacli` works only with the agent that came with it.
+- `netdatacli` works only with the agent that came with it. After `netdatacli shutdown-agent` the service stays stopped;
+  the C agent was started again by Windows after a minute.
 - The service shows "Running" only when the API answers, and a start that fails is reported as failed. `-d` and `-u` have
   no effect.
 - A service that you run under an account other than SYSTEM needs rights of its own on `etc\netdata` and
@@ -221,6 +222,7 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 
 - Processes that Windows protects, such as `csrss`, `services` and Defender, have their account, arguments and title. The
   title names their group: for example `app.csrss` becomes `app.Client_Server_Runtime_Process`, so four groups get new charts.
+- The plugin of these charts is `apps.plugin`, not `apps.plugin.exe`. Change it in alerts of your own that name it.
 - A service that starts after the plugin shows with its display name. An account that cannot be read is `Unknown`.
 
 ### Network viewer
