@@ -29,6 +29,7 @@ DUMP_CMDS=0
 ENABLE="auto"
 EXPORT_CMDS=0
 INSTALL=1
+START=1
 LINUX_INIT_TYPES="systemd openrc lsb initd runit dinit"
 PLATFORM="$(uname -s)"
 SHOW_SVC_TYPE=0
@@ -163,6 +164,7 @@ USAGE: install-service.sh [options]
   --cmds        Additionally print a list of commands for starting and stopping the agent with the detected service type.
   --export-cmds Export the variables that would be printed by the --cmds option.
   --cmds-only   Don't install, just handle the --cmds or --export-cmds option.
+  --dont-start  On macOS, where the agent starts when its service is loaded: only put the service file in its place.
   --enable      Explicitly enable the service on install (default is to enable if not already installed).
   --disable     Explicitly disable the service on install.
   --help        Print this help information.
@@ -699,24 +701,66 @@ freebsd_cmds() {
 # =====================================================================
 # macOS support functions
 
+DARWIN_SERVICE='system/com.github.netdata'
+DARWIN_PLIST='/Library/LaunchDaemons/com.github.netdata.plist'
+
+darwin_loaded() {
+  launchctl print "${DARWIN_SERVICE}" >/dev/null 2>&1
+}
+
+darwin_running() {
+  launchctl print "${DARWIN_SERVICE}" 2>/dev/null | grep -q '^[[:space:]]*pid = '
+}
+
+# launchctl returns before the agent has ended, and the service cannot be loaded again until then. launchd kills the
+# agent after the ExitTimeOut of the plist, 150 seconds.
+darwin_unload() {
+  darwin_loaded || return 0
+  launchctl bootout "${DARWIN_SERVICE}" 2>/dev/null || true
+
+  waited=0
+  while darwin_loaded; do
+    [ "${waited}" -ge 170 ] && return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 install_darwin_service() {
   info "Installing macOS plist file for launchd."
-  if ! install -C -S -p -m 0644 -o 0 -g 0 "${SVC_SOURCE}/launchd/netdata.plist" /Library/LaunchDaemons/com.github.netdata.plist; then
+  if ! install -C -S -p -m 0644 -o 0 -g 0 "${SVC_SOURCE}/launchd/netdata.plist" "${DARWIN_PLIST}"; then
     error "Failed to copy plist file."
     exit 4
   fi
 
-  launchctl unload /Library/LaunchDaemons/com.github.netdata.plist 2>/dev/null
+  # Loading the service starts the agent. One that runs is left alone, and has the new file from the next boot on.
+  if [ "${START}" -eq 0 ]; then
+    darwin_running || darwin_unload
+    return 0
+  fi
 
-  if ! launchctl load /Library/LaunchDaemons/com.github.netdata.plist; then
-    error "Failed to load plist file."
+  if ! darwin_unload; then
+    error "The running agent did not stop."
     exit 4
+  fi
+
+  if ! launchctl bootstrap system "${DARWIN_PLIST}"; then
+    # launchd can still be busy with the service that was unloaded.
+    sleep 5
+    if ! launchctl bootstrap system "${DARWIN_PLIST}"; then
+      error "Failed to load plist file. If the service was disabled, run: launchctl enable ${DARWIN_SERVICE}"
+      exit 4
+    fi
   fi
 }
 
 darwin_cmds() {
-  NETDATA_START_CMD='launchctl start com.github.netdata'
-  NETDATA_STOP_CMD='launchctl stop com.github.netdata'
+  if darwin_loaded; then
+    NETDATA_START_CMD="launchctl kickstart ${DARWIN_SERVICE}"
+  else
+    NETDATA_START_CMD="launchctl bootstrap system ${DARWIN_PLIST}"
+  fi
+  NETDATA_STOP_CMD="launchctl kill SIGTERM ${DARWIN_SERVICE}"
 }
 
 # =====================================================================
@@ -850,6 +894,7 @@ parse_args() {
         ;;
       "--cmds" | "-c") DUMP_CMDS=1 ;;
       "--cmds-only") INSTALL=0 ;;
+      "--dont-start") START=0 ;;
       "--export-cmds") EXPORT_CMDS=1 ;;
       "--enable" | "-e") ENABLE="enable" ;;
       "--disable" | "-d") ENABLE="disable" ;;

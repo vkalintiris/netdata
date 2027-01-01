@@ -12,5 +12,18 @@
     </array>
     <key>RunAtLoad</key>
     <true/>
+    <!-- Start again after a crash, not after a stop that was asked for: that one exits with 0. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <!-- A stop saves the metrics that are in memory. launchd kills after a few seconds by default.
+         The same as TimeoutStopSec of the systemd unit. -->
+    <key>ExitTimeOut</key>
+    <integer>150</integer>
+    <!-- Without this launchd limits processor time and disk speed and delays timers, which leaves gaps in the charts. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
 </dict>
 </plist>

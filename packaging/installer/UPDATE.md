@@ -189,7 +189,7 @@ This configuration file can be edited using our [`edit-config` script](/docs/net
 
 ## Installations with the Rust daemon
 
-The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, Linux, FreeBSD and Windows, x86_64). The published packages and static builds do not have it. To build it, see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
+The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, for Linux, FreeBSD and Windows on x86_64, and macOS on Apple silicon). The published packages and static builds do not have it. To build it, see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
 
 On Windows there is no updater, and the rest of this section does not apply: see [the Windows installer](/packaging/windows/WINDOWS_INSTALLER.md#the-rust-daemon-and-plugins).
 

@@ -869,10 +869,11 @@ run_install_service_script() {
   esac
 }
 
+# Arguments are passed to install-service.sh.
 install_netdata_service() {
   if [ "${UID}" -eq 0 ]; then
     if [ -x "${NETDATA_PREFIX}/usr/libexec/netdata/install-service.sh" ]; then
-      run_install_service_script && return 0
+      run_install_service_script "${@}" && return 0
     else
       warning "Could not find service install script, not installing Netdata as a system service."
     fi
@@ -955,6 +956,10 @@ pidisnetdata() {
     fi
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    # safe_pidof gives everything with netdata in its name there.
+    [ -n "$1" ] && [ "$(ps -o comm= -p "$1")" = "${NETDATA_PREFIX}/usr/sbin/netdata" ]
+    return
   fi
   return 0
 }
@@ -1038,7 +1043,7 @@ stop_all_netdata() {
         stop_success=1
       fi
     elif [ "${uname}" = "Darwin" ]; then
-      if launchctl stop netdata; then
+      if launchctl kill SIGTERM system/com.github.netdata; then
         stop_success=1
       fi
     elif [ "${uname}" = "FreeBSD" ]; then
@@ -1053,7 +1058,16 @@ stop_all_netdata() {
   fi
 
   if [ "${stop_success}" = "1" ]; then
-    sleep 30
+    if [ "${uname}" = "Darwin" ]; then
+      # An agent with much data in memory needs longer than 30 seconds. launchd waits as long, see netdata.plist.
+      waited=0
+      while [ "${waited}" -lt 150 ] && [ -n "$(netdata_pids)" ]; do
+        sleep 1
+        waited=$((waited + 1))
+      done
+    else
+      sleep 30
+    fi
 
     if [ -n "$(netdata_pids)" ]; then
       stop_success=0
@@ -1099,6 +1113,18 @@ restart_netdata() {
     else
       NETDATA_INSTALLER_START_CMD="${netdata}"
     fi
+  fi
+
+  # Loading the service has started the new agent, and launchd starts it again when it fails. So it is not stopped once
+  # more here, and no second one is started beside it.
+  if [ "$(uname -s)" = "Darwin" ] && [ "${UID}" -eq 0 ] &&
+    launchctl print system/com.github.netdata > /dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    run ${NETDATA_INSTALLER_START_CMD}
+    sleep 5
+    [ -n "$(netdata_pids)" ] && return 0
+    warning "launchd has loaded the Netdata service, but the agent does not run."
+    return 1
   fi
 
   if [ "${UID}" -eq 0 ]; then
@@ -1445,7 +1471,9 @@ install_netdata_updater() {
     cat "${libsysdir}/netdata-updater.service" > "$(get_systemd_service_dir)/netdata-updater.service"
   fi
 
-  sed -i -e "s|THIS_SHOULD_BE_REPLACED_BY_INSTALLER_SCRIPT|${NETDATA_USER_CONFIG_DIR}/.environment|" "${NETDATA_PREFIX}/usr/libexec/netdata/netdata-updater.sh" || return 1
+  # The suffix is for the sed of BSD, which takes none without an argument.
+  sed -i.old -e "s|THIS_SHOULD_BE_REPLACED_BY_INSTALLER_SCRIPT|${NETDATA_USER_CONFIG_DIR}/.environment|" "${NETDATA_PREFIX}/usr/libexec/netdata/netdata-updater.sh" || return 1
+  rm -f "${NETDATA_PREFIX}/usr/libexec/netdata/netdata-updater.sh.old"
 
   chmod 0755 "${NETDATA_PREFIX}/usr/libexec/netdata/netdata-updater.sh"
   echo >&2 "Update script is located at ${TPUT_GREEN}${TPUT_BOLD}${NETDATA_PREFIX}/usr/libexec/netdata/netdata-updater.sh${TPUT_RESET}"
@@ -1455,5 +1483,6 @@ install_netdata_updater() {
 }
 
 set_netdata_updater_channel() {
-  sed -i -e "s/^RELEASE_CHANNEL=.*/RELEASE_CHANNEL=\"${RELEASE_CHANNEL}\"/" "${NETDATA_USER_CONFIG_DIR}/.environment"
+  sed -i.old -e "s/^RELEASE_CHANNEL=.*/RELEASE_CHANNEL=\"${RELEASE_CHANNEL}\"/" "${NETDATA_USER_CONFIG_DIR}/.environment" &&
+    rm -f "${NETDATA_USER_CONFIG_DIR}/.environment.old"
 }

@@ -1300,6 +1300,14 @@ progress "Install netdata at system init"
 NETDATA_STOP_CMD="${NETDATA_PREFIX}/usr/sbin/netdatacli shutdown-agent"
 NETDATA_START_CMD="${NETDATA_PREFIX}/usr/sbin/netdata"
 
+service_option=
+if [ ${DONOTSTART} -eq 1 ]; then
+  service_option=--dont-start
+elif [ "$(uname -s)" = "Darwin" ] && [ "$(id -u)" -eq 0 ]; then
+  # Installing the service starts the new agent there, so an old one ends first.
+  stop_all_netdata
+fi
+
 if grep -q docker /proc/1/cgroup > /dev/null 2>&1; then
   # If docker runs systemd for some weird reason, let the install proceed
   is_systemd_running="NO"
@@ -1311,13 +1319,13 @@ if grep -q docker /proc/1/cgroup > /dev/null 2>&1; then
 
   if [ "${is_systemd_running}" = "1" ]; then
     echo >&2 "Found systemd within the docker container, running install_netdata_service() method"
-    install_netdata_service || run_failed "Cannot install netdata init service."
+    install_netdata_service ${service_option:+"${service_option}"} || run_failed "Cannot install netdata init service."
   else
     echo >&2 "We are running within a docker container, will not be installing netdata service"
   fi
   echo >&2
 else
-  install_netdata_service || run_failed "Cannot install netdata init service."
+  install_netdata_service ${service_option:+"${service_option}"} || run_failed "Cannot install netdata init service."
 fi
 
 # -----------------------------------------------------------------------------

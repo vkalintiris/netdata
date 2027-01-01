@@ -594,7 +594,8 @@ portable_del_user() {
 
   # mac OS
   if command -v sysadminctl 1> /dev/null 2>&1; then
-    run sysadminctl -deleteUser "${username}" && return 0
+    # The home is /var/empty, which belongs to the system.
+    run sysadminctl -deleteUser "${username}" -keepHome && return 0
   fi
 
   # DMS ( Synology )
@@ -687,8 +688,29 @@ pidisnetdata() {
     fi
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    # safe_pidof gives everything with netdata in its name there.
+    [ -n "$1" ] && [ "$(ps -o comm= -p "$1")" = "${NETDATA_PREFIX}/usr/sbin/netdata" ]
+    return
   fi
   return 0
+}
+
+launchd_service_loaded() {
+  launchctl print system/com.github.netdata > /dev/null 2>&1
+}
+
+# launchctl returns before the agent has ended. launchd kills it after the ExitTimeOut of the plist, 150 seconds.
+unload_launchd_service() {
+  launchd_service_loaded || return 0
+  launchctl bootout system/com.github.netdata 2> /dev/null
+
+  waited=0
+  while launchd_service_loaded; do
+    [ "${waited}" -ge 170 ] && return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
 }
 
 stop_netdata_on_pid() {
@@ -766,9 +788,11 @@ stop_all_netdata() {
         sleep 5
       fi
     elif [ "${uname}" = "Darwin" ]; then
-      if launchctl stop netdata; then
-        stop_success=1
-        sleep 5
+      # Without success noted, an agent that was started by hand is stopped below.
+      if ! unload_launchd_service; then
+        error "launchd still has the service com.github.netdata. Nothing was removed."
+        trap - EXIT
+        exit 1
       fi
     elif [ "${uname}" = "FreeBSD" ]; then
       if /etc/rc.d/netdata stop; then
@@ -852,10 +876,6 @@ info "Stopping a possibly running netdata..."
 stop_all_netdata
 
 remove_dem_runtime_or_exit
-
-if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl unload /Library/LaunchDaemons/com.github.netdata.plist 2>/dev/null
-fi
 
 #### REMOVE NETDATA FILES
 

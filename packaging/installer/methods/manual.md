@@ -166,9 +166,9 @@ Both are off by default. The published packages and static builds do not have th
 On Windows, both options go into the installer: see
 [Build the installer with the Rust daemon and plugins](/packaging/windows/WINDOWS_INSTALLER.md#build-the-installer-with-the-rust-daemon-and-plugins).
 
-On Linux and FreeBSD you need:
+On Linux, FreeBSD and macOS you need:
 
-- Linux or FreeBSD, x86_64.
+- Linux or FreeBSD on x86_64, or macOS 14 or newer on Apple silicon.
 - A Rust toolchain, version 1.91 or newer, for example from [rustup](https://rustup.rs), besides the usual build
   dependencies.
 - Network access during the build, which downloads Rust crates and other sources.
@@ -185,6 +185,20 @@ On FreeBSD, install the [dependencies](/packaging/installer/methods/freebsd.md) 
 ```sh
 env NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On" ./netdata-installer.sh
 ```
+
+On macOS, install the [dependencies](/packaging/installer/methods/macos.md#install-netdata-from-source), Rust and Go 1.27
+or newer. The installer does not install Go on macOS. Then give the build your `PATH`, because `sudo` does not keep it:
+
+```sh
+sudo env PATH="$PATH" RUSTUP_HOME="$HOME/.rustup" \
+  NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0" \
+  ./netdata-installer.sh --install-no-prefix /usr/local/netdata
+```
+
+`RUSTUP_HOME` is necessary only with a Rust toolchain from rustup. Automatic updates run as `root` without this variable.
+Thus, for automatic updates, install Rust with Homebrew. An update that finds no Rust toolchain stops, and the installed
+agent stays. To go back to the C agent on macOS, run the installer
+without these options. Configuration, metrics, alerts and the identity of the node stay.
 
 The build of the Rust programs uses link time optimization, which takes long. `NETDATA_RUST_LTO=Off` in the environment
 builds the Rust programs without it.
