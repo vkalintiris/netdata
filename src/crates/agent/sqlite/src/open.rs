@@ -329,7 +329,7 @@ fn quarantine_ml(dir: &Path) -> Result<(), MlInitError> {
     match fs::rename(&path, &bad) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             // try again at the next start
-            match marker::create_new(&sentinel) {
+            match nd_sys::private_file(&sentinel) {
                 Err(e) if e.kind() != io::ErrorKind::AlreadyExists => tracing::error!(
                     "ML: failed to quarantine ml.db ({error}) and to mark it again ({e}); no retry will happen"
                 ),

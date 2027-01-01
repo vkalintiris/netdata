@@ -2,15 +2,22 @@
 //! The variables that C sets for plugins and scripts (`set_environment_for_plugins_and_scripts()` and the places
 //! that add to it). Children also inherit the rest of the environment of the daemon.
 
+use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// What `PATH` ends with after what the daemon inherited.
-const PATH_EXTRA: &str = "/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin";
+const PATH_EXTRA: [&str; 4] = ["/sbin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"];
 
 /// The default of `[environment variables] PATH`, from the `PATH` the daemon was started with.
 pub fn default_path(inherited: Option<&str>) -> String {
-    format!("{}:{PATH_EXTRA}", inherited.unwrap_or("/bin:/usr/bin"))
+    let inherited = inherited.unwrap_or("/bin:/usr/bin");
+    let all = env::split_paths(inherited).chain(PATH_EXTRA.map(PathBuf::from));
+    // what was split is joined again, so this does not fail
+    env::join_paths(all)
+        .ok()
+        .and_then(|path| path.into_string().ok())
+        .unwrap_or_else(|| inherited.to_owned())
 }
 
 /// Absolute paths. C refuses to start when one of them is missing, which is for the daemon to check.

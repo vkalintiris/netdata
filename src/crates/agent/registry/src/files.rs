@@ -10,6 +10,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use nd_sys::{Access, NewFile};
 use nd_text::uuid::{self, Uuid};
 
 use crate::Config;
@@ -137,11 +138,13 @@ impl Db {
             name.push(suffix);
             PathBuf::from(name)
         };
-        let (tmp, old, old_tmp) = (beside(".tmp"), beside(".old"), beside(".old.tmp"));
+        let (old, old_tmp) = (beside(".old"), beside(".old.tmp"));
 
-        self.write_db(&tmp).inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })?;
+        let new = NewFile::create(beside(".tmp"), self.db_file.clone(), Access::Usual)?;
+        let mut out = BufWriter::new(new.file());
+        write_store(&self.store, &mut out)?;
+        // the disk has all of it before anything else changes
+        out.into_inner()?.sync_all()?;
         remove_if_there(&old_tmp)?;
         match fs::hard_link(&self.db_file, &old_tmp) {
             Ok(()) => {
@@ -152,9 +155,7 @@ impl Db {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        fs::rename(&tmp, &self.db_file)?;
-        let dir = self.db_file.parent().filter(|d| !d.as_os_str().is_empty());
-        File::open(dir.unwrap_or(Path::new(".")))?.sync_all()?;
+        new.replace_synced()?;
 
         if self.log.take().is_some() {
             let options = &mut OpenOptions::new();
@@ -170,31 +171,6 @@ impl Db {
         }
         self.log_entries = 0;
         Ok(())
-    }
-
-    fn write_db(&self, tmp: &Path) -> io::Result<()> {
-        // a leftover of an earlier attempt is reused, anything but a plain file is refused
-        let file = match fs::symlink_metadata(tmp) {
-            Ok(m) if !m.is_file() => return Err(not_regular()),
-            Ok(_) => {
-                let file = OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(tmp)?;
-                if !file.metadata()?.is_file() {
-                    return Err(not_regular());
-                }
-                file.set_len(0)?;
-                file
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                OpenOptions::new().write(true).create_new(true).open(tmp)?
-            }
-            Err(e) => return Err(e),
-        };
-        let mut out = BufWriter::new(file);
-        write_store(&self.store, &mut out)?;
-        out.into_inner()?.sync_all()
     }
 
     /// `registry_db_load()`.

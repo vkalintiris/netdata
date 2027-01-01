@@ -36,7 +36,7 @@ pub fn raise_open_files() {
     };
     tracing::info!("resources control: allowed file descriptors: soft = {soft}, max = {hard}");
     let mut now = hard;
-    if let Err(e) = nd_sys::set_open_files_limits(hard, hard) {
+    if let Err(e) = nd_sys::unix::set_open_files_limits(hard, hard) {
         tracing::error!("setrlimit(RLIMIT_NOFILE, {{ {hard}, {hard} }}) failed: {e}");
         now = soft;
     }
@@ -144,7 +144,7 @@ fn wanted_oom_score(setting: &str) -> Result<i64, ()> {
 
 /// `[global] OOM score`, with the default from systemd's `OOMScoreAdjust` or what the process has.
 pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
-    let Some(old) = nd_sys::oom_score() else {
+    let Some(old) = nd_sys::unix::oom_score() else {
         tracing::info!("Out-Of-Memory (OOM) score setting is not supported on this system.");
         return;
     };
@@ -165,14 +165,14 @@ pub fn adjust_oom_score(config: &Config, environment: Option<&str>) {
         tracing::info!("Out-Of-Memory (OOM) score is already set to the wanted value {old}");
         return;
     }
-    if let Err(e) = nd_sys::set_oom_score(wanted) {
+    if let Err(e) = nd_sys::unix::set_oom_score(wanted) {
         tracing::error!(
             "Failed to adjust my Out-Of-Memory (OOM) score to {wanted}: {e}. Running with {old}. (systemd systems \
              may change it via netdata.service)"
         );
         return;
     }
-    match nd_sys::oom_score() {
+    match nd_sys::unix::oom_score() {
         Some(now) if now == wanted => {
             tracing::info!("Adjusted my Out-Of-Memory (OOM) score from {old} to {wanted}.");
         }
@@ -195,7 +195,7 @@ struct Policy {
 const POLICIES: [Policy; 6] = [
     Policy {
         name: "batch",
-        id: nd_sys::SCHED_BATCH,
+        id: nd_sys::unix::SCHED_BATCH,
         has_priority: false,
         has_nice: true,
     },
@@ -213,7 +213,7 @@ const POLICIES: [Policy; 6] = [
     },
     Policy {
         name: "idle",
-        id: nd_sys::SCHED_IDLE,
+        id: nd_sys::unix::SCHED_IDLE,
         has_priority: false,
         has_nice: false,
     },

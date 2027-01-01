@@ -15,9 +15,9 @@ use nix::sys::{
 ///
 /// Refused when the process has other threads already.
 pub(crate) fn leave_nothing_of_the_caller(is_privileged: bool) -> io::Result<()> {
-    nd_sys::clear_environment()?;
+    nd_sys::unix::clear_environment()?;
     // SAFETY: there is no other thread, and the program has not opened anything: this is the first thing it does.
-    unsafe { nd_sys::close_from(3) };
+    unsafe { nd_sys::unix::close_from(3) };
     // SAFETY: no handler is set.
     unsafe { signal(Signal::SIGCHLD, SigHandler::SigDfl) }?;
     if is_privileged {

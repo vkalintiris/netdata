@@ -10,7 +10,11 @@
 //! **A caller asks what it needs. Only a module named after a system knows how.** So no other crate has a `cfg` for
 //! a system because of a question that this crate answers. `unix` has what the systems share, `linux` and `freebsd` the
 //! rest, under the same names: the list below is the interface, and a system that lacks a name of it does not compile.
-//! For a new system write such a module and add it to the lines below.
+//! For a new system write such a module and add it to the lines below. What only Unix has is not in the list, but in
+//! [`unix`].
+//!
+//! Error numbers are not compared outside of this crate, except in code for one system: they differ between systems.
+//! [`std::io::ErrorKind`] has the names, also `StorageFull` for a full disk.
 
 #![cfg_attr(
     not(test),
@@ -21,7 +25,9 @@
 pub mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
-mod unix;
+mod replace;
+#[cfg(unix)]
+pub mod unix;
 
 #[cfg(target_os = "freebsd")]
 use freebsd as system;
@@ -30,41 +36,29 @@ use linux as system;
 
 // the machine
 pub use system::{
-    BUILT_FOR, HAS_SYSTEMD, Hardware, SHUTDOWN_MARKERS, check_host_prefix, cpus, cpuset,
-    is_null_device, machine_id, memory, memory_in_reach, physical_memory,
+    BUILT_FOR, HAS_SYSTEMD, Hardware, check_host_prefix, cpus, cpuset, machine_id, memory,
+    memory_in_reach, physical_memory,
 };
 pub use system::{boot_id, since_boot};
-pub use system::{semaphore_limits, semaphores_used};
 pub use unix::clock::{ClockState, clock_state};
-pub use unix::machine::{HardwareValue, Memory, interface_index};
+pub use unix::machine::{HardwareValue, Memory, interface_index, system_is_shutting_down};
 
 // this process and its threads
-pub use system::{SCHED_BATCH, SCHED_IDLE};
 pub use system::{
-    anonymous_memory, has_rights_of_its_file, is_single_threaded, memory_of_process, oom_score,
-    open_files, peak_memory, set_oom_score, thread_id, thread_name, thread_stack_size, threads,
+    anonymous_memory, is_single_threaded, memory_of_process, open_files, peak_memory, thread_id,
+    thread_name, thread_stack_size, threads,
 };
-pub use unix::environment::clear_environment;
-pub use unix::limits::{open_files_limits, set_open_files_limits};
+pub use unix::limits::open_files_limits;
 pub use unix::malloc::{Allocator, allocator, trim_malloc, tune_malloc};
-pub use unix::process::{ProcessMemory, Thread, at_exit, exit_now, wait_raw};
-pub use unix::sched::{nice_level, priorities, scheduler, set_nice_level, set_scheduler};
+pub use unix::process::{ProcessMemory, Thread, at_exit, exit_now};
+pub use unix::sched::{nice_level, set_nice_level};
 
-// signals
-pub use system::{
-    below_signal, harmless_signals, interrupted_at, is_from_kernel, signal_code_name,
+// files on disks, and sockets of the network
+pub use replace::{Access, NewFile, replace_file};
+pub use unix::sockets::reuse_closing_address;
+pub use unix::storage::{
+    DirLock, free_space, private_file, read_at, read_exact_at, write_all_at, write_private_file,
 };
-
-// files, descriptors and sockets
-pub use system::{
-    RUN_DIRECTORIES, SYSLOG_FACILITIES, SYSLOG_SOCKET, TIMEZONE_NAME, allow_all_to_connect,
-    bind_in, open_descriptors, open_socket_to_all, path_of, reopen_terminal,
-};
-pub use unix::files::{
-    close_from, close_range, close_range_on_exec, duplicate_above, open_directory_of_root,
-    set_close_on_exec,
-};
-pub use unix::semaphore::NamedSemaphore;
 
 // what only one system has; the collectors of FreeBSD use its module by name
 #[cfg(target_os = "linux")]

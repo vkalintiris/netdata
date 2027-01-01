@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nd_sys::NamedSemaphore;
+use nd_sys::unix::NamedSemaphore;
 use nix::{libc, unistd::getuid};
 
 /// How long the writer may hold it. It does so only while it copies.

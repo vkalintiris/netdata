@@ -2,9 +2,9 @@
 //! The developer preview key: a UUID in a file that only its owner reads. Who knows it may do everything over MCP,
 //! when the agent is claimed. C: `api/mcp_auth.c`.
 
-use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -21,12 +21,15 @@ pub struct PreviewKey {
 }
 
 /// Opens a regular file; a pipe or a device in its place would block or lose the key.
-fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+fn open(path: &Path) -> io::Result<File> {
     let not_a_file = || io::Error::other("the key file is not a regular file");
     if fs::metadata(path).is_ok_and(|m| !m.is_file()) {
         return Err(not_a_file());
     }
-    let file = options.custom_flags(libc::O_NONBLOCK).open(path)?;
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_a_file());
     }
@@ -34,7 +37,7 @@ fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
 }
 
 fn load(path: &Path) -> io::Result<Option<String>> {
-    let file = match open(path, OpenOptions::new().read(true)) {
+    let file = match open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -49,18 +52,9 @@ fn load(path: &Path) -> io::Result<Option<String>> {
 
 fn generate(path: &Path) -> io::Result<String> {
     let key = Uuid::new_v4().to_string();
-    let mut file = open(
-        path,
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600),
-    )?;
-    // the mode of a file that was there is corrected before the key is in it
-    file.set_permissions(Permissions::from_mode(0o600))?;
-    file.set_len(0)?;
-    writeln!(file, "{key}")?;
+    // a link that somebody made is kept
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    nd_sys::write_private_file(&path, format!("{key}\n").as_bytes())?;
     Ok(key)
 }
 
@@ -102,6 +96,8 @@ impl PreviewKey {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]

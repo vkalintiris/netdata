@@ -10,6 +10,7 @@
 //! tells two crashes of one build apart.
 
 use std::fmt::{self, Write as _};
+use std::path::Path;
 
 use crate::status::{TRACE_MAX, cut};
 
@@ -109,7 +110,7 @@ impl Tracer {
         });
         let frames = frames.get(..count).unwrap_or_default();
         // what is above the interrupted frame is the handler; when the walk did not get there, `pc` is all there is. On
-        // FreeBSD the walk is told of the byte after it: see `nd_sys::below_signal`
+        // FreeBSD the walk is told of the byte after it: see `nd_sys::unix::below_signal`
         let below = frames
             .iter()
             .position(|address| *address == pc || *address == pc.wrapping_add(1))
@@ -211,10 +212,10 @@ fn source(path: &str) -> String {
     if let Some(at) = path.rfind("/src/") {
         return path.get(at + 1..).unwrap_or(path).to_owned();
     }
-    if path.starts_with('/') {
-        path.rsplit('/').next().unwrap_or_default().to_owned()
-    } else {
-        path.to_owned()
+    let whole = Path::new(path);
+    match whole.file_name() {
+        Some(name) if whole.is_absolute() => name.to_string_lossy().into_owned(),
+        _ => path.to_owned(),
     }
 }
 

@@ -5,7 +5,6 @@ use std::{
     borrow::Cow,
     fs::File,
     io::{self, Read},
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -100,7 +99,7 @@ fn fill(file: &File, buffer: &mut Vec<u8>) -> io::Result<usize> {
         let Some(room) = buffer.get_mut(size..) else {
             return Ok(size);
         };
-        match file.read_at(room, size as u64) {
+        match nd_sys::read_at(file, room, size as u64) {
             Ok(0) => return Ok(size),
             Ok(count) => size += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -198,7 +197,7 @@ impl Attribute {
             Some(file) => file,
             None => File::open(&self.path)?,
         };
-        let size = file.read_at(buffer, 0)?;
+        let size = nd_sys::read_at(&file, buffer, 0)?;
         if self.keep {
             self.kept = Some(file);
         }

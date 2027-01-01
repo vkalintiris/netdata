@@ -34,7 +34,7 @@ impl Environment {
         let wanted = |name: &str| {
             name.starts_with("NETDATA_") || OTHERS.contains(&name) || also.contains(&name)
         };
-        let privileged = nd_sys::has_rights_of_its_file();
+        let privileged = nd_sys::unix::has_rights_of_its_file();
         let variables = std::env::vars_os().filter_map(|(name, value)| {
             let name = name.into_string().ok()?;
             let value = value.into_string().ok()?;
@@ -92,7 +92,7 @@ impl Environment {
     /// The caller cannot put something of its own there.
     fn is_trusted(&self, dir: &Path) -> bool {
         !self.privileged
-            || (nd_sys::open_directory_of_root(dir).is_some()
+            || (nd_sys::unix::open_directory_of_root(dir).is_some()
                 && !dir.ancestors().any(may_have_hidden_rights))
     }
 

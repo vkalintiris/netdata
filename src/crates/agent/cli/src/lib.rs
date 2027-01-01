@@ -115,7 +115,7 @@ pub fn socket_of_daemon() -> PathBuf {
     let run_dir = run_dir(variable("NETDATA_RUN_DIR").as_deref(), None)
         // where the daemon would make it
         .unwrap_or_else(|| {
-            let parent = nd_sys::RUN_DIRECTORIES.first().unwrap_or(&"/run");
+            let parent = nd_sys::unix::RUN_DIRECTORIES.first().unwrap_or(&"/run");
             Path::new(parent).join("netdata")
         });
     socket_path(variable("NETDATA_PIPENAME"), &run_dir)
@@ -142,7 +142,7 @@ pub fn run_dir(environment: Option<&str>, create: Option<u32>) -> Option<PathBuf
     {
         return Some(dir);
     }
-    for parent in nd_sys::RUN_DIRECTORIES {
+    for parent in nd_sys::unix::RUN_DIRECTORIES {
         let dir = Path::new(parent).join("netdata");
         if create && !dir.exists() && writable(Path::new(parent)) {
             let _ = make(&dir, 0o755);

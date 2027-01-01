@@ -17,10 +17,8 @@ use nix::sys::stat::Mode;
 use nix::unistd::{ForkResult, alarm, write};
 
 use nd_sys::is_single_threaded;
-pub use nd_sys::{
-    allocator, anonymous_memory, nice_level, priorities, scheduler, set_scheduler, thread_id,
-    trim_malloc,
-};
+pub use nd_sys::unix::{priorities, scheduler, set_scheduler};
+pub use nd_sys::{allocator, anonymous_memory, nice_level, thread_id, trim_malloc};
 
 /// What a handler learns about a deadly signal.
 pub struct Deadly<'a> {
@@ -86,12 +84,12 @@ pub fn close_inherited_files(kept: Option<c_int>) {
     let kept = kept.and_then(|fd| libc::c_uint::try_from(fd).ok());
     let close = |first: libc::c_uint, last: libc::c_uint| {
         // SAFETY: called first in main(), when nothing in this process owns a descriptor above stderr.
-        first > last || unsafe { nd_sys::close_range(first, last) }.is_ok()
+        first > last || unsafe { nd_sys::unix::close_range(first, last) }.is_ok()
     };
     let closed = match kept.filter(|fd| *fd >= first) {
         Some(fd) => {
             // a number that is not open gives EBADF, which changes nothing
-            let _ = nd_sys::set_close_on_exec(fd as c_int);
+            let _ = nd_sys::unix::set_close_on_exec(fd as c_int);
             close(first, fd - 1) && close(fd.saturating_add(1), libc::c_uint::MAX)
         }
         None => close(first, libc::c_uint::MAX),
@@ -100,7 +98,7 @@ pub fn close_inherited_files(kept: Option<c_int>) {
         return;
     }
     // before Linux 5.9
-    let open = nd_sys::open_descriptors().into_iter();
+    let open = nd_sys::unix::open_descriptors().into_iter();
     for fd in
         open.filter(|fd| *fd > libc::STDERR_FILENO && kept != libc::c_uint::try_from(*fd).ok())
     {
@@ -184,7 +182,7 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
     );
     // SAFETY: with SA_SIGINFO the kernel gives a valid siginfo.
     let code = unsafe { (*info).si_code };
-    let address = if has_address && nd_sys::is_from_kernel(code) {
+    let address = if has_address && nd_sys::unix::is_from_kernel(code) {
         // SAFETY: as above; `si_addr` is set for these signals when the kernel raises them.
         unsafe { (*info).si_addr() as usize as u64 }
     } else {
@@ -196,12 +194,12 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
             code,
             address,
             // SAFETY: with SA_SIGINFO the third argument is the `ucontext_t` of the interrupted thread.
-            pc: unsafe { nd_sys::interrupted_at(context) },
+            pc: unsafe { nd_sys::unix::interrupted_at(context) },
             thread_id: tid,
             thread_name,
         };
         // SAFETY: as above, and a panic in it ends the process.
-        unsafe { nd_sys::below_signal(context, || on_deadly(&deadly)) };
+        unsafe { nd_sys::unix::below_signal(context, || on_deadly(&deadly)) };
     }
     // the lines before a crash are those that explain it
     nd_log::flush();
@@ -334,7 +332,7 @@ pub fn survive_signals() -> io::Result<()> {
     for signal in REQUESTS {
         handle(signal, hold)?;
     }
-    for signal in nd_sys::harmless_signals() {
+    for signal in nd_sys::unix::harmless_signals() {
         handle(signal, pass)?;
     }
     Ok(())

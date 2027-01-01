@@ -34,7 +34,7 @@ impl Sources {
             .map_or_else(|| PathBuf::from(ZONEINFO), PathBuf::from);
         Self {
             localtime: PathBuf::from("/etc/localtime"),
-            timezone_file: PathBuf::from(nd_sys::TIMEZONE_NAME),
+            timezone_file: PathBuf::from(nd_sys::unix::TIMEZONE_NAME),
             zoneinfo,
         }
     }

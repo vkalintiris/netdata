@@ -84,7 +84,7 @@ fn semaphore_limits(file: &Path) -> std::io::Result<(u64, u64)> {
     let text = read_once(file).unwrap_or_default();
     match Separators::SPACE.first(&text) {
         Some([_, semaphores, _, arrays]) => Ok((number(arrays), number(semaphores))),
-        None => nd_sys::semaphore_limits(),
+        None => nd_sys::unix::semaphore_limits(),
     }
 }
 

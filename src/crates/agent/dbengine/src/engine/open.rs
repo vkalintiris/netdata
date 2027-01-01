@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use nd_base::Seconds;
+use nd_sys::DirLock;
 use tracing::{info, warn};
 
 use super::aging::Aging;
@@ -17,7 +18,7 @@ use super::times::Period;
 use super::writer::{Active, Writer};
 use super::{EngineConfig, Shared};
 use crate::Uuid;
-use crate::format::files::{DirLock, remove_unfinished};
+use crate::format::files::remove_unfinished;
 use crate::format::recovery::{self, Event, Options, Recovered, target_datafile_size};
 use crate::format::{Datafile, Journal, TierDir, recover};
 use crate::page::PageType;
@@ -56,7 +57,7 @@ fn target_file_bytes(max_disk_bytes: u64) -> u64 {
 pub fn lock_tier(config: &EngineConfig, number: usize) -> io::Result<Option<(TierDir, DirLock)>> {
     let dir = TierDir::of_tier(&config.cache_dir, number, config.direct_io);
     dir.create()?;
-    let lock = DirLock::take(&dir)?;
+    let lock = DirLock::take(dir.path())?;
     if let Some(lock) = &lock
         && let Some(error) = lock.unsupported()
     {

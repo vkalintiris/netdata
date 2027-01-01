@@ -458,17 +458,19 @@ fn settings() {
 fn exit_reasons_detect_shutdown_and_update() {
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("netdata");
-    let marker = dir.path().join("nologin");
     fs::write(&binary, "1").unwrap();
-    let tracker = ExitTracker::new(Some(&binary), &[&marker]);
+    let tracker = ExitTracker::new(Some(&binary), || true);
     fs::write(&binary, "22").unwrap();
-    fs::write(&marker, "").unwrap();
     tracker.set(ExitReason::SIGTERM);
     assert_eq!(
         tracker.get(),
         ExitReason::SIGTERM | ExitReason::SYSTEM_SHUTDOWN | ExitReason::UPDATE
     );
     assert!(tracker.get().is_normal());
+
+    let tracker = ExitTracker::new(Some(&binary), || false);
+    tracker.set(ExitReason::SIGTERM);
+    assert_eq!(tracker.get(), ExitReason::SIGTERM);
 }
 
 #[test]

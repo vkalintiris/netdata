@@ -417,7 +417,7 @@ pub fn open_pid_file(path: &Path, user: Option<u32>) -> io::Result<File> {
 }
 
 fn is_the_null_device(stat: &FileStat) -> bool {
-    is(stat, libc::S_IFCHR) && nd_sys::is_null_device(stat.st_rdev)
+    is(stat, libc::S_IFCHR) && nd_sys::unix::is_null_device(stat.st_rdev)
 }
 
 fn check_regular(stat: &FileStat) -> io::Result<()> {
@@ -586,7 +586,7 @@ impl SocketPlace {
     /// Gives the socket its name.
     pub fn bind(&self, socket: impl AsFd) -> io::Result<()> {
         if let Some(dir) = &self.dir {
-            return nd_sys::bind_in(socket, dir, self.path.as_os_str());
+            return nd_sys::unix::bind_in(socket, dir, self.path.as_os_str());
         }
         let address = UnixAddr::new(self.path.as_path())?;
         Ok(bind(socket.as_fd().as_raw_fd(), &address)?)
@@ -599,7 +599,7 @@ impl SocketPlace {
         if !is(&stat, libc::S_IFSOCK) || stat.st_uid != geteuid().as_raw() {
             return Err(refused("the new socket was replaced".to_owned()));
         }
-        nd_sys::open_socket_to_all(socket)
+        nd_sys::unix::open_socket_to_all(socket)
     }
 }
 

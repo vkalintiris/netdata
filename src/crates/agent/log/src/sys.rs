@@ -43,7 +43,7 @@ pub(crate) fn let_go_of_output() {
 
 /// A copy above the numbers that callers and scripts use for files of their own.
 fn copy_out_of_the_way(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    nd_sys::duplicate_above(fd, 64)
+    nd_sys::unix::duplicate_above(fd, 64)
 }
 
 pub(crate) fn redirect_stderr(to: BorrowedFd<'_>) -> io::Result<()> {

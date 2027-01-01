@@ -22,8 +22,10 @@ nd-sqlite = { workspace = true }
 nd-storage = { workspace = true }
 nd-stream-proto = { workspace = true }
 nd-sys = { workspace = true }
-nix = { workspace = true, features = ["resource"] }
 tokio = { workspace = true, features = ["rt"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["resource"] }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }

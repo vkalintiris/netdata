@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The empty files that tell the next start that a database is damaged.
 
+use nd_sys::private_file;
 use rusqlite::ffi;
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, ErrorKind},
-    os::unix::fs::OpenOptionsExt,
+    fs,
+    io::ErrorKind,
     path::PathBuf,
     sync::{
         Mutex, PoisonError,
@@ -98,8 +98,8 @@ impl Marker {
             Self::Ml(ml) => ml.mark(code),
             Self::Alerts(dir) => {
                 let Some(dir) = dir else { return };
-                match create_new(&dir.join(ALERTS_DELETE)) {
-                    Ok(()) => tracing::warn!(
+                match private_file(&dir.join(ALERTS_DELETE)) {
+                    Ok(_) => tracing::warn!(
                         "SQLite reported error {code} on alerts.db; it will be set aside"
                     ),
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -140,13 +140,11 @@ impl Meta {
         } else {
             META_DELETE
         };
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(dir.join(name))
-            .is_ok()
+        match private_file(&dir.join(name)) {
+            Ok(_) => true,
+            // that it is there is all it says
+            Err(error) => error.kind() == ErrorKind::AlreadyExists,
+        }
     }
 }
 
@@ -157,8 +155,8 @@ impl Ml {
             return;
         }
         let Some(dir) = &self.dir else { return };
-        match create_new(&dir.join(ML_DELETE)) {
-            Ok(()) => tracing::warn!(
+        match private_file(&dir.join(ML_DELETE)) {
+            Ok(_) => tracing::warn!(
                 "ML: ml.db reported corruption (rc={code}); it will be quarantined at the next start and the \
                  stored models lost"
             ),
@@ -180,16 +178,6 @@ impl Ml {
             self.mark(code);
         }
     }
-}
-
-/// Never follows or truncates what is already there.
-pub(crate) fn create_new(path: &std::path::Path) -> io::Result<()> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map(drop)
 }
 
 /// Removing it is also the test for its presence.

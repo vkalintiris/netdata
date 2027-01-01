@@ -119,7 +119,7 @@ fn facilities() {
         let f = Facility::from_name(name);
         assert_eq!((f.code(), f.name()), (code, name));
     }
-    for (name, _) in nd_sys::SYSLOG_FACILITIES {
+    for (name, _) in nd_sys::unix::SYSLOG_FACILITIES {
         let facility = Facility::from_name(name);
         assert_eq!(Facility::from_name(facility.name()), facility);
     }

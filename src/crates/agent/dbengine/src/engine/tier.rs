@@ -403,8 +403,7 @@ impl Tier for DbTier {
     fn statistics(&self) -> TierStatistics {
         let tier = &self.0;
         let files = tier.files();
-        let disk_free = nix::sys::statvfs::statvfs(tier.dir.path())
-            .map_or(0, |fs| fs.blocks_available() * fs.fragment_size());
+        let disk_free = nd_sys::free_space(tier.dir.path()).unwrap_or(0);
         TierStatistics {
             metrics: tier.registry.len(),
             samples: files.iter().map(|file| file.samples()).sum(),

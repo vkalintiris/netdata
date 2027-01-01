@@ -14,6 +14,7 @@ nd-base = { workspace = true }
 nd-functions = { workspace = true }
 nd-log = { workspace = true }
 nd-plugin-proto = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tokio-util = { workspace = true }

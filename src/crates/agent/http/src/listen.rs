@@ -154,7 +154,7 @@ fn open_unix(path: &str, backlog: i32, user: Option<u32>) -> std::io::Result<Uni
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
     let place = nd_files::make_place_for_socket(Path::new(path), user)?;
     // before the file is there: its path is not used again, which others may have replaced
-    nd_sys::allow_all_to_connect(&socket)?;
+    nd_sys::unix::allow_all_to_connect(&socket)?;
     place.bind(&socket)?;
     socket.listen(backlog)?;
     Ok(socket.into())
@@ -166,7 +166,7 @@ fn open_inet(address: SocketAddr, kind: BindKind, backlog: i32) -> std::io::Resu
         _ => (Type::STREAM, Protocol::TCP),
     };
     let socket = Socket::new(Domain::for_address(address), ty, Some(protocol))?;
-    socket.set_reuse_address(true)?;
+    nd_sys::reuse_closing_address(&socket)?;
     socket.set_nonblocking(true)?;
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
     if address.is_ipv6() {

@@ -232,7 +232,7 @@ impl BearerTokens {
         let signs_access = self.signs_access.load(Ordering::Relaxed);
         let signature = signature(&self.machine_guid, token, t, signs_access);
         json.member_add_uint64("signature", signature);
-        files::write(&self.path(token), &json.finalize(), 0o600)
+        nd_sys::write_private_file(&self.path(token), &json.finalize())
     }
 
     fn remove(&self, token: &Uuid) {

@@ -65,7 +65,7 @@ impl Settings {
             aclk: format!("{log_dir}/aclk.log"),
             host_prefix: String::new(),
             journal_socket: None,
-            syslog_socket: PathBuf::from(nd_sys::SYSLOG_SOCKET),
+            syslog_socket: PathBuf::from(nd_sys::unix::SYSLOG_SOCKET),
             redirect_stderr: false,
             is_plugin: false,
         }
@@ -164,7 +164,7 @@ impl Config {
             flood: FloodLimit::default(),
             host_prefix: String::new(),
             journal_socket: None,
-            syslog_socket: PathBuf::from(nd_sys::SYSLOG_SOCKET),
+            syslog_socket: PathBuf::from(nd_sys::unix::SYSLOG_SOCKET),
             redirect_stderr: false,
             own_source: Source::Daemon,
         }

@@ -15,6 +15,7 @@ nd-cloud-proto = { workspace = true }
 nd-files = { workspace = true }
 nd-log = { workspace = true }
 nd-mqtt = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
 nd-tls = { workspace = true }
 # RSA key files and the OTP challenge (OAEP with SHA-1), which `ring` does not offer. Already built for

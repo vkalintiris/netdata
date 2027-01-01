@@ -140,7 +140,7 @@ fn files_that_cannot_be_created_opened_or_read_are_counted() {
         // the first file fails, and a directory in the way of the second stops also the root user
         let next = dir.join(FileKind::Datafile.file_name(2));
         fs::create_dir(&next).unwrap();
-        faults::set(&dir, Some(Fault::Write(libc::EIO)));
+        faults::set(&dir, Some(Fault::Write(faults::DISK_BROKEN)));
         a_batch(&tier, start, 1.0);
         engine.flush();
         faults::set(&dir, None);
@@ -162,7 +162,7 @@ fn files_that_cannot_be_created_opened_or_read_are_counted() {
     assert!(opened > 0 && read == 0);
     fs::rename(&kept, &datafile).unwrap();
 
-    faults::set(&dir, Some(Fault::Read(libc::EIO)));
+    faults::set(&dir, Some(Fault::Read(faults::DISK_BROKEN)));
     assert!(points(&tier, 1).is_empty());
     faults::set(&dir, None);
     let (_, read) = errors(&engine);
@@ -412,12 +412,12 @@ fn collection_goes_on(fault: Fault, state: WriterState) {
 
 #[test]
 fn collection_goes_on_while_the_disk_has_errors() {
-    collection_goes_on(Fault::Write(libc::EIO), WriterState::Failing);
+    collection_goes_on(Fault::Write(faults::DISK_BROKEN), WriterState::Failing);
 }
 
 #[test]
 fn collection_goes_on_while_the_disk_is_full() {
-    collection_goes_on(Fault::Write(libc::ENOSPC), WriterState::Failing);
+    collection_goes_on(Fault::Write(faults::DISK_FULL), WriterState::Failing);
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn a_disk_that_fails_for_a_short_time_loses_nothing() {
     let temp = tempfile::tempdir().unwrap();
     let (engine, tier, dir) = open(temp.path());
     let start = now_s() - 10_000;
-    faults::set(&dir, Some(Fault::Write(libc::EIO)));
+    faults::set(&dir, Some(Fault::Write(faults::DISK_BROKEN)));
     a_batch(&tier, start, 1.0);
     engine.flush();
     let statistics = of_tier(&engine);
@@ -573,7 +573,7 @@ fn a_disk_that_failed_is_tried_again_for_the_next_page() {
     let temp = tempfile::tempdir().unwrap();
     let (engine, tier, dir) = open(temp.path());
     let start = now_s() - 10_000;
-    faults::set(&dir, Some(Fault::Write(libc::EIO)));
+    faults::set(&dir, Some(Fault::Write(faults::DISK_BROKEN)));
     a_batch(&tier, start, 1.0);
     engine.flush();
     for metric in 0..METRICS {
@@ -732,7 +732,7 @@ fn a_shutdown_ends_when_the_disk_has_errors() {
     let temp = tempfile::tempdir().unwrap();
     let (engine, tier, dir) = open(temp.path());
     let start = now_s() - 10_000;
-    faults::set(&dir, Some(Fault::Write(libc::EIO)));
+    faults::set(&dir, Some(Fault::Write(faults::DISK_BROKEN)));
     for batch in 0..20 {
         a_batch(&tier, start + batch * 10, 1.0);
     }
@@ -933,7 +933,7 @@ fn a_page_that_is_lost_leaves_no_retention() {
     (start..start + 10).for_each(|time| collector.store(sample(time, 1.0)));
     drop(collector);
     engine.flush();
-    faults::set(&dir, Some(Fault::Write(libc::ENOSPC)));
+    faults::set(&dir, Some(Fault::Write(faults::DISK_FULL)));
     for metric in [1, 2] {
         let mut collector = collect(&tier, metric);
         (start + 10..start + 20).for_each(|time| collector.store(sample(time, 1.0)));
@@ -1024,7 +1024,7 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
             true => fs::write(&second, [0; 9000]).unwrap(),
             false => std::os::unix::fs::symlink(&second, &second).unwrap(),
         }
-        let lock = crate::format::files::DirLock::take(&TierDir::new(temp.path(), false));
+        let lock = nd_sys::DirLock::take(temp.path());
         let mut writer = Writer {
             tier: Arc::clone(&tier),
             active: None,
@@ -1066,7 +1066,7 @@ fn a_journal_that_is_read_in_part_is_not_indexed_for_good() {
     let index = dir.join(FileKind::JournalV2.file_name(files[1].fileno));
     fs::remove_file(&index).unwrap();
     let all = files[1].samples();
-    faults::set(&dir, Some(Fault::Read(libc::EIO)));
+    faults::set(&dir, Some(Fault::Read(faults::DISK_BROKEN)));
     {
         let (engine, _, _) = open(temp.path());
         engine.check_files();

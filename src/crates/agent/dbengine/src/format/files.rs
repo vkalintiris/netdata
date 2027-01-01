@@ -3,10 +3,12 @@
 //!
 //! The C daemon never calls fsync on Linux, and neither does this.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use nd_sys::{Access, NewFile};
 
 use super::extent::{Extent, valid_extent_size};
 use super::journal_v1::Transaction;
@@ -124,48 +126,11 @@ impl TierDir {
             .mode(0o600);
         if self.direct_io {
             match options.clone().custom_flags(libc::O_DIRECT).open(path) {
-                Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {}
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
                 result => return result,
             }
         }
         options.open(path)
-    }
-}
-
-/// Keeps other engines away from a tier directory. It is a `flock` on the directory itself, so there is no file that C would
-/// wonder about. C takes no lock and sees none.
-#[derive(Debug)]
-pub(crate) struct DirLock {
-    directory: File,
-    unsupported: Option<io::Error>,
-}
-
-impl DirLock {
-    /// `None` when another engine has it, of this process or of another.
-    pub(crate) fn take(dir: &TierDir) -> io::Result<Option<Self>> {
-        let directory = File::open(dir.path())?;
-        let unsupported = match directory.try_lock() {
-            Ok(()) => None,
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            // some network filesystems have no locks
-            Err(TryLockError::Error(error)) => Some(error),
-        };
-        Ok(Some(Self {
-            directory,
-            unsupported,
-        }))
-    }
-
-    /// Why the filesystem does not lock the directory, if it does not.
-    pub(crate) fn unsupported(&self) -> Option<&io::Error> {
-        self.unsupported.as_ref()
-    }
-}
-
-impl Drop for DirLock {
-    fn drop(&mut self) {
-        // closing would do, but a process that is being started right now may have inherited the directory
-        let _ = self.directory.unlock();
     }
 }
 
@@ -201,7 +166,7 @@ pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Re
     let out = out.bytes_mut();
     let mut done = 0;
     while done < out.len() {
-        match file.read_at(&mut out[done..], offset + done as u64) {
+        match nd_sys::read_at(file, &mut out[done..], offset + done as u64) {
             Ok(0) => break,
             Ok(n) => done += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -228,7 +193,7 @@ fn write_blocks(
     for step in bytes.chunks(STEP) {
         #[cfg(test)]
         faults::on_write(file, step.len())?;
-        file.write_all_at(step, offset)?;
+        nd_sys::write_all_at(file, step, offset)?;
         offset += step.len() as u64;
         progress();
     }
@@ -413,22 +378,13 @@ pub fn write_journal_v2(
     let path = dir.file(FileKind::JournalV2, fileno);
     let name = FileKind::JournalV2.file_name(fileno);
     let unfinished = dir.path().join(format!("{name}{UNFINISHED}"));
-    let mut write = || {
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o664)
-            .open(&unfinished)?;
-        write_blocks(&file, 0, bytes, progress)?;
-        if fs::symlink_metadata(&path).is_ok() {
-            dir.set_aside(FileKind::JournalV2, fileno)?;
-        }
-        fs::rename(&unfinished, &path)
-    };
-    write().inspect_err(|_| {
-        let _ = fs::remove_file(&unfinished);
-    })
+    let new = NewFile::create(unfinished, path.clone(), Access::Usual)?;
+    write_blocks(new.file(), 0, bytes, progress)?;
+    if fs::symlink_metadata(&path).is_ok() {
+        dir.set_aside(FileKind::JournalV2, fileno)?;
+    }
+    // not synced: see the head of this file
+    new.replace()
 }
 
 /// Removes the journals v2 that were being written when a daemon died, and returns those that could not be removed. They do
@@ -457,6 +413,10 @@ pub(crate) mod faults {
     use std::sync::{Condvar, Mutex, PoisonError};
 
     use super::*;
+
+    /// Error numbers of the system.
+    pub const DISK_BROKEN: i32 = libc::EIO;
+    pub const DISK_FULL: i32 = libc::ENOSPC;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Fault {
@@ -493,7 +453,7 @@ pub(crate) mod faults {
     }
 
     fn wait_while(file: &File, hangs: Fault) -> Option<Fault> {
-        let path = nd_sys::path_of(file)?;
+        let path = nd_sys::unix::path_of(file)?;
         let dir = path.parent()?;
         let mut faults = nd_base::lock(&FAULTS);
         loop {
@@ -513,7 +473,7 @@ pub(crate) mod faults {
                 Ok(())
             }
             Some(Fault::PanicAbove(most)) if bytes > most => {
-                let path = nd_sys::path_of(file).unwrap();
+                let path = nd_sys::unix::path_of(file).unwrap();
                 assert!(
                     path.to_string_lossy().ends_with(UNFINISHED),
                     "a panic for the test"
@@ -522,7 +482,7 @@ pub(crate) mod faults {
             }
             Some(Fault::Write(code)) => Err(io::Error::from_raw_os_error(code)),
             Some(Fault::Panic) => {
-                let path = nd_sys::path_of(file).unwrap();
+                let path = nd_sys::unix::path_of(file).unwrap();
                 set(path.parent().unwrap(), None);
                 panic!("a panic for the test");
             }
@@ -547,5 +507,25 @@ pub(crate) mod faults {
             Some(Fault::Read(code)) if offset > 0 => Err(io::Error::from_raw_os_error(code)),
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_journal_v2_that_the_disk_does_not_take_leaves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = TierDir::new(temp.path(), false);
+        fs::write(dir.file(FileKind::JournalV2, 1), "the one before").unwrap();
+        faults::set(temp.path(), Some(faults::Fault::Write(faults::DISK_FULL)));
+        let error = write_journal_v2(&dir, 1, &[0; 8192], &mut || ()).unwrap_err();
+        faults::set(temp.path(), None);
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        let left = fs::read_dir(temp.path()).unwrap().count();
+        assert_eq!(left, 1);
+        let before = fs::read(dir.file(FileKind::JournalV2, 1)).unwrap();
+        assert_eq!(before, b"the one before");
     }
 }

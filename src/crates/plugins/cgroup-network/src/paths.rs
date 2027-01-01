@@ -76,7 +76,7 @@ impl Host {
         }
         accepted_text(&prefix)?;
         let base = if privileged {
-            nd_sys::open_directory_of_root(&prefix)?
+            nd_sys::unix::open_directory_of_root(&prefix)?
         } else {
             let flags = OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_DIRECTORY;
             open(&prefix, flags, Mode::empty()).ok()?

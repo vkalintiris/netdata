@@ -11,15 +11,17 @@ workspace = true
 
 [dependencies]
 indexmap = { workspace = true }
-libc = { workspace = true }
 nd-base = { workspace = true }
 nd-collect-framework = { workspace = true }
 nd-functions = { workspace = true }
 nd-model = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal", "time", "user"] }
 tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+nix = { workspace = true, features = ["feature", "fs", "poll", "sched", "signal", "time", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ebpf-shm = { workspace = true }

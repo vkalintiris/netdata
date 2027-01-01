@@ -2,11 +2,12 @@
 //! `/api/v3/settings`: one JSON object that all dashboards of the agent share, with a version against lost updates.
 //! Who writes it must know the version it replaces, and the agent increments it.
 
-use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
 use nd_http::Method;
+use nd_sys::{Access, NewFile};
 use serde_json::Value;
 
 use crate::error::status_message;
@@ -108,12 +109,14 @@ impl Settings {
         *given = Value::from(new + 1);
 
         let new_file = self.dir.join(format!("{FILE}.new"));
-        files::write(&new_file, object.to_string().as_bytes(), 0o666)
-            .map_err(|e| failed("Cannot save payload to file", &new_file, &e))?;
         let file = self.dir.join(FILE);
-        fs::rename(&new_file, &file).map_err(|e| {
-            // the error of the rename is the one to report
-            let _ = fs::remove_file(&new_file);
+        let new = NewFile::create(new_file.clone(), file.clone(), Access::Usual)
+            .and_then(|mut new| {
+                new.write_all(object.to_string().as_bytes())?;
+                Ok(new)
+            })
+            .map_err(|e| failed("Cannot save payload to file", &new_file, &e))?;
+        new.replace().map_err(|e| {
             failed(
                 "Failed to move the payload file to its final location",
                 &file,

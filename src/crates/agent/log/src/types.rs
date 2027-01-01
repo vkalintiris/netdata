@@ -152,7 +152,7 @@ impl Default for Facility {
 impl Facility {
     /// Anything unknown is `daemon`.
     pub fn from_name(name: &str) -> Self {
-        let mut of_system = nd_sys::SYSLOG_FACILITIES.iter();
+        let mut of_system = nd_sys::unix::SYSLOG_FACILITIES.iter();
         if let Some((_, code)) = of_system.find(|(n, _)| *n == name) {
             return Self(*code);
         }
@@ -169,7 +169,7 @@ impl Facility {
         let code = usize::from(self.0);
         let index = match code {
             12..16 => {
-                let mut of_system = nd_sys::SYSLOG_FACILITIES.iter();
+                let mut of_system = nd_sys::unix::SYSLOG_FACILITIES.iter();
                 let found = of_system.find(|(_, code)| *code == self.0);
                 return found.map_or("daemon", |(name, _)| name);
             }

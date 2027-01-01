@@ -5,7 +5,7 @@ use std::io;
 
 /// Marks every descriptor above 2 to be closed by `exec`.
 pub fn close_inherited_on_exec() -> io::Result<()> {
-    nd_sys::close_range_on_exec(3, u32::MAX).or_else(|_| one_by_one())
+    nd_sys::unix::close_range_on_exec(3, u32::MAX).or_else(|_| one_by_one())
 }
 
 /// For kernels before 5.11.
@@ -16,7 +16,7 @@ fn one_by_one() -> io::Result<()> {
             && number > 2
         {
             // one that another thread has closed meanwhile is no concern
-            let _ = nd_sys::set_close_on_exec(number);
+            let _ = nd_sys::unix::set_close_on_exec(number);
         }
     }
     Ok(())

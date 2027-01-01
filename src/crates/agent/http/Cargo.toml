@@ -12,13 +12,11 @@ workspace = true
 [dependencies]
 base64 = { workspace = true }
 dns-lookup = "4"
-libc = { workspace = true }
 nd-base = { workspace = true }
 nd-files = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }
 nd-tls = { workspace = true }
-rustix = { version = "1", features = ["event"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 sha1 = "0.10"
 socket2 = { workspace = true, features = ["all"] }
@@ -28,6 +26,10 @@ tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 zlib-rs = "0.6"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+rustix = { version = "1", features = ["event"] }
 
 [dev-dependencies]
 flate2 = { workspace = true }

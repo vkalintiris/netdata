@@ -58,6 +58,7 @@ pub fn wait_raw(pid: i32) -> io::Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    use crate::unix::{bind_in, clear_environment, path_of};
     use crate::*;
 
     #[test]

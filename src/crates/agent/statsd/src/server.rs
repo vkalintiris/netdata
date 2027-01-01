@@ -57,7 +57,7 @@ fn open_inet(address: SocketAddr, udp: bool, backlog: i32) -> io::Result<Listene
         (Type::STREAM, Protocol::TCP)
     };
     let socket = Socket::new(Domain::for_address(address), kind, Some(protocol))?;
-    socket.set_reuse_address(true)?;
+    nd_sys::reuse_closing_address(&socket)?;
     socket.set_nonblocking(true)?;
     // the kernel caps it; a failure leaves the default
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);

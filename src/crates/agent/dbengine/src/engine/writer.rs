@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use nd_base::Seconds;
 use nd_storage::Priority;
+use nd_sys::DirLock;
 use tracing::{error, info, warn};
 
 use super::aging::Aging;
@@ -22,7 +23,7 @@ use super::sync::lock;
 use super::tier::TierState;
 use crate::Uuid;
 use crate::format::extent::{Extent, StoredPage};
-use crate::format::files::{DirLock, create_pair, write_journal_v2};
+use crate::format::files::{create_pair, write_journal_v2};
 use crate::format::index::IndexPage;
 use crate::format::journal_v1::Transaction;
 use crate::format::{Compression, Datafile, FileKind, Journal};

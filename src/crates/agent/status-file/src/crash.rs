@@ -93,7 +93,7 @@ impl fmt::Display for SignalCode {
         }
         f.write_str("/")?;
 
-        match nd_sys::signal_code_name(self.signo, self.code) {
+        match nd_sys::unix::signal_code_name(self.signo, self.code) {
             Some(name) => f.write_str(name),
             None => write!(f, "{}", self.code),
         }

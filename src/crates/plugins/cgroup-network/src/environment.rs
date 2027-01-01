@@ -21,8 +21,8 @@ impl Environment {
     /// Reads what is needed and empties the environment. To be called first, while there is one thread.
     pub fn take() -> io::Result<Self> {
         let mut environment = Self::from_variables(&|name| std::env::var_os(name));
-        environment.privileged = nd_sys::has_rights_of_its_file();
-        nd_sys::clear_environment()?;
+        environment.privileged = nd_sys::unix::has_rights_of_its_file();
+        nd_sys::unix::clear_environment()?;
         Ok(environment)
     }
 

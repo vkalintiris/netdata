@@ -45,7 +45,7 @@ fn lock_before<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, 
 /// A non-blocking open file of our own for the terminal `fd`: a blocking write to a terminal can wait for its
 /// reader whatever `poll` said, and `O_NONBLOCK` on `fd` itself would reach every process that shares it.
 fn own_terminal(fd: BorrowedFd<'_>) -> Option<File> {
-    nd_sys::reopen_terminal(fd).ok().or_else(|| {
+    nd_sys::unix::reopen_terminal(fd).ok().or_else(|| {
         // the daemon may have given up the user that owns the terminal; /dev/tty is open to all, and is this
         // terminal when `tcgetpgrp` answers
         nix::unistd::tcgetpgrp(fd).ok()?;
@@ -250,7 +250,8 @@ pub(crate) fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<D
 
 /// The file, pipe or terminal behind stderr, for messages.
 pub(crate) fn name_of_stderr() -> String {
-    nd_sys::path_of(io::stderr()).map_or_else(|| "stderr".to_owned(), |to| to.display().to_string())
+    nd_sys::unix::path_of(io::stderr())
+        .map_or_else(|| "stderr".to_owned(), |to| to.display().to_string())
 }
 
 pub(crate) fn write_stderr(state: &Mutex<StreamState>, line: &[u8], deadline: Instant) -> bool {

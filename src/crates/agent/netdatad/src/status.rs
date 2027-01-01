@@ -181,7 +181,7 @@ impl StatusFile {
             panic: Mutex::default(),
             exit: Arc::new(ExitTracker::new(
                 binary.as_deref(),
-                nd_sys::SHUTDOWN_MARKERS,
+                nd_sys::system_is_shutting_down,
             )),
             fixed: Fixed {
                 invocation,

@@ -9,7 +9,7 @@ description = "What the agent asks the operating system, in one place for all sy
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, features = ["feature", "fs", "net", "process", "resource", "socket", "term", "time", "user"] }
 

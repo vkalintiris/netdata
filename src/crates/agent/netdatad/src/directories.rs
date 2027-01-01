@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The directories the daemon needs, and the lock that keeps a second daemon out of them.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nd_config::sections::directories::Directories;
-use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{AccessFlags, access};
 
 /// Its place, next to the machine GUID that must not be shared by two daemons.
@@ -85,7 +84,7 @@ pub fn make_early(dirs: &Directories) {
 /// What came of [`lock`].
 pub enum Lock {
     /// Ours until the process ends.
-    Taken(Flock<File>),
+    Taken(File),
     /// Another daemon runs with these directories.
     Busy,
     /// There is no such directory yet, or it takes no file.
@@ -105,11 +104,11 @@ pub fn lock(lib: &Path) -> Lock {
     let Ok(file) = opened else {
         return Lock::Unavailable;
     };
-    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(lock) => Lock::Taken(lock),
-        Err((_, nix::Error::EWOULDBLOCK)) => Lock::Busy,
+    match file.try_lock() {
+        Ok(()) => Lock::Taken(file),
+        Err(TryLockError::WouldBlock) => Lock::Busy,
         // a file system without locks
-        Err(_) => Lock::Unavailable,
+        Err(TryLockError::Error(_)) => Lock::Unavailable,
     }
 }
 
@@ -144,10 +143,11 @@ mod tests {
     #[test]
     fn the_lock_keeps_a_second_one_out() {
         let dir = tempfile::tempdir().unwrap();
-        let first = lock(dir.path());
-        assert!(matches!(first, Lock::Taken(_)));
+        let Lock::Taken(first) = lock(dir.path()) else {
+            panic!("the lock is free");
+        };
         assert!(matches!(lock(dir.path()), Lock::Busy));
-        drop(first);
+        first.unlock().unwrap();
         assert!(matches!(lock(dir.path()), Lock::Taken(_)));
         assert!(matches!(lock(&dir.path().join("none")), Lock::Unavailable));
     }

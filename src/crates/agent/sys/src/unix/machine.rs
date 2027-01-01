@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The types of what is asked about the machine.
 
+use std::path::Path;
+
 /// In bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Memory {
@@ -35,8 +37,15 @@ pub fn interface_index(name: &str) -> Option<u32> {
     nix::net::if_::if_nametoindex(name).ok()
 }
 
+/// Whether the machine goes down. It reads the filesystem.
+pub fn system_is_shutting_down() -> bool {
+    let markers = crate::system::SHUTDOWN_MARKERS;
+    markers.iter().any(|marker| Path::new(marker).exists())
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::unix::is_null_device;
     use crate::*;
 
     #[test]

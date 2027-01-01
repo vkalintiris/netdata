@@ -13,9 +13,12 @@ workspace = true
 indexmap = { workspace = true }
 nd-base = { workspace = true }
 nd-config = { workspace = true }
+nd-sys = { workspace = true }
 nd-text = { workspace = true }
-nix = { workspace = true, features = ["feature", "poll", "signal", "time"] }
 tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["feature", "poll", "signal", "time"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

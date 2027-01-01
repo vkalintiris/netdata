@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -320,9 +319,7 @@ impl DataFile {
         let index = self.index_file()?;
         let header = &index.header;
         let mut list = vec![0; header.metric_count as usize * v2::METRIC_BYTES];
-        index
-            .file
-            .read_exact_at(&mut list, header.metric_offset.into())
+        nd_sys::read_exact_at(&index.file, &mut list, header.metric_offset.into())
             .map_err(|e| self.not_read(&e))?;
         let base = index.first_time();
         Ok(list
@@ -590,7 +587,7 @@ impl DataFile {
             .map_err(|e| self.not_opened(&e))?;
         let check = || -> io::Result<Option<IndexFile>> {
             let mut header = [0; v2::HEADER_BYTES];
-            file.read_exact_at(&mut header, 0)?;
+            nd_sys::read_exact_at(&file, &mut header, 0)?;
             let size = file.metadata()?.len();
             Ok(Header::decode(&header)
                 .ok()
@@ -715,7 +712,7 @@ impl IndexFile {
 fn read_up_to(file: &File, out: &mut [u8], offset: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < out.len() {
-        match file.read_at(&mut out[done..], offset + done as u64) {
+        match nd_sys::read_at(file, &mut out[done..], offset + done as u64) {
             Ok(0) => break,
             Ok(n) => done += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

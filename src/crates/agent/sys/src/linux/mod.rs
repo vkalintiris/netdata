@@ -38,7 +38,7 @@ pub const BUILT_FOR: &str = "Linux";
 pub const HAS_SYSTEMD: bool = true;
 
 /// Files that are there while the machine goes down.
-pub const SHUTDOWN_MARKERS: &[&str] = &["/etc/nologin", "/etc/halt", "/run/nologin"];
+pub(crate) const SHUTDOWN_MARKERS: &[&str] = &["/etc/nologin", "/etc/halt", "/run/nologin"];
 
 /// Where a daemon makes its directory for sockets and the pid file, the preferred place first.
 pub const RUN_DIRECTORIES: &[&str] = &["/run", "/var/run"];

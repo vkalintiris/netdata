@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 bitflags = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
-libc = { workspace = true }
 nd-alerts = { workspace = true }
 nd-base = { workspace = true }
 nd-cloud = { workspace = true }
@@ -28,6 +27,7 @@ nd-query = { workspace = true }
 nd-registry = { workspace = true }
 nd-storage = { workspace = true }
 nd-stream-proto = { workspace = true }
+nd-sys = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 nd-timegroup = { workspace = true }
@@ -40,6 +40,9 @@ tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
 twox-hash = { workspace = true, features = ["std", "xxhash3_64"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 nd-config = { workspace = true }

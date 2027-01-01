@@ -23,7 +23,6 @@ nd-stream-proto = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 nd-tls = { workspace = true }
-nix = { workspace = true, features = ["net"] }
 parking_lot = "0.12"
 rustls = { workspace = true, features = ["std", "tls12"] }
 serde_json = { workspace = true }
@@ -34,6 +33,9 @@ tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }

@@ -63,8 +63,6 @@ nd-sys = { workspace = true }
 nd-system-info = { workspace = true }
 nd-text = { workspace = true }
 flate2 = { workspace = true }
-libc = { workspace = true }
-nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 parking_lot = "0.12"
 # The report of the last exit needs what libcurl gives C: proxies from the environment and the certificates of the
 # system.
@@ -73,6 +71,10 @@ tokio = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }

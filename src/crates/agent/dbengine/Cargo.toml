@@ -15,13 +15,14 @@ nd-storage = { workspace = true }
 nd-sys = { workspace = true }
 crc32fast = { workspace = true }
 hashbrown = { workspace = true }
-libc = { workspace = true }
 lz4_flex = { workspace = true }
-nix = { workspace = true, features = ["fs"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zstd = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 nd-model = { workspace = true }

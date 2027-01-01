@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Files that get their name only when they are complete: who opens the name finds the old file or the new one, never a
+//! part of either.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::unix::storage::{create_new, sync_directory_of};
+
+/// Who may use a file that is made. It has these rights before anything is in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// What the umask leaves, as for any file.
+    Usual,
+    /// The user writes, the group reads, nobody else does either.
+    GroupReads,
+    /// Everybody reads, the user and the group write, whatever the umask is.
+    EverybodyReads,
+    /// The same as of the file that is replaced; [`Access::Usual`] when there is none.
+    Kept,
+}
+
+/// A file under a temporary name, which [`NewFile::replace`] puts in the place of another. If that does not happen, nothing
+/// is left of it.
+#[derive(Debug)]
+pub struct NewFile {
+    file: File,
+    temporary: PathBuf,
+    target: PathBuf,
+    replaced: bool,
+}
+
+impl NewFile {
+    /// `temporary` is in the directory of `target`, and nobody else uses it: what an earlier run left there is removed. That
+    /// can be a link, which is not followed.
+    pub fn create(temporary: PathBuf, target: PathBuf, access: Access) -> io::Result<Self> {
+        let create = || create_new(&temporary, access, &target);
+        let file = match create() {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                fs::remove_file(&temporary)?;
+                create()
+            }
+            result => result,
+        }?;
+        Ok(Self {
+            file,
+            temporary,
+            target,
+            replaced: false,
+        })
+    }
+
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Gives it its name. The disk may learn of the name before it has the content: after a loss of power the file can be
+    /// empty.
+    pub fn replace(mut self) -> io::Result<()> {
+        fs::rename(&self.temporary, &self.target)?;
+        self.replaced = true;
+        Ok(())
+    }
+
+    /// Gives it its name when the content is on the disk, and returns when the name is there too: a loss of power leaves
+    /// the old file or the new one, and after `Ok` the new one. After an error it can be either.
+    pub fn replace_synced(self) -> io::Result<()> {
+        self.file.sync_all()?;
+        let target = self.target.clone();
+        self.replace()?;
+        sync_directory_of(&target)
+    }
+}
+
+impl Write for NewFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Drop for NewFile {
+    fn drop(&mut self) {
+        if !self.replaced {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+/// Replaces a file, or makes it, as [`NewFile::replace_synced`] does. A link of this name is replaced too. The temporary name
+/// is that of the file with `.tmp`, so two threads must not replace the same file at once.
+pub fn replace_file(path: &Path, content: &[u8], access: Access) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let mut new = NewFile::create(temporary.into(), path.to_owned(), access)?;
+    new.write_all(content)?;
+    new.replace_synced()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().mode() & 0o777
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let entries = fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_file_is_replaced_as_a_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        replace_file(&path, b"a longer first text", Access::Usual).unwrap();
+        let mut reader = File::open(&path).unwrap();
+        replace_file(&path, b"second", Access::Usual).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        // who has the old one open keeps it
+        assert_eq!(
+            io::read_to_string(&mut reader).unwrap(),
+            "a longer first text"
+        );
+        assert_eq!(names(dir.path()), ["file"]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_finished_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("file"), "old").unwrap();
+        let mut new = NewFile::create(at("new"), at("file"), Access::Usual).unwrap();
+        new.write_all(b"half").unwrap();
+        assert_eq!(names(dir.path()), ["file", "new"]);
+        drop(new);
+        assert_eq!(names(dir.path()), ["file"]);
+        assert_eq!(fs::read(at("file")).unwrap(), b"old");
+
+        fs::create_dir(at("directory")).unwrap();
+        assert!(replace_file(&at("directory"), b"new", Access::Usual).is_err());
+        assert_eq!(names(dir.path()), ["directory", "file"]);
+    }
+
+    #[test]
+    fn a_leftover_is_removed_and_a_link_in_its_place_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("other"), "of others").unwrap();
+        symlink(at("other"), at("file.tmp")).unwrap();
+        replace_file(&at("file"), b"new", Access::GroupReads).unwrap();
+        assert_eq!(fs::read(at("other")).unwrap(), b"of others");
+        assert_eq!(names(dir.path()), ["file", "other"]);
+
+        fs::create_dir(at("file.tmp")).unwrap();
+        assert!(replace_file(&at("file"), b"newer", Access::Usual).is_err());
+        assert_eq!(fs::read(at("file")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn the_rights_are_those_that_were_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let after = |access| {
+            replace_file(&path, b"", access).unwrap();
+            mode(&path)
+        };
+        assert_eq!(after(Access::GroupReads) & 0o137, 0);
+        assert_eq!(after(Access::EverybodyReads), 0o664);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o604)).unwrap();
+        assert_eq!(after(Access::Kept), 0o604);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(after(Access::Kept), after(Access::Usual));
+    }
+}

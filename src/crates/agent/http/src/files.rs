@@ -1,7 +1,7 @@
 //! The dashboard files, and the redirect that adds a trailing slash.
 
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
@@ -179,7 +179,7 @@ impl StaticFiles {
                 resp.cacheable = true;
                 resp.code = 200;
             }
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EBUSY | libc::EAGAIN)) => {
+            Err(e) if matches!(e.kind(), ErrorKind::ResourceBusy | ErrorKind::WouldBlock) => {
                 tracing::error!("file '{path}' is busy");
                 resp.headers.push_str(&format!("Location: /{name}\r\n"));
                 let message = format!(
@@ -207,7 +207,7 @@ fn truncate(s: &mut String, mut max: usize) {
 
 /// The contents and modification time of a regular file. Special files are never opened.
 fn read_regular(path: &str, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8>, i64)> {
-    let invalid = || std::io::Error::from_raw_os_error(libc::EINVAL);
+    let invalid = || std::io::Error::new(ErrorKind::InvalidInput, "not a regular file");
     if !meta.is_file() {
         return Err(invalid());
     }
@@ -222,7 +222,7 @@ fn read_regular(path: &str, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8
     }
     let size = meta.len();
     if size > u64::from(u32::MAX - 2) {
-        return Err(std::io::Error::from_raw_os_error(libc::EFBIG));
+        return Err(ErrorKind::FileTooLarge.into());
     }
     let mut body = vec![0; size as usize];
     file.read_exact(&mut body)?;

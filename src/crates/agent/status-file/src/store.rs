@@ -3,9 +3,11 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use nd_sys::{Access, NewFile};
 
 use crate::crash::CrashWriter;
 
@@ -105,7 +107,7 @@ impl Locations {
     }
 }
 
-/// Writes a temporary file and renames it over the target.
+/// Replaces the file as a whole.
 fn replace(
     dir: &Path,
     filename: &str,
@@ -113,31 +115,18 @@ fn replace(
     sync: bool,
     crash: Option<&CrashWriter>,
 ) -> io::Result<()> {
-    let target = dir.join(filename);
-    let temp = dir.join(format!("{filename}-{}", std::process::id()));
-    // whatever is there, a link included, is not written through
-    let _ = fs::remove_file(&temp);
-    let written = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(data)?;
-        // readable by the group whatever the umask is
-        file.set_permissions(fs::Permissions::from_mode(0o664))?;
-        if sync {
-            file.sync_all()?;
-        }
-        let rename = || fs::rename(&temp, &target);
-        match crash {
-            Some(crash) => crash
-                .unless_crashed(rename)
-                .unwrap_or_else(|| Err(io::Error::other("a crash was recorded"))),
-            None => rename(),
-        }
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
+    // daemons can share a directory such as /tmp
+    let temporary = dir.join(format!("{filename}-{}", std::process::id()));
+    let mut new = NewFile::create(temporary, dir.join(filename), Access::EverybodyReads)?;
+    new.write_all(data)?;
+    if sync {
+        // the content only: when the disk learns of the name does not matter
+        new.file().sync_all()?;
     }
-    written
+    match crash {
+        Some(crash) => crash
+            .unless_crashed(|| new.replace())
+            .unwrap_or_else(|| Err(io::Error::other("a crash was recorded"))),
+        None => new.replace(),
+    }
 }

@@ -2,15 +2,15 @@
 //! The files of what users changed, which the C daemon reads and writes too, and the schema files.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use nd_functions::Access;
 use nd_plugin_proto::LINE_MAX;
 use nd_plugin_proto::dyncfg::{Cmds, ConfigType, SourceType};
+use nd_sys::NewFile;
 use uuid::Uuid;
 
 use crate::node::{Node, Protocol, Saved, template_of};
@@ -332,23 +332,9 @@ fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // next to the target: a rename does not cross file systems
     let temporary = path.with_file_name(format!(".dyncfg-{}", Uuid::new_v4().simple()));
-    let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o666)
-            .open(&temporary)?;
-        if let Ok(old) = fs::metadata(&path) {
-            file.set_permissions(fs::Permissions::from_mode(old.permissions().mode()))?;
-        }
-        file.write_all(data)?;
-        file.sync_all()?;
-        fs::rename(&temporary, &path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    let mut new = NewFile::create(temporary, path, nd_sys::Access::Kept)?;
+    new.write_all(data)?;
+    new.replace_synced()
 }
 
 /// A regular file of a bounded size.

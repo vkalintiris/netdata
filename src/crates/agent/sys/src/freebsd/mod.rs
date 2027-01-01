@@ -49,7 +49,7 @@ pub const HAS_SYSTEMD: bool = false;
 
 /// Files that are there while the machine goes down: `shutdown` makes this one before it tells `init`. The sysctl
 /// `kern.shutdown` is only a node of settings and says nothing about it.
-pub const SHUTDOWN_MARKERS: &[&str] = &["/var/run/nologin"];
+pub(crate) const SHUTDOWN_MARKERS: &[&str] = &["/var/run/nologin"];
 
 /// Where a daemon makes its directory for sockets and the pid file, the preferred place first.
 pub const RUN_DIRECTORIES: &[&str] = &["/var/run"];

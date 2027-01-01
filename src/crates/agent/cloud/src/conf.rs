@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `cloud.d/cloud.conf` and `cloud.d/claimed_id` (`cloud-conf.c`, `claim_id.c`).
 
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
 use std::path::Path;
 
 use uuid::Uuid;
@@ -105,25 +104,7 @@ impl CloudConf {
 
 /// Replaces the file in one step. Not readable by others.
 pub(crate) fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = std::path::PathBuf::from(temp);
-    // a leftover would keep its old mode
-    let _ = std::fs::remove_file(&temp);
-    let result = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o640)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(content)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
+    nd_sys::replace_file(path, content, nd_sys::Access::GroupReads)
 }
 
 /// A claim id from `cloud.conf`, else from the `claimed_id` file.

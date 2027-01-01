@@ -141,17 +141,17 @@ fn size_and_mtime(path: &Path) -> Option<(u64, i64)> {
 #[derive(Debug)]
 pub struct ExitTracker {
     reasons: AtomicU32,
-    markers: Vec<PathBuf>,
+    system_is_shutting_down: fn() -> bool,
     binary: Option<(PathBuf, (u64, i64))>,
 }
 
 impl ExitTracker {
     /// `binary` is the running executable: a change of it at exit time means the daemon is being updated.
-    /// `markers` are normally [`nd_sys::SHUTDOWN_MARKERS`].
-    pub fn new(binary: Option<&Path>, markers: &[impl AsRef<Path>]) -> Self {
+    /// `system_is_shutting_down` is that of [`nd_sys`], except in tests.
+    pub fn new(binary: Option<&Path>, system_is_shutting_down: fn() -> bool) -> Self {
         Self {
             reasons: AtomicU32::new(0),
-            markers: markers.iter().map(|p| p.as_ref().to_path_buf()).collect(),
+            system_is_shutting_down,
             binary: binary.and_then(|p| Some((p.to_path_buf(), size_and_mtime(p)?))),
         }
     }
@@ -168,7 +168,7 @@ impl ExitTracker {
     /// is not for signal handlers.
     pub fn set(&self, mut reason: ExitReason) {
         if self.get().is_none() {
-            if self.markers.iter().any(|p| p.exists()) {
+            if (self.system_is_shutting_down)() {
                 reason |= ExitReason::SYSTEM_SHUTDOWN;
             }
             if let Some((path, before)) = &self.binary

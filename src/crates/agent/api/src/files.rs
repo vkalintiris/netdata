@@ -2,8 +2,8 @@
 //! The small private files of the API. Some of them give rights to who can write them, such as
 //! the tokens, so their directories are not writable for the group.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{DirBuilder, File};
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -36,21 +36,4 @@ pub(crate) fn read(path: &Path, max: u64) -> io::Result<Vec<u8>> {
         ));
     }
     Ok(data)
-}
-
-/// Makes the file anew, replacing what has its name, even a link. Nothing is left of a file that cannot be written.
-pub(crate) fn write(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)?;
-    file.write_all(data).inspect_err(|_| {
-        // the error of the write is the one to report
-        let _ = fs::remove_file(path);
-    })
 }

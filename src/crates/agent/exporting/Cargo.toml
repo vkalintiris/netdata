@@ -22,7 +22,6 @@ nd-storage = { workspace = true }
 nd-sys = { workspace = true }
 nd-text = { workspace = true }
 nd-tls = { workspace = true }
-nix = { workspace = true, features = ["resource", "time"] }
 prost = { workspace = true }
 rustls = { workspace = true, features = ["std", "tls12"] }
 serde_json = { workspace = true, optional = true }
@@ -30,6 +29,9 @@ snap = "1.1"
 tokio = { workspace = true }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["resource", "time"] }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }

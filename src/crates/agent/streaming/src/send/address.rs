@@ -2,7 +2,7 @@
 //! The entries of `destination`: `[tcp:]host[%interface][:port][:SSL]` or the path of a socket, with IPv6 addresses in
 //! brackets.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Address {
@@ -72,7 +72,7 @@ impl Target {
         if let Some(path) = text.strip_prefix("unix:") {
             return Some(Self::Socket(path.into()));
         }
-        if text.starts_with('/') {
+        if Path::new(text).is_absolute() {
             return Some(Self::Socket(text.into()));
         }
         let text = text.strip_prefix("tcp:").unwrap_or(text);

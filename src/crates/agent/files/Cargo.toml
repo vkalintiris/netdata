@@ -10,8 +10,10 @@ description = "How the daemon opens files while it is root, and gives them to th
 workspace = true
 
 [dependencies]
-libc = { workspace = true }
 nd-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 nix = { workspace = true, features = ["dir", "fs", "poll", "socket", "user"] }
 
 [dev-dependencies]

@@ -32,7 +32,7 @@ impl ManagementKey {
         let saved = match regular {
             // a link or a device that somebody put there is not for us to replace
             Ok(false) => Err(std::io::Error::other("it is not a regular file")),
-            _ => files::write(path, key.as_bytes(), 0o600),
+            _ => nd_sys::write_private_file(path, key.as_bytes()),
         };
         if let Err(e) = saved {
             tracing::error!(
