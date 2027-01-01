@@ -2,13 +2,13 @@
 //! The queues of Message Queuing. There can be very many: those that the options choose have charts of their own, and the
 //! others are added up.
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 use nd_text::{
     SimplePattern,
     pattern::{PrefixMode, Separators},
 };
 
-use super::{Collector, Env, ModuleDef, names, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, names, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Section, Table, Value, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<Msmq>("PerflibMSMQ");
@@ -134,8 +134,7 @@ fn pattern(options: &Section, name: &str, default: &str) -> SimplePattern {
 }
 
 struct Msmq {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     individually: SimplePattern,
     ignored: SimplePattern,
     max: usize,
@@ -152,8 +151,7 @@ impl Collector for Msmq {
         let max = options.number("max individually charted queues", DEFAULT_MAX);
         let others = Instance::default().label("queue", "Other (aggregated)");
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&QUEUES]),
-            reader: Reader::new(&QUEUES),
+            counters: AllRows::new(env, &QUEUES),
             individually,
             ignored,
             max: usize::try_from(max).unwrap_or(DEFAULT_MAX as usize),
@@ -167,8 +165,7 @@ impl Collector for Msmq {
 impl Module for Msmq {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            query,
-            reader,
+            counters,
             individually,
             ignored,
             max,
@@ -176,9 +173,8 @@ impl Module for Msmq {
             queues,
             others,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
         // without the object, as when the service is stopped, there is no queue
-        let rows = reader.read(&snapshot)?.unwrap_or_default();
+        let rows = counters.read(cx)?.unwrap_or_default();
         let mut chosen: Vec<&Row> = rows
             .iter()
             .filter(|row| !row.name().eq_ignore_ascii_case("_Total") && row.nth() == 0)

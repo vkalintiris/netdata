@@ -5,136 +5,94 @@
 //! Their counters grow from the start of the service. Each count is drawn twice: as a rate, and as it is (`_total`).
 //! "Server Up Time" and "Server Reset Time" are in seconds, although their help texts say hundredths of a second.
 //!
-//! A chart appears once all its counters were read. While the service is stopped the charts get gaps.
+//! While the service is stopped the charts get gaps.
 
 use nd_collect_framework::perf::{Object, Query, Reader, Row};
 
+use super::tables::counter_charts;
 use super::{Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Charts, Cx, Failure, Instance, Module, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<Nps>("PerflibNPS");
 
-/// The charts of one of the two servers and its object: requests, packets, errors and uptime, then the totals of the
-/// first three.
-macro_rules! server {
-    (
-        $charts:ident, $object:ident, $name:literal, $family:literal,
-        priorities: [$requests_at:literal, $packets_at:literal, $errors_at:literal, $uptime_at:literal],
-        totals: [$requests_total_at:literal, $packets_total_at:literal, $errors_total_at:literal],
-        requests: $requests:tt, errors: $errors:tt
-    ) => {
-        static $charts: [ChartDef<Row>; 7] = [
-            server!(@rate $family, "requests", "requests and responses", "requests/s", $requests_at, STACKED_NO,
-                $requests),
-            server!(@rate $family, "packets", "packets", "packets/s", $packets_at, STACKED_NO,
-                ["received" = "Packets Received", "sent" = "Packets Sent"]),
-            server!(@rate $family, "errors", "packet errors", "packets/s", $errors_at, STACKED_YES, $errors),
-            server!(@uptime $family, $uptime_at),
-            server!(@total $family, "requests", "requests and responses", "requests", $requests_total_at, STACKED_NO,
-                $requests),
-            server!(@total $family, "packets", "packets", "packets", $packets_total_at, STACKED_NO,
-                ["received" = "Packets Received", "sent" = "Packets Sent"]),
-            server!(@total $family, "errors", "packet errors", "packets", $errors_total_at, STACKED_YES, $errors),
-        ];
+static AUTHENTICATION: Object = Object {
+    name: "NPS Authentication Server",
+    counters: AUTHENTICATION_COUNTERS,
+};
 
-        static $object: Object = Object {
-            name: $name,
-            counters: server!(@counters $requests, $errors),
-        };
-    };
-    (@counters [$($_r:literal = $request:literal),+], [$($_e:literal = $error:literal),+]) => {
-        &[$($request,)+ "Packets Received", "Packets Sent", $($error,)+ "Server Up Time", "Server Reset Time"]
-    };
-    (@kind STACKED_NO) => { ChartDef::LINE };
-    (@kind STACKED_YES) => { ChartDef::STACKED };
-    // a chart waits for all its counters
-    (@all $($counter:literal),+) => {
-        Some(|r: &Row| [$($counter),+].iter().all(|counter| r.sample(counter).is_some()))
-    };
-    (@rate $family:literal, $id:literal, $title:literal, $units:literal, $priority:literal, $kind:ident,
-        [$($dim:literal = $counter:literal),+]) => {
-        ChartDef {
-            type_id: "nps",
-            id: concat!($family, "_", $id),
-            context: concat!("nps.", $family, "_", $id),
-            family: $family,
-            title: concat!("NPS ", $family, " ", $title),
-            units: $units,
-            priority: $priority,
-            when: server!(@all $($counter),+),
-            dims: &[$(dim($dim).incremental(|r: &Row| r.raw($counter))),+],
-            ..server!(@kind $kind)
-        }
-    };
-    (@total $family:literal, $id:literal, $title:literal, $units:literal, $priority:literal, $kind:ident,
-        [$($dim:literal = $counter:literal),+]) => {
-        ChartDef {
-            type_id: "nps",
-            id: concat!($family, "_", $id, "_total"),
-            context: concat!("nps.", $family, "_", $id, "_total"),
-            family: $family,
-            title: concat!("NPS ", $family, " ", $title, " since NPS start"),
-            units: $units,
-            priority: $priority,
-            when: server!(@all $($counter),+),
-            dims: &[$(dim($dim).absolute(|r: &Row| r.raw($counter))),+],
-            ..server!(@kind $kind)
-        }
-    };
-    (@uptime $family:literal, $priority:literal) => {
-        ChartDef {
-            type_id: "nps",
-            id: concat!($family, "_uptime"),
-            context: concat!("nps.", $family, "_uptime"),
-            family: $family,
-            title: concat!("NPS ", $family, " server uptime"),
-            units: "seconds",
-            priority: $priority,
-            when: server!(@all "Server Up Time", "Server Reset Time"),
-            dims: &[
-                dim("uptime").absolute(|r: &Row| r.raw("Server Up Time")),
-                dim("since_reset").absolute(|r: &Row| r.raw("Server Reset Time")),
-            ],
-            ..ChartDef::LINE
-        }
-    };
-}
-
-server! {
-    AUTHENTICATION, AUTHENTICATION_OBJECT, "NPS Authentication Server", "authentication",
-    priorities: [21357, 21358, 21359, 21360],
-    totals: [21365, 21366, 21367],
-    requests: [
+counter_charts! {
+    type_id: "nps", contexts: "nps.", rates: Row::raw, gauges: Row::raw,
+    static AUTHENTICATION_CHARTS, AUTHENTICATION_COUNTERS;
+    rate "authentication_requests", "authentication", 21357, "requests/s", "NPS authentication requests and responses":
         "requests" = "Access-Requests",
         "accepts" = "Access-Accepts",
         "rejects" = "Access-Rejects",
-        "challenges" = "Access-Challenges"
-    ],
-    errors: [
+        "challenges" = "Access-Challenges";
+    rate "authentication_packets", "authentication", 21358, "packets/s", "NPS authentication packets":
+        "received" = "Packets Received",
+        "sent" = "Packets Sent";
+    stacked "authentication_errors", "authentication", 21359, "packets/s", "NPS authentication packet errors":
         "bad_authenticators" = "Bad Authenticators",
         "dropped" = "Dropped Packets",
         "invalid" = "Invalid Requests",
         "malformed" = "Malformed Packets",
-        "unknown_type" = "Unknown Type"
-    ]
+        "unknown_type" = "Unknown Type";
+    gauge "authentication_uptime", "authentication", 21360, "seconds", "NPS authentication server uptime":
+        "uptime" = "Server Up Time",
+        "since_reset" = "Server Reset Time";
+    gauge "authentication_requests_total", "authentication", 21365, "requests", "NPS authentication requests and responses since NPS start":
+        "requests" = "Access-Requests",
+        "accepts" = "Access-Accepts",
+        "rejects" = "Access-Rejects",
+        "challenges" = "Access-Challenges";
+    gauge "authentication_packets_total", "authentication", 21366, "packets", "NPS authentication packets since NPS start":
+        "received" = "Packets Received",
+        "sent" = "Packets Sent";
+    stacked_gauge "authentication_errors_total", "authentication", 21367, "packets", "NPS authentication packet errors since NPS start":
+        "bad_authenticators" = "Bad Authenticators",
+        "dropped" = "Dropped Packets",
+        "invalid" = "Invalid Requests",
+        "malformed" = "Malformed Packets",
+        "unknown_type" = "Unknown Type";
 }
 
-server! {
-    ACCOUNTING, ACCOUNTING_OBJECT, "NPS Accounting Server", "accounting",
-    priorities: [21361, 21362, 21363, 21364],
-    totals: [21368, 21369, 21370],
-    requests: [
+static ACCOUNTING: Object = Object {
+    name: "NPS Accounting Server",
+    counters: ACCOUNTING_COUNTERS,
+};
+
+counter_charts! {
+    type_id: "nps", contexts: "nps.", rates: Row::raw, gauges: Row::raw,
+    static ACCOUNTING_CHARTS, ACCOUNTING_COUNTERS;
+    rate "accounting_requests", "accounting", 21361, "requests/s", "NPS accounting requests and responses":
         "requests" = "Accounting-Requests",
-        "responses" = "Accounting-Responses"
-    ],
-    errors: [
+        "responses" = "Accounting-Responses";
+    rate "accounting_packets", "accounting", 21362, "packets/s", "NPS accounting packets":
+        "received" = "Packets Received",
+        "sent" = "Packets Sent";
+    stacked "accounting_errors", "accounting", 21363, "packets/s", "NPS accounting packet errors":
         "bad_authenticators" = "Bad Authenticators",
         "dropped" = "Dropped Packets",
         "invalid" = "Invalid Requests",
         "malformed" = "Malformed Packets",
         "no_record" = "No Record",
-        "unknown_type" = "Unknown Type"
-    ]
+        "unknown_type" = "Unknown Type";
+    gauge "accounting_uptime", "accounting", 21364, "seconds", "NPS accounting server uptime":
+        "uptime" = "Server Up Time",
+        "since_reset" = "Server Reset Time";
+    gauge "accounting_requests_total", "accounting", 21368, "requests", "NPS accounting requests and responses since NPS start":
+        "requests" = "Accounting-Requests",
+        "responses" = "Accounting-Responses";
+    gauge "accounting_packets_total", "accounting", 21369, "packets", "NPS accounting packets since NPS start":
+        "received" = "Packets Received",
+        "sent" = "Packets Sent";
+    stacked_gauge "accounting_errors_total", "accounting", 21370, "packets", "NPS accounting packet errors since NPS start":
+        "bad_authenticators" = "Bad Authenticators",
+        "dropped" = "Dropped Packets",
+        "invalid" = "Invalid Requests",
+        "malformed" = "Malformed Packets",
+        "no_record" = "No Record",
+        "unknown_type" = "Unknown Type";
 }
 
 struct Server {
@@ -153,12 +111,12 @@ impl Collector for Nps {
             reader: Reader::new(object),
             charts: env.table(charts).charts(Instance::default()),
         };
-        let objects = [&AUTHENTICATION_OBJECT, &ACCOUNTING_OBJECT];
+        let objects = [&AUTHENTICATION, &ACCOUNTING];
         Ok(Box::new(Self {
             query: env.shared().perflib.query(&objects),
             servers: [
-                server(&AUTHENTICATION_OBJECT, &AUTHENTICATION),
-                server(&ACCOUNTING_OBJECT, &ACCOUNTING),
+                server(&AUTHENTICATION, AUTHENTICATION_CHARTS),
+                server(&ACCOUNTING, ACCOUNTING_CHARTS),
             ],
         }))
     }
@@ -201,12 +159,15 @@ mod tests {
     #[test]
     fn every_chart_of_both_servers_is_made_at_the_first_tick() {
         let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
-        let both = [&AUTHENTICATION_OBJECT, &ACCOUNTING_OBJECT].map(object);
+        let both = [&AUTHENTICATION, &ACCOUNTING].map(object);
         rig.setup.shared.machine.set(both);
         rig.collect().unwrap();
 
         let charts = rig.recorder.charts();
-        assert_eq!(charts.len(), AUTHENTICATION.len() + ACCOUNTING.len());
+        assert_eq!(
+            charts.len(),
+            AUTHENTICATION_CHARTS.len() + ACCOUNTING_CHARTS.len()
+        );
         // the places of C, one for each chart
         let mut priorities: Vec<_> = charts.values().map(|chart| chart.priority).collect();
         priorities.sort_unstable();
@@ -226,7 +187,7 @@ mod tests {
     #[test]
     fn a_stopped_service_gives_a_gap_and_no_rate_when_it_is_back() {
         let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
-        let server = &AUTHENTICATION_OBJECT;
+        let server = &AUTHENTICATION;
         rig.setup.shared.machine.set([object(server)]);
         rig.collect().unwrap();
         let chart = |rig: &Rig| rig.recorder.chart("nps.authentication_packets").unwrap();
@@ -245,12 +206,18 @@ mod tests {
     }
 
     #[test]
-    fn a_chart_waits_until_all_its_counters_are_there() {
+    fn a_counter_that_is_not_there_is_a_gap_and_a_chart_needs_one() {
         let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
         let names = ["Packets Received", "Server Up Time", "Server Reset Time"];
-        let part = FakeObject::new(AUTHENTICATION_OBJECT.name).counters(&names);
+        let part = FakeObject::new(AUTHENTICATION.name).counters(&names);
         rig.setup.shared.machine.set([part.row(&[1, 2, 3])]);
         rig.collect().unwrap();
-        assert_eq!(rig.recorder.live(), ["nps.authentication_uptime"]);
+        let packets = rig
+            .recorder
+            .chart("nps.authentication_packets_total")
+            .unwrap();
+        assert_eq!(packets.value("received"), Some(1));
+        assert_eq!(packets.value("sent"), None);
+        assert!(rig.recorder.chart("nps.authentication_errors").is_none());
     }
 }

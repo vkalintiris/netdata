@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The quotas, with answers that the test makes up.
 
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, mpsc},
+};
 
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::modules::windows::{Collector, Rig, windows_module};
-
-/// Never started: the rig gets a module with answers of its own.
-struct Never;
-
-impl Collector for Never {
-    fn start(_: &Env) -> Result<Box<dyn Module>, Failure> {
-        Err(Failure::disable("only in the test"))
-    }
-}
+use crate::MemoryOptions;
+use crate::modules::windows::{Rig, Setup, objects, tests};
 
 #[derive(Default)]
 struct Fake(Mutex<VecDeque<io::Result<Vec<Quota>>>>);
@@ -29,11 +24,9 @@ impl Source for Fake {
 
 fn rig(fake: &Arc<Fake>) -> Rig {
     let fake = fake.clone();
-    let module = windows_module::<Never>("GetFSRMQuota");
-    Rig::start_with(&module, Path::new(""), [], |env| {
+    tests::rig("GetFSRMQuota", [], |env| {
         Ok(Box::new(Fsrm::new(env, fake, 10)))
     })
-    .unwrap()
 }
 
 fn quota(path: &str, template: &str) -> Quota {
@@ -94,6 +87,34 @@ fn quotas_come_and_go_and_a_failure_ends_none() {
             .iter()
             .any(|l| l.name == "template" && l.value == "other")
     );
+}
+
+/// Answers once it is let go; the next time it has nothing to wait for.
+struct Hanging(Mutex<Option<mpsc::Receiver<()>>>);
+
+impl Source for Hanging {
+    fn quotas(&self) -> io::Result<Vec<Quota>> {
+        let hold = nd_base::lock(&self.0).take();
+        if let Some(hold) = hold {
+            let _ = hold.recv();
+        }
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn an_answer_that_takes_too_long_is_given_up_and_the_next_question_gets_another_thread() {
+    let (_release, hold) = mpsc::channel();
+    let source = Arc::new(Hanging(Mutex::new(Some(hold))));
+    let env = Setup::bare(MemoryOptions::new([]), "".into(), 1).env(&objects::MODULE);
+    let mut fsrm = Fsrm::new(&env, source, 10);
+
+    assert!(fsrm.ask(Duration::ZERO).is_none());
+    assert!(fsrm.ask(Duration::from_millis(1)).is_none());
+    fsrm.longest_answer = Duration::ZERO;
+    let given_up = fsrm.ask(Duration::ZERO).unwrap().unwrap_err();
+    assert_eq!(given_up.kind(), io::ErrorKind::TimedOut);
+    assert!(fsrm.ask(Duration::from_secs(60)).unwrap().is_ok());
 }
 
 #[test]

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The request queues of `http.sys`, the part of Windows that receives HTTP for IIS and for other programs.
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{Absence, AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, Value, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<HttpQueues>("PerflibHttpService");
@@ -66,8 +66,8 @@ static CHARTS: [ChartDef<Row>; 3] = [
 ];
 
 struct HttpQueues {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
+    absence: Absence,
     table: Table<Row>,
     queues: Devices<String, Charts<Row>>,
 }
@@ -75,8 +75,8 @@ struct HttpQueues {
 impl Collector for HttpQueues {
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&QUEUES]),
-            reader: Reader::new(&QUEUES),
+            counters: AllRows::new(env, &QUEUES),
+            absence: Absence::default(),
             table: env.table(&CHARTS),
             queues: Devices::default(),
         }))
@@ -90,9 +90,7 @@ fn is_queue(row: &&Row) -> bool {
 
 impl Module for HttpQueues {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        let snapshot = self.query.read(cx.tick.uptime)?;
-        // without the object the charts stay and get a gap
-        let Some(rows) = self.reader.read(&snapshot)? else {
+        let Some(rows) = self.absence.rows(self.counters.read(cx)?) else {
             return Ok(());
         };
         let table = &self.table;

@@ -168,7 +168,7 @@ fn workers_are_added_up_by_pool_and_a_new_worker_makes_no_spike() {
 }
 
 #[test]
-fn what_is_removed_takes_its_charts_and_a_missing_object_takes_none() {
+fn what_is_removed_takes_its_charts_and_a_missing_object_only_after_a_while() {
     let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
     // without the role there is nothing
     rig.collect().unwrap();
@@ -188,6 +188,16 @@ fn what_is_removed_takes_its_charts_and_a_missing_object_takes_none() {
     assert_eq!(rig.recorder.live().len(), 18 + 20);
 
     rig.setup.shared.machine.set([]);
+    for _ in 1..Absence::READS {
+        rig.after(1).unwrap();
+        assert_eq!(rig.recorder.live().len(), 18 + 20);
+    }
+    rig.after(1).unwrap();
+    assert!(rig.recorder.live().is_empty());
+
+    // the role is installed again
+    set(&rig, &[("one", 1)], &[], &[]);
+    rig.after(60).unwrap();
     rig.after(1).unwrap();
     assert_eq!(rig.recorder.live().len(), 18 + 20);
 }

@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The shares, with queries that the test answers.
 
-use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use super::*;
-use crate::modules::windows::Collector;
-use crate::modules::windows::{Rig, windows_module};
-
-/// Never started: the rig gets a module with queries of its own.
-struct Never;
-
-impl Collector for Never {
-    fn start(_: &Env) -> Result<Box<dyn Module>, Failure> {
-        Err(Failure::disable("only in the test"))
-    }
-}
+use crate::modules::windows::{Rig, tests};
 
 /// What the next reads give; None is a query that cannot be opened.
 #[derive(Default)]
@@ -43,13 +33,7 @@ fn rig(machine: &Rc<RefCell<Machine>>) -> Rig {
         state.opened += 1;
         Ok(Box::new(Fake(machine.clone())) as Box<dyn Query>)
     });
-    Rig::start_with(
-        &windows_module::<Never>("PerflibSMB"),
-        Path::new(""),
-        [],
-        |env| Ok(Box::new(Smb::new(env, open))),
-    )
-    .unwrap()
+    tests::rig("PerflibSMB", [], |env| Ok(Box::new(Smb::new(env, open))))
 }
 
 fn rows(shares: &[(&str, [Option<u64>; 8])]) -> io::Result<Rows> {

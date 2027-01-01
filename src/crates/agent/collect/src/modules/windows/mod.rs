@@ -222,6 +222,27 @@ impl OneRow {
     }
 }
 
+/// For how long an object with instances is missing. A single read without it says little, but the charts of a role that
+/// was removed have to end.
+#[derive(Default)]
+struct Absence(u32);
+
+impl Absence {
+    /// Reads in a row without the object after which nothing of it is left, as in C.
+    const READS: u32 = 12;
+
+    /// None: leave the charts as they are, so that they get a gap. Without the object for long there are no rows, and the
+    /// charts end.
+    fn rows<'a>(&mut self, read: Option<&'a [Row]>) -> Option<&'a [Row]> {
+        if read.is_some() {
+            self.0 = 0;
+            return read;
+        }
+        self.0 = self.0.saturating_add(1);
+        (self.0 >= Self::READS).then_some(&[])
+    }
+}
+
 /// What the modules know together, and what one offers to another.
 pub struct Shared {
     /// The performance counters.

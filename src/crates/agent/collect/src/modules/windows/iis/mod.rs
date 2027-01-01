@@ -12,7 +12,7 @@ mod workers;
 use indexmap::IndexMap;
 use nd_collect_framework::perf::{Query, Reader, Row};
 
-use super::{Collector, Env, ModuleDef, summed::Sum, windows_module};
+use super::{Absence, Collector, Env, ModuleDef, summed::Sum, windows_module};
 use crate::{Charts, Cx, Device, Devices, Failure, Instance, Module, Scan, Table};
 use pools::Pool;
 
@@ -45,6 +45,8 @@ struct Iis {
     pools: Reader,
     workers: Reader,
     cache: Reader,
+    /// Of each of the four.
+    absences: [Absence; 4],
 
     site_table: Table<Row>,
     pool_table: Table<Pool>,
@@ -82,6 +84,7 @@ impl Collector for Iis {
             pools: Reader::new(&pools::POOLS),
             workers: Reader::new(&workers::WORKERS),
             cache: Reader::new(&cache::CACHE),
+            absences: Default::default(),
             site_table: env.table(&sites::SITE_CHARTS),
             pool_table: env.table(&pools::POOL_CHARTS),
             worker_table: env.table(&workers::WORKER_CHARTS),
@@ -97,8 +100,9 @@ impl Module for Iis {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let snapshot = self.query.read(cx.tick.uptime)?;
 
-        // without an object its charts stay and get a gap
-        if let Some(rows) = self.sites.read(&snapshot)? {
+        let [no_sites, no_pools, no_workers, no_cache] = &mut self.absences;
+
+        if let Some(rows) = no_sites.rows(self.sites.read(&snapshot)?) {
             let table = &self.site_table;
             self.site_charts.scan(|found| {
                 for row in own(rows) {
@@ -108,7 +112,7 @@ impl Module for Iis {
             })?;
         }
 
-        let pools = self.pools.read(&snapshot)?;
+        let pools = no_pools.rows(self.pools.read(&snapshot)?);
         if let Some(rows) = pools {
             let table = &self.pool_table;
             self.pool_charts.scan(|found| {
@@ -123,7 +127,7 @@ impl Module for Iis {
             })?;
         }
 
-        if let Some(rows) = self.workers.read(&snapshot)? {
+        if let Some(rows) = no_workers.rows(self.workers.read(&snapshot)?) {
             let is_pool = |name: &str| pools.into_iter().flatten().any(|row| row.name() == name);
             let mut of_pool: IndexMap<&str, Vec<&Row>> = IndexMap::new();
             for row in own(rows).filter(|row| row.nth() == 0) {
@@ -146,14 +150,15 @@ impl Module for Iis {
             })?;
         }
 
-        if let Some(rows) = self.cache.read(&snapshot)? {
-            let only = match rows {
-                [only] => Some(only),
-                _ => rows.iter().find(|row| row.is_total()),
-            };
-            if let Some(cache) = only {
-                self.cache_charts.update(cx, cache);
+        match no_cache.rows(self.cache.read(&snapshot)?) {
+            Some([]) => self.cache_charts.obsolete(),
+            Some([only]) => self.cache_charts.update(cx, only),
+            Some(rows) => {
+                if let Some(total) = rows.iter().find(|row| row.is_total()) {
+                    self.cache_charts.update(cx, total);
+                }
             }
+            None => {}
         }
         Ok(())
     }

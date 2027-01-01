@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use nd_collect_framework::perf::{Object, Query, Reader, Row};
 
 use super::{Collector, Env, ModuleDef, summed::Sum, windows_module};
-use crate::{ChartDef, Charts, Cx, Device, Devices, Dim, Failure, Instance, Module, Table, dim};
+use crate::{ChartDef, Charts, Cx, Device, Devices, Failure, Instance, Module, Table, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<NetFramework>("PerflibNetFramework");
 
@@ -108,249 +108,254 @@ static OBJECTS: [Object; 8] = [
     },
 ];
 
-const fn chart(
-    id: &'static str,
-    context: &'static str,
-    family: &'static str,
-    title: &'static str,
-    units: &'static str,
-    priority: i32,
-    dims: &'static [Dim<Sum>],
-) -> ChartDef<Sum> {
-    ChartDef {
-        type_id: "netframework",
-        id,
-        context,
-        family,
-        title,
-        units,
-        priority,
-        dims,
-        ..ChartDef::LINE
-    }
-}
+const CHART: ChartDef<Sum> = ChartDef {
+    type_id: "netframework",
+    ..ChartDef::LINE
+};
 
 static EXCEPTIONS: [ChartDef<Sum>; 4] = [
-    chart(
-        "{}_clrexception_thrown",
-        "netframework.clrexception_thrown",
-        "exceptions",
-        "Thrown exceptions",
-        "exceptions/s",
-        21036,
-        &[dim("exceptions").incremental(|s: &Sum| s.grown("# of Exceps Thrown / sec"))],
-    ),
-    chart(
-        "{}_clrexception_filters",
-        "netframework.clrexception_filters",
-        "exceptions",
-        "Thrown exceptions filters",
-        "filters/s",
-        21037,
-        &[dim("filters").incremental(|s: &Sum| s.grown("# of Filters / sec"))],
-    ),
-    chart(
-        "{}_clrexception_finallys",
-        "netframework.clrexception_finallys",
-        "exceptions",
-        "Executed finally blocks",
-        "finallys/s",
-        21038,
-        &[dim("finallys").incremental(|s: &Sum| s.grown("# of Finallys / sec"))],
-    ),
-    chart(
-        "{}_clrexception_throw_to_catch_depth",
-        "netframework.clrexception_throw_to_catch_depth",
-        "exceptions",
-        "Traversed stack frames",
-        "stack_frames/s",
-        21039,
-        &[dim("traversed").incremental(|s: &Sum| s.grown("Throw To Catch Depth / sec"))],
-    ),
+    ChartDef {
+        id: "{}_clrexception_thrown",
+        context: "netframework.clrexception_thrown",
+        family: "exceptions",
+        title: "Thrown exceptions",
+        units: "exceptions/s",
+        priority: 21036,
+        dims: &[dim("exceptions").incremental(|s: &Sum| s.grown("# of Exceps Thrown / sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrexception_filters",
+        context: "netframework.clrexception_filters",
+        family: "exceptions",
+        title: "Thrown exceptions filters",
+        units: "filters/s",
+        priority: 21037,
+        dims: &[dim("filters").incremental(|s: &Sum| s.grown("# of Filters / sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrexception_finallys",
+        context: "netframework.clrexception_finallys",
+        family: "exceptions",
+        title: "Executed finally blocks",
+        units: "finallys/s",
+        priority: 21038,
+        dims: &[dim("finallys").incremental(|s: &Sum| s.grown("# of Finallys / sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrexception_throw_to_catch_depth",
+        context: "netframework.clrexception_throw_to_catch_depth",
+        family: "exceptions",
+        title: "Traversed stack frames",
+        units: "stack_frames/s",
+        priority: 21039,
+        dims: &[dim("traversed").incremental(|s: &Sum| s.grown("Throw To Catch Depth / sec"))],
+        ..CHART
+    },
 ];
 
 static INTEROP: [ChartDef<Sum>; 3] = [
-    chart(
-        "{}_clrinterop_com_callable_wrappers",
-        "netframework.clrinterop_com_callable_wrappers",
-        "interop",
-        "COM callable wrappers (CCW)",
-        "ccw",
-        21040,
-        &[dim("com_callable_wrappers").absolute(|s: &Sum| s.sum("# of CCWs"))],
-    ),
-    chart(
-        "{}_clrinterop_interop_marshalling",
-        "netframework.clrinterop_interop_marshallings",
-        "interop",
-        "Arguments and return values marshallings",
-        "marshallings/s",
-        21041,
-        &[dim("marshallings").incremental(|s: &Sum| s.grown("# of marshalling"))],
-    ),
-    chart(
-        "{}_clrinterop_interop_stubs_created",
-        "netframework.clrinterop_interop_stubs_created",
-        "interop",
-        "Created stubs",
-        "stubs",
-        21042,
-        &[dim("created").absolute(|s: &Sum| s.sum("# of Stubs"))],
-    ),
+    ChartDef {
+        id: "{}_clrinterop_com_callable_wrappers",
+        context: "netframework.clrinterop_com_callable_wrappers",
+        family: "interop",
+        title: "COM callable wrappers (CCW)",
+        units: "ccw",
+        priority: 21040,
+        dims: &[dim("com_callable_wrappers").absolute(|s: &Sum| s.sum("# of CCWs"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrinterop_interop_marshalling",
+        context: "netframework.clrinterop_interop_marshallings",
+        family: "interop",
+        title: "Arguments and return values marshallings",
+        units: "marshallings/s",
+        priority: 21041,
+        dims: &[dim("marshallings").incremental(|s: &Sum| s.grown("# of marshalling"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrinterop_interop_stubs_created",
+        context: "netframework.clrinterop_interop_stubs_created",
+        family: "interop",
+        title: "Created stubs",
+        units: "stubs",
+        priority: 21042,
+        dims: &[dim("created").absolute(|s: &Sum| s.sum("# of Stubs"))],
+        ..CHART
+    },
 ];
 
 static JIT: [ChartDef<Sum>; 4] = [
-    chart(
-        "{}_clrjit_methods",
-        "netframework.clrjit_methods",
-        "jit",
-        "JIT-compiled methods",
-        "methods/s",
-        21043,
-        &[dim("jit-compiled").incremental(|s: &Sum| s.grown("# of Methods Jitted"))],
-    ),
-    chart(
-        "{}_clrjit_time",
-        "netframework.clrjit_time",
-        "jit",
-        "Time spent in JIT compilation",
-        "percentage",
-        21044,
-        &[dim("time")
+    ChartDef {
+        id: "{}_clrjit_methods",
+        context: "netframework.clrjit_methods",
+        family: "jit",
+        title: "JIT-compiled methods",
+        units: "methods/s",
+        priority: 21043,
+        dims: &[dim("jit-compiled").incremental(|s: &Sum| s.grown("# of Methods Jitted"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrjit_time",
+        context: "netframework.clrjit_time",
+        family: "jit",
+        title: "Time spent in JIT compilation",
+        units: "percentage",
+        priority: 21044,
+        dims: &[dim("time")
             .scale(1, 10_000)
             .absolute(|s: &Sum| s.fraction("% Time in Jit", 10_000.0))],
-    ),
-    chart(
-        "{}_clrjit_standard_failures",
-        "netframework.clrjit_standard_failures",
-        "jit",
-        "JIT compiler failures",
-        "failures",
-        21045,
-        &[dim("failures").absolute(|s: &Sum| s.sum("Standard Jit Failures"))],
-    ),
-    chart(
-        "{}_clrjit_il_bytes",
-        "netframework.clrjit_il_bytes",
-        "jit",
-        "Compiled Microsoft intermediate language (MSIL) bytes",
-        "bytes/s",
-        21046,
-        &[dim("compiled_msil").incremental(|s: &Sum| s.grown("# of IL Bytes Jitted"))],
-    ),
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrjit_standard_failures",
+        context: "netframework.clrjit_standard_failures",
+        family: "jit",
+        title: "JIT compiler failures",
+        units: "failures",
+        priority: 21045,
+        dims: &[dim("failures").absolute(|s: &Sum| s.sum("Standard Jit Failures"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrjit_il_bytes",
+        context: "netframework.clrjit_il_bytes",
+        family: "jit",
+        title: "Compiled Microsoft intermediate language (MSIL) bytes",
+        units: "bytes/s",
+        priority: 21046,
+        dims: &[dim("compiled_msil").incremental(|s: &Sum| s.grown("# of IL Bytes Jitted"))],
+        ..CHART
+    },
 ];
 
 static LOADING: [ChartDef<Sum>; 9] = [
-    chart(
-        "{}_clrloading_loader_heap_size",
-        "netframework.clrloading_loader_heap_size",
-        "loading",
-        "Memory committed by class loader",
-        "bytes",
-        21047,
-        &[dim("committed").absolute(|s: &Sum| s.sum("Bytes in Loader Heap"))],
-    ),
-    chart(
-        "{}_clrloading_current_appdomains",
-        "netframework.clrloading_current_appdomains",
-        "loading",
-        "Current application domains",
-        "domains",
-        21048,
-        &[dim("current").absolute(|s: &Sum| s.sum("Current appdomains"))],
-    ),
-    chart(
-        "{}_clrloading_current_assemblies",
-        "netframework.clrloading_current_assemblies",
-        "loading",
-        "Current loaded assemblies",
-        "assemblies",
-        21049,
-        &[dim("current").absolute(|s: &Sum| s.sum("Current Assemblies"))],
-    ),
-    chart(
-        "{}_clrloading_current_classes_loaded",
-        "netframework.clrloading_current_classes_loaded",
-        "loading",
-        "Current loaded classes",
-        "classes",
-        21050,
-        &[dim("current").absolute(|s: &Sum| s.sum("Current Classes Loaded"))],
-    ),
-    chart(
-        "{}_clrloading_appdomains_loaded",
-        "netframework.clrloading_appdomains_loaded",
-        "loading",
-        "Loaded application domains",
-        "domain/s",
-        21051,
-        &[dim("loaded").incremental(|s: &Sum| s.grown("Rate of appdomains"))],
-    ),
-    chart(
-        "{}_clrloading_appdomains_unloaded",
-        "netframework.clrloading_appdomains_unloaded",
-        "loading",
-        "Unloaded application domains",
-        "domain/s",
-        21052,
-        &[dim("unloaded").incremental(|s: &Sum| s.grown("Total appdomains unloaded"))],
-    ),
-    chart(
-        "{}_clrloading_assemblies_loaded",
-        "netframework.clrloading_assemblies_loaded",
-        "loading",
-        "Loaded assemblies",
-        "assemblies/s",
-        21053,
-        &[dim("loaded").incremental(|s: &Sum| s.grown("Total Assemblies"))],
-    ),
-    chart(
-        "{}_clrloading_classes_loaded",
-        "netframework.clrloading_classes_loaded",
-        "loading",
-        "Loaded classes in all assemblies",
-        "classes/s",
-        21054,
-        &[dim("loaded").incremental(|s: &Sum| s.grown("Total Classes Loaded"))],
-    ),
-    chart(
-        "{}_clrloading_class_load_failure",
-        "netframework.clrloading_class_load_failures",
-        "loading",
-        "Class load failures",
-        "failures",
-        21055,
-        &[dim("class_load").absolute(|s: &Sum| s.sum("Total # of Load Failures"))],
-    ),
+    ChartDef {
+        id: "{}_clrloading_loader_heap_size",
+        context: "netframework.clrloading_loader_heap_size",
+        family: "loading",
+        title: "Memory committed by class loader",
+        units: "bytes",
+        priority: 21047,
+        dims: &[dim("committed").absolute(|s: &Sum| s.sum("Bytes in Loader Heap"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_current_appdomains",
+        context: "netframework.clrloading_current_appdomains",
+        family: "loading",
+        title: "Current application domains",
+        units: "domains",
+        priority: 21048,
+        dims: &[dim("current").absolute(|s: &Sum| s.sum("Current appdomains"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_current_assemblies",
+        context: "netframework.clrloading_current_assemblies",
+        family: "loading",
+        title: "Current loaded assemblies",
+        units: "assemblies",
+        priority: 21049,
+        dims: &[dim("current").absolute(|s: &Sum| s.sum("Current Assemblies"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_current_classes_loaded",
+        context: "netframework.clrloading_current_classes_loaded",
+        family: "loading",
+        title: "Current loaded classes",
+        units: "classes",
+        priority: 21050,
+        dims: &[dim("current").absolute(|s: &Sum| s.sum("Current Classes Loaded"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_appdomains_loaded",
+        context: "netframework.clrloading_appdomains_loaded",
+        family: "loading",
+        title: "Loaded application domains",
+        units: "domain/s",
+        priority: 21051,
+        dims: &[dim("loaded").incremental(|s: &Sum| s.grown("Rate of appdomains"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_appdomains_unloaded",
+        context: "netframework.clrloading_appdomains_unloaded",
+        family: "loading",
+        title: "Unloaded application domains",
+        units: "domain/s",
+        priority: 21052,
+        dims: &[dim("unloaded").incremental(|s: &Sum| s.grown("Total appdomains unloaded"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_assemblies_loaded",
+        context: "netframework.clrloading_assemblies_loaded",
+        family: "loading",
+        title: "Loaded assemblies",
+        units: "assemblies/s",
+        priority: 21053,
+        dims: &[dim("loaded").incremental(|s: &Sum| s.grown("Total Assemblies"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_classes_loaded",
+        context: "netframework.clrloading_classes_loaded",
+        family: "loading",
+        title: "Loaded classes in all assemblies",
+        units: "classes/s",
+        priority: 21054,
+        dims: &[dim("loaded").incremental(|s: &Sum| s.grown("Total Classes Loaded"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrloading_class_load_failure",
+        context: "netframework.clrloading_class_load_failures",
+        family: "loading",
+        title: "Class load failures",
+        units: "failures",
+        priority: 21055,
+        dims: &[dim("class_load").absolute(|s: &Sum| s.sum("Total # of Load Failures"))],
+        ..CHART
+    },
 ];
 
 static MEMORY_CHARTS: [ChartDef<Sum>; 12] = [
-    chart(
-        "{}_clrmemory_allocated_bytes",
-        "netframework.clrmemory_allocated_bytes",
-        "memory",
-        "Allocated bytes on the GC heap",
-        "bytes/s",
-        21056,
-        &[dim("allocated").incremental(|s: &Sum| s.grown("Allocated Bytes/sec"))],
-    ),
-    chart(
-        "{}_clrmemory_finalization_survivors",
-        "netframework.clrmemory_finalization_survivors",
-        "memory",
-        "Finalization survivors",
-        "objects",
-        21057,
-        &[dim("survivors").absolute(|s: &Sum| s.sum("Finalization Survivors"))],
-    ),
-    chart(
-        "{}_clrmemory_heap_size",
-        "netframework.clrmemory_heap_size",
-        "memory",
-        "Heap sizes by generation and Gen 0 allocation budget",
-        "bytes",
-        21058,
-        &[
+    ChartDef {
+        id: "{}_clrmemory_allocated_bytes",
+        context: "netframework.clrmemory_allocated_bytes",
+        family: "memory",
+        title: "Allocated bytes on the GC heap",
+        units: "bytes/s",
+        priority: 21056,
+        dims: &[dim("allocated").incremental(|s: &Sum| s.grown("Allocated Bytes/sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_finalization_survivors",
+        context: "netframework.clrmemory_finalization_survivors",
+        family: "memory",
+        title: "Finalization survivors",
+        units: "objects",
+        priority: 21057,
+        dims: &[dim("survivors").absolute(|s: &Sum| s.sum("Finalization Survivors"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_heap_size",
+        context: "netframework.clrmemory_heap_size",
+        family: "memory",
+        title: "Heap sizes by generation and Gen 0 allocation budget",
+        units: "bytes",
+        priority: 21058,
+        dims: &[
             dim("gen0")
                 .named("gen0_budget")
                 .absolute(|s: &Sum| s.sum("Gen 0 heap size")),
@@ -358,261 +363,290 @@ static MEMORY_CHARTS: [ChartDef<Sum>; 12] = [
             dim("gen2").absolute(|s: &Sum| s.sum("Gen 2 heap size")),
             dim("loh").absolute(|s: &Sum| s.sum("Large Object Heap size")),
         ],
-    ),
-    chart(
-        "{}_clrmemory_promoted_bytes",
-        "netframework.clrmemory_promoted_bytes",
-        "memory",
-        "Promoted bytes by generation",
-        "bytes/s",
-        21059,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_promoted_bytes",
+        context: "netframework.clrmemory_promoted_bytes",
+        family: "memory",
+        title: "Promoted bytes by generation",
+        units: "bytes/s",
+        priority: 21059,
+        dims: &[
             dim("gen0").incremental(|s: &Sum| s.grown("Gen 0 Promoted Bytes/Sec")),
             dim("gen1").incremental(|s: &Sum| s.grown("Gen 1 Promoted Bytes/Sec")),
         ],
-    ),
-    chart(
-        "{}_clrmemory_gc_handles",
-        "netframework.clrmemory_gc_handles",
-        "memory",
-        "GC handles in use",
-        "handles",
-        21060,
-        &[dim("handles").absolute(|s: &Sum| s.sum("# GC Handles"))],
-    ),
-    chart(
-        "{}_clrmemory_collections",
-        "netframework.clrmemory_collections",
-        "memory",
-        "Garbage collections by generation",
-        "collections/s",
-        21061,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_gc_handles",
+        context: "netframework.clrmemory_gc_handles",
+        family: "memory",
+        title: "GC handles in use",
+        units: "handles",
+        priority: 21060,
+        dims: &[dim("handles").absolute(|s: &Sum| s.sum("# GC Handles"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_collections",
+        context: "netframework.clrmemory_collections",
+        family: "memory",
+        title: "Garbage collections by generation",
+        units: "collections/s",
+        priority: 21061,
+        dims: &[
             dim("gen0").incremental(|s: &Sum| s.grown("# Gen 0 Collections")),
             dim("gen1").incremental(|s: &Sum| s.grown("# Gen 1 Collections")),
             dim("gen2").incremental(|s: &Sum| s.grown("# Gen 2 Collections")),
         ],
-    ),
-    chart(
-        "{}_clrmemory_induced_gc",
-        "netframework.clrmemory_induced_gc",
-        "memory",
-        "Induced garbage collections",
-        "collections/s",
-        21062,
-        &[dim("induced").incremental(|s: &Sum| s.grown("# Induced GC"))],
-    ),
-    chart(
-        "{}_clrmemory_pinned_objects",
-        "netframework.clrmemory_pinned_objects",
-        "memory",
-        "Pinned objects",
-        "objects",
-        21063,
-        &[dim("pinned").absolute(|s: &Sum| s.sum("# of Pinned Objects"))],
-    ),
-    chart(
-        "{}_clrmemory_sink_blocks_in_use",
-        "netframework.clrmemory_sink_blocks_in_use",
-        "memory",
-        "Sink blocks in use",
-        "blocks",
-        21064,
-        &[dim("in_use").absolute(|s: &Sum| s.sum("# of Sink Blocks in use"))],
-    ),
-    chart(
-        "{}_clrmemory_committed_bytes",
-        "netframework.clrmemory_committed_bytes",
-        "memory",
-        "Committed GC virtual memory",
-        "bytes",
-        21065,
-        &[dim("committed").absolute(|s: &Sum| s.sum("# Total committed Bytes"))],
-    ),
-    chart(
-        "{}_clrmemory_reserved_bytes",
-        "netframework.clrmemory_reserved_bytes",
-        "memory",
-        "Reserved GC virtual memory",
-        "bytes",
-        21066,
-        &[dim("reserved").absolute(|s: &Sum| s.sum("# Total reserved Bytes"))],
-    ),
-    chart(
-        "{}_clrmemory_gc_time",
-        "netframework.clrmemory_gc_time",
-        "memory",
-        "Time spent in garbage collection",
-        "percentage",
-        21067,
-        &[dim("time")
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_induced_gc",
+        context: "netframework.clrmemory_induced_gc",
+        family: "memory",
+        title: "Induced garbage collections",
+        units: "collections/s",
+        priority: 21062,
+        dims: &[dim("induced").incremental(|s: &Sum| s.grown("# Induced GC"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_pinned_objects",
+        context: "netframework.clrmemory_pinned_objects",
+        family: "memory",
+        title: "Pinned objects",
+        units: "objects",
+        priority: 21063,
+        dims: &[dim("pinned").absolute(|s: &Sum| s.sum("# of Pinned Objects"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_sink_blocks_in_use",
+        context: "netframework.clrmemory_sink_blocks_in_use",
+        family: "memory",
+        title: "Sink blocks in use",
+        units: "blocks",
+        priority: 21064,
+        dims: &[dim("in_use").absolute(|s: &Sum| s.sum("# of Sink Blocks in use"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_committed_bytes",
+        context: "netframework.clrmemory_committed_bytes",
+        family: "memory",
+        title: "Committed GC virtual memory",
+        units: "bytes",
+        priority: 21065,
+        dims: &[dim("committed").absolute(|s: &Sum| s.sum("# Total committed Bytes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_reserved_bytes",
+        context: "netframework.clrmemory_reserved_bytes",
+        family: "memory",
+        title: "Reserved GC virtual memory",
+        units: "bytes",
+        priority: 21066,
+        dims: &[dim("reserved").absolute(|s: &Sum| s.sum("# Total reserved Bytes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrmemory_gc_time",
+        context: "netframework.clrmemory_gc_time",
+        family: "memory",
+        title: "Time spent in garbage collection",
+        units: "percentage",
+        priority: 21067,
+        dims: &[dim("time")
             .scale(1, 10_000)
             .absolute(|s: &Sum| s.fraction("% Time in GC", 10_000.0))],
-    ),
+        ..CHART
+    },
 ];
 
 static REMOTING: [ChartDef<Sum>; 6] = [
-    chart(
-        "{}_clrremoting_channels",
-        "netframework.clrremoting_channels",
-        "remoting",
-        "Registered channels",
-        "channels/s",
-        21068,
-        &[dim("registered").incremental(|s: &Sum| s.grown("Channels"))],
-    ),
-    chart(
-        "{}_clrremoting_context_bound_classes_loaded",
-        "netframework.clrremoting_context_bound_classes_loaded",
-        "remoting",
-        "Loaded context-bound classes",
-        "classes",
-        21069,
-        &[dim("loaded").absolute(|s: &Sum| s.sum("Context-Bound Classes Loaded"))],
-    ),
-    chart(
-        "{}_clrremoting_context_bound_objects",
-        "netframework.clrremoting_context_bound_objects",
-        "remoting",
-        "Allocated context-bound objects",
-        "objects/s",
-        21070,
-        &[dim("allocated").incremental(|s: &Sum| s.grown("Context-Bound Objects Alloc / sec"))],
-    ),
-    chart(
-        "{}_clrremoting_context_proxies",
-        "netframework.clrremoting_context_proxies",
-        "remoting",
-        "Remoting proxy objects",
-        "objects/s",
-        21071,
-        &[dim("objects").incremental(|s: &Sum| s.grown("Context Proxies"))],
-    ),
-    chart(
-        "{}_clrremoting_contexts",
-        "netframework.clrremoting_contexts",
-        "remoting",
-        "Total of remoting contexts",
-        "contexts",
-        21072,
-        &[dim("contexts").absolute(|s: &Sum| s.sum("Contexts"))],
-    ),
-    chart(
-        "{}_clrremoting_calls",
-        "netframework.clrremoting_remote_calls",
-        "remoting",
-        "Remote Procedure Calls (RPC) invoked",
-        "calls/s",
-        21073,
-        &[dim("calls").incremental(|s: &Sum| s.grown("Total Remote Calls"))],
-    ),
+    ChartDef {
+        id: "{}_clrremoting_channels",
+        context: "netframework.clrremoting_channels",
+        family: "remoting",
+        title: "Registered channels",
+        units: "channels/s",
+        priority: 21068,
+        dims: &[dim("registered").incremental(|s: &Sum| s.grown("Channels"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrremoting_context_bound_classes_loaded",
+        context: "netframework.clrremoting_context_bound_classes_loaded",
+        family: "remoting",
+        title: "Loaded context-bound classes",
+        units: "classes",
+        priority: 21069,
+        dims: &[dim("loaded").absolute(|s: &Sum| s.sum("Context-Bound Classes Loaded"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrremoting_context_bound_objects",
+        context: "netframework.clrremoting_context_bound_objects",
+        family: "remoting",
+        title: "Allocated context-bound objects",
+        units: "objects/s",
+        priority: 21070,
+        dims: &[
+            dim("allocated").incremental(|s: &Sum| s.grown("Context-Bound Objects Alloc / sec"))
+        ],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrremoting_context_proxies",
+        context: "netframework.clrremoting_context_proxies",
+        family: "remoting",
+        title: "Remoting proxy objects",
+        units: "objects/s",
+        priority: 21071,
+        dims: &[dim("objects").incremental(|s: &Sum| s.grown("Context Proxies"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrremoting_contexts",
+        context: "netframework.clrremoting_contexts",
+        family: "remoting",
+        title: "Total of remoting contexts",
+        units: "contexts",
+        priority: 21072,
+        dims: &[dim("contexts").absolute(|s: &Sum| s.sum("Contexts"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrremoting_calls",
+        context: "netframework.clrremoting_remote_calls",
+        family: "remoting",
+        title: "Remote Procedure Calls (RPC) invoked",
+        units: "calls/s",
+        priority: 21073,
+        dims: &[dim("calls").incremental(|s: &Sum| s.grown("Total Remote Calls"))],
+        ..CHART
+    },
 ];
 
 static SECURITY: [ChartDef<Sum>; 4] = [
-    chart(
-        "{}_clrsecurity_link_time_checks",
-        "netframework.clrsecurity_link_time_checks",
-        "security",
-        "Link-time code access security checks",
-        "checks/s",
-        21074,
-        &[dim("linktime").incremental(|s: &Sum| s.grown("# Link Time Checks"))],
-    ),
-    chart(
-        "{}_clrsecurity_checks_time",
-        "netframework.clrsecurity_checks_time",
-        "security",
-        "Time spent performing runtime code access security checks.",
-        "percentage",
-        21075,
-        &[dim("time")
+    ChartDef {
+        id: "{}_clrsecurity_link_time_checks",
+        context: "netframework.clrsecurity_link_time_checks",
+        family: "security",
+        title: "Link-time code access security checks",
+        units: "checks/s",
+        priority: 21074,
+        dims: &[dim("linktime").incremental(|s: &Sum| s.grown("# Link Time Checks"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrsecurity_checks_time",
+        context: "netframework.clrsecurity_checks_time",
+        family: "security",
+        title: "Time spent performing runtime code access security checks.",
+        units: "percentage",
+        priority: 21075,
+        dims: &[dim("time")
             .scale(1, 10_000)
             .absolute(|s: &Sum| s.fraction("% Time in RT checks", 10_000.0))],
-    ),
-    chart(
-        "{}_clrsecurity_stack_walk_depth",
-        "netframework.clrsecurity_stack_walk_depth",
-        "security",
-        "Depth of the stack",
-        "depth",
-        21076,
-        &[dim("stack").absolute(|s: &Sum| s.largest("Stack Walk Depth"))],
-    ),
-    chart(
-        "{}_clrsecurity_runtime_checks",
-        "netframework.clrsecurity_runtime_checks",
-        "security",
-        "Runtime code access security checks performed",
-        "checks/s",
-        21077,
-        &[dim("runtime").incremental(|s: &Sum| s.grown("Total Runtime Checks"))],
-    ),
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrsecurity_stack_walk_depth",
+        context: "netframework.clrsecurity_stack_walk_depth",
+        family: "security",
+        title: "Depth of the stack",
+        units: "depth",
+        priority: 21076,
+        dims: &[dim("stack").absolute(|s: &Sum| s.largest("Stack Walk Depth"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrsecurity_runtime_checks",
+        context: "netframework.clrsecurity_runtime_checks",
+        family: "security",
+        title: "Runtime code access security checks performed",
+        units: "checks/s",
+        priority: 21077,
+        dims: &[dim("runtime").incremental(|s: &Sum| s.grown("Total Runtime Checks"))],
+        ..CHART
+    },
 ];
 
 static LOCKS_AND_THREADS: [ChartDef<Sum>; 7] = [
-    chart(
-        "{}_clrlocksandthreads_current_queue_length",
-        "netframework.clrlocksandthreads_current_queue_length",
-        "locks threads",
-        "Current managed lock waiters",
-        "threads",
-        21078,
-        &[dim("threads").absolute(|s: &Sum| s.sum("Current Queue Length"))],
-    ),
-    chart(
-        "{}_clrlocksandthreads_queue_length",
-        "netframework.clrlocksandthreads_queue_length",
-        "locks threads",
-        "Threads waited to acquire a managed lock",
-        "threads/s",
-        21079,
-        &[dim("threads").incremental(|s: &Sum| s.grown("Queue Length / sec"))],
-    ),
-    chart(
-        "{}_clrlocksandthreads_current_logical_threads",
-        "netframework.clrlocksandthreads_current_logical_threads",
-        "locks threads",
-        "Logical threads",
-        "threads",
-        21080,
-        &[dim("logical").absolute(|s: &Sum| s.sum("# of current logical Threads"))],
-    ),
-    chart(
-        "{}_clrlocksandthreads_current_physical_threads",
-        "netframework.clrlocksandthreads_current_physical_threads",
-        "locks threads",
-        "Physical threads",
-        "threads",
-        21081,
-        &[dim("physical").absolute(|s: &Sum| s.sum("# of current physical Threads"))],
-    ),
-    chart(
-        "{}_clrlocksandthreads_current_recognized_threads",
-        "netframework.clrlocksandthreads_current_recognized_threads",
-        "locks threads",
-        "Current recognized threads",
-        "threads",
-        21082,
-        &[dim("threads").absolute(|s: &Sum| s.sum("# of current recognized threads"))],
-    ),
-    chart(
-        "{}_clrlocksandthreads_recognized_threads",
-        "netframework.clrlocksandthreads_recognized_threads",
-        "locks threads",
-        "Threads recognized by the runtime",
-        "threads/s",
-        21083,
-        &[dim("threads").incremental(|s: &Sum| s.grown("# of total recognized threads"))],
-    ),
-    chart(
-        "{}_clrlocksandthreads_contentions",
-        "netframework.clrlocksandthreads_contentions",
-        "locks threads",
-        "Fails to acquire a managed lock",
-        "contentions/s",
-        21084,
-        &[dim("contentions").incremental(|s: &Sum| s.grown("Total # of Contentions"))],
-    ),
+    ChartDef {
+        id: "{}_clrlocksandthreads_current_queue_length",
+        context: "netframework.clrlocksandthreads_current_queue_length",
+        family: "locks threads",
+        title: "Current managed lock waiters",
+        units: "threads",
+        priority: 21078,
+        dims: &[dim("threads").absolute(|s: &Sum| s.sum("Current Queue Length"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrlocksandthreads_queue_length",
+        context: "netframework.clrlocksandthreads_queue_length",
+        family: "locks threads",
+        title: "Threads waited to acquire a managed lock",
+        units: "threads/s",
+        priority: 21079,
+        dims: &[dim("threads").incremental(|s: &Sum| s.grown("Queue Length / sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrlocksandthreads_current_logical_threads",
+        context: "netframework.clrlocksandthreads_current_logical_threads",
+        family: "locks threads",
+        title: "Logical threads",
+        units: "threads",
+        priority: 21080,
+        dims: &[dim("logical").absolute(|s: &Sum| s.sum("# of current logical Threads"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrlocksandthreads_current_physical_threads",
+        context: "netframework.clrlocksandthreads_current_physical_threads",
+        family: "locks threads",
+        title: "Physical threads",
+        units: "threads",
+        priority: 21081,
+        dims: &[dim("physical").absolute(|s: &Sum| s.sum("# of current physical Threads"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrlocksandthreads_current_recognized_threads",
+        context: "netframework.clrlocksandthreads_current_recognized_threads",
+        family: "locks threads",
+        title: "Current recognized threads",
+        units: "threads",
+        priority: 21082,
+        dims: &[dim("threads").absolute(|s: &Sum| s.sum("# of current recognized threads"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrlocksandthreads_recognized_threads",
+        context: "netframework.clrlocksandthreads_recognized_threads",
+        family: "locks threads",
+        title: "Threads recognized by the runtime",
+        units: "threads/s",
+        priority: 21083,
+        dims: &[dim("threads").incremental(|s: &Sum| s.grown("# of total recognized threads"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "{}_clrlocksandthreads_contentions",
+        context: "netframework.clrlocksandthreads_contentions",
+        family: "locks threads",
+        title: "Fails to acquire a managed lock",
+        units: "contentions/s",
+        priority: 21084,
+        dims: &[dim("contentions").incremental(|s: &Sum| s.grown("Total # of Contentions"))],
+        ..CHART
+    },
 ];
 
 /// In the order of [`OBJECTS`].

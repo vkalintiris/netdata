@@ -52,6 +52,10 @@ fn queues_come_and_go() {
     rig.after(1).unwrap();
     assert_eq!(rig.recorder.live().len(), 3);
     rig.setup.shared.machine.set([]);
+    for _ in 1..Absence::READS {
+        rig.after(1).unwrap();
+        assert_eq!(rig.recorder.live().len(), 3);
+    }
     rig.after(1).unwrap();
-    assert_eq!(rig.recorder.live().len(), 3);
+    assert!(rig.recorder.live().is_empty());
 }

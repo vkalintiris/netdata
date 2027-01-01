@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Active Directory: the counters of a domain controller, all of the object `DirectoryServices`.
 
-use nd_collect_framework::perf::{CounterType, Object, Query, Reader, Row};
+use nd_collect_framework::perf::{CounterType, Object, Row};
 
 use super::tables::counter_charts;
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Charts, Cx, Failure, Instance, Module, Value, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<ActiveDirectory>("PerflibAD");
@@ -389,8 +389,7 @@ counter_charts! {
 }
 
 struct ActiveDirectory {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     plain: Charts<Row>,
     computed: Charts<Row>,
 }
@@ -400,8 +399,7 @@ impl Collector for ActiveDirectory {
 
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&OBJECT]),
-            reader: Reader::new(&OBJECT),
+            counters: AllRows::new(env, &OBJECT),
             plain: env.table(PLAIN).charts(Instance::default()),
             computed: env.table(&COMPUTED).charts(Instance::default()),
         }))
@@ -410,9 +408,8 @@ impl Collector for ActiveDirectory {
 
 impl Module for ActiveDirectory {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        let snapshot = self.query.read(cx.tick.uptime)?;
         // without the object, or its instance, the charts stay and get a gap
-        let Some(ntds) = self.reader.read(&snapshot)?.and_then(directory) else {
+        let Some(ntds) = self.counters.read(cx)?.and_then(directory) else {
             return Ok(());
         };
         if ntds.is_new() {

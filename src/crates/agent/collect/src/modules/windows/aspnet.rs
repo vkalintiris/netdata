@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ASP.NET: what `ASP.NET` counts for the machine, and `ASP.NET Applications` for each application.
 
-use nd_collect_framework::{
-    ChartType,
-    perf::{Object, Query, Reader, Row},
-};
+use nd_collect_framework::perf::{Object, Query, Reader, Row};
 
 use super::{Collector, Env, ModuleDef, windows_module};
-use crate::{ChartDef, Charts, Cx, Devices, Dim, Failure, Instance, Module, Table, dim};
+use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<AspNet>("PerflibASP");
 
@@ -55,350 +52,332 @@ static APPLICATIONS: Object = Object {
 /// The applications added up by Windows; the Cloud adds them up itself.
 const TOTAL: &str = "__Total__";
 
-#[allow(clippy::too_many_arguments)]
-const fn chart(
-    id: &'static str,
-    context: &'static str,
-    family: &'static str,
-    title: &'static str,
-    units: &'static str,
-    priority: i32,
-    kind: ChartType,
-    dims: &'static [Dim<Row>],
-) -> ChartDef<Row> {
-    ChartDef {
-        type_id: "aspnet",
-        id,
-        context,
-        family,
-        title,
-        units,
-        priority,
-        kind,
-        dims,
-        ..ChartDef::LINE
-    }
-}
+const CHART: ChartDef<Row> = ChartDef {
+    type_id: "aspnet",
+    ..ChartDef::LINE
+};
 
 static MACHINE_CHARTS: [ChartDef<Row>; 2] = [
-    chart(
-        "application_restarts",
-        "aspnet.application_restarts",
-        "aspnet",
-        "Number of times the application has been restarted.",
-        "restarts",
-        21285,
-        ChartType::Line,
-        &[dim("restarts").absolute(|a: &Row| a.raw("Application Restarts"))],
-    ),
-    chart(
-        "worker_process_restarts",
-        "aspnet.worker_process_restarts",
-        "aspnet",
-        "Number of times a worker process has restarted on the machine.",
-        "restarts",
-        21286,
-        ChartType::Line,
-        &[dim("restarts").absolute(|a: &Row| a.raw("Worker Process Restarts"))],
-    ),
+    ChartDef {
+        id: "application_restarts",
+        context: "aspnet.application_restarts",
+        family: "aspnet",
+        title: "Number of times the application has been restarted.",
+        units: "restarts",
+        priority: 21285,
+        dims: &[dim("restarts").absolute(|a: &Row| a.raw("Application Restarts"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "worker_process_restarts",
+        context: "aspnet.worker_process_restarts",
+        family: "aspnet",
+        title: "Number of times a worker process has restarted on the machine.",
+        units: "restarts",
+        priority: 21286,
+        dims: &[dim("restarts").absolute(|a: &Row| a.raw("Worker Process Restarts"))],
+        ..CHART
+    },
 ];
 
 static APPLICATION_CHARTS: [ChartDef<Row>; 29] = [
-    chart(
-        "aspnet_app_{}_anonymous_request",
-        "aspnet.anonymous_request",
-        "aspnet",
-        "Number of requests utilizing anonymous authentication.",
-        "requests",
-        21287,
-        ChartType::Line,
-        &[dim("request").incremental(|a: &Row| a.raw("Anonymous Requests/Sec"))],
-    ),
-    chart(
-        "aspnet_app_{}_compilation_totals",
-        "aspnet.compilation_totals",
-        "aspnet",
-        "Number of source files dynamically compiled.",
-        "compilations",
-        21288,
-        ChartType::Line,
-        &[dim("compilation").incremental(|a: &Row| a.raw("Compilations Total"))],
-    ),
-    chart(
-        "aspnet_app_{}_errors_during_preprocessing",
-        "aspnet.errors_during_preprocessing",
-        "aspnet",
-        "Errors During Preprocessing.",
-        "errors",
-        21289,
-        ChartType::Line,
-        &[dim("preprocessing").absolute(|a: &Row| a.raw("Errors During Preprocessing"))],
-    ),
-    chart(
-        "aspnet_app_{}_errors_during_compilation",
-        "aspnet.errors_during_compilation",
-        "aspnet",
-        "Errors During Compilation.",
-        "errors",
-        21290,
-        ChartType::Line,
-        &[dim("compilation").incremental(|a: &Row| a.raw("Errors During Compilation"))],
-    ),
-    chart(
-        "aspnet_app_{}_errors_during_execution",
-        "aspnet.errors_during_execution",
-        "aspnet",
-        "Errors During Execution.",
-        "errors",
-        21291,
-        ChartType::Line,
-        &[dim("execution").incremental(|a: &Row| a.raw("Errors During Execution"))],
-    ),
-    chart(
-        "aspnet_app_{}_errors_during_unhandled_execution",
-        "aspnet.errors_during_unhandled_execution",
-        "aspnet",
-        "Errors Unhandled During Execution.",
-        "errors",
-        21292,
-        ChartType::Line,
-        &[dim("unhandled").incremental(|a: &Row| a.raw("Errors Unhandled During Execution/Sec"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_byte_total",
-        "aspnet.requests_byte_total",
-        "aspnet",
-        "Size of responses and request.",
-        "bytes",
-        21293,
-        ChartType::Line,
-        &[
+    ChartDef {
+        id: "aspnet_app_{}_anonymous_request",
+        context: "aspnet.anonymous_request",
+        family: "aspnet",
+        title: "Number of requests utilizing anonymous authentication.",
+        units: "requests",
+        priority: 21287,
+        dims: &[dim("request").incremental(|a: &Row| a.raw("Anonymous Requests/Sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_compilation_totals",
+        context: "aspnet.compilation_totals",
+        family: "aspnet",
+        title: "Number of source files dynamically compiled.",
+        units: "compilations",
+        priority: 21288,
+        dims: &[dim("compilation").incremental(|a: &Row| a.raw("Compilations Total"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_errors_during_preprocessing",
+        context: "aspnet.errors_during_preprocessing",
+        family: "aspnet",
+        title: "Errors During Preprocessing.",
+        units: "errors",
+        priority: 21289,
+        dims: &[dim("preprocessing").absolute(|a: &Row| a.raw("Errors During Preprocessing"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_errors_during_compilation",
+        context: "aspnet.errors_during_compilation",
+        family: "aspnet",
+        title: "Errors During Compilation.",
+        units: "errors",
+        priority: 21290,
+        dims: &[dim("compilation").incremental(|a: &Row| a.raw("Errors During Compilation"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_errors_during_execution",
+        context: "aspnet.errors_during_execution",
+        family: "aspnet",
+        title: "Errors During Execution.",
+        units: "errors",
+        priority: 21291,
+        dims: &[dim("execution").incremental(|a: &Row| a.raw("Errors During Execution"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_errors_during_unhandled_execution",
+        context: "aspnet.errors_during_unhandled_execution",
+        family: "aspnet",
+        title: "Errors Unhandled During Execution.",
+        units: "errors",
+        priority: 21292,
+        dims: &[
+            dim("unhandled").incremental(|a: &Row| a.raw("Errors Unhandled During Execution/Sec"))
+        ],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_byte_total",
+        context: "aspnet.requests_byte_total",
+        family: "aspnet",
+        title: "Size of responses and request.",
+        units: "bytes",
+        priority: 21293,
+        dims: &[
             dim("in").absolute(|a: &Row| a.raw("Request Bytes In Total")),
             dim("out")
                 .scale(-1, 1)
                 .absolute(|a: &Row| a.raw("Request Bytes Out Total")),
         ],
-    ),
-    chart(
-        "aspnet_app_{}_requests_executing",
-        "aspnet.requests_executing",
-        "aspnet",
-        "The number of requests currently executing.",
-        "requests",
-        21294,
-        ChartType::Line,
-        &[dim("executing").absolute(|a: &Row| a.raw("Requests Executing"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_failed",
-        "aspnet.requests_failed",
-        "aspnet",
-        "Number of failed requests.",
-        "requests",
-        21295,
-        ChartType::Line,
-        &[dim("failed").absolute(|a: &Row| a.raw("Requests Failed"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_not_found",
-        "aspnet.requests_not_found",
-        "aspnet",
-        "Requests for resources that were not found.",
-        "requests",
-        21296,
-        ChartType::Line,
-        &[dim("not found").incremental(|a: &Row| a.raw("Requests Not Found"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_in_application_queue",
-        "aspnet.requests_in_application_queue",
-        "aspnet",
-        "Requests in the application queue.",
-        "requests",
-        21297,
-        ChartType::Line,
-        &[dim("queue").absolute(|a: &Row| a.raw("Requests In Application Queue"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_not_authorized",
-        "aspnet.requests_not_authorized",
-        "aspnet",
-        "Requests that were not authorized.",
-        "requests",
-        21298,
-        ChartType::Line,
-        &[dim("not_authorized").absolute(|a: &Row| a.raw("Requests Not Authorized"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_timeout",
-        "aspnet.requests_timeout",
-        "aspnet",
-        "Requests that timed out.",
-        "requests",
-        21299,
-        ChartType::Line,
-        &[dim("timeout").absolute(|a: &Row| a.raw("Requests Timed Out"))],
-    ),
-    chart(
-        "aspnet_app_{}_requests_succeeded",
-        "aspnet.requests_succeeded",
-        "aspnet",
-        "Requests that executed successfully.",
-        "requests",
-        21300,
-        ChartType::Line,
-        &[dim("success").absolute(|a: &Row| a.raw("Requests Succeeded"))],
-    ),
-    chart(
-        "aspnet_app_{}_sessions_active",
-        "aspnet.sessions_active",
-        "aspnet",
-        "Sessions currently active.",
-        "sessions",
-        21301,
-        ChartType::Line,
-        &[dim("active").absolute(|a: &Row| a.raw("Sessions Active"))],
-    ),
-    chart(
-        "aspnet_app_{}_sessions_abandoned",
-        "aspnet.sessions_abandoned",
-        "aspnet",
-        "Sessions explicitly abandoned.",
-        "sessions",
-        21302,
-        ChartType::Line,
-        &[dim("abandoned").absolute(|a: &Row| a.raw("Sessions Abandoned"))],
-    ),
-    chart(
-        "aspnet_app_{}_sessions_timed_out",
-        "aspnet.sessions_timed_out",
-        "aspnet",
-        "Sessions timed out.",
-        "sessions",
-        21303,
-        ChartType::Line,
-        &[dim("timed out").incremental(|a: &Row| a.raw("Sessions Timed Out"))],
-    ),
-    chart(
-        "aspnet_app_{}_transactions_aborted",
-        "aspnet.transactions_aborted",
-        "aspnet",
-        "Transactions Aborted",
-        "transactions",
-        21304,
-        ChartType::Line,
-        &[dim("aborted").absolute(|a: &Row| a.raw("Transactions Aborted"))],
-    ),
-    chart(
-        "aspnet_app_{}_transactions_committed",
-        "aspnet.transactions_committed",
-        "aspnet",
-        "Transactions Committed.",
-        "transactions",
-        21305,
-        ChartType::Line,
-        &[dim("committed").incremental(|a: &Row| a.raw("Transactions Committed"))],
-    ),
-    chart(
-        "aspnet_app_{}_transactions_pending",
-        "aspnet.transactions_pending",
-        "aspnet",
-        "Transactions Pending.",
-        "transactions",
-        21306,
-        ChartType::Line,
-        &[dim("pending").absolute(|a: &Row| a.raw("Transactions Pending"))],
-    ),
-    chart(
-        "aspnet_app_{}_transactions_per_sec",
-        "aspnet.transactions_per_sec",
-        "aspnet",
-        "Transactions Started.",
-        "transactions",
-        21307,
-        ChartType::Line,
-        &[dim("transactions").incremental(|a: &Row| a.raw("Transactions/Sec"))],
-    ),
-    chart(
-        "aspnet_app_{}_events_raised_per_sec",
-        "aspnet.events_raised_per_sec",
-        "aspnet",
-        "Instrumentation events.",
-        "events",
-        21308,
-        ChartType::Line,
-        &[dim("raised").incremental(|a: &Row| a.raw("Events Raised/Sec"))],
-    ),
-    chart(
-        "aspnet_app_{}_error_events_raised_per_sec",
-        "aspnet.error_events_raised_per_sec",
-        "aspnet",
-        "Runtime error events raised.",
-        "errors",
-        21309,
-        ChartType::Line,
-        &[dim("events").incremental(|a: &Row| a.raw("Error Events Raised/Sec"))],
-    ),
-    chart(
-        "aspnet_app_{}_events_audit_success",
-        "aspnet.events_audit_success",
-        "aspnet",
-        "Audit successes in the application.",
-        "errors",
-        21310,
-        ChartType::Line,
-        &[dim("events").incremental(|a: &Row| a.raw("Audit Success Events Raised"))],
-    ),
-    chart(
-        "aspnet_app_{}_events_audit_failure",
-        "aspnet.events_audit_failure",
-        "aspnet",
-        "Audit Failure Events Raised",
-        "failures",
-        21311,
-        ChartType::Line,
-        &[dim("audit").incremental(|a: &Row| a.raw("Audit Failure Events Raised"))],
-    ),
-    chart(
-        "aspnet_app_{}_membership_auth_success",
-        "aspnet.membership_auth_success",
-        "aspnet",
-        "Membership Authentication Success.",
-        "auth",
-        21312,
-        ChartType::Line,
-        &[dim("success").absolute(|a: &Row| a.raw("Membership Authentication Success"))],
-    ),
-    chart(
-        "aspnet_app_{}_membership_auth_failure",
-        "aspnet.membership_auth_failure",
-        "aspnet",
-        "Membership Authentication Failure.",
-        "auth",
-        21313,
-        ChartType::Line,
-        &[dim("failure").absolute(|a: &Row| a.raw("Membership Authentication Failure"))],
-    ),
-    chart(
-        "aspnet_app_{}_form_authentication_success",
-        "aspnet.form_authentication_success",
-        "aspnet",
-        "Forms Authentication Success.",
-        "auth",
-        21314,
-        ChartType::Line,
-        &[dim("success").absolute(|a: &Row| a.raw("Forms Authentication Success"))],
-    ),
-    chart(
-        "aspnet_app_{}_form_authentication_failure",
-        "aspnet.form_authentication_failure",
-        "aspnet",
-        "Forms Authentication Failure.",
-        "auth",
-        21315,
-        ChartType::Line,
-        &[dim("failure").absolute(|a: &Row| a.raw("Forms Authentication Failure"))],
-    ),
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_executing",
+        context: "aspnet.requests_executing",
+        family: "aspnet",
+        title: "The number of requests currently executing.",
+        units: "requests",
+        priority: 21294,
+        dims: &[dim("executing").absolute(|a: &Row| a.raw("Requests Executing"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_failed",
+        context: "aspnet.requests_failed",
+        family: "aspnet",
+        title: "Number of failed requests.",
+        units: "requests",
+        priority: 21295,
+        dims: &[dim("failed").absolute(|a: &Row| a.raw("Requests Failed"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_not_found",
+        context: "aspnet.requests_not_found",
+        family: "aspnet",
+        title: "Requests for resources that were not found.",
+        units: "requests",
+        priority: 21296,
+        dims: &[dim("not found").incremental(|a: &Row| a.raw("Requests Not Found"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_in_application_queue",
+        context: "aspnet.requests_in_application_queue",
+        family: "aspnet",
+        title: "Requests in the application queue.",
+        units: "requests",
+        priority: 21297,
+        dims: &[dim("queue").absolute(|a: &Row| a.raw("Requests In Application Queue"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_not_authorized",
+        context: "aspnet.requests_not_authorized",
+        family: "aspnet",
+        title: "Requests that were not authorized.",
+        units: "requests",
+        priority: 21298,
+        dims: &[dim("not_authorized").absolute(|a: &Row| a.raw("Requests Not Authorized"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_timeout",
+        context: "aspnet.requests_timeout",
+        family: "aspnet",
+        title: "Requests that timed out.",
+        units: "requests",
+        priority: 21299,
+        dims: &[dim("timeout").absolute(|a: &Row| a.raw("Requests Timed Out"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_requests_succeeded",
+        context: "aspnet.requests_succeeded",
+        family: "aspnet",
+        title: "Requests that executed successfully.",
+        units: "requests",
+        priority: 21300,
+        dims: &[dim("success").absolute(|a: &Row| a.raw("Requests Succeeded"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_sessions_active",
+        context: "aspnet.sessions_active",
+        family: "aspnet",
+        title: "Sessions currently active.",
+        units: "sessions",
+        priority: 21301,
+        dims: &[dim("active").absolute(|a: &Row| a.raw("Sessions Active"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_sessions_abandoned",
+        context: "aspnet.sessions_abandoned",
+        family: "aspnet",
+        title: "Sessions explicitly abandoned.",
+        units: "sessions",
+        priority: 21302,
+        dims: &[dim("abandoned").absolute(|a: &Row| a.raw("Sessions Abandoned"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_sessions_timed_out",
+        context: "aspnet.sessions_timed_out",
+        family: "aspnet",
+        title: "Sessions timed out.",
+        units: "sessions",
+        priority: 21303,
+        dims: &[dim("timed out").incremental(|a: &Row| a.raw("Sessions Timed Out"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_transactions_aborted",
+        context: "aspnet.transactions_aborted",
+        family: "aspnet",
+        title: "Transactions Aborted",
+        units: "transactions",
+        priority: 21304,
+        dims: &[dim("aborted").absolute(|a: &Row| a.raw("Transactions Aborted"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_transactions_committed",
+        context: "aspnet.transactions_committed",
+        family: "aspnet",
+        title: "Transactions Committed.",
+        units: "transactions",
+        priority: 21305,
+        dims: &[dim("committed").incremental(|a: &Row| a.raw("Transactions Committed"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_transactions_pending",
+        context: "aspnet.transactions_pending",
+        family: "aspnet",
+        title: "Transactions Pending.",
+        units: "transactions",
+        priority: 21306,
+        dims: &[dim("pending").absolute(|a: &Row| a.raw("Transactions Pending"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_transactions_per_sec",
+        context: "aspnet.transactions_per_sec",
+        family: "aspnet",
+        title: "Transactions Started.",
+        units: "transactions",
+        priority: 21307,
+        dims: &[dim("transactions").incremental(|a: &Row| a.raw("Transactions/Sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_events_raised_per_sec",
+        context: "aspnet.events_raised_per_sec",
+        family: "aspnet",
+        title: "Instrumentation events.",
+        units: "events",
+        priority: 21308,
+        dims: &[dim("raised").incremental(|a: &Row| a.raw("Events Raised/Sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_error_events_raised_per_sec",
+        context: "aspnet.error_events_raised_per_sec",
+        family: "aspnet",
+        title: "Runtime error events raised.",
+        units: "errors",
+        priority: 21309,
+        dims: &[dim("events").incremental(|a: &Row| a.raw("Error Events Raised/Sec"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_events_audit_success",
+        context: "aspnet.events_audit_success",
+        family: "aspnet",
+        title: "Audit successes in the application.",
+        units: "errors",
+        priority: 21310,
+        dims: &[dim("events").incremental(|a: &Row| a.raw("Audit Success Events Raised"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_events_audit_failure",
+        context: "aspnet.events_audit_failure",
+        family: "aspnet",
+        title: "Audit Failure Events Raised",
+        units: "failures",
+        priority: 21311,
+        dims: &[dim("audit").incremental(|a: &Row| a.raw("Audit Failure Events Raised"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_membership_auth_success",
+        context: "aspnet.membership_auth_success",
+        family: "aspnet",
+        title: "Membership Authentication Success.",
+        units: "auth",
+        priority: 21312,
+        dims: &[dim("success").absolute(|a: &Row| a.raw("Membership Authentication Success"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_membership_auth_failure",
+        context: "aspnet.membership_auth_failure",
+        family: "aspnet",
+        title: "Membership Authentication Failure.",
+        units: "auth",
+        priority: 21313,
+        dims: &[dim("failure").absolute(|a: &Row| a.raw("Membership Authentication Failure"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_form_authentication_success",
+        context: "aspnet.form_authentication_success",
+        family: "aspnet",
+        title: "Forms Authentication Success.",
+        units: "auth",
+        priority: 21314,
+        dims: &[dim("success").absolute(|a: &Row| a.raw("Forms Authentication Success"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "aspnet_app_{}_form_authentication_failure",
+        context: "aspnet.form_authentication_failure",
+        family: "aspnet",
+        title: "Forms Authentication Failure.",
+        units: "auth",
+        priority: 21315,
+        dims: &[dim("failure").absolute(|a: &Row| a.raw("Forms Authentication Failure"))],
+        ..CHART
+    },
 ];
 
 struct AspNet {
@@ -437,7 +416,7 @@ impl Module for AspNet {
         self.found.scan(|found| {
             for row in rows.iter().filter(|row| row.name() != TOTAL) {
                 let new = || {
-                    let instance = Instance::new(row.name()).sanitized();
+                    let instance = Instance::new(row.name());
                     table.charts(instance.label("aspnet_app", row.name()))
                 };
                 let charts = found.visit(row.name(), new);

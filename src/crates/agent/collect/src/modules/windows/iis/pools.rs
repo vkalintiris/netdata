@@ -3,9 +3,7 @@
 
 use nd_collect_framework::perf::{Object, Row};
 
-use nd_collect_framework::ChartType;
-
-use crate::{ChartDef, Dim, Value, dim};
+use crate::{ChartDef, Value, dim};
 
 pub(super) static POOLS: Object = Object {
     name: "APP_POOL_WAS",
@@ -52,41 +50,20 @@ impl Pool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-const fn chart(
-    id: &'static str,
-    context: &'static str,
-    family: &'static str,
-    title: &'static str,
-    units: &'static str,
-    priority: i32,
-    kind: ChartType,
-    dims: &'static [Dim<Pool>],
-) -> ChartDef<Pool> {
-    ChartDef {
-        type_id: "iis",
-        id,
-        context,
-        family,
-        title,
-        units,
-        priority,
-        kind,
-        dims,
-        ..ChartDef::LINE
-    }
-}
+const CHART: ChartDef<Pool> = ChartDef {
+    type_id: "iis",
+    ..ChartDef::LINE
+};
 
 pub(super) static POOL_CHARTS: [ChartDef<Pool>; 10] = [
-    chart(
-        "application_pool_{}_current_state",
-        "iis.application_pool_current_status",
-        "app pool status",
-        "IIS App Pool current status",
-        "status",
-        21012,
-        ChartType::Line,
-        &[
+    ChartDef {
+        id: "application_pool_{}_current_state",
+        context: "iis.application_pool_current_status",
+        family: "app pool status",
+        title: "IIS App Pool current status",
+        units: "status",
+        priority: 21012,
+        dims: &[
             dim("uninitialized").absolute(|p: &Pool| p.is_in_state(1)),
             dim("initialized").absolute(|p: &Pool| p.is_in_state(2)),
             dim("running").absolute(|p: &Pool| p.is_in_state(3)),
@@ -95,56 +72,56 @@ pub(super) static POOL_CHARTS: [ChartDef<Pool>; 10] = [
             dim("shutdown_pending").absolute(|p: &Pool| p.is_in_state(6)),
             dim("delete_pending").absolute(|p: &Pool| p.is_in_state(7)),
         ],
-    ),
-    chart(
-        "application_pool_{}_current_worker_processes",
-        "iis.application_pool_current_worker_processes",
-        "app pool worker processes",
-        "IIS App Pool worker processes currently running",
-        "processes",
-        21013,
-        ChartType::Line,
-        &[dim("running").absolute(|p: &Pool| p.row.raw("Current Worker Processes"))],
-    ),
-    chart(
-        "application_pool_{}_maximum_worker_processes",
-        "iis.application_pool_maximum_worker_processes",
-        "app pool worker processes",
-        "IIS App Pool maximum created worker processes",
-        "processes",
-        21014,
-        ChartType::Line,
-        &[dim("created").absolute(|p: &Pool| p.row.raw("Maximum Worker Processes"))],
-    ),
-    chart(
-        "application_pool_{}_worker_processes_created",
-        "iis.application_pool_worker_processes_created",
-        "app pool worker processes",
-        "IIS App Pool worker processes created",
-        "processes/s",
-        21017,
-        ChartType::Line,
-        &[dim("created").incremental(|p: &Pool| p.row.raw("Total Worker Processes Created"))],
-    ),
-    chart(
-        "application_pool_{}_recent_worker_process_failures",
-        "iis.application_pool_recent_worker_process_failures",
-        "app pool failures",
-        "IIS App Pool worker process failures during the rapid-fail protection interval",
-        "failures",
-        21015,
-        ChartType::Line,
-        &[dim("failures").absolute(|p: &Pool| p.row.raw("Recent Worker Process Failures"))],
-    ),
-    chart(
-        "application_pool_{}_worker_process_failures",
-        "iis.application_pool_worker_process_failures",
-        "app pool failures",
-        "IIS App Pool worker process failures",
-        "failures/s",
-        21018,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_current_worker_processes",
+        context: "iis.application_pool_current_worker_processes",
+        family: "app pool worker processes",
+        title: "IIS App Pool worker processes currently running",
+        units: "processes",
+        priority: 21013,
+        dims: &[dim("running").absolute(|p: &Pool| p.row.raw("Current Worker Processes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_maximum_worker_processes",
+        context: "iis.application_pool_maximum_worker_processes",
+        family: "app pool worker processes",
+        title: "IIS App Pool maximum created worker processes",
+        units: "processes",
+        priority: 21014,
+        dims: &[dim("created").absolute(|p: &Pool| p.row.raw("Maximum Worker Processes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_worker_processes_created",
+        context: "iis.application_pool_worker_processes_created",
+        family: "app pool worker processes",
+        title: "IIS App Pool worker processes created",
+        units: "processes/s",
+        priority: 21017,
+        dims: &[dim("created").incremental(|p: &Pool| p.row.raw("Total Worker Processes Created"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_recent_worker_process_failures",
+        context: "iis.application_pool_recent_worker_process_failures",
+        family: "app pool failures",
+        title: "IIS App Pool worker process failures during the rapid-fail protection interval",
+        units: "failures",
+        priority: 21015,
+        dims: &[dim("failures").absolute(|p: &Pool| p.row.raw("Recent Worker Process Failures"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_worker_process_failures",
+        context: "iis.application_pool_worker_process_failures",
+        family: "app pool failures",
+        title: "IIS App Pool worker process failures",
+        units: "failures/s",
+        priority: 21018,
+        dims: &[
             dim("crash").incremental(|p: &Pool| p.row.raw("Total Worker Process Failures")),
             dim("ping").incremental(|p: &Pool| p.row.raw("Total Worker Process Ping Failures")),
             dim("startup")
@@ -152,51 +129,54 @@ pub(super) static POOL_CHARTS: [ChartDef<Pool>; 10] = [
             dim("shutdown")
                 .incremental(|p: &Pool| p.row.raw("Total Worker Process Shutdown Failures")),
         ],
-    ),
-    chart(
-        "application_pool_{}_recycles",
-        "iis.application_pool_recycles",
-        "app pool recycles",
-        "IIS App Pool recycles",
-        "recycles/s",
-        21016,
-        ChartType::Line,
-        &[dim("recycles").incremental(|p: &Pool| p.row.raw("Total Application Pool Recycles"))],
-    ),
-    chart(
-        "application_pool_{}_uptime",
-        "iis.application_pool_uptime",
-        "app pool uptime",
-        "IIS App Pool uptime",
-        "seconds",
-        21022,
-        ChartType::Line,
-        &[dim("uptime")
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_recycles",
+        context: "iis.application_pool_recycles",
+        family: "app pool recycles",
+        title: "IIS App Pool recycles",
+        units: "recycles/s",
+        priority: 21016,
+        dims: &[
+            dim("recycles").incremental(|p: &Pool| p.row.raw("Total Application Pool Recycles"))
+        ],
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_uptime",
+        context: "iis.application_pool_uptime",
+        family: "app pool uptime",
+        title: "IIS App Pool uptime",
+        units: "seconds",
+        priority: 21022,
+        dims: &[dim("uptime")
             .scale(1, 10000)
             .absolute(|p: &Pool| p.seconds_since("Total Application Pool Uptime"))],
-    ),
-    chart(
-        "application_pool_{}_current_uptime",
-        "iis.application_pool_current_uptime",
-        "app pool uptime",
-        "IIS App Pool current uptime",
-        "seconds",
-        25400,
-        ChartType::Line,
-        &[dim("uptime")
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_current_uptime",
+        context: "iis.application_pool_current_uptime",
+        family: "app pool uptime",
+        title: "IIS App Pool current uptime",
+        units: "seconds",
+        priority: 25400,
+        dims: &[dim("uptime")
             .scale(1, 10000)
             .absolute(|p: &Pool| p.seconds_since("Current Application Pool Uptime"))],
-    ),
-    chart(
-        "application_pool_{}_time_since_failure",
-        "iis.application_pool_time_since_last_worker_process_failure",
-        "app pool worker process",
-        "Time since the last IIS worker process failure",
-        "seconds",
-        25401,
-        ChartType::Line,
-        &[dim("seconds")
+        ..CHART
+    },
+    ChartDef {
+        id: "application_pool_{}_time_since_failure",
+        context: "iis.application_pool_time_since_last_worker_process_failure",
+        family: "app pool worker process",
+        title: "Time since the last IIS worker process failure",
+        units: "seconds",
+        priority: 25401,
+        dims: &[dim("seconds")
             .scale(1, 10000)
             .absolute(|p: &Pool| p.seconds_since("Time Since Last Worker Process Failure"))],
-    ),
+        ..CHART
+    },
 ];

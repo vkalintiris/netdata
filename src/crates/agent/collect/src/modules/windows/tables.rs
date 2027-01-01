@@ -8,7 +8,7 @@
 /// rate "id", "family", priority, "units", "title": "dimension" = "Counter", "other" ("Its name") = "Other" * 1 / 1000;
 /// ```
 ///
-/// A chart is `rate`, `gauge`, `area` or `stacked` (both rates). Its context is `contexts` followed by the id, or by what
+/// A chart is `rate`, `gauge`, `area` or `stacked` (both rates), or `stacked_gauge`. Its context is `contexts` followed by the id, or by what
 /// is said with `"id" in "context"`. The getters `rates` and `gauges` read one counter of a [`Row`] by its name.
 ///
 /// [`Row`]: nd_collect_framework::perf::Row
@@ -44,8 +44,12 @@ macro_rules! counter_charts {
     (@gauge) => { ChartDef::LINE };
     (@area) => { ChartDef::AREA };
     (@stacked) => { ChartDef::STACKED };
+    (@stacked_gauge) => { ChartDef::STACKED };
     (@gauge $dim:expr, $counter:literal, $rates:path, $gauges:path) => {
         $dim.absolute(|r: &Row| $gauges(r, $counter))
+    };
+    (@stacked_gauge $dim:expr, $counter:literal, $rates:path, $gauges:path) => {
+        counter_charts!(@gauge $dim, $counter, $rates, $gauges)
     };
     (@$rate:ident $dim:expr, $counter:literal, $rates:path, $gauges:path) => {
         $dim.incremental(|r: &Row| $rates(r, $counter))

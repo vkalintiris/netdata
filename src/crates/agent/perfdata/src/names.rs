@@ -2,12 +2,15 @@
 
 //! The table of numbers and names of objects and counters.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
-/// Names by number. Reading it is work: do it once, and again when the registry key changes.
+/// Names by number, and the other way round, as every module asks for the numbers of its objects at every tick. Reading the
+/// table is work: do it once, and again when the registry key changes.
 #[derive(Debug, Default, Clone)]
 pub struct Names {
-    by_number: HashMap<u32, Box<str>>,
+    by_number: HashMap<u32, Arc<str>>,
+    /// Of equal names the lowest number.
+    by_name: HashMap<Arc<str>, u32>,
 }
 
 impl Names {
@@ -26,7 +29,7 @@ impl Names {
         let mut strings = units.split(|&u| u == 0).collect::<Vec<_>>();
         strings.pop();
 
-        let mut by_number = HashMap::with_capacity(strings.len() / 2);
+        let mut by_number: HashMap<u32, Arc<str>> = HashMap::with_capacity(strings.len() / 2);
         for &[number, name] in strings.as_chunks().0 {
             if number.is_empty() {
                 break;
@@ -35,11 +38,16 @@ impl Names {
                 continue;
             };
             if !name.is_empty() {
-                by_number.insert(number, String::from_utf16_lossy(name).into_boxed_str());
+                by_number.insert(number, Arc::from(String::from_utf16_lossy(name)));
             }
         }
 
-        Self { by_number }
+        let mut by_name: HashMap<Arc<str>, u32> = HashMap::with_capacity(by_number.len());
+        for (&number, name) in &by_number {
+            let lowest = by_name.entry(name.clone()).or_insert(number);
+            *lowest = number.min(*lowest);
+        }
+        Self { by_number, by_name }
     }
 
     pub fn name(&self, number: u32) -> Option<&str> {
@@ -48,11 +56,7 @@ impl Names {
 
     /// The number to ask the registry for. Of equal names the lowest number is the one.
     pub fn number(&self, name: &str) -> Option<u32> {
-        self.by_number
-            .iter()
-            .filter(|(_, n)| &***n == name)
-            .map(|(&number, _)| number)
-            .min()
+        self.by_name.get(name).copied()
     }
 
     /// False when the table lacks names that every Windows has in English. Objects are found by English name, so

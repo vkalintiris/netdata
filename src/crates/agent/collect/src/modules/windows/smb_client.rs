@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The shares of other machines that this one uses over SMB.
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 use twox_hash::XxHash3_64;
 
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{Absence, AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, Value, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<SmbClient>("PerflibSMBClient");
-
-/// Reads without the object after which no share is left. Without a connection Windows may not have it, and a single read
-/// without it says little.
-const MISSES: u32 = 12;
 
 static SHARES: Object = Object {
     name: "SMB Client Shares",
@@ -201,22 +197,20 @@ fn instance(name: &str, server: &str, share: &str) -> Instance {
 }
 
 struct SmbClient {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     table: Table<Row>,
     shares: Devices<String, Charts<Row>>,
-    misses: u32,
+    absence: Absence,
     has_odd_name: bool,
 }
 
 impl Collector for SmbClient {
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&SHARES]),
-            reader: Reader::new(&SHARES),
+            counters: AllRows::new(env, &SHARES),
             table: env.table(&CHARTS),
             shares: Devices::default(),
-            misses: 0,
+            absence: Absence::default(),
             has_odd_name: false,
         }))
     }
@@ -225,28 +219,15 @@ impl Collector for SmbClient {
 impl Module for SmbClient {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
         let Self {
-            query,
-            reader,
+            counters,
             table,
             shares,
-            misses,
+            absence,
             has_odd_name,
         } = self;
-        let snapshot = query.read(cx.tick.uptime)?;
-        let rows = match reader.read(&snapshot)? {
-            Some(rows) => rows,
-            None => {
-                *misses = misses.saturating_add(1);
-                // until then the charts get gaps
-                if *misses < MISSES {
-                    return Ok(());
-                }
-                &[]
-            }
+        let Some(rows) = absence.rows(counters.read(cx)?) else {
+            return Ok(());
         };
-        if !rows.is_empty() {
-            *misses = 0;
-        }
         shares.scan(|shares| {
             for row in rows.iter().filter(|row| !row.is_total() && row.nth() == 0) {
                 let name = row.name();
@@ -360,7 +341,7 @@ mod tests {
         assert_eq!(rig.recorder.live().len(), 9);
 
         machine.set([]);
-        for _ in 1..MISSES {
+        for _ in 1..Absence::READS {
             rig.after(1).unwrap();
         }
         assert_eq!(rig.recorder.live().len(), 9);

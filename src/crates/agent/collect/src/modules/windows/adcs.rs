@@ -2,10 +2,10 @@
 //! Active Directory Certificate Services: the object `Certification Authority`, with an instance for each authority
 //! (and `_Total`, which is left out).
 
-use nd_collect_framework::perf::{Object, Query, Reader, Row};
+use nd_collect_framework::perf::{Object, Row};
 
 use super::tables::counter_charts;
-use super::{Collector, Env, ModuleDef, windows_module};
+use super::{AllRows, Collector, Env, ModuleDef, windows_module};
 use crate::{ChartDef, Charts, Cx, Devices, Failure, Instance, Module, Table, dim};
 
 pub(super) const MODULE: ModuleDef = windows_module::<Authorities>("PerflibADCS");
@@ -48,8 +48,7 @@ counter_charts! {
 }
 
 struct Authorities {
-    query: Query,
-    reader: Reader,
+    counters: AllRows,
     table: Table<Row>,
     authorities: Devices<String, Charts<Row>>,
 }
@@ -59,8 +58,7 @@ impl Collector for Authorities {
 
     fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         Ok(Box::new(Self {
-            query: env.shared().perflib.query(&[&OBJECT]),
-            reader: Reader::new(&OBJECT),
+            counters: AllRows::new(env, &OBJECT),
             table: env.table(CHARTS),
             authorities: Devices::default(),
         }))
@@ -69,9 +67,8 @@ impl Collector for Authorities {
 
 impl Module for Authorities {
     fn collect(&mut self, cx: &Cx<'_>) -> Result<(), Failure> {
-        let snapshot = self.query.read(cx.tick.uptime)?;
         // without the object the charts stay and get a gap
-        let Some(rows) = self.reader.read(&snapshot)? else {
+        let Some(rows) = self.counters.read(cx)? else {
             return Ok(());
         };
         let table = &self.table;

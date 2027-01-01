@@ -6,7 +6,7 @@ use nd_collect_framework::perf::{Object, Row};
 
 use nd_collect_framework::ChartType;
 
-use crate::{ChartDef, Dim, dim, modules::windows::summed::Sum};
+use crate::{ChartDef, dim, modules::windows::summed::Sum};
 
 pub(super) static WORKERS: Object = Object {
     name: "W3SVC_W3WP",
@@ -80,326 +80,305 @@ pub(super) fn pool_of<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-const fn chart(
-    id: &'static str,
-    context: &'static str,
-    family: &'static str,
-    title: &'static str,
-    units: &'static str,
-    priority: i32,
-    kind: ChartType,
-    dims: &'static [Dim<Sum>],
-) -> ChartDef<Sum> {
-    ChartDef {
-        type_id: "iis",
-        id,
-        context,
-        family,
-        title,
-        units,
-        priority,
-        kind,
-        dims,
-        ..ChartDef::LINE
-    }
-}
+const CHART: ChartDef<Sum> = ChartDef {
+    type_id: "iis",
+    ..ChartDef::LINE
+};
 
 pub(super) static WORKER_CHARTS: [ChartDef<Sum>; 32] = [
-    chart(
-        "w3svc_w3wp_{}_active_threads",
-        "iis.w3svc_w3wp_active_threads",
-        "w3svc w3wp",
-        "Threads actively processing requests in the worker process",
-        "threads",
-        21023,
-        ChartType::Line,
-        &[dim("active").absolute(|w: &Sum| w.sum("Active Threads Count"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_requests_total",
-        "iis.w3svc_w3wp_requests_total",
-        "w3svc w3wp",
-        "HTTP requests served by the worker process.",
-        "requests/s",
-        21024,
-        ChartType::Line,
-        &[dim("requests").incremental(|w: &Sum| w.grown("Total HTTP Requests Served"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_requests_active",
-        "iis.w3svc_w3wp_requests_active",
-        "w3svc w3wp",
-        "Current number of requests being processed by the worker process",
-        "requests",
-        21025,
-        ChartType::Line,
-        &[dim("active").absolute(|w: &Sum| w.sum("Active Requests"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_file_cache_mem_usage",
-        "iis.w3svc_w3wp_file_cache_mem_usage",
-        "w3svc w3wp",
-        "Current memory usage by the worker process.",
-        "bytes",
-        21026,
-        ChartType::Area,
-        &[dim("used").absolute(|w: &Sum| w.sum("Current File Cache Memory Usage"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_files_cache_total",
-        "iis.w3svc_w3wp_files_cache_total",
-        "w3svc w3wp",
-        "Files whose contents were ever added to the cache",
-        "files/s",
-        21027,
-        ChartType::Line,
-        &[dim("cached_files").incremental(|w: &Sum| w.grown("Total Files Cached"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_files_flushed_total",
-        "iis.w3svc_w3wp_files_flushed_total",
-        "w3svc w3wp",
-        "File handles that have been removed from the cache",
-        "flushes/s",
-        21028,
-        ChartType::Line,
-        &[dim("file_handles").incremental(|w: &Sum| w.grown("Total Flushed Files"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_uri_cache_flushed",
-        "iis.w3svc_w3wp_uri_cache_flushed",
-        "w3svc w3wp",
-        "URI cache flushes",
-        "flushes/s",
-        21029,
-        ChartType::Line,
-        &[dim("cached_uris").incremental(|w: &Sum| w.grown("Total Flushed URIs"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_total_uri_cached",
-        "iis.w3svc_w3wp_total_uri_cached",
-        "w3svc w3wp",
-        "URI information blocks added to the cache",
-        "blocks/s",
-        21030,
-        ChartType::Line,
-        &[dim("uri_cache_blocks").incremental(|w: &Sum| w.grown("Total URIs Cached"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_total_metadata_cache",
-        "iis.w3svc_w3wp_total_metadata_cached",
-        "w3svc w3wp",
-        "Metadata information blocks added to the user-mode cache",
-        "blocks/s",
-        21031,
-        ChartType::Line,
-        &[dim("metadata_blocks").incremental(|w: &Sum| w.grown("Total Metadata Cached"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_total_metadata_flushed",
-        "iis.w3svc_w3wp_total_metadata_flushed",
-        "w3svc w3wp",
-        "User-mode metadata cache flushed",
-        "flushes/s",
-        21032,
-        ChartType::Line,
-        &[dim("metadata_blocks").incremental(|w: &Sum| w.grown("Total Flushed Metadata"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_output_cache_active_flushed_items",
-        "iis.w3svc_w3wp_output_cache_active_flushed_items",
-        "w3svc w3wp",
-        "Items flushed but still in memory for active responses",
-        "items",
-        21033,
-        ChartType::Line,
-        &[dim("used").absolute(|w: &Sum| w.sum("Output Cache Current Flushed Items"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_output_cache_memory_usage",
-        "iis.w3svc_w3wp_output_cache_memory_usage",
-        "w3svc w3wp",
-        "Current number of bytes used by output cache",
-        "bytes",
-        21034,
-        ChartType::Area,
-        &[dim("used").absolute(|w: &Sum| w.sum("Output Cache Current Memory Usage"))],
-    ),
-    chart(
-        "w3svc_w3wp_{}_output_cache_flushed_total",
-        "iis.w3svc_w3wp_output_cache_flushed_total",
-        "w3svc w3wp",
-        "Flushes of output cache",
-        "flushes/s",
-        21035,
-        ChartType::Line,
-        &[
-            dim("output_cache_entries")
-                .incremental(|w: &Sum| w.grown("Output Cache Total Flushes")),
-        ],
-    ),
-    chart(
-        "iis_worker_{}_maximum_threads",
-        "iis.w3svc_w3wp_maximum_threads",
-        "w3svc w3wp",
-        "Maximum worker threads",
-        "threads",
-        25100,
-        ChartType::Line,
-        &[dim("threads").absolute(|w: &Sum| w.largest("Maximum Threads Count"))],
-    ),
-    chart(
-        "iis_worker_{}_active_flushed_entries",
-        "iis.w3svc_w3wp_active_flushed_entries",
-        "w3svc w3wp",
-        "Worker cache entries pending flush",
-        "entries",
-        25101,
-        ChartType::Line,
-        &[dim("entries").absolute(|w: &Sum| w.sum("Active Flushed Entries"))],
-    ),
-    chart(
-        "iis_worker_{}_file_cache_max_memory",
-        "iis.w3svc_w3wp_file_cache_max_memory",
-        "w3svc w3wp",
-        "Maximum worker file cache memory",
-        "bytes",
-        25102,
-        ChartType::Line,
-        &[dim("used").absolute(|w: &Sum| w.largest("Maximum File Cache Memory Usage"))],
-    ),
-    chart(
-        "iis_worker_{}_file_cache_flushes",
-        "iis.w3svc_w3wp_file_cache_flushes",
-        "w3svc w3wp",
-        "Worker file cache flushes",
-        "flushes/s",
-        25103,
-        ChartType::Line,
-        &[dim("flushes").incremental(|w: &Sum| w.grown("File Cache Flushes"))],
-    ),
-    chart(
-        "iis_worker_{}_file_cache_queries",
-        "iis.w3svc_w3wp_file_cache_queries",
-        "w3svc w3wp",
-        "Worker file cache hits and misses",
-        "queries/s",
-        25104,
-        ChartType::Line,
-        &[
+    ChartDef {
+        id: "w3svc_w3wp_{}_active_threads",
+        context: "iis.w3svc_w3wp_active_threads",
+        family: "w3svc w3wp",
+        title: "Threads actively processing requests in the worker process",
+        units: "threads",
+        priority: 21023,
+        dims: &[dim("active").absolute(|w: &Sum| w.sum("Active Threads Count"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_requests_total",
+        context: "iis.w3svc_w3wp_requests_total",
+        family: "w3svc w3wp",
+        title: "HTTP requests served by the worker process.",
+        units: "requests/s",
+        priority: 21024,
+        dims: &[dim("requests").incremental(|w: &Sum| w.grown("Total HTTP Requests Served"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_requests_active",
+        context: "iis.w3svc_w3wp_requests_active",
+        family: "w3svc w3wp",
+        title: "Current number of requests being processed by the worker process",
+        units: "requests",
+        priority: 21025,
+        dims: &[dim("active").absolute(|w: &Sum| w.sum("Active Requests"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_file_cache_mem_usage",
+        context: "iis.w3svc_w3wp_file_cache_mem_usage",
+        family: "w3svc w3wp",
+        title: "Current memory usage by the worker process.",
+        units: "bytes",
+        priority: 21026,
+        kind: ChartType::Area,
+        dims: &[dim("used").absolute(|w: &Sum| w.sum("Current File Cache Memory Usage"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_files_cache_total",
+        context: "iis.w3svc_w3wp_files_cache_total",
+        family: "w3svc w3wp",
+        title: "Files whose contents were ever added to the cache",
+        units: "files/s",
+        priority: 21027,
+        dims: &[dim("cached_files").incremental(|w: &Sum| w.grown("Total Files Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_files_flushed_total",
+        context: "iis.w3svc_w3wp_files_flushed_total",
+        family: "w3svc w3wp",
+        title: "File handles that have been removed from the cache",
+        units: "flushes/s",
+        priority: 21028,
+        dims: &[dim("file_handles").incremental(|w: &Sum| w.grown("Total Flushed Files"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_uri_cache_flushed",
+        context: "iis.w3svc_w3wp_uri_cache_flushed",
+        family: "w3svc w3wp",
+        title: "URI cache flushes",
+        units: "flushes/s",
+        priority: 21029,
+        dims: &[dim("cached_uris").incremental(|w: &Sum| w.grown("Total Flushed URIs"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_total_uri_cached",
+        context: "iis.w3svc_w3wp_total_uri_cached",
+        family: "w3svc w3wp",
+        title: "URI information blocks added to the cache",
+        units: "blocks/s",
+        priority: 21030,
+        dims: &[dim("uri_cache_blocks").incremental(|w: &Sum| w.grown("Total URIs Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_total_metadata_cache",
+        context: "iis.w3svc_w3wp_total_metadata_cached",
+        family: "w3svc w3wp",
+        title: "Metadata information blocks added to the user-mode cache",
+        units: "blocks/s",
+        priority: 21031,
+        dims: &[dim("metadata_blocks").incremental(|w: &Sum| w.grown("Total Metadata Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_total_metadata_flushed",
+        context: "iis.w3svc_w3wp_total_metadata_flushed",
+        family: "w3svc w3wp",
+        title: "User-mode metadata cache flushed",
+        units: "flushes/s",
+        priority: 21032,
+        dims: &[dim("metadata_blocks").incremental(|w: &Sum| w.grown("Total Flushed Metadata"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_output_cache_active_flushed_items",
+        context: "iis.w3svc_w3wp_output_cache_active_flushed_items",
+        family: "w3svc w3wp",
+        title: "Items flushed but still in memory for active responses",
+        units: "items",
+        priority: 21033,
+        dims: &[dim("used").absolute(|w: &Sum| w.sum("Output Cache Current Flushed Items"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_output_cache_memory_usage",
+        context: "iis.w3svc_w3wp_output_cache_memory_usage",
+        family: "w3svc w3wp",
+        title: "Current number of bytes used by output cache",
+        units: "bytes",
+        priority: 21034,
+        kind: ChartType::Area,
+        dims: &[dim("used").absolute(|w: &Sum| w.sum("Output Cache Current Memory Usage"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "w3svc_w3wp_{}_output_cache_flushed_total",
+        context: "iis.w3svc_w3wp_output_cache_flushed_total",
+        family: "w3svc w3wp",
+        title: "Flushes of output cache",
+        units: "flushes/s",
+        priority: 21035,
+        dims: &[dim("output_cache_entries")
+            .incremental(|w: &Sum| w.grown("Output Cache Total Flushes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_maximum_threads",
+        context: "iis.w3svc_w3wp_maximum_threads",
+        family: "w3svc w3wp",
+        title: "Maximum worker threads",
+        units: "threads",
+        priority: 25100,
+        dims: &[dim("threads").absolute(|w: &Sum| w.largest("Maximum Threads Count"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_active_flushed_entries",
+        context: "iis.w3svc_w3wp_active_flushed_entries",
+        family: "w3svc w3wp",
+        title: "Worker cache entries pending flush",
+        units: "entries",
+        priority: 25101,
+        dims: &[dim("entries").absolute(|w: &Sum| w.sum("Active Flushed Entries"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_file_cache_max_memory",
+        context: "iis.w3svc_w3wp_file_cache_max_memory",
+        family: "w3svc w3wp",
+        title: "Maximum worker file cache memory",
+        units: "bytes",
+        priority: 25102,
+        dims: &[dim("used").absolute(|w: &Sum| w.largest("Maximum File Cache Memory Usage"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_file_cache_flushes",
+        context: "iis.w3svc_w3wp_file_cache_flushes",
+        family: "w3svc w3wp",
+        title: "Worker file cache flushes",
+        units: "flushes/s",
+        priority: 25103,
+        dims: &[dim("flushes").incremental(|w: &Sum| w.grown("File Cache Flushes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_file_cache_queries",
+        context: "iis.w3svc_w3wp_file_cache_queries",
+        family: "w3svc w3wp",
+        title: "Worker file cache hits and misses",
+        units: "queries/s",
+        priority: 25104,
+        dims: &[
             dim("hits").incremental(|w: &Sum| w.grown("File Cache Hits")),
             dim("misses").incremental(|w: &Sum| w.grown("File Cache Misses")),
         ],
-    ),
-    chart(
-        "iis_worker_{}_files_cached",
-        "iis.w3svc_w3wp_files_cached",
-        "w3svc w3wp",
-        "Files currently in the worker file cache",
-        "files",
-        25106,
-        ChartType::Line,
-        &[dim("files").absolute(|w: &Sum| w.sum("Current Files Cached"))],
-    ),
-    chart(
-        "iis_worker_{}_uri_cache_queries",
-        "iis.w3svc_w3wp_uri_cache_queries",
-        "w3svc w3wp",
-        "Worker URI cache hits and misses",
-        "queries/s",
-        25107,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_files_cached",
+        context: "iis.w3svc_w3wp_files_cached",
+        family: "w3svc w3wp",
+        title: "Files currently in the worker file cache",
+        units: "files",
+        priority: 25106,
+        dims: &[dim("files").absolute(|w: &Sum| w.sum("Current Files Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_uri_cache_queries",
+        context: "iis.w3svc_w3wp_uri_cache_queries",
+        family: "w3svc w3wp",
+        title: "Worker URI cache hits and misses",
+        units: "queries/s",
+        priority: 25107,
+        dims: &[
             dim("hits").incremental(|w: &Sum| w.grown("URI Cache Hits")),
             dim("misses").incremental(|w: &Sum| w.grown("URI Cache Misses")),
         ],
-    ),
-    chart(
-        "iis_worker_{}_uris_cached",
-        "iis.w3svc_w3wp_uris_cached",
-        "w3svc w3wp",
-        "URIs currently in the worker cache",
-        "uris",
-        25109,
-        ChartType::Line,
-        &[dim("uris").absolute(|w: &Sum| w.sum("Current URIs Cached"))],
-    ),
-    chart(
-        "iis_worker_{}_metadata_cache_queries",
-        "iis.w3svc_w3wp_metadata_cache_queries",
-        "w3svc w3wp",
-        "Worker metadata cache hits and misses",
-        "queries/s",
-        25110,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_uris_cached",
+        context: "iis.w3svc_w3wp_uris_cached",
+        family: "w3svc w3wp",
+        title: "URIs currently in the worker cache",
+        units: "uris",
+        priority: 25109,
+        dims: &[dim("uris").absolute(|w: &Sum| w.sum("Current URIs Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_metadata_cache_queries",
+        context: "iis.w3svc_w3wp_metadata_cache_queries",
+        family: "w3svc w3wp",
+        title: "Worker metadata cache hits and misses",
+        units: "queries/s",
+        priority: 25110,
+        dims: &[
             dim("hits").incremental(|w: &Sum| w.grown("Metadata Cache Hits")),
             dim("misses").incremental(|w: &Sum| w.grown("Metadata Cache Misses")),
         ],
-    ),
-    chart(
-        "iis_worker_{}_metadata_cached",
-        "iis.w3svc_w3wp_metadata_cached",
-        "w3svc w3wp",
-        "Metadata currently in the worker cache",
-        "blocks",
-        25112,
-        ChartType::Line,
-        &[dim("blocks").absolute(|w: &Sum| w.sum("Current Metadata Cached"))],
-    ),
-    chart(
-        "iis_worker_{}_metadata_cache_flushes",
-        "iis.w3svc_w3wp_metadata_cache_flushes",
-        "w3svc w3wp",
-        "Worker metadata cache flushes",
-        "flushes/s",
-        25113,
-        ChartType::Line,
-        &[dim("flushes").incremental(|w: &Sum| w.grown("Metadata Cache Flushes"))],
-    ),
-    chart(
-        "iis_worker_{}_output_cache_items",
-        "iis.w3svc_w3wp_output_cache_items",
-        "w3svc w3wp",
-        "Items currently in the worker output cache",
-        "items",
-        25114,
-        ChartType::Line,
-        &[dim("items").absolute(|w: &Sum| w.sum("Output Cache Current Items"))],
-    ),
-    chart(
-        "iis_worker_{}_output_cache_queries",
-        "iis.w3svc_w3wp_output_cache_queries",
-        "w3svc w3wp",
-        "Worker output cache hits and misses",
-        "queries/s",
-        25115,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_metadata_cached",
+        context: "iis.w3svc_w3wp_metadata_cached",
+        family: "w3svc w3wp",
+        title: "Metadata currently in the worker cache",
+        units: "blocks",
+        priority: 25112,
+        dims: &[dim("blocks").absolute(|w: &Sum| w.sum("Current Metadata Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_metadata_cache_flushes",
+        context: "iis.w3svc_w3wp_metadata_cache_flushes",
+        family: "w3svc w3wp",
+        title: "Worker metadata cache flushes",
+        units: "flushes/s",
+        priority: 25113,
+        dims: &[dim("flushes").incremental(|w: &Sum| w.grown("Metadata Cache Flushes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_output_cache_items",
+        context: "iis.w3svc_w3wp_output_cache_items",
+        family: "w3svc w3wp",
+        title: "Items currently in the worker output cache",
+        units: "items",
+        priority: 25114,
+        dims: &[dim("items").absolute(|w: &Sum| w.sum("Output Cache Current Items"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_output_cache_queries",
+        context: "iis.w3svc_w3wp_output_cache_queries",
+        family: "w3svc w3wp",
+        title: "Worker output cache hits and misses",
+        units: "queries/s",
+        priority: 25115,
+        dims: &[
             dim("hits").incremental(|w: &Sum| w.grown("Output Cache Total Hits")),
             dim("misses").incremental(|w: &Sum| w.grown("Output Cache Total Misses")),
         ],
-    ),
-    chart(
-        "iis_worker_{}_output_cache_flushed_items",
-        "iis.w3svc_w3wp_output_cache_flushed_items",
-        "w3svc w3wp",
-        "Worker output cache items flushed",
-        "items/s",
-        25117,
-        ChartType::Line,
-        &[dim("items").incremental(|w: &Sum| w.grown("Output Cache Total Flushed Items"))],
-    ),
-    chart(
-        "iis_worker_{}_http_responses",
-        "iis.w3svc_w3wp_http_responses",
-        "w3svc w3wp",
-        "Worker HTTP responses by status",
-        "percentage",
-        25118,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_output_cache_flushed_items",
+        context: "iis.w3svc_w3wp_output_cache_flushed_items",
+        family: "w3svc w3wp",
+        title: "Worker output cache items flushed",
+        units: "items/s",
+        priority: 25117,
+        dims: &[dim("items").incremental(|w: &Sum| w.grown("Output Cache Total Flushed Items"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_http_responses",
+        context: "iis.w3svc_w3wp_http_responses",
+        family: "w3svc w3wp",
+        title: "Worker HTTP responses by status",
+        units: "percentage",
+        priority: 25118,
+        dims: &[
             dim("401")
                 .scale(1, 10000)
                 .absolute(|w: &Sum| w.fraction_of_growth("% 401 HTTP Response Sent", 10_000.0)),
@@ -413,45 +392,52 @@ pub(super) static WORKER_CHARTS: [ChartDef<Sum>; 32] = [
                 .scale(1, 10000)
                 .absolute(|w: &Sum| w.fraction_of_growth("% 500 HTTP Response Sent", 10_000.0)),
         ],
-    ),
-    chart(
-        "iis_worker_{}_websocket_active",
-        "iis.w3svc_w3wp_websocket_active_requests",
-        "w3svc w3wp",
-        "Active worker WebSocket requests",
-        "requests",
-        25122,
-        ChartType::Line,
-        &[dim("active").absolute(|w: &Sum| w.sum("WebSocket Active Requests"))],
-    ),
-    chart(
-        "iis_worker_{}_websocket_attempts",
-        "iis.w3svc_w3wp_websocket_connection_attempts",
-        "w3svc w3wp",
-        "Worker WebSocket connection attempts",
-        "connections/s",
-        25123,
-        ChartType::Line,
-        &[dim("attempts").incremental(|w: &Sum| w.grown("WebSocket Connection Attempts / Sec"))],
-    ),
-    chart(
-        "iis_worker_{}_websocket_accepted",
-        "iis.w3svc_w3wp_websocket_connections_accepted",
-        "w3svc w3wp",
-        "Worker WebSocket connections accepted",
-        "connections/s",
-        25124,
-        ChartType::Line,
-        &[dim("accepted").incremental(|w: &Sum| w.grown("WebSocket Connections Accepted / Sec"))],
-    ),
-    chart(
-        "iis_worker_{}_websocket_rejected",
-        "iis.w3svc_w3wp_websocket_connections_rejected",
-        "w3svc w3wp",
-        "Worker WebSocket connections rejected",
-        "connections/s",
-        25125,
-        ChartType::Line,
-        &[dim("rejected").incremental(|w: &Sum| w.grown("WebSocket Connections Rejected / Sec"))],
-    ),
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_websocket_active",
+        context: "iis.w3svc_w3wp_websocket_active_requests",
+        family: "w3svc w3wp",
+        title: "Active worker WebSocket requests",
+        units: "requests",
+        priority: 25122,
+        dims: &[dim("active").absolute(|w: &Sum| w.sum("WebSocket Active Requests"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_websocket_attempts",
+        context: "iis.w3svc_w3wp_websocket_connection_attempts",
+        family: "w3svc w3wp",
+        title: "Worker WebSocket connection attempts",
+        units: "connections/s",
+        priority: 25123,
+        dims: &[
+            dim("attempts").incremental(|w: &Sum| w.grown("WebSocket Connection Attempts / Sec"))
+        ],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_websocket_accepted",
+        context: "iis.w3svc_w3wp_websocket_connections_accepted",
+        family: "w3svc w3wp",
+        title: "Worker WebSocket connections accepted",
+        units: "connections/s",
+        priority: 25124,
+        dims: &[
+            dim("accepted").incremental(|w: &Sum| w.grown("WebSocket Connections Accepted / Sec"))
+        ],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_worker_{}_websocket_rejected",
+        context: "iis.w3svc_w3wp_websocket_connections_rejected",
+        family: "w3svc w3wp",
+        title: "Worker WebSocket connections rejected",
+        units: "connections/s",
+        priority: 25125,
+        dims: &[
+            dim("rejected").incremental(|w: &Sum| w.grown("WebSocket Connections Rejected / Sec"))
+        ],
+        ..CHART
+    },
 ];

@@ -22,6 +22,10 @@ pub(super) const MODULE: ModuleDef = windows::MODULE;
 
 /// How long a tick waits for the answer.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// An answer that takes longer is given up, and another thread asks the next time.
+const LONGEST_ANSWER: Duration = Duration::from_secs(180);
+/// The threads that WMI may hold for ever.
+const HELPERS: usize = 4;
 /// The longest pause after failures in a row.
 const LONGEST_PAUSE: Duration = Duration::from_secs(600);
 /// The most of a path that an id has room for, so that the id of the chart stays within 1200 bytes with its hash.
@@ -124,9 +128,10 @@ impl crate::Device for Seen {
 struct Fsrm {
     prober: Prober<dyn Source>,
     /// The question that has no answer yet.
-    pending: Option<Call<Vec<Quota>>>,
+    pending: Option<(Call<Vec<Quota>>, Instant)>,
     /// Nothing is asked before this; it grows with each failure in a row.
     next_try: Duration,
+    longest_answer: Duration,
     pause: Duration,
     every: u32,
     is_failing: bool,
@@ -139,9 +144,10 @@ struct Fsrm {
 impl Fsrm {
     fn new(env: &Env, source: Arc<dyn Source>, every: u32) -> Self {
         Self {
-            prober: Prober::new(source, env.stop().clone(), 1),
+            prober: Prober::new(source, env.stop().clone(), HELPERS),
             pending: None,
             next_try: Duration::ZERO,
+            longest_answer: LONGEST_ANSWER,
             pause: Duration::ZERO,
             every,
             is_failing: false,
@@ -154,14 +160,17 @@ impl Fsrm {
 
     /// The answer, if it comes in time.
     fn ask(&mut self, patience: Duration) -> Option<io::Result<Vec<Quota>>> {
-        let call = match self.pending.take() {
-            Some(call) => call,
-            None => self.prober.call(Path::new(""), read)?,
+        let (call, since) = match self.pending.take() {
+            Some(pending) => pending,
+            None => (self.prober.call(Path::new(""), read)?, Instant::now()),
         };
         match call.wait(Instant::now() + patience) {
             Wait::Done(answer, _) => Some(answer),
+            Wait::Late(_) if since.elapsed() >= self.longest_answer => {
+                Some(Err(io::ErrorKind::TimedOut.into()))
+            }
             Wait::Late(call) => {
-                self.pending = Some(call);
+                self.pending = Some((call, since));
                 None
             }
             Wait::Unasked => None,

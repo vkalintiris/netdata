@@ -5,7 +5,7 @@ use nd_collect_framework::perf::{Object, Row};
 
 use nd_collect_framework::ChartType;
 
-use crate::{ChartDef, Dim, dim};
+use crate::{ChartDef, dim};
 
 pub(super) static CACHE: Object = Object {
     name: "Web Service Cache",
@@ -47,268 +47,249 @@ pub(super) static CACHE: Object = Object {
     ],
 };
 
-#[allow(clippy::too_many_arguments)]
-const fn chart(
-    id: &'static str,
-    context: &'static str,
-    family: &'static str,
-    title: &'static str,
-    units: &'static str,
-    priority: i32,
-    kind: ChartType,
-    dims: &'static [Dim<Row>],
-) -> ChartDef<Row> {
-    ChartDef {
-        type_id: "iis",
-        id,
-        context,
-        family,
-        title,
-        units,
-        priority,
-        kind,
-        dims,
-        ..ChartDef::LINE
-    }
-}
+const CHART: ChartDef<Row> = ChartDef {
+    type_id: "iis",
+    ..ChartDef::LINE
+};
 
 pub(super) static CACHE_CHARTS: [ChartDef<Row>; 20] = [
-    chart(
-        "iis_server_cache_global_active_flushed_entries",
-        "iis.server_cache_active_flushed_entries",
-        "cache",
-        "IIS server cache entries pending flush",
-        "entries",
-        25300,
-        ChartType::Line,
-        &[dim("entries").absolute(|c: &Row| c.raw("Active Flushed Entries"))],
-    ),
-    chart(
-        "iis_server_cache_global_file_cache_memory",
-        "iis.server_file_cache_memory",
-        "cache",
-        "IIS server file cache memory",
-        "bytes",
-        25301,
-        ChartType::Line,
-        &[
+    ChartDef {
+        id: "iis_server_cache_global_active_flushed_entries",
+        context: "iis.server_cache_active_flushed_entries",
+        family: "cache",
+        title: "IIS server cache entries pending flush",
+        units: "entries",
+        priority: 25300,
+        dims: &[dim("entries").absolute(|c: &Row| c.raw("Active Flushed Entries"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_file_cache_memory",
+        context: "iis.server_file_cache_memory",
+        family: "cache",
+        title: "IIS server file cache memory",
+        units: "bytes",
+        priority: 25301,
+        dims: &[
             dim("used").absolute(|c: &Row| c.raw("Current File Cache Memory Usage")),
             dim("maximum").absolute(|c: &Row| c.raw("Maximum File Cache Memory Usage")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_file_cache_flushes",
-        "iis.server_file_cache_flushes",
-        "cache",
-        "IIS server file cache flushes",
-        "flushes/s",
-        25303,
-        ChartType::Line,
-        &[dim("flushes").incremental(|c: &Row| c.raw("File Cache Flushes"))],
-    ),
-    chart(
-        "iis_server_cache_global_file_cache_queries",
-        "iis.server_file_cache_queries",
-        "cache",
-        "IIS server file cache hits and misses",
-        "queries/s",
-        25304,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_file_cache_flushes",
+        context: "iis.server_file_cache_flushes",
+        family: "cache",
+        title: "IIS server file cache flushes",
+        units: "flushes/s",
+        priority: 25303,
+        dims: &[dim("flushes").incremental(|c: &Row| c.raw("File Cache Flushes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_file_cache_queries",
+        context: "iis.server_file_cache_queries",
+        family: "cache",
+        title: "IIS server file cache hits and misses",
+        units: "queries/s",
+        priority: 25304,
+        dims: &[
             dim("hits").incremental(|c: &Row| c.raw("File Cache Hits")),
             dim("misses").incremental(|c: &Row| c.raw("File Cache Misses")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_files_cached",
-        "iis.server_files_cached",
-        "cache",
-        "Files in the IIS server cache",
-        "files",
-        25306,
-        ChartType::Line,
-        &[dim("files").absolute(|c: &Row| c.raw("Current Files Cached"))],
-    ),
-    chart(
-        "iis_server_cache_global_files_cache_rate",
-        "iis.server_files_cache_rate",
-        "cache",
-        "IIS server files added to and removed from cache",
-        "files/s",
-        25307,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_files_cached",
+        context: "iis.server_files_cached",
+        family: "cache",
+        title: "Files in the IIS server cache",
+        units: "files",
+        priority: 25306,
+        dims: &[dim("files").absolute(|c: &Row| c.raw("Current Files Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_files_cache_rate",
+        context: "iis.server_files_cache_rate",
+        family: "cache",
+        title: "IIS server files added to and removed from cache",
+        units: "files/s",
+        priority: 25307,
+        dims: &[
             dim("cached").incremental(|c: &Row| c.raw("Total Files Cached")),
             dim("flushed").incremental(|c: &Row| c.raw("Total Flushed Files")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_uri_flushes",
-        "iis.server_uri_cache_flushes",
-        "cache",
-        "IIS URI cache flushes",
-        "flushes/s",
-        25309,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_uri_flushes",
+        context: "iis.server_uri_cache_flushes",
+        family: "cache",
+        title: "IIS URI cache flushes",
+        units: "flushes/s",
+        priority: 25309,
+        dims: &[
             dim("user").incremental(|c: &Row| c.raw("URI Cache Flushes")),
             dim("kernel").incremental(|c: &Row| c.raw("Kernel: URI Cache Flushes")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_uri_queries",
-        "iis.server_uri_cache_queries",
-        "cache",
-        "IIS URI cache hits and misses",
-        "queries/s",
-        25311,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_uri_queries",
+        context: "iis.server_uri_cache_queries",
+        family: "cache",
+        title: "IIS URI cache hits and misses",
+        units: "queries/s",
+        priority: 25311,
+        dims: &[
             dim("user_hits").incremental(|c: &Row| c.raw("URI Cache Hits")),
             dim("kernel_hits").incremental(|c: &Row| c.raw("Kernel: URI Cache Hits")),
             dim("user_misses").incremental(|c: &Row| c.raw("URI Cache Misses")),
             dim("kernel_misses").incremental(|c: &Row| c.raw("Kernel: URI Cache Misses")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_uris_cached",
-        "iis.server_uris_cached",
-        "cache",
-        "URIs in the IIS cache",
-        "uris",
-        25315,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_uris_cached",
+        context: "iis.server_uris_cached",
+        family: "cache",
+        title: "URIs in the IIS cache",
+        units: "uris",
+        priority: 25315,
+        dims: &[
             dim("user").absolute(|c: &Row| c.raw("Current URIs Cached")),
             dim("kernel").absolute(|c: &Row| c.raw("Kernel: Current URIs Cached")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_uris_cached_total",
-        "iis.server_uris_cached_rate",
-        "cache",
-        "IIS URI cache additions",
-        "uris/s",
-        25317,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_uris_cached_total",
+        context: "iis.server_uris_cached_rate",
+        family: "cache",
+        title: "IIS URI cache additions",
+        units: "uris/s",
+        priority: 25317,
+        dims: &[
             dim("user").incremental(|c: &Row| c.raw("Total URIs Cached")),
             dim("kernel").incremental(|c: &Row| c.raw("Kernel: Total URIs Cached")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_uris_flushed",
-        "iis.server_uris_flushed_rate",
-        "cache",
-        "IIS URI cache removals",
-        "uris/s",
-        25319,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_uris_flushed",
+        context: "iis.server_uris_flushed_rate",
+        family: "cache",
+        title: "IIS URI cache removals",
+        units: "uris/s",
+        priority: 25319,
+        dims: &[
             dim("user").incremental(|c: &Row| c.raw("Total Flushed URIs")),
             dim("kernel").incremental(|c: &Row| c.raw("Kernel: Total Flushed URIs")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_metadata_cached",
-        "iis.server_metadata_cached",
-        "cache",
-        "Metadata blocks in the IIS cache",
-        "blocks",
-        25321,
-        ChartType::Line,
-        &[dim("blocks").absolute(|c: &Row| c.raw("Current Metadata Cached"))],
-    ),
-    chart(
-        "iis_server_cache_global_metadata_flushes",
-        "iis.server_metadata_flushes",
-        "cache",
-        "IIS metadata cache flushes",
-        "flushes/s",
-        25322,
-        ChartType::Line,
-        &[dim("flushes").incremental(|c: &Row| c.raw("Metadata Cache Flushes"))],
-    ),
-    chart(
-        "iis_server_cache_global_metadata_queries",
-        "iis.server_metadata_queries",
-        "cache",
-        "IIS metadata cache hits and misses",
-        "queries/s",
-        25323,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_metadata_cached",
+        context: "iis.server_metadata_cached",
+        family: "cache",
+        title: "Metadata blocks in the IIS cache",
+        units: "blocks",
+        priority: 25321,
+        dims: &[dim("blocks").absolute(|c: &Row| c.raw("Current Metadata Cached"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_metadata_flushes",
+        context: "iis.server_metadata_flushes",
+        family: "cache",
+        title: "IIS metadata cache flushes",
+        units: "flushes/s",
+        priority: 25322,
+        dims: &[dim("flushes").incremental(|c: &Row| c.raw("Metadata Cache Flushes"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_metadata_queries",
+        context: "iis.server_metadata_queries",
+        family: "cache",
+        title: "IIS metadata cache hits and misses",
+        units: "queries/s",
+        priority: 25323,
+        dims: &[
             dim("hits").incremental(|c: &Row| c.raw("Metadata Cache Hits")),
             dim("misses").incremental(|c: &Row| c.raw("Metadata Cache Misses")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_metadata_cache_rate",
-        "iis.server_metadata_cache_rate",
-        "cache",
-        "IIS metadata blocks added to and removed from cache",
-        "blocks/s",
-        25325,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_metadata_cache_rate",
+        context: "iis.server_metadata_cache_rate",
+        family: "cache",
+        title: "IIS metadata blocks added to and removed from cache",
+        units: "blocks/s",
+        priority: 25325,
+        dims: &[
             dim("cached").incremental(|c: &Row| c.raw("Total Metadata Cached")),
             dim("flushed").incremental(|c: &Row| c.raw("Total Flushed Metadata")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_output_items",
-        "iis.server_output_cache_items",
-        "cache",
-        "IIS output cache items",
-        "items",
-        25327,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_output_items",
+        context: "iis.server_output_cache_items",
+        family: "cache",
+        title: "IIS output cache items",
+        units: "items",
+        priority: 25327,
+        dims: &[
             dim("flushed").absolute(|c: &Row| c.raw("Output Cache Current Flushed Items")),
             dim("current").absolute(|c: &Row| c.raw("Output Cache Current Items")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_output_memory",
-        "iis.server_output_cache_memory",
-        "cache",
-        "IIS output cache memory",
-        "bytes",
-        25329,
-        ChartType::Area,
-        &[dim("used").absolute(|c: &Row| c.raw("Output Cache Current Memory Usage"))],
-    ),
-    chart(
-        "iis_server_cache_global_output_queries",
-        "iis.server_output_cache_queries",
-        "cache",
-        "IIS output cache hits and misses",
-        "queries/s",
-        25330,
-        ChartType::Line,
-        &[
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_output_memory",
+        context: "iis.server_output_cache_memory",
+        family: "cache",
+        title: "IIS output cache memory",
+        units: "bytes",
+        priority: 25329,
+        kind: ChartType::Area,
+        dims: &[dim("used").absolute(|c: &Row| c.raw("Output Cache Current Memory Usage"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_output_queries",
+        context: "iis.server_output_cache_queries",
+        family: "cache",
+        title: "IIS output cache hits and misses",
+        units: "queries/s",
+        priority: 25330,
+        dims: &[
             dim("hits").incremental(|c: &Row| c.raw("Output Cache Total Hits")),
             dim("misses").incremental(|c: &Row| c.raw("Output Cache Total Misses")),
         ],
-    ),
-    chart(
-        "iis_server_cache_global_output_flushed",
-        "iis.server_output_cache_flushed",
-        "cache",
-        "IIS output cache items flushed",
-        "items/s",
-        25332,
-        ChartType::Line,
-        &[dim("items").incremental(|c: &Row| c.raw("Output Cache Total Flushed Items"))],
-    ),
-    chart(
-        "iis_server_cache_global_output_flushes",
-        "iis.server_output_cache_flushes",
-        "cache",
-        "IIS output cache flushes",
-        "flushes/s",
-        25333,
-        ChartType::Line,
-        &[dim("flushes").incremental(|c: &Row| c.raw("Output Cache Total Flushes"))],
-    ),
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_output_flushed",
+        context: "iis.server_output_cache_flushed",
+        family: "cache",
+        title: "IIS output cache items flushed",
+        units: "items/s",
+        priority: 25332,
+        dims: &[dim("items").incremental(|c: &Row| c.raw("Output Cache Total Flushed Items"))],
+        ..CHART
+    },
+    ChartDef {
+        id: "iis_server_cache_global_output_flushes",
+        context: "iis.server_output_cache_flushes",
+        family: "cache",
+        title: "IIS output cache flushes",
+        units: "flushes/s",
+        priority: 25333,
+        dims: &[dim("flushes").incremental(|c: &Row| c.raw("Output Cache Total Flushes"))],
+        ..CHART
+    },
 ];

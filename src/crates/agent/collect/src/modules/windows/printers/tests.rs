@@ -8,16 +8,7 @@ use std::{
 
 use super::*;
 use crate::MemoryOptions;
-use crate::modules::windows::{Collector, Rig, Setup, windows_module};
-
-/// Never started: the rig gets a module with a spooler of its own.
-struct Never;
-
-impl Collector for Never {
-    fn start(_: &Env) -> Result<Box<dyn Module>, Failure> {
-        Err(Failure::disable("only in the test"))
-    }
-}
+use crate::modules::windows::{Rig, Setup, objects, tests};
 
 /// A printer: its flags and the jobs, each with its flags; None for jobs that cannot be read.
 type Printer = (u32, Option<Vec<u32>>);
@@ -75,14 +66,9 @@ impl Fake {
 
 fn rig(fake: &Fake, options: &[(&str, &str, &str)]) -> Rig {
     let fake = fake.clone();
-    let module = windows_module::<Never>("GetPrinters");
-    Rig::start_with(
-        &module,
-        std::path::Path::new(""),
-        options.iter().copied(),
-        |env| Ok(Box::new(Printers::new(env, Box::new(fake)))),
-    )
-    .unwrap()
+    tests::rig("GetPrinters", options.iter().copied(), |env| {
+        Ok(Box::new(Printers::new(env, Box::new(fake))))
+    })
 }
 
 fn chart(name: &str, suffix: &str) -> String {
@@ -166,7 +152,7 @@ fn a_spooler_that_hangs_gives_gaps_and_is_asked_once() {
     let (release, hold) = mpsc::channel();
     nd_base::lock(&fake.0).hold = Some(hold);
     let env = Setup::bare(MemoryOptions::new([]), "".into(), 1);
-    let env = env.env(&windows_module::<Never>("GetPrinters"));
+    let env = env.env(&objects::MODULE);
     let mut printers = Printers::new(&env, Box::new(fake.clone()));
 
     assert!(printers.ask(Duration::ZERO).is_none());
