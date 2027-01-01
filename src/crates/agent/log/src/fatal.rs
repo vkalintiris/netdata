@@ -9,8 +9,8 @@ use nd_text::uuid::Uuid;
 use tracing::subscriber::DefaultGuard;
 
 use crate::logger::Logger;
-use crate::queue::FLUSH;
-use crate::{sink, sys};
+use crate::queue::{FLUSH, STALL};
+use crate::system;
 
 /// The name of the field that marks the event of a [`fatal!`](crate::fatal!).
 pub(crate) const MARK: &str = "nd_fatal";
@@ -37,8 +37,8 @@ static THREADS_IN_FATAL: AtomicUsize = AtomicUsize::new(0);
 
 fn complain(text: &str) {
     // no lock: the first fatal may hold the one of stderr
-    let deadline = Instant::now() + sys::STALL;
-    sink::write_stderr(&Default::default(), text.as_bytes(), deadline);
+    let deadline = Instant::now() + STALL;
+    system::write_stderr(&Default::default(), text.as_bytes(), deadline);
 }
 
 /// Ends the process when the fatal statement is done, also when a panic unwinds out of it: a thread that only
@@ -64,6 +64,8 @@ impl Ending {
                 self.line, self.file
             ));
         }
+        // on Windows this end knows nothing of what is registered with `at_exit`
+        crate::flush();
         std::process::exit(1)
     }
 }
@@ -81,7 +83,7 @@ pub fn begin(file: &'static str, line: u32, function: &str) -> Ending {
             "\nRECURSIVE FATAL STATEMENTS, latest from {function}() of {line}@{file}, EXITING NOW! {}\n",
             crate::msgid::FATAL
         ));
-        sys::exit_now(1);
+        nd_sys::exit_now(1);
     }
     if THREADS_IN_FATAL.fetch_add(1, Ordering::SeqCst) > 0 {
         complain(&format!(
@@ -89,7 +91,7 @@ pub fn begin(file: &'static str, line: u32, function: &str) -> Ending {
         ));
         // the first one may be waiting for the logs
         std::thread::sleep(FLUSH + Duration::from_secs(2));
-        sys::exit_now(1);
+        nd_sys::exit_now(1);
     }
     let installed = tracing::dispatcher::get_default(|d| d.downcast_ref::<Logger>().is_some());
     let fallback = (!installed).then(|| {

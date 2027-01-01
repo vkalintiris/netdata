@@ -71,21 +71,33 @@
 //! first and errors last, and the log says later how many there were.
 //!
 //! An output that takes no data holds a line for at most a second; after that the line is dropped or cut. Only a disk
-//! can hold it longer. A terminal that the process may not open again gets no lines.
+//! can hold it longer, and on Windows also a console or a pipe. A terminal that the process may not open again gets no lines.
 //!
 //! What waits is written before the process ends by [`fatal!`], by `exit()` or by the return of `main()`. Who ends it
 //! by `_exit()`, `abort()` or a deadly signal calls [`flush`] first. All of them wait for 5 seconds at most.
 //!
+//! # Windows
+//!
+//! By default every log goes to the event log, as events of the publisher `Netdata` in the channels `Netdata/Daemon`,
+//! `Collectors`, `Access`, `Health` and `Aclk` (`events.rs`). In netdata.conf this output is `etw`; `wel`, the older kind of
+//! C, means the same, and so do `journal` and `syslog`. The installer registers the publisher. When that is missing, or
+//! Windows refuses an event, the lines go to files in the log directory, and say why; those of a plugin go to its stderr.
+//! `errno` is a number of Windows there, and its key is `winerror`. [`std::process::exit`] runs no exit handlers: call
+//! [`flush`] before it.
+//!
 //! An event made while the thread is formatting another one is dropped, unless it is fatal or the thread is
 //! panicking: then it goes to stderr.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)
 )]
 
 mod config;
+#[cfg(any(windows, test))]
+mod events;
 #[doc(hidden)]
 pub mod fatal;
 mod field;
@@ -93,9 +105,16 @@ mod flood;
 mod format;
 mod logger;
 mod queue;
-mod sink;
-mod sys;
 mod types;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 use nd_text::uuid::{Uuid, parse};
 
@@ -118,7 +137,7 @@ pub fn flush() -> bool {
 /// For a daemon that goes to the background: closes the copy of the stderr it was started with, and lets stdout lead to
 /// where stderr leads now.
 pub fn let_go_of_output() {
-    sys::let_go_of_output();
+    system::let_go_of_output();
 }
 
 /// The id that ties the logs of one run together: `NETDATA_INVOCATION_ID`, else systemd's `INVOCATION_ID`, else a

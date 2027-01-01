@@ -6,7 +6,7 @@ mod common;
 use std::fmt::{self, Display, Formatter};
 use std::process::{Command, Output};
 
-use common::{lines, logger, settings};
+use common::{ERROR, lines, logger, settings};
 
 const CASE: &str = "ND_LOG_TEST_CASE";
 const DIR: &str = "ND_LOG_TEST_DIR";
@@ -73,8 +73,13 @@ fn child() {
             logger.reopen();
             eprintln!("two");
             let fd = logger.child_stderr().unwrap();
-            let status = Command::new("sh")
-                .args(["-c", "echo three >&2"])
+            let (shell, option) = if cfg!(windows) {
+                ("cmd", "/c")
+            } else {
+                ("sh", "-c")
+            };
+            let status = Command::new(shell)
+                .args([option, "echo three>&2"])
                 .stderr(fd)
                 .status()
                 .unwrap();
@@ -150,13 +155,14 @@ fn a_fatal_error_is_logged_told_and_ends_the_process() {
     // the daemon log, although the level and the context say otherwise; the line of the C daemon
     assert_eq!(
         lines(dir.path().join("daemon.log")),
-        [
-            r#"comm=netdata source=daemon level=alert errno="1, Operation not permitted" msg_id=23e93dfccbf64e11aac858b9410d8a82 node=n1 msg="boom 7""#
-        ]
+        [format!(
+            r#"comm=netdata source=daemon level=alert {}="{}" msg_id=23e93dfccbf64e11aac858b9410d8a82 node=n1 msg="boom 7""#,
+            ERROR.0, ERROR.1
+        )]
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("report")).unwrap(),
-        "boom 7|Some(\"1, Operation not permitted\")|process"
+        format!("boom 7|Some(\"{}\")|process", ERROR.1)
     );
 }
 
@@ -223,7 +229,7 @@ fn a_fatal_without_a_logger_reaches_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let stderr = died("no-logger", dir.path());
     assert!(stderr.contains(r#"msg="nobody listens, 5""#), "{stderr}");
-    assert!(stderr.contains(r#"errno="2, "#), "{stderr}");
+    assert!(stderr.contains(&format!("{}=\"2, ", ERROR.0)), "{stderr}");
 }
 
 #[test]
@@ -265,5 +271,6 @@ fn stderr_follows_the_collector_log() {
     assert!(out.status.success(), "{out:?}");
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     assert_eq!(read("collector.log.1"), "one\n");
-    assert_eq!(read("collector.log"), "two\nthree\n");
+    let new = read("collector.log").replace("\r\n", "\n");
+    assert_eq!(new, "two\nthree\n");
 }

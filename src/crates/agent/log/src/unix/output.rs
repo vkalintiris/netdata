@@ -1,21 +1,102 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The outputs. A line has one deadline for all its waiting, and after one stall an output is written without waiting
-//! until it takes data again. Only a regular file can take longer: nothing limits the wait for a disk.
+//! Files, terminals and pipes as outputs, and the stderr of the process. A line has one deadline for all its waiting, and
+//! after one stall an output is written without waiting until it takes data again. Only a regular file can take longer:
+//! nothing limits the wait for a disk.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal as _};
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
-use std::os::unix::net::UnixDatagram;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use nd_files::{Log, Stream};
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
-use crate::sys;
+/// The stderr that the process was given, once a log has taken its place.
+enum Given {
+    NotYet,
+    Kept(Arc<OwnedFd>),
+    LetGo,
+}
+
+static GIVEN_STDERR: Mutex<Given> = Mutex::new(Given::NotYet);
+
+fn given() -> MutexGuard<'static, Given> {
+    nd_base::lock(&GIVEN_STDERR)
+}
+
+fn given_stderr() -> Option<Arc<OwnedFd>> {
+    match &*given() {
+        Given::Kept(fd) => Some(Arc::clone(fd)),
+        Given::NotYet | Given::LetGo => None,
+    }
+}
+
+/// Whoever started the process may wait for the end of its output, so a daemon in the background must not hold it.
+pub(crate) fn let_go_of_output() {
+    *given() = Given::LetGo;
+    if let Err(e) = nix::unistd::dup2_stdout(io::stderr()) {
+        tracing::error!("Cannot let go of the standard output: {e}");
+    }
+}
+
+/// A copy above the numbers that callers and scripts use for files of their own.
+fn copy_out_of_the_way(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    nd_sys::unix::duplicate_above(fd, 64)
+}
+
+/// Lets the stderr of the process lead to a log.
+pub(crate) fn redirect_stderr(to: &LogFile) -> io::Result<()> {
+    let mut given = given();
+    if matches!(*given, Given::NotYet) {
+        // without a copy the redirection still counts for more
+        if let Ok(copy) = copy_out_of_the_way(io::stderr().as_fd()) {
+            *given = Given::Kept(Arc::new(copy));
+        }
+    }
+    drop(given);
+    nix::unistd::dup2_stderr(&to.file).map_err(io::Error::from)
+}
+
+/// Writes to a pipe, socket or terminal, waiting for room at most until `deadline`. Returns the bytes written.
+///
+/// A pipe or socket that reports room takes `PIPE_BUF` bytes without blocking. A terminal does not promise that,
+/// so its `fd` must be non-blocking.
+fn write_before(fd: BorrowedFd<'_>, buf: &[u8], deadline: Instant) -> usize {
+    let mut written = 0;
+    while let Some(rest) = buf.get(written..).filter(|r| !r.is_empty()) {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
+        let mut fds = [PollFd::new(fd, PollFlags::POLLOUT)];
+        match poll(&mut fds, timeout) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(_) => break,
+        }
+        let chunk = rest.get(..libc::PIPE_BUF).unwrap_or(rest);
+        match nix::unistd::write(fd, chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                written += n;
+                // past the deadline, only what goes in at once: a reader that trickles must not extend the call
+                if wait.is_zero() && n < chunk.len() {
+                    break;
+                }
+            }
+            Err(nix::errno::Errno::EINTR) if !wait.is_zero() => {}
+            // a terminal can report room and have none, or another writer of the same pipe took it
+            Err(nix::errno::Errno::EAGAIN) if !wait.is_zero() => {
+                std::thread::sleep(wait.min(Duration::from_millis(10)));
+            }
+            Err(_) => break,
+        }
+    }
+    written
+}
 
 #[derive(Default)]
 pub(crate) struct StreamState {
@@ -72,7 +153,7 @@ fn write_regular(fd: BorrowedFd<'_>, data: &[u8]) -> usize {
 
 /// Writes a whole line. A regular file takes it at once; anything else is waited for until `deadline` at most,
 /// and loses the line, or the end of it, after that: then the answer is `false`.
-pub(crate) fn write_line(
+fn write_line(
     fd: BorrowedFd<'_>,
     state: &Mutex<StreamState>,
     line: &[u8],
@@ -110,10 +191,10 @@ pub(crate) fn write_line(
     } else {
         deadline
     };
-    if state.cut && sys::write_before(fd, b"\n", deadline) == 1 {
+    if state.cut && write_before(fd, b"\n", deadline) == 1 {
         state.cut = false;
     }
-    let written = sys::write_before(fd, line, deadline);
+    let written = write_before(fd, line, deadline);
     state.stalled = written < line.len();
     if written > 0 {
         state.cut = state.stalled;
@@ -130,7 +211,7 @@ fn copy(stream: Stream, before: Option<&LogFile>) -> io::Result<File> {
     if let Some(before) = before {
         return before.file.try_clone();
     }
-    let copied = match sys::given_stderr() {
+    let copied = match given_stderr() {
         Some(given) => given.try_clone()?,
         None => io::stderr().as_fd().try_clone_to_owned()?,
     };
@@ -162,8 +243,13 @@ impl LogFile {
         })
     }
 
-    pub(crate) fn stream(&self) -> Option<Stream> {
-        self.stream
+    /// It is the stderr that the process was started with.
+    pub(crate) fn is_given_stderr(&self) -> bool {
+        self.stream == Some(Stream::Error)
+    }
+
+    pub(crate) fn is_output_of_process(&self) -> bool {
+        self.stream.is_some()
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -175,77 +261,9 @@ impl LogFile {
     }
 }
 
-/// A datagram socket: the journal or syslog.
-pub(crate) struct Datagrams {
-    socket: UnixDatagram,
-    path: PathBuf,
-    stalled: AtomicBool,
-}
-
-impl Datagrams {
-    pub(crate) fn connect(path: &Path) -> io::Result<Self> {
-        let socket = UnixDatagram::unbound()?;
-        socket.connect(path)?;
-        socket.set_write_timeout(Some(sys::STALL))?;
-        Ok(Self {
-            socket,
-            path: path.to_path_buf(),
-            stalled: AtomicBool::new(false),
-        })
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn try_send(&self, data: &[u8], large_in_memfd: bool) -> io::Result<()> {
-        let wait = !self.stalled.load(Ordering::Relaxed);
-        match sys::send_datagram(&self.socket, data, wait) {
-            Err(e) if large_in_memfd && e.raw_os_error() == Some(libc::EMSGSIZE) => {
-                sys::send_memfd(&self.socket, data, wait)
-            }
-            other => other,
-        }
-    }
-
-    /// False when the message did not get through.
-    pub(crate) fn send(&self, data: &[u8], large_in_memfd: bool) -> bool {
-        let mut result = self.try_send(data, large_in_memfd);
-        // the receiver was restarted
-        if result.as_ref().is_err_and(|e| {
-            matches!(
-                e.kind(),
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotConnected
-            )
-        }) && self.socket.connect(&self.path).is_ok()
-        {
-            result = self.try_send(data, large_in_memfd);
-        }
-        let stalled = result
-            .as_ref()
-            .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock);
-        self.stalled.store(stalled, Ordering::Relaxed);
-        result.is_ok()
-    }
-}
-
-/// The journal of the `netdata` namespace wins over the default one, and the host's over the container's.
-pub(crate) fn find_journal(host_prefix: &str, wanted: Option<&Path>) -> Option<Datagrams> {
-    let is_socket = |p: &Path| p.metadata().is_ok_and(|m| m.file_type().is_socket());
-    let mut prefixes = vec![""];
-    if !host_prefix.is_empty() {
-        prefixes.insert(0, host_prefix);
-    }
-    let searched = prefixes.iter().flat_map(|prefix| {
-        ["journal.netdata", "journal"]
-            .map(|dir| PathBuf::from(format!("{prefix}/run/systemd/{dir}/socket")))
-    });
-    wanted
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(searched)
-        .filter(|p| is_socket(p))
-        .find_map(|p| Datagrams::connect(&p).ok())
+/// For a child process.
+pub(crate) fn copy_of_stderr() -> io::Result<File> {
+    Ok(io::stderr().as_fd().try_clone_to_owned()?.into())
 }
 
 /// The file, pipe or terminal behind stderr, for messages.
@@ -265,7 +283,7 @@ pub(crate) fn write_given_stderr(
     line: &[u8],
     deadline: Instant,
 ) -> bool {
-    match sys::given_stderr() {
+    match given_stderr() {
         Some(fd) => write_line(fd.as_fd(), state, line, deadline),
         None => write_stderr(state, line, deadline),
     }

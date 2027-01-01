@@ -18,13 +18,14 @@ fn parse(source: Source, setting: &str) -> (SourceConfig, Vec<String>) {
 #[test]
 fn outputs() {
     let file = |p: &str| Output::File(PathBuf::from(p));
+    let service = |name| Output::Service(Service::from_name(name).unwrap());
     for (setting, output) in [
         ("", Output::Off),
         ("none", Output::Off),
         ("off", Output::Off),
         ("json@off", Output::Off),
-        ("journal", Output::Journal),
-        ("syslog", Output::Syslog),
+        ("journal", service("journal")),
+        ("syslog", service("syslog")),
         ("stderr", Output::Stderr),
         ("stdout", Output::Stdout),
         ("system", Output::Stdout),
@@ -32,6 +33,7 @@ fn outputs() {
         ("/var/log/x.log", file("/var/log/x.log")),
         // the last '@' splits
         ("json,level=err@/a@b", file("b")),
+        (r"json@D:\logs\x.log", file(r"D:\logs\x.log")),
     ] {
         assert_eq!(parse(Source::Daemon, setting).0.output, output, "{setting}");
     }
@@ -94,6 +96,7 @@ fn the_level_of_the_section_applies_to_every_source() {
     assert_eq!(config.source(Source::Access).level, Priority::Debug);
 }
 
+#[cfg(unix)]
 #[test]
 fn defaults_follow_the_journal() {
     let s = Settings::defaults("/l", true, None);
@@ -104,6 +107,28 @@ fn defaults_follow_the_journal() {
     assert_eq!(s.access, "/l/access.log");
     let s = Settings::defaults("/l", false, None);
     assert_eq!(s.daemon, "/l/daemon.log");
+}
+
+#[cfg(windows)]
+#[test]
+fn everything_goes_to_the_event_log() {
+    let s = Settings::defaults(r"C:\l", false, None);
+    for output in [s.daemon, s.collector, s.access, s.health, s.aclk] {
+        assert_eq!(output, "etw");
+    }
+    let of_plugin = |method: Option<&str>| {
+        let method = method.map(str::to_owned);
+        let variable = |name: &str| (name == "NETDATA_LOG_METHOD").then(|| method.clone())?;
+        Settings::of_plugin(variable, false).collector
+    };
+    assert_eq!(of_plugin(None), "etw");
+    assert_eq!(of_plugin(Some("stderr")), "stderr");
+    assert_eq!(of_plugin(Some("other")), "stderr");
+    for setting in ["etw", "wel", "etw@wel", "json@etw"] {
+        let (config, errors) = parse(Source::Access, setting);
+        assert_eq!(config.output, Output::Service(Service::EventLog));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }
 
 #[test]
@@ -119,7 +144,7 @@ fn facilities() {
         let f = Facility::from_name(name);
         assert_eq!((f.code(), f.name()), (code, name));
     }
-    for (name, _) in nd_sys::unix::SYSLOG_FACILITIES {
+    for (name, _) in system::SYSLOG_FACILITIES {
         let facility = Facility::from_name(name);
         assert_eq!(Facility::from_name(facility.name()), facility);
     }

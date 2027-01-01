@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A record as a logfmt line, a JSON line or a journal datagram.
+//! A record as a logfmt line or a JSON line.
 
+use nd_text::datetime::rfc3339;
 use nd_text::json::escape_into;
 use nd_text::number::{print_f64, print_i64, print_u64};
-use nd_text::{datetime, datetime::rfc3339};
 
 use crate::field::{Kind, Record, Value};
 use crate::types::Priority;
@@ -31,7 +31,7 @@ fn number(value: &Value) -> Option<u64> {
     }
 }
 
-fn raw(out: &mut Vec<u8>, value: &Value) {
+pub(crate) fn raw(out: &mut Vec<u8>, value: &Value) {
     match value {
         Value::Text(t) => out.extend_from_slice(t.as_bytes()),
         Value::Unsigned(n) => print_u64(out, *n),
@@ -57,6 +57,24 @@ fn escape(out: &mut Vec<u8>, text: &[u8]) {
     }
 }
 
+/// Appends a value as people read it: a date, the name of a priority, an error with its description. `false` when there is
+/// nothing to show.
+pub(crate) fn readable(out: &mut Vec<u8>, kind: Kind, value: &Value) -> bool {
+    match (kind, number(value)) {
+        (Kind::Time, Some(0)) => return false,
+        (Kind::Time, Some(ut)) => out.extend_from_slice(rfc3339(ut, 3, false).as_bytes()),
+        (Kind::Priority, Some(n)) => {
+            out.extend_from_slice(Priority::from_number(n).name().as_bytes());
+        }
+        (Kind::Errno, Some(n)) => match i64::try_from(n).ok().and_then(errno_field) {
+            Some(errno) => out.extend_from_slice(errno.as_bytes()),
+            None => return false,
+        },
+        _ => raw(out, value),
+    }
+    true
+}
+
 /// One line, without the newline.
 pub(crate) fn logfmt(record: &Record) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
@@ -64,19 +82,8 @@ pub(crate) fn logfmt(record: &Record) -> Vec<u8> {
     for (key, value) in record.iter() {
         let Some(name) = key.name else { continue };
         text.clear();
-        match (key.kind, number(value)) {
-            (Kind::Time, Some(0)) => continue,
-            (Kind::Time, Some(ut)) => {
-                text.extend_from_slice(rfc3339(ut, 3, false).as_bytes());
-            }
-            (Kind::Priority, Some(n)) => {
-                text.extend_from_slice(Priority::from_number(n).name().as_bytes());
-            }
-            (Kind::Errno, Some(n)) => match i64::try_from(n).ok().and_then(errno_field) {
-                Some(errno) => text.extend_from_slice(errno.as_bytes()),
-                None => continue,
-            },
-            _ => raw(&mut text, value),
+        if !readable(&mut text, key.kind, value) {
+            continue;
         }
         if !out.is_empty() {
             out.push(b' ');
@@ -118,42 +125,4 @@ pub(crate) fn json(record: &Record) -> Vec<u8> {
     }
     out.push(b'}');
     out
-}
-
-/// The native protocol of the journal.
-pub(crate) fn journal(record: &Record) -> Vec<u8> {
-    let mut out = Vec::with_capacity(512);
-    let mut text = Vec::new();
-    for (key, value) in record.iter() {
-        let Some(name) = key.journal else { continue };
-        text.clear();
-        raw(&mut text, value);
-        out.extend_from_slice(name.as_bytes());
-        if text.contains(&b'\n') {
-            // a value with newlines is sent with its length
-            out.push(b'\n');
-            out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-        } else {
-            out.push(b'=');
-        }
-        out.extend_from_slice(&text);
-        out.push(b'\n');
-    }
-    out
-}
-
-/// `Mmm dd hh:mm:ss` in local time, the date of a syslog message.
-pub(crate) fn syslog_date(usec: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let iso = datetime::rfc3339(usec, 0, false);
-    let part = |range| iso.get(range).unwrap_or_default();
-    let month = part(5..7)
-        .parse::<usize>()
-        .ok()
-        .and_then(|m| MONTHS.get(m.checked_sub(1)?))
-        .unwrap_or(&"Jan");
-    let day: u32 = part(8..10).parse().unwrap_or(1);
-    format!("{month} {day:>2} {}", part(11..19))
 }

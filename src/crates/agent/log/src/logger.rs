@@ -2,15 +2,16 @@
 //! The `tracing` layer: it gathers the fields of an event and of its spans and writes them to their source.
 
 use std::cell::Cell;
+use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd as _, OwnedFd};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::LocalKey;
 use std::time::Instant;
 
-use nd_files::{Owner, Stream};
+#[cfg(unix)]
+use nd_files::Owner;
 use nd_text::uuid::{Uuid, unparse_lower_compact};
 use tracing::field::{Field as TracingField, Visit};
 use tracing::span::{Attributes, Id, Record as SpanRecord};
@@ -24,10 +25,10 @@ use crate::config::{Config, Output, Settings};
 use crate::fatal::{self, Fatal};
 use crate::field::{Collect, Field, Record, UNLIMITED, Value};
 use crate::flood::Window;
-use crate::queue::{OF_PROCESS, Queue, Queues, Work};
-use crate::sink::{self, Datagrams, LogFile, StreamState, find_journal};
+use crate::format;
+use crate::queue::{OF_PROCESS, Queue, Queues, STALL, Work};
+use crate::system::{self, Connection, LogFile, StreamState};
 use crate::types::{Format, Priority, Source, msgid};
-use crate::{format, sys};
 
 type Hook = Box<dyn Fn(&Fatal) + Send + Sync>;
 
@@ -36,9 +37,7 @@ enum Sink {
     Stderr,
     Stdout,
     File(Arc<LogFile>),
-    Journal(Arc<Datagrams>),
-    /// Without a syslog socket, lines go to stderr.
-    Syslog(Option<Arc<Datagrams>>),
+    Service(Arc<Connection>),
 }
 
 /// The configuration and what it opened.
@@ -59,13 +58,19 @@ impl State {
         }
     }
 
-    /// Opens the outputs. A file that cannot be opened is replaced by stderr, and reported.
+    /// Opens the outputs. A file that cannot be opened is replaced by stderr, and reported. A service that is not there is
+    /// replaced by stderr too.
     /// `before` is a log that goes to the stderr of the start.
-    fn open(config: Config, user: Option<u32>, before: Option<&LogFile>) -> (Self, Vec<String>) {
+    fn open(
+        config: Config,
+        program: &str,
+        user: Option<u32>,
+        before: Option<&LogFile>,
+    ) -> (Self, Vec<String>) {
         let mut errors = Vec::new();
         let mut failed = Vec::new();
-        let mut journal: Option<Option<Arc<Datagrams>>> = None;
-        let mut syslog: Option<Option<Arc<Datagrams>>> = None;
+        // the sources share one connection to a service
+        let mut connections = Vec::new();
         let sinks = Source::ALL.map(|source| match &config.source(source).output {
             Output::Off => Sink::Off,
             Output::Stderr => Sink::Stderr,
@@ -77,31 +82,30 @@ impl State {
                     Sink::Stderr
                 }
             },
-            Output::Journal => journal
-                .get_or_insert_with(|| {
-                    find_journal(&config.host_prefix, config.journal_socket.as_deref())
-                        .map(Arc::new)
-                })
-                .clone()
-                .map_or(Sink::Stderr, Sink::Journal),
-            Output::Syslog => Sink::Syslog(
-                syslog
-                    .get_or_insert_with(|| {
-                        Datagrams::connect(&config.syslog_socket).ok().map(Arc::new)
-                    })
-                    .clone(),
-            ),
+            Output::Service(service) => {
+                let known = connections.iter().find(|(known, _)| known == service);
+                let connection = match known {
+                    Some((_, connection)) => Option::clone(connection),
+                    None => {
+                        let new = Connection::open(*service, &config, program, &mut errors);
+                        let new = new.map(Arc::new);
+                        connections.push((*service, new.clone()));
+                        new
+                    }
+                };
+                connection.map_or(Sink::Stderr, Sink::Service)
+            }
         });
         let state = Self { config, sinks };
-        if state.config.redirect_stderr
+        if state.config.settings.redirect_stderr
             && let Sink::File(file) = state.sink(Source::Collector)
-            && let Err(e) = sys::redirect_stderr(file.file().as_fd())
+            && let Err(e) = system::redirect_stderr(file)
         {
             errors.push(format!("Cannot redirect stderr to the collector log: {e}"));
         }
         // only now stderr is where it stays
         errors.extend(failed.into_iter().map(|why| {
-            let stderr = sink::name_of_stderr();
+            let stderr = system::name_of_stderr();
             format!("{why} Falling back to stderr, which leads to '{stderr}'.")
         }));
         (state, errors)
@@ -210,7 +214,7 @@ impl Logger {
     ///
     /// `program` is the `comm` field; [`crate::invocation_id`] gives the second argument.
     pub fn new(program: &str, invocation_id: Uuid) -> Self {
-        let (state, _) = State::open(Config::early(), None, None);
+        let (state, _) = State::open(Config::early(), program, None, None);
         Self(Arc::new(Inner {
             program: program.to_owned(),
             invocation_id: unparse_lower_compact(&invocation_id),
@@ -255,7 +259,7 @@ impl Logger {
                     logger.write_all_of(if files { &queues.files } else { &queues.others })
                 })?;
         }
-        if OF_PROCESS.set(queues.clone()).is_ok() && !sys::at_exit(flush_at_exit) {
+        if OF_PROCESS.set(queues.clone()).is_ok() && !nd_sys::at_exit(flush_at_exit) {
             self.report(vec![
                 "The last lines before an exit may be lost.".to_owned(),
             ]);
@@ -271,7 +275,7 @@ impl Logger {
     }
 
     /// Adds a finished line, newline included, to the collector log, or to stderr when that is no file: for plugins
-    /// that format their own lines.
+    /// that format their own lines. The event log of Windows takes it as the message of an event.
     pub fn collector_line(&self, line: Vec<u8>) {
         let state = self.state();
         match self.0.queues.get() {
@@ -327,9 +331,14 @@ impl Logger {
     pub fn child_env(&self) -> Vec<(&'static str, String)> {
         let state = self.state();
         let collector = state.config.source(Source::Collector);
-        let (method, format) = match collector.output.plugin_method() {
-            Some(method) => (method, collector.format),
-            None => ("stderr", Format::Logfmt),
+        let connection = match state.sink(Source::Collector) {
+            Sink::Service(connection) => Some(connection.as_ref()),
+            _ => None,
+        };
+        let (method, format) = match &collector.output {
+            Output::Service(service) => (service.plugin_method(connection), collector.format),
+            Output::Stderr => ("stderr", collector.format),
+            _ => ("stderr", Format::Logfmt),
         };
         let mut env = vec![
             ("NETDATA_INVOCATION_ID", self.0.invocation_id.clone()),
@@ -349,32 +358,28 @@ impl Logger {
                 state.config.flood.logs.to_string(),
             ),
         ];
-        if let Sink::Journal(journal) = state.sink(Source::Collector) {
-            env.push((
-                "NETDATA_SYSTEMD_JOURNAL_PATH",
-                journal.path().display().to_string(),
-            ));
-        }
+        env.extend(connection.and_then(Connection::variable));
         env
     }
 
     /// What a child process gets as its stderr: the collector log when it is a file, else the stderr of the daemon.
-    pub fn child_stderr(&self) -> io::Result<OwnedFd> {
+    pub fn child_stderr(&self) -> io::Result<File> {
         match self.state().sink(Source::Collector) {
-            Sink::File(file) => Ok(file.file().try_clone()?.into()),
-            _ => io::stderr().as_fd().try_clone_to_owned(),
+            Sink::File(file) => file.file().try_clone(),
+            _ => system::copy_of_stderr(),
         }
     }
 
     /// Gives the log files to the user the daemon is about to become. An output that the process was started with stays
     /// whose it is.
+    #[cfg(unix)]
     pub fn chown(&self, owner: Owner) {
         let state = self.state();
         for source in Source::ALL {
             let Sink::File(file) = state.sink(source) else {
                 continue;
             };
-            if file.stream().is_some() {
+            if file.is_output_of_process() {
                 continue;
             }
             if let Err(e) = nd_files::give(file.file(), owner) {
@@ -398,10 +403,10 @@ impl Logger {
         let user = Some(self.0.user.load(Ordering::Relaxed)).filter(|uid| *uid != 0);
         let now = self.state();
         let before = now.sinks.iter().find_map(|sink| match sink {
-            Sink::File(file) if file.stream() == Some(Stream::Error) => Some(file.as_ref()),
+            Sink::File(file) if file.is_given_stderr() => Some(file.as_ref()),
             _ => None,
         });
-        let (state, errors) = State::open(config, user, before);
+        let (state, errors) = State::open(config, &self.0.program, user, before);
         let most_verbose = Source::ALL
             .iter()
             .map(|s| state.config.source(*s).level.number())
@@ -427,7 +432,7 @@ impl Logger {
         record.number(Field::Level, priority.number().into());
         self.origin(&mut record);
         record.text(Field::Msg, message);
-        let deadline = Instant::now() + sys::STALL;
+        let deadline = Instant::now() + STALL;
         self.submit(&state, source, priority, record, deadline);
     }
 
@@ -453,7 +458,7 @@ impl Logger {
     /// Who is logging.
     fn origin(&self, record: &mut Record) {
         record.text(Field::InvocationId, self.0.invocation_id.as_str());
-        record.number(Field::Tid, sys::thread_id());
+        record.number(Field::Tid, nd_sys::thread_id());
         if let Some(name) = std::thread::current().name() {
             record.text(Field::Thread, name);
         }
@@ -517,7 +522,7 @@ impl Logger {
                 priority,
                 record,
             } => {
-                let deadline = Instant::now() + sys::STALL;
+                let deadline = Instant::now() + STALL;
                 self.write(&state, source, priority, &record.into(), deadline)
             }
         }
@@ -538,18 +543,37 @@ impl Logger {
                     "LOG QUEUE: {lost} lines of this log were lost, because its output was too slow or had no room."
                 ),
             );
-            let deadline = Instant::now() + sys::STALL;
+            let deadline = Instant::now() + STALL;
             if !self.write(&self.state(), source, Priority::Warning, &record, deadline) {
                 queue.lose(source, lost);
             }
         }
     }
 
+    /// A finished line of a plugin as the message of a record, which has the level that the line says.
+    fn record_of(&self, line: &[u8]) -> (Priority, Record) {
+        let line = String::from_utf8_lossy(line.trim_ascii_end());
+        let priority = line
+            .split(' ')
+            .take_while(|word| !word.starts_with("msg="))
+            .find_map(|word| word.strip_prefix("level="))
+            .map_or(Priority::Warning, Priority::from_name);
+        let mut record = self.head(Source::Collector);
+        record.number(Field::Level, priority.number().into());
+        record.text(Field::InvocationId, self.0.invocation_id.as_str());
+        record.text(Field::Msg, line);
+        (priority, record)
+    }
+
     fn write_raw(&self, state: &State, line: &[u8]) -> bool {
-        let deadline = Instant::now() + sys::STALL;
+        let deadline = Instant::now() + STALL;
         match state.sink(Source::Collector) {
             Sink::File(file) => file.write(line, deadline),
-            _ => sink::write_stderr(&self.0.stderr, line, deadline),
+            Sink::Service(_) if system::SERVICE_TAKES_LINES => {
+                let (priority, record) = self.record_of(line);
+                self.write(state, Source::Collector, priority, &record, deadline)
+            }
+            _ => system::write_stderr(&self.0.stderr, line, deadline),
         }
     }
 
@@ -574,37 +598,20 @@ impl Logger {
         let format = state.config.source(source).format;
         match state.sink(source) {
             Sink::Off => true,
-            Sink::Stderr => sink::write_stderr(&self.0.stderr, &line(format), deadline),
-            Sink::Stdout => sink::write_stdout(&self.0.stdout, &line(format), deadline),
+            Sink::Stderr => system::write_stderr(&self.0.stderr, &line(format), deadline),
+            Sink::Stdout => system::write_stdout(&self.0.stdout, &line(format), deadline),
             Sink::File(file) => {
                 let line = line(format);
                 let written = file.write(&line, deadline);
                 // why the daemon ends must be read somewhere, also with a full disk
                 if !written && source == Source::Daemon && priority <= Priority::Alert {
-                    sink::write_given_stderr(&self.0.stderr, &line, deadline);
+                    system::write_given_stderr(&self.0.stderr, &line, deadline);
                 }
                 written
             }
-            Sink::Journal(journal) => {
-                journal.send(&format::journal(record), true)
-                    || sink::write_stderr(&self.0.stderr, &line(format), deadline)
-            }
-            Sink::Syslog(socket) => {
-                let logged = match record.get(Field::Time) {
-                    Some(Value::Unsigned(time)) => *time,
-                    _ => nd_base::now_us(),
-                };
-                let mut message = format!(
-                    "<{}>{} {}[{}]: ",
-                    u32::from(state.config.facility.code()) * 8 + u32::from(priority.number()),
-                    format::syslog_date(logged),
-                    self.0.program,
-                    std::process::id()
-                )
-                .into_bytes();
-                message.extend(format::logfmt(record));
-                socket.as_ref().is_some_and(|s| s.send(&message, false))
-                    || sink::write_stderr(&self.0.stderr, &line(format), deadline)
+            Sink::Service(connection) => {
+                connection.write(source, priority, record, deadline)
+                    || system::write_stderr(&self.0.stderr, &line(format), deadline)
             }
         }
     }
@@ -685,8 +692,8 @@ impl Logger {
         let record = self.compose(meta, source, priority, &context, fields, route.fatal);
         let mut line = format::logfmt(&record);
         line.push(b'\n');
-        let deadline = Instant::now() + sys::STALL;
-        sink::write_stderr(&Default::default(), &line, deadline);
+        let deadline = Instant::now() + STALL;
+        system::write_stderr(&Default::default(), &line, deadline);
         if route.fatal {
             fatal::logged();
         }
@@ -750,7 +757,7 @@ impl Logger {
             self.compose(meta, source, priority, &spans, fields, route.fatal)
         });
         // one for the whole call, however many lines and outputs it takes
-        let deadline = Instant::now() + sys::STALL;
+        let deadline = Instant::now() + STALL;
 
         let mut fatal_error = None;
         if let Some(record) = record {

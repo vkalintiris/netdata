@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The lines that writers of their own write: no caller waits, and nothing is lost at the end of the process.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::fs::{OpenOptions, read_to_string, rename};

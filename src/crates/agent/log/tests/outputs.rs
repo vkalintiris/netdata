@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The journal and syslog sockets, the environment of plugins, and outputs that do not work.
 
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sources, priorities, formats and message ids, with the names users write and filter on.
 
+use crate::system::SYSLOG_FACILITIES;
+
 /// The log a record belongs to. Each has its own output, format and level.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Source {
@@ -152,7 +154,7 @@ impl Default for Facility {
 impl Facility {
     /// Anything unknown is `daemon`.
     pub fn from_name(name: &str) -> Self {
-        let mut of_system = nd_sys::unix::SYSLOG_FACILITIES.iter();
+        let mut of_system = SYSLOG_FACILITIES.iter();
         if let Some((_, code)) = of_system.find(|(n, _)| *n == name) {
             return Self(*code);
         }
@@ -169,7 +171,7 @@ impl Facility {
         let code = usize::from(self.0);
         let index = match code {
             12..16 => {
-                let mut of_system = nd_sys::unix::SYSLOG_FACILITIES.iter();
+                let mut of_system = SYSLOG_FACILITIES.iter();
                 let found = of_system.find(|(_, code)| *code == self.0);
                 return found.map_or("daemon", |(name, _)| name);
             }
@@ -180,6 +182,10 @@ impl Facility {
     }
 
     /// The facility part of a syslog priority value.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only Unix has syslog, the tests are for all")
+    )]
     pub(crate) fn code(self) -> u8 {
         self.0
     }

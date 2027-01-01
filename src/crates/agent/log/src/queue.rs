@@ -16,6 +16,9 @@ const LIMIT: usize = 8 << 20;
 /// Losses are told when this much waits at most: at the limit itself there would be a notice for every line.
 const RELIEVED: usize = LIMIT / 4;
 
+/// How long one line may wait for an output that does not take data.
+pub(crate) const STALL: Duration = Duration::from_secs(1);
+
 /// How long the end of the process waits for the lines that are not written yet.
 pub(crate) const FLUSH: Duration = Duration::from_secs(5);
 

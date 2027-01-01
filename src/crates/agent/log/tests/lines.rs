@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{lines, logger, objects, settings};
+use common::{ERROR, lines, logger, objects, settings};
 use nd_log::msgid;
 use tracing::field::Empty;
 
@@ -118,6 +118,7 @@ fn utc() -> bool {
     nd_text::datetime::rfc3339(0, 0, false).starts_with("1970-01-01T00:00:00")
 }
 
+#[cfg_attr(windows, ignore = "the texts of errors are those of Unix")]
 #[test]
 fn logfmt_lines_are_those_of_c() {
     let dir = tempfile::tempdir().unwrap();
@@ -151,6 +152,7 @@ fn logfmt_lines_are_those_of_c() {
     }
 }
 
+#[cfg_attr(windows, ignore = "the texts of errors are those of Unix")]
 #[test]
 fn json_lines_are_those_of_c() {
     let dir = tempfile::tempdir().unwrap();
@@ -385,14 +387,17 @@ fn errno_zero_is_no_errno() {
     let daemon = lines(dir.path().join("daemon.log"));
     assert_eq!(daemon.len(), 4, "{daemon:?}");
     assert!(
-        daemon[..3].iter().all(|l| !l.contains("errno")),
+        daemon[..3].iter().all(|l| !l.contains(ERROR.0)),
         "{daemon:?}"
     );
-    assert!(daemon[3].contains(r#"errno="2, "#), "{daemon:?}");
+    assert!(
+        daemon[3].contains(&format!("{}=\"2, ", ERROR.0)),
+        "{daemon:?}"
+    );
     let health = objects(dir.path().join("health.log"));
     assert_eq!(health.len(), 3, "{health:?}");
     assert!(
-        health.iter().all(|l| l.get("errno").is_none()),
+        health.iter().all(|l| l.get(ERROR.0).is_none()),
         "{health:?}"
     );
 }

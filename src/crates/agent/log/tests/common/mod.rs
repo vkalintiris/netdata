@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 
 use nd_log::{Logger, Settings, invocation_id};
 
+/// How a line shows an error of the system: its key, and number 1 with its text.
+#[cfg(unix)]
+pub const ERROR: (&str, &str) = ("errno", "1, Operation not permitted");
+#[cfg(windows)]
+pub const ERROR: (&str, &str) = ("winerror", "1, Incorrect function.");
+
 pub const INVOCATION: &str = "0123456789abcdef0123456789abcdef";
 
 pub fn logger() -> Logger {

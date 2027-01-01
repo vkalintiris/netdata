@@ -5,6 +5,7 @@ use std::fmt::{self, Write as _};
 
 use nd_text::uuid;
 
+use crate::system::ERROR_NAMES;
 use crate::types::Source;
 
 /// How a value is normalised and printed.
@@ -15,7 +16,7 @@ pub(crate) enum Kind {
     Uuid,
     /// Microseconds since the epoch: a date in logfmt, left out there when zero.
     Time,
-    /// An `errno` value: logfmt adds its description.
+    /// The number of an error of the system: logfmt adds its description.
     Errno,
     Priority,
 }
@@ -24,6 +25,7 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy)]
 pub(crate) struct Key {
     pub(crate) name: Option<&'static str>,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix has a journal"))]
     pub(crate) journal: Option<&'static str>,
     pub(crate) kind: Kind,
 }
@@ -52,7 +54,7 @@ fields! {
     Comm: Some("comm"), Some("SYSLOG_IDENTIFIER"), Plain;
     Source: Some("source"), Some("ND_LOG_SOURCE"), Plain;
     Level: Some("level"), Some("PRIORITY"), Priority;
-    Errno: Some("errno"), Some("ERRNO"), Errno;
+    Errno: Some(ERROR_NAMES.0), Some(ERROR_NAMES.1), Errno;
     InvocationId: None, Some("INVOCATION_ID"), Uuid;
     CodeLine: None, Some("CODE_LINE"), Plain;
     CodeFile: None, Some("CODE_FILE"), Plain;
@@ -116,6 +118,8 @@ fields! {
 impl Field {
     /// The field a `tracing` field name sets. The other fields are added by the logger itself.
     pub(crate) fn settable(name: &str) -> Option<Self> {
+        // whatever its key is in the logs of this system
+        let name = if name == "errno" { ERROR_NAMES.0 } else { name };
         let field = FIELDS
             .iter()
             .copied()
