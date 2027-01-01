@@ -2890,6 +2890,7 @@ version = "0.1.3"
 dependencies = [
  "memchr",
  "nd-config",
+ "nd-text",
  "nix",
  "pcre2",
  "serde",

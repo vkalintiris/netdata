@@ -2,7 +2,9 @@
 //! The destination that the environment of Netdata names, on Windows: the event log, else stderr. `output.rs` is
 //! that of Unix.
 
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
+
+use nd_text::console::ConsoleSafe;
 
 use super::Record;
 use super::fields::Priority;
@@ -63,6 +65,8 @@ impl Output {
         };
         line.push(b'\n');
         // one write, so that lines of concurrent scripts do not mix
-        let _ = std::io::stderr().write_all(&line);
+        let stderr = std::io::stderr();
+        let is_console = stderr.is_terminal();
+        let _ = ConsoleSafe::new(stderr, is_console).write_all(&line);
     }
 }

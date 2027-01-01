@@ -4,7 +4,8 @@
 //!
 //! [`fields`] is the list of fields, [`format`] writes them, [`output`] delivers, [`flood`] limits.
 //!
-//! The logger of the daemon (`nd-log`) knows the same fields and formats, but cannot be given fields by name.
+//! The logger of the daemon (`nd-log`) knows the same fields and formats, but takes fields by name only for the
+//! event log of Windows.
 
 mod fields;
 mod flood;

@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod console;
 mod cstr;
 pub mod datetime;
 pub mod duration;

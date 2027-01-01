@@ -71,7 +71,7 @@ fn main() -> ExitCode {
         }
     };
 
-    match job.run(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
+    match job.run(&mut std::io::stdin().lock(), &mut system::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
         // the reader of the output has gone away, where no signal ends the program for it
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::FAILURE,

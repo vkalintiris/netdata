@@ -23,6 +23,7 @@ nix = { workspace = true, features = ["signal"] }
 
 [target.'cfg(windows)'.dependencies]
 nd-config = { workspace = true }
+nd-text = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
