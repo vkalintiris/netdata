@@ -81,7 +81,7 @@ pub fn socket(bytes: &[u8]) -> Option<OpenSocket> {
         match family {
             AF_INET => Some(v4.into()),
             AF_INET6 if versions == INI_IPV4 => Some(v4.to_ipv6_mapped().into()),
-            AF_INET6 => Some(Ipv6Addr::from(field::<16>(bytes, at)?).into()),
+            AF_INET6 => Some(without_scope(field(bytes, at)?).into()),
             _ => None,
         }
     };
@@ -109,6 +109,18 @@ pub fn socket(bytes: &[u8]) -> Option<OpenSocket> {
         waiting: short(194)?,
         backlog: short(198)?,
     })
+}
+
+/// The kernel keeps the number of the interface in the third and fourth byte of an address that is only good on one link:
+/// it is no part of the address.
+fn without_scope(mut address: [u8; 16]) -> Ipv6Addr {
+    let [first, second, ..] = address;
+    let is_of_a_link = (first == 0xfe && second & 0xc0 == 0x80)
+        || (first == 0xff && matches!(second & 0x0f, 1 | 2));
+    if is_of_a_link {
+        address[2..4].fill(0);
+    }
+    address.into()
 }
 
 /// The arguments from the value of `KERN_PROCARGS2`, each with a zero at its end, and no more than `limit` bytes.
@@ -206,6 +218,22 @@ mod tests {
         assert_eq!(found.remote, Some(at("[::ffff:198.51.100.2]:5000")));
         assert_eq!(found.v6_only, None);
         assert_eq!((found.received, found.to_send), (3, 4));
+    }
+
+    #[test]
+    fn an_address_of_a_link_has_no_number_of_its_interface() {
+        for (kept, shown) in [
+            ("fe80:c::1", "fe80::1"),
+            ("ff02:4::fb", "ff02::fb"),
+            ("ff01:4::1", "ff01::1"),
+            ("fd00:4::1", "fd00:4::1"),
+            ("ff05:4::1", "ff05:4::1"),
+        ] {
+            let bytes = answer(2, 30, 2, &format!("[{kept}]:80"), &format!("[{kept}]:90"));
+            let found = socket(&bytes).unwrap();
+            assert_eq!(found.local, at(&format!("[{shown}]:80")), "{kept}");
+            assert_eq!(found.remote, Some(at(&format!("[{shown}]:90"))), "{kept}");
+        }
     }
 
     #[test]

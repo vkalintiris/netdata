@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::options::Mode;
+use crate::system;
 
 /// A column of a section that shows a column of the table as it is.
 pub fn direct(id: &str, label: &str, column: &str, cell: &str) -> Value {
@@ -171,21 +172,36 @@ fn side(
             }),
         ),
     };
+    let mut shown = vec![
+        opposite_actor(opposite),
+        json!({"id": "endpoint", "label": address, "projection": endpoint, "cell": "endpoint"}),
+        direct("protocol", "Protocol", "protocol", "badge"),
+        direct("state", "State", "state", "badge"),
+        direct("sockets", "Sockets", "socket_count", "number"),
+    ];
+    if system::TCP_MEASURED {
+        shown.extend([
+            expanded(direct(
+                "retransmissions",
+                "Retransmissions",
+                "retransmissions",
+                "number",
+            )),
+            direct("rtt", "RTT max", "rtt_ms_max", "number"),
+            expanded(direct(
+                "recv_rtt",
+                "Receiver RTT max",
+                "recv_rtt_ms_max",
+                "number",
+            )),
+        ]);
+    }
     json!({
         "id": id,
         "label": label,
         "order": order,
         "source": source,
         "owner_filter": {"mode": "actor_column", "actor_column": own},
-        "columns": [
-            opposite_actor(opposite),
-            {"id": "endpoint", "label": address, "projection": endpoint, "cell": "endpoint"},
-            direct("protocol", "Protocol", "protocol", "badge"),
-            direct("state", "State", "state", "badge"),
-            direct("sockets", "Sockets", "socket_count", "number"),
-            expanded(direct("retransmissions", "Retransmissions", "retransmissions", "number")),
-            direct("rtt", "RTT max", "rtt_ms_max", "number"),
-            expanded(direct("recv_rtt", "Receiver RTT max", "recv_rtt_ms_max", "number")),
-        ],
+        "columns": shown,
     })
 }

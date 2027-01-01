@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     cgroup::{Cgroup, Orchestrator, Status},
     samples::{OWN_NAMESPACE, Sample, sockets},
-    schema,
+    schema, system,
 };
 
 fn host() -> Host {
@@ -223,4 +223,14 @@ fn a_late_answer_is_an_error() {
     let answer = finish(render(&found, &options, &limits));
     assert_eq!(answer.status, 504);
     schema::table().check(&serde_json::from_slice(&answer.body).unwrap());
+}
+
+#[test]
+fn what_the_system_does_not_measure_is_nowhere() {
+    for mode in ["aggregated", "detailed"] {
+        let answer = answer_to(&some_sockets(), &[mode]).to_string();
+        for name in ["retransmissions", "rtt_ms_max", "recv_rtt_ms_max"] {
+            assert_eq!(answer.contains(name), system::TCP_MEASURED, "{mode} {name}");
+        }
+    }
 }

@@ -7,13 +7,11 @@ use nd_text::fields::FieldOptions;
 
 use crate::table::{HIDDEN, VISIBLE};
 
-/// How the columns are shown with what the kernel measures on a socket: round trips and retransmissions. macOS does not
-/// tell them.
-pub const MEASURED: FieldOptions = if cfg!(target_os = "macos") {
-    HIDDEN
-} else {
-    VISIBLE
-};
+/// Whether the kernel tells what it measured on a TCP connection: round trips and retransmissions. macOS does not.
+pub const TCP_MEASURED: bool = !cfg!(target_os = "macos");
+
+/// How the columns with these numbers are shown.
+pub const MEASURED: FieldOptions = if TCP_MEASURED { VISIBLE } else { HIDDEN };
 
 /// How the columns of the queues of a socket are shown.
 pub const QUEUED: FieldOptions = VISIBLE;

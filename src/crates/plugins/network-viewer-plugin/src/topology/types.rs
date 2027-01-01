@@ -11,7 +11,7 @@ use super::{
     modal::{self, direct, expanded},
     options::{Grouping, Mode},
 };
-use crate::cgroup::FIELDS;
+use crate::{cgroup::FIELDS, system};
 
 /// The types that an actor may have when it is a container, a service or a user, with their names and icons.
 const GROUPS: [(&str, &str, &str); 20] = [
@@ -395,6 +395,12 @@ fn socket_link(label: &str, color: &str, distance: &str, is_scaled: bool) -> Val
         });
         presentation.insert("variable".into(), variable);
     }
+    let mut metrics = json!({"evidence_count": "sum", "socket_count": "sum"});
+    if let Some(metrics) = metrics.as_object_mut().filter(|_| system::TCP_MEASURED) {
+        metrics.insert("retransmissions".into(), "sum".into());
+        metrics.insert("rtt_ms_max".into(), "max".into());
+        metrics.insert("recv_rtt_ms_max".into(), "max".into());
+    }
     json!({
         "orientation": "directed",
         "direction_role": "dependency",
@@ -402,13 +408,7 @@ fn socket_link(label: &str, color: &str, distance: &str, is_scaled: bool) -> Val
         "aggregation": {
             "direction": "preserve",
             "evidence": "append",
-            "metrics": {
-                "evidence_count": "sum",
-                "socket_count": "sum",
-                "retransmissions": "sum",
-                "rtt_ms_max": "max",
-                "recv_rtt_ms_max": "max",
-            },
+            "metrics": metrics,
         },
         "evidence_types": ["socket"],
         "presentation": presentation,

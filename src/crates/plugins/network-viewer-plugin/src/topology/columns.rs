@@ -76,18 +76,24 @@ impl HasTotals for Evidence<'_> {
     }
 }
 
-/// The numbers of connections. Dashboards know these names: the types of links and modals have them too.
-fn totals<R: HasTotals>() -> [Column<R>; 4] {
-    [
-        sum("socket_count", |row: &R| Cell::Number(row.totals().sockets)),
-        sum("retransmissions", |row: &R| {
-            Cell::Number(row.totals().retransmissions)
-        }),
-        largest("rtt_ms_max", |row: &R| Cell::microseconds(row.totals().rtt)),
-        largest("recv_rtt_ms_max", |row: &R| {
-            Cell::microseconds(row.totals().receive_rtt)
-        }),
-    ]
+/// The numbers of connections. Dashboards know these names: the types of links and modals have them too. Where the
+/// system measures nothing, there are no columns for it, which would show zeros.
+fn totals<R: HasTotals>() -> Vec<Column<R>> {
+    let mut columns = vec![sum("socket_count", |row: &R| {
+        Cell::Number(row.totals().sockets)
+    })];
+    if system::TCP_MEASURED {
+        columns.extend([
+            sum("retransmissions", |row: &R| {
+                Cell::Number(row.totals().retransmissions)
+            }),
+            largest("rtt_ms_max", |row: &R| Cell::microseconds(row.totals().rtt)),
+            largest("recv_rtt_ms_max", |row: &R| {
+                Cell::microseconds(row.totals().receive_rtt)
+            }),
+        ]);
+    }
+    columns
 }
 
 trait HasPlacement {
