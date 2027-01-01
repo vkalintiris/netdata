@@ -133,13 +133,14 @@ impl Dmi {
         };
         let get = |value| field(value, 63);
         let product = get(V::ProductName);
+        let id = Some(get(V::ProductId)).filter(|id| !id.is_empty());
         Dmi {
             sys: Sys {
                 vendor: get(V::SystemVendor),
                 uuid: get(V::SystemUuid),
             },
             product: DmiProduct {
-                id: product.clone(),
+                id: id.unwrap_or_else(|| product.clone()),
                 name: product,
                 version: get(V::ProductVersion),
                 sku: get(V::ProductSku),

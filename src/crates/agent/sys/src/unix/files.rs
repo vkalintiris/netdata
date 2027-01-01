@@ -5,8 +5,10 @@ use std::io;
 use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
 use std::path::{Component, Path};
 
-use nix::fcntl::{FcntlArg, OFlag, fcntl, open, openat};
-use nix::sys::stat::{Mode, fstat};
+use nix::fcntl::{AT_FDCWD, FcntlArg, fcntl};
+use nix::sys::stat::FileStat;
+
+use crate::system::Pinned;
 
 /// Closes the descriptors from `first` to `last`.
 ///
@@ -56,7 +58,7 @@ pub fn set_close_on_exec(fd: i32) -> io::Result<()> {
 ///
 /// Fails on Linux older than 5.11.
 pub fn close_range_on_exec(first: u32, last: u32) -> io::Result<()> {
-    // the same on Linux and FreeBSD
+    // the same on Linux and FreeBSD, and ours on macOS
     const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
     // SAFETY: the call takes three integers and only changes a flag of descriptors; it closes nothing.
     match unsafe { crate::system::close_range(first, last, CLOSE_RANGE_CLOEXEC) } {
@@ -72,8 +74,8 @@ pub fn duplicate_above(fd: BorrowedFd<'_>, lowest: i32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
-/// Opens a directory whose path only root can change, with `O_PATH`: for programs that have more rights than their caller,
-/// who names it.
+/// Opens a directory whose path only root can change: for programs that have more rights than their caller, who names it.
+/// The descriptor serves to open what is in it, not to list it.
 ///
 /// All directories of the absolute path belong to root, nobody else can write to them, and none is a link. Each is
 /// checked on its own descriptor, and the next one is opened from that.
@@ -83,20 +85,20 @@ pub fn open_directory_of_root(path: &Path) -> Option<OwnedFd> {
 
 /// `root` stands for `/`.
 fn open_directory_of(owner: u32, root: &Path, path: &Path) -> Option<OwnedFd> {
-    let flags = OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_DIRECTORY;
-    let trusted = |directory: OwnedFd| {
-        let status = fstat(&directory).ok()?;
-        (status.st_uid == owner && status.st_mode & 0o022 == 0).then_some(directory)
+    let trusted = |(found, status): (Pinned, FileStat)| {
+        let is_directory = status.st_mode & libc::S_IFMT == libc::S_IFDIR;
+        let only_owner = status.st_uid == owner && status.st_mode & 0o022 == 0;
+        let is_trusted = is_directory && only_owner && !found.has_hidden_rights();
+        is_trusted.then(|| found.into_directory().ok())?
     };
     // without what `components()` leaves out: a slash or a dot at the end would make the kernel follow a link
     let mut parts = path.strip_prefix("/").ok()?.components();
-    let start = trusted(open(root, flags, Mode::empty()).ok()?)?;
+    let start = trusted(Pinned::at(AT_FDCWD, root).ok()?)?;
     parts.try_fold(start, |directory, part| {
         let Component::Normal(name) = part else {
             return None;
         };
-        let flags = flags | OFlag::O_NOFOLLOW;
-        trusted(openat(&directory, name, flags, Mode::empty()).ok()?)
+        trusted(Pinned::at(&directory, name).ok()?)
     })
 }
 

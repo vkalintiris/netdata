@@ -42,7 +42,7 @@ fn this_process_is_known() {
     drop(stop);
     assert!(other.join().unwrap());
     assert_eq!(name, "OTHER[1]");
-    assert!(seen.contains(&(u32::try_from(id).unwrap(), name)));
+    assert!(seen.contains(&(id, name)));
 
     let memory = memory_of_process();
     assert!(memory.resident.is_some_and(|bytes| bytes > 0));

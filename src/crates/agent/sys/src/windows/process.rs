@@ -186,7 +186,7 @@ pub fn threads(mut visit: impl FnMut(Thread<'_>)) {
         // SAFETY: the handle is open and may ask
         let name = unsafe { name_of(thread.as_raw_handle(), &mut name) };
         visit(Thread {
-            id,
+            id: id.into(),
             name,
             user,
             system,

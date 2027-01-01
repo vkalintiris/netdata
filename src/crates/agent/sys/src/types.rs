@@ -14,6 +14,8 @@ pub struct Memory {
 pub enum HardwareValue {
     SystemVendor,
     SystemUuid,
+    /// What the maker calls the model inside, where [`Self::ProductName`] is a name for people: only macOS has both.
+    ProductId,
     ProductName,
     ProductVersion,
     ProductSku,
@@ -54,7 +56,7 @@ pub struct ProcessMemory {
 /// A thread of this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thread<'a> {
-    pub id: u32,
+    pub id: u64,
     /// As much as the kernel keeps of it.
     pub name: &'a str,
     /// Microseconds of processor since its start, in user mode.

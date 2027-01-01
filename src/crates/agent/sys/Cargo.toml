@@ -13,6 +13,14 @@ workspace = true
 libc = { workspace = true }
 nix = { workspace = true, features = ["feature", "fs", "net", "process", "resource", "socket", "term", "time", "user"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# the walk over the stack; std has it, but offers it to no signal handler
+backtrace = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { workspace = true }
+objc2-io-kit = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Wdk_System_SystemInformation",
@@ -48,3 +56,6 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 socket2 = { workspace = true }
 tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["signal"] }

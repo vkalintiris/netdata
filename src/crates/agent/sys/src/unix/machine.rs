@@ -3,14 +3,15 @@
 
 use std::path::Path;
 
+pub use crate::system::system_is_shutting_down;
+
 /// The index of a network interface.
 pub fn interface_index(name: &str) -> Option<u32> {
     nix::net::if_::if_nametoindex(name).ok()
 }
 
-/// Whether the machine goes down. It reads the filesystem.
-pub fn system_is_shutting_down() -> bool {
-    let markers = crate::system::SHUTDOWN_MARKERS;
+/// Whether one of these files is there, which a system makes while it goes down.
+pub(crate) fn one_exists(markers: &[&str]) -> bool {
     markers.iter().any(|marker| Path::new(marker).exists())
 }
 

@@ -68,7 +68,7 @@ unsafe extern "C" fn call_below(
 /// # Safety
 ///
 /// `context` is the third argument of a signal handler with `SA_SIGINFO` that still runs. `walk` does not unwind.
-pub unsafe fn below_signal<F: FnMut()>(context: *mut c_void, mut walk: F) {
+pub(crate) unsafe fn below_signal<F: FnMut()>(context: *mut c_void, mut walk: F) {
     #[cfg(target_arch = "x86_64")]
     if !context.is_null() {
         unsafe extern "C" fn call<F: FnMut()>(walk: *mut c_void) {

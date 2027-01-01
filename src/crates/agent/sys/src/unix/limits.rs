@@ -17,10 +17,12 @@ fn limit(number: u64) -> rlim_t {
     rlim_t::try_from(number).unwrap_or(RLIM_INFINITY)
 }
 
-/// How many files the process may have open: what holds now, and to what it may be raised.
+/// How many files the process may have open: what holds now, and to what it may be raised. Where the kernel keeps to a lower
+/// number than it was asked for, it is that one.
 pub fn open_files_limits() -> io::Result<(u64, u64)> {
     let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE)?;
-    Ok((number(soft), number(hard)))
+    let most = crate::system::most_open_files();
+    Ok((number(soft).min(most), number(hard).min(most)))
 }
 
 pub fn set_open_files_limits(soft: u64, hard: u64) -> io::Result<()> {

@@ -93,7 +93,7 @@ pub(crate) struct Cpu {
 pub(crate) struct Process {
     source: Box<dyn Source>,
     /// The time of each thread at the last look.
-    threads: HashMap<u32, Cpu>,
+    threads: HashMap<u64, Cpu>,
     /// Totals of the kinds, which stay when their threads end.
     kinds: HashMap<&'static str, Cpu>,
 }

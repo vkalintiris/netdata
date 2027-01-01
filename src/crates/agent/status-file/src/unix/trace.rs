@@ -3,6 +3,8 @@
 
 use std::ffi::{CStr, c_int, c_void};
 
+use nd_sys::unix::Interrupted;
+
 use crate::trace::{FRAMES_MAX, Module, Tracer};
 
 // of ELF, and so the same everywhere; `libc` has them for some systems only
@@ -16,32 +18,11 @@ const BUILD_ID_MAX: usize = 20;
 /// The most notes of one module that are looked at.
 const NOTES_MAX: usize = 1024;
 
-/// The most frames of the handler itself, above the one that the signal interrupted.
-const HANDLER_MAX: usize = 16;
-
 impl Tracer {
-    /// The trace of the thread that a signal interrupted at `pc`, from inside its handler, as addresses.
-    /// Async-signal-safe.
-    pub fn of_signal<'a>(&self, pc: u64, out: &'a mut [u8]) -> &'a str {
-        let mut frames = [0u64; HANDLER_MAX + FRAMES_MAX];
-        let mut count = 0;
-        walk(|address| {
-            let Some(slot) = frames.get_mut(count) else {
-                return false;
-            };
-            *slot = address;
-            count += 1;
-            address != 0
-        });
-        let frames = frames.get(..count).unwrap_or_default();
-        // what is above the interrupted frame is the handler; when the walk did not get there, `pc` is all there is. On
-        // FreeBSD the walk is told of the byte after it: see `nd_sys::unix::below_signal`
-        let below = frames
-            .iter()
-            .position(|address| *address == pc || *address == pc.wrapping_add(1))
-            .and_then(|at| frames.get(at + 1..))
-            .unwrap_or_default();
-        self.write_raw(pc, below, out)
+    /// The trace of the thread that a signal interrupted, from inside its handler, as addresses. Async-signal-safe.
+    pub fn of_signal<'a>(&self, interrupted: &Interrupted, out: &'a mut [u8]) -> &'a str {
+        let mut frames = [0; FRAMES_MAX];
+        self.write_raw(interrupted.pc, interrupted.frames(&mut frames), out)
     }
 }
 

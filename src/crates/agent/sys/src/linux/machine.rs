@@ -45,6 +45,20 @@ pub fn physical_memory() -> u64 {
     nix::sys::sysinfo::sysinfo().map_or(0, |info| info.ram_total())
 }
 
+/// Files that are there while the machine goes down.
+const SHUTDOWN_MARKERS: &[&str] = &["/etc/nologin", "/etc/halt", "/run/nologin"];
+
+/// Whether the machine goes down. It reads the filesystem.
+pub fn system_is_shutting_down() -> bool {
+    crate::unix::machine::one_exists(SHUTDOWN_MARKERS)
+}
+
+/// How long the machine runs, without the time that it slept: the clock of `std::time::Instant`.
+#[inline]
+pub fn uptime_awake() -> Duration {
+    clock_gettime(ClockId::CLOCK_MONOTONIC).map_or(Duration::ZERO, Into::into)
+}
+
 /// How long the machine runs, with the time that it slept.
 #[inline]
 pub fn since_boot() -> Duration {

@@ -14,9 +14,10 @@ pub struct Hardware {
     dev: Option<PathBuf>,
 }
 
-fn name_of(value: HardwareValue) -> &'static CStr {
+fn name_of(value: HardwareValue) -> Option<&'static CStr> {
     use HardwareValue as V;
-    match value {
+    Some(match value {
+        V::ProductId => return None,
         V::SystemVendor => c"smbios.system.maker",
         V::SystemUuid => c"smbios.system.uuid",
         V::ProductName => c"smbios.system.product",
@@ -33,7 +34,7 @@ fn name_of(value: HardwareValue) -> &'static CStr {
         V::BiosRelease => c"smbios.bios.release",
         V::BiosVersion => c"smbios.bios.version",
         V::BiosVendor => c"smbios.bios.vendor",
-    }
+    })
 }
 
 fn kenv(name: &CStr) -> Option<Vec<u8>> {
@@ -68,7 +69,7 @@ impl Hardware {
     /// A value as the firmware has it, often a placeholder or with bytes of no text.
     pub fn value(&self, value: HardwareValue) -> Option<Vec<u8>> {
         self.dev.as_ref()?;
-        kenv(name_of(value)).or_else(|| {
+        kenv(name_of(value)?).or_else(|| {
             // without firmware that tells it, the processor stands for the machine
             let is_product = value == HardwareValue::ProductName;
             is_product.then(|| sysctl::bytes(c"hw.model").ok())?

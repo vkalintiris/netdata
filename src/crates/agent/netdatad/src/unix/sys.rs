@@ -18,16 +18,14 @@ use nix::unistd::{ForkResult, alarm, write};
 
 use nd_status_file::trace::Tracer;
 use nd_status_file::{Crash, CrashWriter, ExitReason, ExitTracker, Recorded, SignalCode};
+use nd_sys::unix::{Interrupted, interrupted};
 use nd_sys::{is_single_threaded, nice_level, thread_id};
 
 /// What a handler learns about a deadly signal.
 struct Deadly<'a> {
     signal: c_int,
     code: c_int,
-    /// Zero for signals without one.
-    address: u64,
-    /// The instruction that was interrupted, zero on an architecture where it is not known.
-    pc: u64,
+    interrupted: &'a Interrupted,
     thread_id: u64,
     thread_name: &'a str,
 }
@@ -39,16 +37,10 @@ static ON_DEADLY: OnceLock<OnDeadly> = OnceLock::new();
 /// The log of the daemon.
 static CRASH_LOG: OnceLock<CString> = OnceLock::new();
 
-const DEADLY: [Signal; 8] = [
-    Signal::SIGBUS,
-    Signal::SIGSEGV,
-    Signal::SIGFPE,
-    Signal::SIGILL,
-    Signal::SIGABRT,
-    Signal::SIGSYS,
-    Signal::SIGXCPU,
-    Signal::SIGXFSZ,
-];
+fn deadly_signals() -> impl Iterator<Item = Signal> {
+    let signals = nd_sys::unix::DEADLY_SIGNALS.iter();
+    signals.filter_map(|signal| Signal::try_from(*signal).ok())
+}
 
 /// Starts a copy of the process.
 ///
@@ -152,7 +144,7 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
             let _ = unsafe { sigaction(Signal::SIGALRM, &action) };
             alarm::set(WATCHDOG_S);
             // `abort()` of FreeBSD blocks all signals but its own. What the watchdog and a second crash raise must arrive
-            let mut needed = SigSet::from_iter(DEADLY);
+            let mut needed = SigSet::from_iter(deadly_signals());
             needed.add(Signal::SIGALRM);
             if let Ok(signal) = Signal::try_from(signal) {
                 needed.remove(signal);
@@ -166,30 +158,18 @@ extern "C" fn on_deadly_signal(signal: c_int, info: *mut libc::siginfo_t, contex
     }
     let mut name = [0u8; 32];
     let thread_name = nd_sys::thread_name(&mut name);
-    let has_address = matches!(
-        signal,
-        libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE
-    );
     // SAFETY: with SA_SIGINFO the kernel gives a valid siginfo.
     let code = unsafe { (*info).si_code };
-    let address = if has_address && nd_sys::unix::is_from_kernel(code) {
-        // SAFETY: as above; `si_addr` is set for these signals when the kernel raises them.
-        unsafe { (*info).si_addr() as usize as u64 }
-    } else {
-        0
-    };
     if let Some(on_deadly) = ON_DEADLY.get() {
-        let deadly = Deadly {
+        // SAFETY: these are the arguments of this handler, which still runs when they were used.
+        let interrupted = unsafe { interrupted(info, context) };
+        on_deadly(&Deadly {
             signal,
             code,
-            address,
-            // SAFETY: with SA_SIGINFO the third argument is the `ucontext_t` of the interrupted thread.
-            pc: unsafe { nd_sys::unix::interrupted_at(context) },
+            interrupted: &interrupted,
             thread_id: tid,
             thread_name,
-        };
-        // SAFETY: as above, and a panic in it ends the process.
-        unsafe { nd_sys::unix::below_signal(context, || on_deadly(&deadly)) };
+        });
     }
     // the lines before a crash are those that explain it
     nd_log::flush();
@@ -248,7 +228,7 @@ fn die_of(signal: c_int) {
 /// must not allocate, lock, or log. When it crashes itself, or takes longer than [`WATCHDOG_S`], the process dies of
 /// the first signal.
 ///
-/// Only for `SIGSEGV`, which a stack overflow raises, does the handler run on the alternate stack that Rust gives each
+/// Only for `SIGSEGV`, which a stack overflow raises (on macOS `SIGBUS` too), does the handler run on the alternate stack that Rust gives each
 /// thread. That has 8 KiB on most processors, of which the kernel's copy of the registers takes over 3: there is room
 /// for one record and its stack trace, not for a second signal on top. So the other signals use the stack of the
 /// thread, and a fault inside their handler finds the alternate one empty. A fault inside the handler of `SIGSEGV`
@@ -263,9 +243,10 @@ unsafe fn install_crash_handlers(
 ) -> nix::Result<()> {
     // a second call would keep the first closure, which is what tests of a process want
     let _ = ON_DEADLY.set(Box::new(on_deadly));
-    for signal in DEADLY {
+    for signal in deadly_signals() {
         let mut flags = SaFlags::SA_SIGINFO;
-        flags.set(SaFlags::SA_ONSTACK, signal == Signal::SIGSEGV);
+        let of_overflow = nd_sys::unix::OVERFLOW_SIGNALS.contains(&(signal as c_int));
+        flags.set(SaFlags::SA_ONSTACK, of_overflow);
         let action = SigAction::new(
             SigHandler::SigAction(on_deadly_signal),
             flags,
@@ -304,7 +285,8 @@ pub fn watch_crashes(writer: Arc<CrashWriter>, exit: Arc<ExitTracker>) -> io::Re
                 signo: signal.signal,
                 code: signal.code,
             }),
-            fault_address: signal.address,
+            // zero for signals without one
+            fault_address: signal.interrupted.fault_address.unwrap_or(0),
             thread_id: signal.thread_id,
             thread_name: signal.thread_name,
             worker_job_id: 0,
@@ -317,7 +299,7 @@ pub fn watch_crashes(writer: Arc<CrashWriter>, exit: Arc<ExitTracker>) -> io::Re
             && record.wants_stack_trace()
             && let Ok(mut out) = buffer.try_lock()
         {
-            record.stack_trace(tracer.of_signal(signal.pc, &mut out), "");
+            record.stack_trace(tracer.of_signal(signal.interrupted, &mut out), "");
         }
     };
     // SAFETY: it sets atomics, writes the record with system calls (`CrashWriter::record`), takes its buffer with

@@ -310,6 +310,9 @@ memmap2 = "0.9"
 mimalloc = "0.1.52"
 nix = { version = "0.30" }
 notify = "8.2"
+# the frameworks of macOS; only `nd-sys` uses them
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc"] }
 proptest = "1.9"
 prost = "0.14"
 regex = "1.10"

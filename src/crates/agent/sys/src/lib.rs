@@ -8,8 +8,8 @@
 //! - questions that each system answers in its own way: its memory, its identity, the threads of this process.
 //!
 //! **A caller asks what it needs. Only a module named after a system knows how.** So no other crate has a `cfg` for
-//! a system because of a question that this crate answers. `unix` has what the Unix systems share, `linux` and `freebsd`
-//! the rest, and `windows` both, under the same names: the list below is the interface, and a system that lacks a name of
+//! a system because of a question that this crate answers. `unix` has what the Unix systems share, `linux`, `freebsd` and
+//! `macos` the rest, and `windows` both, under the same names: the list below is the interface, and a system that lacks a name of
 //! it does not compile. For a new system write such a module and add it to the lines below. What only Unix has is not in
 //! the list, but in `unix`, and what only Windows has is in `windows`.
 //!
@@ -25,6 +25,8 @@
 pub mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 mod replace;
 // these ask nothing of Windows, so their tests run everywhere
 #[cfg(any(windows, test))]
@@ -45,6 +47,8 @@ pub mod windows;
 use freebsd as system;
 #[cfg(target_os = "linux")]
 use linux as system;
+#[cfg(target_os = "macos")]
+use macos as system;
 #[cfg(windows)]
 use windows as system;
 
@@ -81,6 +85,6 @@ pub use family::storage::{
 };
 pub use replace::{Access, NewFile, replace_file, write_private_file};
 
-// what only one system has; the collectors of FreeBSD use its module by name
+// what only one system has; the collectors of FreeBSD and macOS use their modules by name
 #[cfg(target_os = "linux")]
 pub use linux::HardwarePaths;

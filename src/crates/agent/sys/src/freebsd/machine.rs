@@ -2,7 +2,6 @@
 //! Memory, processors, clocks and identity of the machine.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use nix::time::{ClockId, clock_gettime};
@@ -41,6 +40,21 @@ pub fn cpuset() -> Option<usize> {
     None
 }
 
+/// Files that are there while the machine goes down: `shutdown` makes this one before it tells `init`. The sysctl
+/// `kern.shutdown` is only a node of settings and says nothing about it.
+const SHUTDOWN_MARKERS: &[&str] = &["/var/run/nologin"];
+
+/// Whether the machine goes down. It reads the filesystem.
+pub fn system_is_shutting_down() -> bool {
+    crate::unix::machine::one_exists(SHUTDOWN_MARKERS)
+}
+
+/// The clock of `std::time::Instant`, for what is compared with delays.
+#[inline]
+pub fn uptime_awake() -> Duration {
+    clock_gettime(ClockId::CLOCK_MONOTONIC).map_or(Duration::ZERO, Into::into)
+}
+
 /// How long the machine runs.
 #[inline]
 pub fn since_boot() -> Duration {
@@ -67,18 +81,4 @@ pub fn boot_id() -> Option<[u8; 16]> {
     let (_, half) = id.split_at_mut(8);
     half.copy_from_slice(&second.to_ne_bytes());
     Some(id)
-}
-
-/// Whether the files of the host can be below a directory, or why not. There is no file system to recognize them by.
-pub fn check_host_prefix(prefix: &str) -> Result<(), String> {
-    match fs::metadata(prefix) {
-        Err(error) => Err(format!("path '{prefix}' failed to stat(): {error}")),
-        Ok(file) if !file.is_dir() => Err(format!("path '{prefix}' is not a directory")),
-        Ok(_) => Ok(()),
-    }
-}
-
-/// Whether a device number is that of `/dev/null`, which differs from boot to boot.
-pub fn is_null_device(device: u64) -> bool {
-    fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == device)
 }

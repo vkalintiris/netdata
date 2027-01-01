@@ -152,6 +152,11 @@ pub fn anonymous_memory() -> Option<usize> {
     Some(resident.saturating_sub(shared) * size)
 }
 
+/// The most files that a process can have open whatever its limits say: here the limits can be believed.
+pub(crate) fn most_open_files() -> u64 {
+    u64::MAX
+}
+
 /// How many descriptors are open.
 pub fn open_files() -> Option<u64> {
     // the listing itself has one

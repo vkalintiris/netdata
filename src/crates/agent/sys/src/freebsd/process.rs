@@ -2,12 +2,12 @@
 //! This process, from `kern.proc`.
 
 use std::ffi::{CStr, c_int};
-use std::io;
 
 use nix::sys::resource::{UsageWho, getrusage};
 use nix::unistd::{SysconfVar, sysconf};
 
 use super::sysctl;
+use crate::unix::bsd::process::program_name;
 use crate::{ProcessMemory, Thread};
 
 /// Records of this process: one, or with `KERN_PROC_INC_THREAD` one for each thread.
@@ -32,50 +32,12 @@ pub fn is_single_threaded() -> bool {
         .is_some_and(|process| process.ki_numthreads == 1)
 }
 
-/// # Safety
-///
-/// Nobody reads the environment meanwhile.
-pub(crate) unsafe fn clear_environment() -> io::Result<()> {
-    for (name, _) in std::env::vars_os() {
-        // SAFETY: the caller vouches for it. A name of `vars_os` is not empty and has no `=` but as its first byte.
-        unsafe { remove(&name) }?;
-    }
-    match std::env::vars_os().next() {
-        None => Ok(()),
-        Some(_) => Err(io::Error::other("a variable stays in the environment")),
-    }
-}
-
-/// # Safety
-///
-/// Nobody reads the environment meanwhile.
-unsafe fn remove(name: &std::ffi::OsStr) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let name = std::ffi::CString::new(name.as_bytes())?;
-    // not `remove_var` of the standard library, which panics at a name that is refused
-    // SAFETY: the caller vouches for it, and the name ends in zero.
-    match unsafe { libc::unsetenv(name.as_ptr()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-/// Whether the program got rights from its file that its caller may not have: setuid or setgid.
-pub fn has_rights_of_its_file() -> bool {
-    // SAFETY: always safe to call.
-    unsafe { libc::issetugid() != 0 }
-}
-
 /// The number that the system gives to the calling thread. Async-signal-safe.
 pub fn thread_id() -> u64 {
     // SAFETY: always safe to call; it reads a field of the calling thread.
     let id = unsafe { libc::pthread_getthreadid_np() };
     id.unsigned_abs().into()
 }
-
-/// For the tests: here the standard library has named the thread already.
-#[cfg(test)]
-pub(crate) fn name_for_test(_: &str) {}
 
 /// The name of the calling thread, written to `buffer`. Async-signal-safe.
 pub fn thread_name(buffer: &mut [u8; 32]) -> &str {
@@ -97,17 +59,6 @@ pub fn thread_name(buffer: &mut [u8; 32]) -> &str {
     }
 }
 
-fn program_name() -> &'static str {
-    // SAFETY: the name is null or ends in zero. It is set before main(), and nothing here sets another.
-    unsafe {
-        let name = libc::getprogname();
-        if name.is_null() {
-            return "";
-        }
-        CStr::from_ptr(name).to_str().unwrap_or("")
-    }
-}
-
 /// Bytes of stack that a new thread gets when nobody says otherwise. The limit of the process is for its first thread only.
 pub fn thread_stack_size() -> u64 {
     2 << 20
@@ -124,7 +75,7 @@ pub fn threads(mut visit: impl FnMut(Thread<'_>)) {
         let mut name = sysctl::text_in(&thread.ki_tdname);
         name.extend(sysctl::text_in(&thread.ki_moretdname));
         visit(Thread {
-            id: thread.ki_tid.unsigned_abs(),
+            id: thread.ki_tid.unsigned_abs().into(),
             name: std::str::from_utf8(&name).unwrap_or(""),
             user: microseconds(thread.ki_rusage.ru_utime),
             system: microseconds(thread.ki_rusage.ru_stime),
@@ -162,6 +113,11 @@ pub fn anonymous_memory() -> Option<usize> {
     None
 }
 
+/// The most files that a process can have open whatever its limits say: here the limits can be believed.
+pub(crate) fn most_open_files() -> u64 {
+    u64::MAX
+}
+
 /// How many descriptors are open.
 pub fn open_files() -> Option<u64> {
     // `libc` has no name for it. The kernel tells it of the calling process only, which is 0 here.
@@ -169,13 +125,4 @@ pub fn open_files() -> Option<u64> {
     let numbers = [libc::CTL_KERN, libc::KERN_PROC, KERN_PROC_NFDS, 0];
     let value = sysctl::bytes_of(&numbers).ok()?;
     u64::try_from(c_int::from_ne_bytes(value.try_into().ok()?)).ok()
-}
-
-/// How readily the kernel ends this process when memory runs out: it has no such score.
-pub fn oom_score() -> Option<i64> {
-    None
-}
-
-pub fn set_oom_score(_score: i64) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
 }

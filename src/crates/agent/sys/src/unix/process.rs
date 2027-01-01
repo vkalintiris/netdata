@@ -6,6 +6,8 @@ use std::io;
 use nix::sys::resource::{UsageWho, getrusage};
 use nix::sys::time::TimeValLike;
 
+pub use crate::system::thread_processor_time;
+
 /// Ends the process at once: no exit handlers, which could wait for what a dying process holds, or for threads that
 /// still run. Async-signal-safe.
 pub fn exit_now(code: i32) -> ! {
@@ -24,12 +26,7 @@ pub fn processor_time() -> Option<(u64, u64)> {
     time_of(UsageWho::RUSAGE_SELF)
 }
 
-/// The time that the calling thread used, as [`processor_time`].
-pub fn thread_processor_time() -> Option<(u64, u64)> {
-    time_of(UsageWho::RUSAGE_THREAD)
-}
-
-fn time_of(who: UsageWho) -> Option<(u64, u64)> {
+pub(crate) fn time_of(who: UsageWho) -> Option<(u64, u64)> {
     let usage = getrusage(who).ok()?;
     let times = [usage.user_time(), usage.system_time()];
     let [user, system] = times.map(|time| time.num_microseconds().unsigned_abs());

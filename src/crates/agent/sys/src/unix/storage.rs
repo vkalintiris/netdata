@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::replace::Access;
 
+pub use crate::system::free_space;
 // a file without the right to write it is removed like any other
 pub(crate) use std::fs::remove_file;
 
@@ -117,18 +118,6 @@ impl Drop for DirLock {
         // closing would do, but a process that is being started right now may have inherited the directory
         let _ = self.directory.unlock();
     }
-}
-
-/// The bytes that this user can still write to the file system of `path`.
-pub fn free_space(path: &Path) -> io::Result<u64> {
-    let system = nix::sys::statvfs::statvfs(path)?;
-    // the types differ between systems
-    #[allow(clippy::useless_conversion)]
-    let (blocks, size) = (
-        u64::from(system.blocks_available()),
-        u64::from(system.fragment_size()),
-    );
-    Ok(blocks.saturating_mul(size))
 }
 
 #[cfg(test)]

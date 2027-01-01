@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `sysctl()`: the values of the kernel, by name or by number.
+//! `sysctl()` of FreeBSD and macOS: the values of the kernel, by name or by number.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{io, ptr};
@@ -34,7 +34,7 @@ fn read(call: impl Fn(*mut c_void, *mut usize) -> c_int) -> io::Result<Vec<u8>> 
 pub fn bytes(name: &CStr) -> io::Result<Vec<u8>> {
     read(|value, size| {
         // SAFETY: the name ends in zero. `value` is null, or has room for `size` bytes. Nothing is set.
-        unsafe { libc::sysctlbyname(name.as_ptr(), value, size, ptr::null(), 0) }
+        unsafe { libc::sysctlbyname(name.as_ptr(), value, size, ptr::null_mut(), 0) }
     })
 }
 
@@ -42,8 +42,10 @@ pub fn bytes(name: &CStr) -> io::Result<Vec<u8>> {
 pub fn bytes_of(numbers: &[c_int]) -> io::Result<Vec<u8>> {
     let count = libc::c_uint::try_from(numbers.len()).map_err(io::Error::other)?;
     read(|value, size| {
+        // macOS wants a pointer through which it could write, and does not
+        let numbers = numbers.as_ptr().cast_mut();
         // SAFETY: there are `count` numbers. `value` is null, or has room for `size` bytes. Nothing is set.
-        unsafe { libc::sysctl(numbers.as_ptr(), count, value, size, ptr::null(), 0) }
+        unsafe { libc::sysctl(numbers, count, value, size, ptr::null_mut(), 0) }
     })
 }
 
@@ -76,7 +78,7 @@ macro_rules! kernel_structures {
     ($($name:ty),+ $(,)?) => {
         $(
             // SAFETY: as in C, with numbers, arrays of numbers, and pointers that nobody follows
-            unsafe impl $crate::freebsd::sysctl::KernelStructure for $name {}
+            unsafe impl $crate::unix::bsd::sysctl::KernelStructure for $name {}
         )+
     };
 }
@@ -126,7 +128,9 @@ pub fn numbers(name: &CStr) -> io::Result<Vec<u64>> {
     Ok(structures_in(&bytes(name)?).collect())
 }
 
-kernel_structures!(u64, u32, i32, libc::timeval, libc::rlimit, libc::kinfo_proc);
+kernel_structures!(u64, u32, i32, libc::timeval, libc::rlimit);
+#[cfg(target_os = "freebsd")]
+kernel_structures!(libc::kinfo_proc);
 
 #[cfg(test)]
 mod tests {
@@ -134,15 +138,26 @@ mod tests {
 
     #[test]
     fn values_have_types() {
-        assert_eq!(text(c"kern.ostype").as_deref(), Some("FreeBSD"));
+        assert!(text(c"kern.ostype").is_some_and(|name| !name.is_empty()));
         assert!(number(c"hw.pagesize").is_some_and(|size| size >= 4096));
-        assert!(number(c"kern.smp.cpus").is_some_and(|cpus| cpus > 0));
+        assert!(number(c"hw.ncpu").is_some_and(|cpus| cpus > 0));
         assert_eq!(number(c"kern.osrelease"), None);
         assert!(bytes(c"no.such.value").is_err());
-        assert_eq!(numbers(c"kern.cp_time").map(|n| n.len()).ok(), Some(5));
-        assert!(structure::<libc::kinfo_proc>(c"hw.pagesize").is_err());
+        assert!(structure::<libc::timeval>(c"kern.boottime").is_ok());
+        assert!(structure::<libc::timeval>(c"hw.ncpu").is_err());
         // longer than what is known
         assert!(structure::<u32>(c"kern.boottime").is_err());
+        assert_eq!(
+            bytes_of(&[libc::CTL_KERN, libc::KERN_OSTYPE]).ok(),
+            bytes(c"kern.ostype").ok()
+        );
+    }
+
+    #[cfg(target_os = "freebsd")]
+    #[test]
+    fn tables_consist_of_whole_structures() {
+        assert_eq!(numbers(c"kern.cp_time").map(|n| n.len()).ok(), Some(5));
+        assert!(structure::<libc::kinfo_proc>(c"hw.pagesize").is_err());
         assert!(table_of::<libc::kinfo_proc>(c"kern.boottime").is_err());
         assert_eq!(
             table_of::<u64>(c"kern.cp_time").map(|t| t.len()).ok(),

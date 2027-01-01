@@ -81,6 +81,7 @@ pub(crate) fn value(table: &[u8], value: HardwareValue) -> Option<Vec<u8>> {
     use HardwareValue as V;
     let first = |kind| structures(table).find(|structure| structure.kind() == Some(kind));
     match value {
+        V::ProductId => None,
         V::BiosVendor => first(BIOS)?.text(4),
         V::BiosVersion => first(BIOS)?.text(5),
         V::BiosDate => first(BIOS)?.text(8),

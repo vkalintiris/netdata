@@ -128,7 +128,7 @@ fn cx(recorder: &Recorder, second: u64) -> Cx<'_> {
     }
 }
 
-type Threads = Vec<(u32, &'static str, u64, u64)>;
+type Threads = Vec<(u64, &'static str, u64, u64)>;
 
 /// A process with the named threads, each with these microseconds of user and system time.
 #[derive(Clone, Default)]

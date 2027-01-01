@@ -11,14 +11,15 @@ use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, OpenOptionsExt as 
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use nd_sys::unix::Pinned;
 use nix::NixPath;
 use nix::dir::{Dir, Type};
 use nix::errno::Errno;
-use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, readlinkat};
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{UnixAddr, bind};
 use nix::sys::stat::{FileStat, Mode, fstat, fstatat, stat};
-use nix::unistd::{Gid, Uid, UnlinkatFlags, fchownat, geteuid, unlinkat};
+use nix::unistd::{UnlinkatFlags, geteuid, unlinkat};
 
 use crate::{Links, Owner, check_size, not_regular, read, refused};
 
@@ -79,6 +80,12 @@ impl Owner {
     }
 }
 
+/// The number of a device as the standard library has it. Its type differs between systems.
+#[allow(clippy::unnecessary_cast)]
+fn number(device: libc::dev_t) -> u64 {
+    device as u64
+}
+
 fn is(stat: &FileStat, kind: libc::mode_t) -> bool {
     stat.st_mode & libc::S_IFMT == kind
 }
@@ -131,6 +138,16 @@ struct Hands {
 }
 
 impl Hands {
+    /// By the mode, and by what the mode does not show.
+    fn on(dir: &Pinned, stat: &FileStat) -> Self {
+        let hidden = dir.has_hidden_rights();
+        let hands = Self::of(stat);
+        Self {
+            root_alone: hands.root_alone && !hidden,
+            of_root: hands.of_root && !hidden,
+        }
+    }
+
     fn of(dir: &FileStat) -> Self {
         let root = dir.st_uid == 0;
         Self {
@@ -139,8 +156,7 @@ impl Hands {
         }
     }
 
-    fn and(self, dir: &FileStat) -> Self {
-        let more = Self::of(dir);
+    fn and(self, more: Self) -> Self {
         Self {
             root_alone: self.root_alone && more.root_alone,
             of_root: self.of_root && more.of_root,
@@ -169,17 +185,9 @@ fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> {
 }
 
 fn root() -> io::Result<(OwnedFd, Hands)> {
-    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
-    let dir = nix::fcntl::open("/", flags, Mode::empty())?;
-    let hands = Hands::of(&fstat(&dir)?);
-    Ok((dir, hands))
-}
-
-fn look<P: ?Sized + NixPath>(dir: impl AsFd, name: &P) -> nix::Result<(OwnedFd, FileStat)> {
-    let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let found = openat(dir, name, flags, Mode::empty())?;
-    let stat = fstat(&found)?;
-    Ok((found, stat))
+    let (dir, stat) = Pinned::root()?;
+    let hands = Hands::on(&dir, &stat);
+    Ok((dir.into_directory()?, hands))
 }
 
 /// Walks to the last entry of a path. `user` is `None` for a daemon that stays root.
@@ -209,10 +217,12 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
                 astray: astray || last_is_of_others,
             }))
         };
-        let (found, stat) = match look(&dir, name.as_os_str()) {
+        let (found, stat) = match Pinned::at(&dir, name.as_os_str()) {
             Ok(found) => found,
-            Err(Errno::ENOENT) if last => return Ok(end(dir, name, None)),
-            Err(e) => return Err(e.into()),
+            Err(e) if last && e.kind() == io::ErrorKind::NotFound => {
+                return Ok(end(dir, name, None));
+            }
+            Err(e) => return Err(e),
         };
         if is(&stat, libc::S_IFLNK) {
             if last && last_link == LastLink::Refuse {
@@ -225,7 +235,7 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
             if links > MOST_LINKS {
                 return Err(Errno::ELOOP.into());
             }
-            let target = PathBuf::from(readlinkat(&found, "")?);
+            let target = found.read_link()?;
             links_for_root &= hands.root_alone;
             let trusted = last_link == LastLink::RootMade && is_of_root(&stat);
             let mut of_others = others || !(trusted || hands.made(&stat));
@@ -257,11 +267,11 @@ fn find(path: &Path, user: Option<u32>, last_link: LastLink) -> io::Result<Found
         if !is(&stat, libc::S_IFDIR) {
             return Err(Errno::ENOTDIR.into());
         }
-        hands = hands.and(&stat);
+        hands = hands.and(Hands::on(&found, &stat));
         // what is in a directory of the user is the user's to decide, whatever led there
         astray = others && user != Some(stat.st_uid);
         shown.push(&name);
-        dir = found;
+        dir = found.into_directory()?;
     }
 }
 
@@ -407,7 +417,7 @@ pub fn open_pid_file(path: &Path, user: Option<u32>) -> io::Result<File> {
 }
 
 fn is_the_null_device(stat: &FileStat) -> bool {
-    is(stat, libc::S_IFCHR) && nd_sys::unix::is_null_device(stat.st_rdev)
+    is(stat, libc::S_IFCHR) && nd_sys::unix::is_null_device(number(stat.st_rdev))
 }
 
 fn check_regular(stat: &FileStat) -> io::Result<()> {
@@ -588,11 +598,11 @@ impl SocketPlace {
     /// Lets every user connect to the socket that was made here, whatever the umask is.
     pub fn open_to_all(&self) -> io::Result<()> {
         let dir = self.dir.as_ref().map_or(AT_FDCWD, OwnedFd::as_fd);
-        let (socket, stat) = look(dir, self.path.as_path())?;
+        let (socket, stat) = Pinned::at(dir, self.path.as_path())?;
         if !is(&stat, libc::S_IFSOCK) || stat.st_uid != geteuid().as_raw() {
             return Err(refused("the new socket was replaced".to_owned()));
         }
-        nd_sys::unix::open_socket_to_all(socket)
+        socket.open_to_all()
     }
 }
 
@@ -814,18 +824,11 @@ impl Giving {
         self.directory(inner, &stat, &within(path, name), level + 1)
     }
 
-    /// Gives away what is no directory, through a descriptor of exactly what is checked.
+    /// Gives away what is no directory: exactly what is checked.
     fn other(&self, dir: &OwnedFd, name: &CStr) -> io::Result<()> {
-        let (found, stat) = look(dir, name)?;
+        let (found, stat) = Pinned::at(dir, name)?;
         check_gift(&stat, self.owner)?;
-        fchownat(
-            &found,
-            c"",
-            Some(Uid::from_raw(self.owner.uid)),
-            Some(Gid::from_raw(self.owner.gid)),
-            AtFlags::AT_EMPTY_PATH,
-        )?;
-        Ok(())
+        found.set_owner(self.owner.uid, self.owner.gid)
     }
 }
 
@@ -854,7 +857,8 @@ pub fn links_of_others<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> (Vec<Pat
 impl Strangers {
     /// What cannot be read or is gone has nothing that the daemon could use.
     fn search(&mut self, dir: OwnedFd, path: &Path, level: usize) {
-        let is_new = fstat(&dir).is_ok_and(|stat| self.seen.insert((stat.st_dev, stat.st_ino)));
+        let is_new =
+            fstat(&dir).is_ok_and(|stat| self.seen.insert((number(stat.st_dev), stat.st_ino)));
         if !is_new || level > MOST_LEVELS {
             return;
         }
@@ -869,13 +873,13 @@ impl Strangers {
             if is_file || name == c"." || name == c".." {
                 continue;
             }
-            let Ok((link, stat)) = look(&dir, name) else {
+            let Ok((link, stat)) = Pinned::at(&dir, name) else {
                 continue;
             };
             let is_link = is(&stat, libc::S_IFLNK);
             if is_link && stat.st_uid != 0 {
                 // the images for containers have such logs
-                if readlinkat(&link, "").is_ok_and(|to| known(Path::new(&to)).is_some()) {
+                if link.read_link().is_ok_and(|to| known(&to).is_some()) {
                     continue;
                 }
                 self.all += 1;
@@ -1076,7 +1080,11 @@ mod tests {
         assert!(place.pid("link/pid2", place.other()).is_err());
         // the parent of a directory of the user is judged by itself
         place.link("dir/../..", "up");
-        assert!(place.log("up/nd-log-test-never-made", place.user).is_err());
+        let above = fs::metadata(place.at("up")).unwrap().uid();
+        // on macOS each user has an own directory for temporary files
+        if above != place.user.uid {
+            assert!(place.log("up/nd-log-test-never-made", place.user).is_err());
+        }
         assert_eq!(fs::read_dir(place.at("dir")).unwrap().count(), 2);
     }
 
@@ -1196,7 +1204,9 @@ mod tests {
             (&[dir(0o755, 1000), dir(0o755, 0)], link(0, 1), false),
             (&[dir(0o755, 0)], link(1000, 1), true),
         ] {
-            let hands = dirs.iter().fold(top, |hands, dir| hands.and(dir));
+            let hands = dirs
+                .iter()
+                .fold(top, |hands, dir| hands.and(Hands::of(dir)));
             assert_eq!(hands.made(&link), trusted);
         }
     }

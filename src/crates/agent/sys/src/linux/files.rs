@@ -52,7 +52,7 @@ pub fn allow_all_to_connect(socket: impl AsFd) -> io::Result<()> {
 }
 
 /// Lets all users connect to the Unix socket whose file is `file`, opened with `O_PATH`.
-pub fn open_socket_to_all(file: impl AsFd) -> io::Result<()> {
+pub(crate) fn open_socket_to_all(file: impl AsFd) -> io::Result<()> {
     std::fs::set_permissions(name_of(file.as_fd()), Permissions::from_mode(0o666))
 }
 

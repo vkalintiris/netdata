@@ -3,11 +3,9 @@
 //! descriptor do the same.
 
 use std::ffi::{CStr, OsStr, c_int, c_uint};
-use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use nix::sys::socket::{SockaddrLike, UnixAddr};
@@ -54,15 +52,6 @@ pub fn path_of(fd: impl AsFd) -> Option<PathBuf> {
     (!path.is_empty()).then(|| std::ffi::OsString::from_vec(path).into())
 }
 
-/// Opens the terminal of `fd` once more to write to it. The new descriptor does not block, and that of others stays as it is.
-pub fn reopen_terminal(fd: impl AsFd) -> io::Result<File> {
-    // a name in /dev/fd would give a copy of the descriptor, which shares its flags with others
-    OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(nix::unistd::ttyname(fd)?)
-}
-
 /// Gives a Unix socket the name `name` in an open directory.
 pub fn bind_in(socket: impl AsFd, dir: impl AsFd, name: &OsStr) -> io::Result<()> {
     if Path::new(name).file_name() != Some(name) {
@@ -74,14 +63,8 @@ pub fn bind_in(socket: impl AsFd, dir: impl AsFd, name: &OsStr) -> io::Result<()
     check(unsafe { bindat(dir, socket, address.as_ptr().cast(), address.len()) })
 }
 
-/// Lets all users connect to a Unix socket that has no name yet: the file gets all rights but those of the umask, and nobody
-/// can set others before it is there.
-pub fn allow_all_to_connect(_socket: impl AsFd) -> io::Result<()> {
-    Ok(())
-}
-
 /// Lets all users connect to the Unix socket whose file is `file`, opened with `O_PATH`.
-pub fn open_socket_to_all(file: impl AsFd) -> io::Result<()> {
+pub(crate) fn open_socket_to_all(file: impl AsFd) -> io::Result<()> {
     const ITSELF: &CStr = c"";
     // SAFETY: the name ends in zero
     check(unsafe {

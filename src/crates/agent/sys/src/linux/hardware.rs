@@ -26,9 +26,10 @@ pub struct HardwarePaths {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Hardware(HardwarePaths);
 
-fn file_of(value: HardwareValue) -> &'static str {
+fn file_of(value: HardwareValue) -> Option<&'static str> {
     use HardwareValue as V;
-    match value {
+    Some(match value {
+        V::ProductId => return None,
         V::SystemVendor => "sys_vendor",
         V::SystemUuid => "product_uuid",
         V::ProductName => "product_name",
@@ -45,7 +46,7 @@ fn file_of(value: HardwareValue) -> &'static str {
         V::BiosRelease => "bios_release",
         V::BiosVersion => "bios_version",
         V::BiosVendor => "bios_vendor",
-    }
+    })
 }
 
 /// The entries of `dir` named `prefix` and a number.
@@ -89,12 +90,13 @@ impl Hardware {
     /// A value as the firmware has it, often a placeholder or with bytes of no text.
     pub fn value(&self, value: HardwareValue) -> Option<Vec<u8>> {
         let paths = &self.0;
+        let file = file_of(value)?;
         let model = (value == HardwareValue::ProductName).then(|| paths.device_tree_model.clone());
         let file = paths
             .sys
             .iter()
             .flat_map(|sys| {
-                ["class/dmi/id", "devices/virtual/dmi/id"].map(|d| sys.join(d).join(file_of(value)))
+                ["class/dmi/id", "devices/virtual/dmi/id"].map(|d| sys.join(d).join(file))
             })
             .chain(model)
             .find_map(|path| File::open(path).ok())?;

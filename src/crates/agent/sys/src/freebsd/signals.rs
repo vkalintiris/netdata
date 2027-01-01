@@ -25,7 +25,7 @@ pub fn harmless_signals() -> impl Iterator<Item = c_int> {
 }
 
 /// Whether the kernel raised a signal with this `si_code` because of what the process did. Only then it has an address.
-pub fn is_from_kernel(code: c_int) -> bool {
+pub(crate) fn is_from_kernel(code: c_int) -> bool {
     code > 0 && code < SENT
 }
 
@@ -34,7 +34,7 @@ pub fn is_from_kernel(code: c_int) -> bool {
 /// # Safety
 ///
 /// `context` is null, or the third argument of a signal handler with `SA_SIGINFO`.
-pub unsafe fn interrupted_at(context: *mut c_void) -> u64 {
+pub(crate) unsafe fn interrupted_at(context: *mut c_void) -> u64 {
     if context.is_null() {
         return 0;
     }

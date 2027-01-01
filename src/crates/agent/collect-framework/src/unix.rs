@@ -15,9 +15,9 @@ use nix::unistd::{SysconfVar, sysconf};
 
 use crate::Stop;
 
-/// A clock that never steps.
+/// A clock that never steps, and stands still while the machine sleeps, as the delays of threads do.
 pub(crate) fn uptime() -> Duration {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(Duration::ZERO, Into::into)
+    nd_sys::unix::uptime_awake()
 }
 
 /// Lets a thread that waits in `poll` see the stop: the first end can be read when the second one is closed. None when
