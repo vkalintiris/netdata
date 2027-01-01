@@ -8,6 +8,7 @@ mod load;
 mod memory;
 mod power;
 mod processor;
+mod protocols;
 mod uptime;
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub const ALL: &[ModuleDef] = &[
     processor::MODULE,
     memory::PAGES,
     // protocols
+    protocols::MODULE,
     // power sources
     power::MODULE,
     // mounts, disks and their hardware

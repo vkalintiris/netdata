@@ -4,31 +4,14 @@
 use nd_sys::freebsd::protocols::{self, Udp};
 
 use super::{freebsd_module, sampled};
+use crate::modules::common::protocols as common;
 use crate::{ChartDef, Env, Failure, Module, ModuleDef, Start, Switch, dim};
 
 pub(super) const MODULE: ModuleDef =
     freebsd_module("net.inet.udp.stats", "udp_stats", Start::Module(start));
 
 static CHARTS: [ChartDef<Udp>; 2] = [
-    ChartDef {
-        type_id: "ipv4",
-        id: "udppackets",
-        family: "udp",
-        title: "IPv4 UDP Packets",
-        units: "packets/s",
-        priority: 2601,
-        switch: Switch::YesNo("ipv4 UDP packets", true),
-        dims: &[
-            dim("InDatagrams")
-                .named("received")
-                .incremental(|u: &Udp| u.ipackets.into()),
-            dim("OutDatagrams")
-                .named("sent")
-                .scale(-1, 1)
-                .incremental(|u: &Udp| u.opackets.into()),
-        ],
-        ..ChartDef::LINE
-    },
+    common::UDP_PACKETS,
     ChartDef {
         type_id: "ipv4",
         id: "udperrors",

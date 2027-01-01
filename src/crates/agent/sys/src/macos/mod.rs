@@ -4,6 +4,7 @@
 //! Where an answer comes from, by file:
 //! - `mach` and `proc`: the kernel, about memory and processes (`task_info()`, `proc_pidinfo()`); `ffi` has what `libc` lacks;
 //! - `sysctl`, shared with FreeBSD: numbers and texts about the machine;
+//! - `protocols`: the counters of the network stack;
 //! - `iokit` and `cf`: the registry of devices. **No type of a framework of Apple leaves this crate**: a collector gets
 //!   plain values. Frameworks may not be used in a child after a `fork` without `exec`;
 //! - `volfs`, `pinned` and `acl`: files as root, without `O_PATH`;
@@ -26,6 +27,7 @@ mod pinned;
 pub mod power;
 mod proc;
 mod process;
+pub mod protocols;
 mod sched;
 mod semaphore;
 mod signals;

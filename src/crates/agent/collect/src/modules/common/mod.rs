@@ -6,6 +6,8 @@ pub(in crate::modules) mod idlejitter;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(in crate::modules) mod probe;
 #[cfg(any(target_os = "freebsd", target_os = "macos"))]
+pub(in crate::modules) mod protocols;
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
 mod sampled;
 #[cfg(unix)]
 pub(in crate::modules) mod timex;

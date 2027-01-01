@@ -4,6 +4,7 @@
 use nd_sys::freebsd::protocols::{self, Tcp, TcpHead};
 
 use super::{freebsd_module, sampled};
+use crate::modules::common::protocols as common;
 use crate::{ChartDef, Env, Failure, Module, ModuleDef, Start, Switch, Toggle, Value, dim};
 
 pub(super) const STATES: ModuleDef = freebsd_module(
@@ -31,25 +32,7 @@ static CONNECTIONS: [ChartDef<u64>; 1] = [ChartDef {
 }];
 
 static CHARTS: [ChartDef<Tcp>; 8] = [
-    ChartDef {
-        type_id: "ipv4",
-        id: "tcppackets",
-        family: "tcp",
-        title: "IPv4 TCP Packets",
-        units: "packets/s",
-        priority: 2600,
-        switch: Switch::YesNo("ipv4 TCP packets", true),
-        dims: &[
-            dim("InSegs")
-                .named("received")
-                .incremental(|t: &Tcp| t.head.rcvtotal.into()),
-            dim("OutSegs")
-                .named("sent")
-                .scale(-1, 1)
-                .incremental(|t: &Tcp| t.head.sndtotal.into()),
-        ],
-        ..ChartDef::LINE
-    },
+    common::TCP_PACKETS,
     ChartDef {
         type_id: "ipv4",
         id: "tcperrors",
@@ -67,22 +50,7 @@ static CHARTS: [ChartDef<Tcp>; 8] = [
         ],
         ..ChartDef::LINE
     },
-    ChartDef {
-        type_id: "ipv4",
-        id: "tcphandshake",
-        family: "tcp",
-        title: "IPv4 TCP Handshake Issues",
-        units: "events/s",
-        priority: 2900,
-        switch: Switch::YesNo("ipv4 TCP handshake issues", true),
-        dims: &[
-            dim("EstabResets").incremental(|t: &Tcp| t.head.drops.into()),
-            dim("ActiveOpens").incremental(|t: &Tcp| t.head.connattempt.into()),
-            dim("PassiveOpens").incremental(|t: &Tcp| t.head.accepts.into()),
-            dim("AttemptFails").incremental(|t: &Tcp| t.head.conndrops.into()),
-        ],
-        ..ChartDef::LINE
-    },
+    common::TCP_HANDSHAKE,
     ChartDef {
         type_id: "ipv4",
         id: "tcpconnaborts",
@@ -110,19 +78,7 @@ static CHARTS: [ChartDef<Tcp>; 8] = [
         ],
         ..ChartDef::LINE
     },
-    ChartDef {
-        type_id: "ipv4",
-        id: "tcpofo",
-        family: "tcp",
-        title: "TCP Out-Of-Order Queue",
-        units: "packets/s",
-        priority: 3050,
-        switch: Switch::OnDemand("TCP out-of-order queue", Toggle::Auto),
-        dims: &[dim("TCPOFOQueue")
-            .named("inqueue")
-            .incremental(|t: &Tcp| t.head.rcvoopack.into())],
-        ..ChartDef::LINE
-    },
+    common::TCP_OUT_OF_ORDER,
     ChartDef {
         type_id: "ipv4",
         id: "tcpsyncookies",
