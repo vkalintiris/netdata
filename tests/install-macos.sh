@@ -153,9 +153,10 @@ has_new_report() { [ -n "$(new_reports)" ]; }
 # ----------------------------------------------------------------------------------------------------------------------
 # What must be kept
 
-# The average of each dimension of system.cpu from $1 to $2, in seconds since 1970.
+# The average of each dimension of system.cpu from $1 to $2, in seconds since 1970. Without `unaligned` the agent moves the
+# window to a multiple of its length, which can end in the future.
 cpu() {
-    api "/api/v1/data?chart=system.cpu&after=$1&before=$2&points=1&group=average&format=csv&options=seconds" | sed -n 2p | tr -d '\r'
+    api "/api/v1/data?chart=system.cpu&after=$1&before=$2&points=1&group=average&format=csv&options=seconds,unaligned" | sed -n 2p | tr -d '\r'
 }
 
 # The same to 1%: both agents round when they store and when they print.
@@ -294,6 +295,7 @@ check_files() {
         case " $SETUID_PROGRAMS " in
             *" ${file##*/} "*) expected='root:netdata 4750' ;;
             *) case "$file" in
+                */cgroup-network-helper.sh) expected='root:netdata 0750' ;;
                 *.sh) expected='root:daemon 0755' ;;
                 *plugin) expected='root:netdata 0750' ;;
                 *) continue ;;
@@ -353,11 +355,14 @@ check_crash() {
     run kill -ABRT "$pid"
     check "a crashed agent starts again" "no new process after 90 s" wait_for 90 new_process "$pid"
     check "the API answers after the crash" "nothing at $API" wait_for 180 answers
-    # The metrics of the last minutes were in memory only, with the C agent too: only the identity is checked.
+    # The metrics of the last minutes were in memory only, with the C agent too: of what was before, only the identity is
+    # checked, and new values are noted for the steps behind this one.
     same "the GUID outlives the crash" "$(cat "$STATE/guid")" "$(guid)"
     # macOS writes the report of this crash some time later, and it must not count as a new one
     wait_for 90 has_new_report || printf >&2 'no report of the crash after 90 s\n'
     reports_seen
+    remember
+    check_remembered
 }
 
 check_stop_and_start() {
@@ -422,6 +427,7 @@ check_removed() {
 # The ways to install
 
 # The installer of the source tree, whose build is replaced by programs that do nothing but unpack the tree.
+# shellcheck disable=SC2120 # check_install_without_start gives an option
 install_tree() {
     local tools=$STATE/tools
     mkdir -p "$tools" "$STATE/tmp" || return 1
@@ -435,7 +441,7 @@ install_tree() {
     }
     chmod 0755 "$tools"/*
     (cd "$SOURCE" && run env PATH="$tools:$PATH" TMPDIR="$STATE/tmp" NETDATA_BUILD_DIR="$STATE/no-build/" \
-        NETDATA_TEST_TREE="$tree" ./netdata-installer.sh --disable-telemetry --install-no-prefix "$PREFIX" --dont-wait)
+        NETDATA_TEST_TREE="$tree" ./netdata-installer.sh --disable-telemetry --install-no-prefix "$PREFIX" --dont-wait "$@")
 }
 
 # build_and_install C|Rust

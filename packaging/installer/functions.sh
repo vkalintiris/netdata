@@ -883,7 +883,8 @@ install_netdata_service() {
 }
 
 install_netdata_tmpfiles() {
-  if [ "${UID}" -eq 0 ]; then
+  # macOS has no systemd, and nobody can write to its /usr/lib.
+  if [ "${UID}" -eq 0 ] && [ "$(uname -s)" != "Darwin" ]; then
     run mkdir -p /usr/lib/tmpfiles.d || return 1
     run install -m 0644 -p "${NETDATA_PREFIX}/usr/lib/netdata/system/systemd/tmpfiles/netdata.conf" /usr/lib/tmpfiles.d/netdata.conf || return 1
     return 0

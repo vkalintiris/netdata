@@ -108,10 +108,14 @@ run_expect_smartctl_json() {
     rc=$?
     set -e
 
-    if ! printf '%s' "${output}" | jq -e --arg device "${expected_device}" \
-        '(.smartctl.exit_status | type == "number") and
-         (.smartctl.argv == ["smartctl", "--json", "--all", "--log", "ssd", $device, "--device", "nvme", "--nocheck", "standby"])' \
-        >/dev/null; then
+    # the Perl of macOS: jq is there only since macOS 15
+    # shellcheck disable=SC2016 # variables of Perl
+    if ! printf '%s' "${output}" | /usr/bin/perl -MJSON::PP -0777 -e '
+        my $smartctl = decode_json(<STDIN>)->{smartctl};
+        my @expected = ("smartctl", "--json", "--all", "--log", "ssd", $ARGV[0], "--device", "nvme", "--nocheck", "standby");
+        exit 1 unless $smartctl->{exit_status} =~ /^[0-9]+$/;
+        exit 1 unless join("\n", @{$smartctl->{argv}}) eq join("\n", @expected);
+        ' "${expected_device}" 2>/dev/null; then
         printf '%s\n' "${output}" >&2
         fail_command "normal invocation did not execute smartctl with the expected argv (exit code ${rc})" "$@"
         return 1
@@ -124,10 +128,6 @@ run_expect_smartctl_json() {
 print_command sudo test -x "${ndsudo}"
 if ! sudo test -x "${ndsudo}"; then
     fail_command "ndsudo is not executable" sudo test -x "${ndsudo}"
-fi
-print_command command -v jq
-if ! command -v jq >/dev/null; then
-    fail_command "jq is not available" command -v jq
 fi
 
 # What this run created, to be removed at its end.
