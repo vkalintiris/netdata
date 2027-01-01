@@ -29,6 +29,7 @@ pub const ALL: &[ModuleDef] = &[
     // processor and memory
     load::MODULE,
     memory::SWAP,
+    interfaces::TOTAL_MODULE,
     uptime::MODULE,
     processor::MODULE,
     memory::PAGES,
