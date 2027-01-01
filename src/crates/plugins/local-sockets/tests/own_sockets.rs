@@ -19,11 +19,12 @@ const WAYS: &[bool] = if cfg!(target_os = "linux") {
     &[true]
 };
 
-fn find(snapshot: &Snapshot, local: SocketAddr) -> &Socket {
+/// TCP and UDP have ports of their own: a socket of another program can have the same address in the other.
+fn find(snapshot: &Snapshot, protocol: Protocol, local: SocketAddr) -> &Socket {
     let mut found = snapshot
         .sockets
         .iter()
-        .filter(|socket| socket.entry.local == local)
+        .filter(|socket| socket.entry.protocol == protocol && socket.entry.local == local)
         .filter(|socket| {
             // the accepted side has the same local address as the listener
             socket.direction != Direction::LocalInbound
@@ -51,7 +52,7 @@ fn finds_a_connection_and_its_listener() {
         };
         let snapshot = query.run().unwrap();
 
-        let found = find(&snapshot, listener.local_addr().unwrap());
+        let found = find(&snapshot, Protocol::Tcp, listener.local_addr().unwrap());
         assert_eq!(found.direction, Direction::Listen);
         assert_eq!(found.entry.state, State::Listen);
         assert_eq!(found.entry.namespace, snapshot.own_namespace);
@@ -66,7 +67,7 @@ fn finds_a_connection_and_its_listener() {
         assert!(found.command_line().contains("own_sockets"));
         assert!(found.identity().unwrap().start_time > 0);
 
-        let found = find(&snapshot, caller.local_addr().unwrap());
+        let found = find(&snapshot, Protocol::Tcp, caller.local_addr().unwrap());
         assert_eq!(found.direction, Direction::LocalOutbound);
         assert_eq!(found.entry.remote, listener.local_addr().unwrap());
         assert_eq!(found.entry.tcp_info.is_some(), netlink && TCP_INFO);
@@ -85,8 +86,7 @@ fn finds_a_connection_and_its_listener() {
         let queues = if MEASURED { unread } else { Queues::Unknown };
         assert_eq!(found.entry.queues, queues);
 
-        let found = find(&snapshot, udp.local_addr().unwrap());
-        assert_eq!(found.entry.protocol, Protocol::Udp);
+        let found = find(&snapshot, Protocol::Udp, udp.local_addr().unwrap());
         assert_eq!(found.direction, Direction::Listen);
     }
 }
@@ -106,11 +106,11 @@ fn a_caller_of_ipv4_of_a_listener_of_both_families_is_local() {
     };
     let snapshot = query.run().unwrap();
 
-    let found = find(&snapshot, listener.local_addr().unwrap());
+    let found = find(&snapshot, Protocol::Tcp, listener.local_addr().unwrap());
     assert_eq!(found.direction, Direction::Listen);
     assert!(found.is_dual_stack());
 
-    let found = find(&snapshot, caller.local_addr().unwrap());
+    let found = find(&snapshot, Protocol::Tcp, caller.local_addr().unwrap());
     assert_eq!(found.direction, Direction::LocalOutbound);
 
     // the accepted side is a socket of IPv6
@@ -131,9 +131,14 @@ fn a_query_for_listeners_gets_no_connections() {
             ..Query::listeners()
         };
         let snapshot = query.run().unwrap();
-        find(&snapshot, listener.local_addr().unwrap());
+        find(&snapshot, Protocol::Tcp, listener.local_addr().unwrap());
         let caller = caller.local_addr().unwrap();
-        assert!(snapshot.sockets.iter().all(|s| s.entry.local != caller));
+        assert!(
+            snapshot
+                .sockets
+                .iter()
+                .all(|s| s.entry.protocol != Protocol::Tcp || s.entry.local != caller)
+        );
         assert!(
             snapshot
                 .sockets

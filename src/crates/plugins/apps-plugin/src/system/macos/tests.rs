@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use nix::time::{ClockId, clock_gettime};
+
 use super::*;
 use crate::files::{Descriptors, FileKind, OpenFiles};
 
@@ -50,16 +52,18 @@ fn this_process_is_described() {
 fn time_is_in_nanoseconds() {
     let (mut system, own) = scanned();
     let before = system.stat(own).unwrap();
-    let begin = Instant::now();
-    while begin.elapsed().as_millis() < 300 {
+    // processor time of this thread, which does not depend on how busy the machine is
+    let used = || Duration::from(clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap());
+    let start = used();
+    while used() - start < Duration::from_millis(200) {
         black_box(own);
     }
     system.begin_scan().unwrap();
     let after = system.stat(own).unwrap();
     assert_eq!(after.started, before.started);
     let grown = after.own.minus(before.own).cpu;
-    // on a busy machine it is less; other tests run beside it
-    assert!((20_000_000..20_000_000_000).contains(&(grown.user + grown.system)));
+    // the other tests of this process add to it
+    assert!((150_000_000..60_000_000_000).contains(&(grown.user + grown.system)));
 }
 
 #[test]
@@ -137,7 +141,7 @@ fn a_process_that_ends_slowly_is_never_lost() {
 #[test]
 fn open_files_have_kinds() {
     use std::{
-        io::{Read as _, Write as _},
+        io::{self, Read as _, Write as _},
         process::{Command, Stdio},
     };
 
@@ -156,10 +160,22 @@ fn open_files_have_kinds() {
     let mut open = OpenFiles::new(60, 1);
     let mut counted = || {
         from.read_exact(&mut [0]).unwrap();
-        system.begin_scan().unwrap();
-        let mut found = Descriptors::default();
-        system.open_files(id, &mut open.walk(&mut found)).unwrap();
-        found.counts
+        let begin = Instant::now();
+        loop {
+            system.begin_scan().unwrap();
+            let mut found = Descriptors::default();
+            let answer = system.open_files(id, &mut open.walk(&mut found));
+            match answer {
+                // on a busy machine the answer can be late; the next scan asks again
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    assert!(begin.elapsed() < Duration::from_secs(60), "{error}");
+                }
+                answer => {
+                    answer.unwrap();
+                    return found.counts;
+                }
+            }
+        }
     };
     let before = counted();
     to.write_all(b"\n").unwrap();

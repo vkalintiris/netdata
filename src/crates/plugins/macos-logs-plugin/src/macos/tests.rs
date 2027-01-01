@@ -97,10 +97,11 @@ fn a_process_reads_what_it_wrote() {
         assert!(Instant::now() < limit, "{} entries", entries.len());
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert!(forward.is_sorted_by_key(LogEntry::time_usec));
-
     let program = std::env::current_exe().unwrap();
     let program = program.file_name().unwrap().to_str().unwrap();
+    // one thread wrote them; what other threads of this process write meanwhile may be out of order
+    let ours = forward.iter().filter(|one| is_ours(&described(one)));
+    assert!(ours.is_sorted_by_key(|one| one.time_usec()));
     for entry in forward.iter().map(described).filter(is_ours) {
         assert_eq!((entry.kind, entry.level), (Kind::Log, 3));
         assert_eq!(entry.pid, std::process::id() as i32);
@@ -294,7 +295,7 @@ fn readings_that_end_early_leave_no_thread() {
 
 #[test]
 #[ignore = "reads the log of the system"]
-fn the_memory_does_not_grow_with_the_entries() {
+fn print_the_memory_that_many_entries_take() {
     let log = SystemLog::new();
     let order = Order {
         span: closed_window(0),
