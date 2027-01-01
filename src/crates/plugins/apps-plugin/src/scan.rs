@@ -15,18 +15,20 @@
 use std::{io, sync::Arc};
 
 use app_groups::{AppGroups, Identity, line};
-use nix::time::{ClockId, clock_gettime};
 
 use crate::{
     aside::Aside,
     cgroups::Cgroups,
     counters::{Counters, Effort, Io},
     files::OpenFiles,
+    own::is_gone,
     paths::Paths,
     process::{FilesLimit, Process},
     system::{State, System},
     table::Table,
 };
+
+pub use crate::own::now;
 
 /// Scans after which the arguments of a process are read again, as a program can write into them.
 const COMMAND_LINE_EVERY: u64 = 30;
@@ -81,13 +83,6 @@ pub struct Scanner {
     io: Option<Aside<u32, (io::Result<Io>, u64)>>,
     /// Microseconds since the scan before.
     interval: u64,
-}
-
-/// Microseconds of a clock that nobody sets.
-pub fn now() -> u64 {
-    clock_gettime(ClockId::CLOCK_MONOTONIC).map_or(0, |time| {
-        time.tv_sec() as u64 * 1_000_000 + time.tv_nsec() as u64 / 1000
-    })
 }
 
 impl Scanner {
@@ -184,8 +179,8 @@ impl Scanner {
         }
     }
 
-    /// Reads what the processes did with files and disks. All are asked at once, since each call starts a thread.
-    fn read_io(&mut self, system: &impl System) {
+    /// Reads what the processes did with files and disks. All are asked at once, since each call may start a thread.
+    fn read_io<S: System>(&mut self, system: &S) {
         let new = || {
             let read = system.io_reader();
             let read = move |id: &u32| (read(id), now());
@@ -195,8 +190,13 @@ impl Scanner {
         let here = |(_, process): &(usize, &Process)| process.scan == self.number;
         let here = self.table.iter().enumerate().filter(here);
         let (places, ids): (Vec<_>, _) = here.map(|(place, process)| (place, process.id)).unzip();
+        let answers = if S::KNOWN.io_can_hang {
+            reader.ask(ids)
+        } else {
+            reader.ask_here(&ids)
+        };
         let now = now();
-        for (place, answer) in places.into_iter().zip(reader.ask(ids)) {
+        for (place, answer) in places.into_iter().zip(answers) {
             let Some(process) = self.table.at_mut(place) else {
                 continue;
             };
@@ -261,7 +261,9 @@ fn name(
     paths: &mut Paths,
 ) {
     let exists = |path: &[u8]| paths.exists(path);
+    let title = process.title.as_ref().map(|title| &*title.text);
     let identity = Identity::new(command, command_line, &app_groups.interpreters, exists);
+    let identity = identity.titled(title);
     process.manager = app_groups.is_manager(&identity);
     process.identity = Arc::new(identity);
     process.renamed = true;
@@ -368,8 +370,12 @@ impl Reader<'_> {
         process.user = status.user;
         process.user_group = status.user_group;
         process.memory = status.memory;
+        process.handles = status.handles;
 
-        self.look_at_name(process, command);
+        let title = system.title(process.id);
+        let retitled = process.title != title;
+        process.title = title;
+        self.look_at_name(process, command, retitled);
         self.find_cgroup(system, process);
         // the kernel has none open
         if !stat.kernel {
@@ -380,10 +386,10 @@ impl Reader<'_> {
     }
 
     /// Notes that the arguments are to be read, of a new process, of one that is another program now, and from time to time
-    /// of all. They can tell more of the name than the kernel does.
-    fn look_at_name(&mut self, process: &mut Process, command: &[u8]) {
+    /// of all. They can tell more of the name than the kernel does. One with a new title is named anew too.
+    fn look_at_name(&mut self, process: &mut Process, command: &[u8], retitled: bool) {
         let new = process.first_scan == self.number;
-        let renamed = new || *process.identity.command != *command;
+        let renamed = new || retitled || *process.identity.command != *command;
         process.renamed = false;
         if process.kernel {
             // it has no arguments, and its threads change their names all the time
@@ -521,9 +527,7 @@ fn leave_out(files: &mut OpenFiles, process: &mut Process, now: u64) {
 
 /// A process that ended is no failure.
 fn log_once(logged: &mut bool, error: &io::Error, what: &str, id: u32, command: &[u8]) {
-    let ended = error.kind() == io::ErrorKind::NotFound
-        || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32);
-    if *logged || ended {
+    if *logged || is_gone(error) {
         return;
     }
     *logged = true;

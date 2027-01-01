@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::files::FileKind;
-use crate::{scan::Scanner, system::fake::Fake};
+use crate::{
+    scan::Scanner,
+    system::{System as _, Title, fake::Fake},
+};
 
 struct Rig {
     system: Fake,
@@ -15,6 +18,10 @@ struct Rig {
 
 impl Rig {
     fn new(config: &str, targets: usize) -> Self {
+        Self::on(Fake::KNOWN, config, targets)
+    }
+
+    fn on(known: Known, config: &str, targets: usize) -> Self {
         // not all systems have these from the start
         let managers = "managers: systemd containerd-shim-runc-v2 tini\n";
         let app_groups = AppGroups::parse(&format!("{managers}{config}"));
@@ -27,7 +34,7 @@ impl Rig {
         Self {
             system,
             scanner: Scanner::new(Some(OpenFiles::new(0, 1))),
-            families: Families::new(&app_groups, limits, true, true),
+            families: Families::new(&app_groups, limits, known, &Settings::DEFAULT),
             app_groups,
             names: TargetNames::new(std::path::Path::new("")),
             now: 0,
@@ -77,6 +84,56 @@ fn helpers_are_counted_with_what_started_them() {
     assert_eq!(rig.name(20), "containerd-shim-runc-v2");
     assert_eq!((rig.name(21), rig.name(22)), ("web", "web"));
     assert_eq!(rig.app(10).usage.processes, 2);
+}
+
+#[test]
+fn a_process_belongs_to_the_service_that_started_it() {
+    let mut rig = Rig::on(
+        Known::WINDOWS,
+        "managers: services netdata\nsite: *queuing*",
+        100,
+    );
+    let title = |text: &str, is_service| {
+        Some(Title {
+            text: text.into(),
+            is_service,
+        })
+    };
+    rig.system.start(10, 1, "services");
+    rig.system.start(20, 10, "svchost").title = title("Print Spooler", true);
+    rig.system.start(21, 20, "helper").title = title("Print Helper", false);
+    rig.system.start(30, 10, "netdata").title = title("Netdata Agent", true);
+    rig.system.start(31, 30, "plugin");
+    rig.system.start(40, 10, "mqsvc").title = title("Message Queuing", true);
+    rig.scan();
+    let service = |rig: &Rig, id| {
+        let id = rig.scanner.table.get(id).unwrap().member.service.unwrap();
+        rig.families
+            .services
+            .targets
+            .get(id)
+            .unwrap()
+            .name
+            .to_string()
+    };
+    for id in [20, 21] {
+        assert_eq!(service(&rig, id), "Print Spooler");
+    }
+    assert_eq!(service(&rig, 30), "Netdata Agent");
+    for id in [1, 10, 31] {
+        assert_eq!(service(&rig, id), "not-services");
+    }
+    // groups of the configuration and targets know titles too
+    assert_eq!((rig.name(40), rig.name(21)), ("site", "Print Spooler"));
+    assert_eq!(rig.name(31), "plugin");
+
+    // another service starts where there was none, and one ends
+    rig.system.at(31).title = title("Late", true);
+    rig.system.at(20).title = None;
+    rig.scan();
+    assert_eq!(service(&rig, 31), "Late");
+    assert_eq!(service(&rig, 21), "not-services");
+    assert_eq!((rig.name(31), rig.name(21)), ("Late", "svchost"));
 }
 
 #[test]
@@ -167,6 +224,8 @@ fn who_waited_in_other_gets_the_next_free_target() {
     assert_eq!(rig.name(11), "two");
 }
 
+// users have other numbers on Windows, and no groups
+#[cfg(unix)]
 #[test]
 fn a_user_whose_name_comes_late_gets_a_new_target() {
     static HANGS: std::sync::Mutex<()> = std::sync::Mutex::new(());

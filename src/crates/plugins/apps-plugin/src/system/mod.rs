@@ -4,7 +4,7 @@
 //! A scan begins with [`System::begin_scan`]. A system that gives all processes at once takes them there and answers the
 //! rest from that; one with a file for each process reads the file when it is asked for.
 
-use std::{io, ops::Deref};
+use std::{io, ops::Deref, sync::Arc};
 
 use crate::{
     counters::{Cpu, Effort, Io, Memory, Switches},
@@ -14,17 +14,22 @@ use crate::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{FILES, Linux as Host, RIGHTS, check_rights};
+pub use linux::{FILES, GUARDED, Linux as Host, RIGHTS, check_rights};
 #[cfg(target_os = "freebsd")]
 mod freebsd;
 #[cfg(target_os = "freebsd")]
-pub use freebsd::{FILES, FreeBsd as Host, RIGHTS, check_rights};
+pub use freebsd::{FILES, FreeBsd as Host, GUARDED, RIGHTS, check_rights};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{FILES, GUARDED, RIGHTS, Windows as Host, check_rights};
 
 #[cfg(test)]
 pub mod fake;
 
 /// What a process does now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code, reason = "Windows does not tell it"))]
 pub enum State {
     Running,
     #[default]
@@ -45,8 +50,8 @@ pub struct Command {
 }
 
 impl Command {
-    /// No system has longer ones.
-    const MAX: usize = 64;
+    /// Linux and FreeBSD have no longer ones. On Windows it is the name of a file, which can be longer.
+    const MAX: usize = if cfg!(windows) { 256 } else { 64 };
 
     /// Cuts what is longer.
     pub fn new(name: &[u8]) -> Self {
@@ -79,7 +84,7 @@ pub struct Stat {
     /// Made by the kernel, and no program.
     pub kernel: bool,
     pub threads: u64,
-    /// In ticks since the system started. Tells two processes apart that had the same id.
+    /// In ticks of the clock of [`System::uptime`]. Tells two processes apart that had the same id.
     pub started: u64,
     pub own: Effort,
     pub children: Effort,
@@ -92,6 +97,16 @@ pub struct Status {
     pub user_group: u32,
     pub memory: Memory,
     pub switches: Switches,
+    /// How many handles it has open, of files and all else. Zero where open files are followed instead.
+    pub handles: u64,
+}
+
+/// What people call a process, which can say more than the name of its program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Title {
+    pub text: Arc<str>,
+    /// It is that of a service which runs in the process. Else the program says it of itself.
+    pub is_service: bool,
 }
 
 /// What a system tells at all, besides what all of them do. Charts and columns about the rest are not there.
@@ -102,22 +117,71 @@ pub struct Known {
     pub switches: bool,
     pub shared_memory: bool,
     pub swap: bool,
+    /// In place of the swap of a process, what it was promised, in memory or in page files, and shares with nobody.
+    pub swap_is_committed: bool,
     pub physical_io: bool,
     pub io_calls: bool,
+    /// Who asks what a process read and wrote may wait forever.
+    pub io_can_hang: bool,
     /// And so containers and services, which the daemon knows by them.
     pub cgroups: bool,
+    /// What a process is doing now.
+    pub states: bool,
+    /// What ended children did is added to their parent.
+    pub children: bool,
+    /// Page faults for which a disk was read.
+    pub major_faults: bool,
+    /// Users are in groups, and both have numbers that people know.
+    pub user_groups: bool,
+    /// The resident memory is only what no other process shares.
+    pub resident_is_private: bool,
+    /// Only the number of all handles, and not which files are open.
+    pub handles: bool,
+    /// See [`Title`].
+    pub titles: bool,
 }
 
 impl Known {
-    #[cfg(any(target_os = "linux", test))]
+    /// All that Linux tells.
+    #[cfg(any(unix, test))]
     pub const ALL: Self = Self {
         guests: true,
         switches: true,
         shared_memory: true,
         swap: true,
+        swap_is_committed: false,
         physical_io: true,
         io_calls: true,
+        io_can_hang: true,
         cgroups: true,
+        states: true,
+        children: true,
+        major_faults: true,
+        user_groups: true,
+        resident_is_private: false,
+        handles: false,
+        titles: false,
+    };
+
+    /// All that Windows tells.
+    #[cfg(any(windows, test))]
+    pub const WINDOWS: Self = Self {
+        guests: false,
+        switches: false,
+        shared_memory: false,
+        swap: true,
+        swap_is_committed: true,
+        physical_io: false,
+        io_calls: true,
+        io_can_hang: false,
+        cgroups: false,
+        states: false,
+        children: false,
+        major_faults: false,
+        user_groups: false,
+        resident_is_private: true,
+        handles: true,
+        titles: true,
     };
 }
 
@@ -132,6 +196,11 @@ pub trait System {
 
     fn stat(&mut self, id: u32) -> io::Result<Stat>;
     fn status(&mut self, id: u32) -> io::Result<Status>;
+
+    /// None where the system knows no more than the name of the program.
+    fn title(&mut self, _id: u32) -> Option<Title> {
+        None
+    }
 
     /// Reads what a process did with files and disks. Old kernels let the reader wait while the process starts another
     /// program, and that can be a file whose server never answers. So this is to be called on another thread, like all that
@@ -170,7 +239,8 @@ pub trait System {
 
     /// Ticks in a second.
     fn ticks(&self) -> u64;
-    /// Ticks since the system started, when the scan began.
+    /// Ticks when the scan began, on the clock that dates the start of processes: since the system started, or since any
+    /// other time.
     fn uptime(&self) -> u64;
     /// Bytes; zero when it is not known.
     fn total_memory(&mut self) -> u64;

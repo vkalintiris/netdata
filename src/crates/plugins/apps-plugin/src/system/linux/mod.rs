@@ -117,6 +117,9 @@ fn read<'a>(proc: &OwnedFd, text: &'a mut [u8], name: &CStr) -> io::Result<&'a [
     Ok(text.get(..length).unwrap_or_default())
 }
 
+/// What the program cannot read without [`RIGHTS`].
+pub const GUARDED: &str = "the disk I/O and the open files of other users";
+
 /// What gives the program its rights.
 pub const RIGHTS: &str =
     "the capabilities cap_dac_read_search and cap_sys_ptrace, or to be of root with mode 4750";

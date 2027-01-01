@@ -60,6 +60,9 @@ fn find(seen: &Mutex<Seen>, id: u32) -> io::Result<Process> {
     process.ok_or(io::ErrorKind::NotFound.into())
 }
 
+/// What the program cannot read without [`RIGHTS`].
+pub const GUARDED: &str = "the disk I/O and the open files of other users";
+
 /// What gives the program its rights.
 pub const RIGHTS: &str = "to be of root with mode 4750";
 
@@ -183,6 +186,7 @@ impl System for FreeBsd {
         physical_io: false,
         io_calls: false,
         cgroups: false,
+        ..Known::ALL
     };
 
     fn begin_scan(&mut self) -> io::Result<()> {

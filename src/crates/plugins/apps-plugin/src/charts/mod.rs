@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The charts of a target. All three families have the same ones, under another type and with another label.
+//! The charts of a target. All families have the same ones, under another type and with another label.
 
 use nd_plugin::{ChartDef, Charts, Cx, Dim, Env, Instance, Table, Value, dim};
 
@@ -74,7 +74,7 @@ impl Sample {
 }
 
 /// `{}` is the target in the id, the kind of the family in the type and the context, and its name in the title.
-static USAGE: [ChartDef<Sample>; 15] = [
+static USAGE: [ChartDef<Sample>; 16] = [
     ChartDef {
         type_id: "{}",
         id: "{}_cpu_utilization",
@@ -135,6 +135,7 @@ static USAGE: [ChartDef<Sample>; 15] = [
         title: "{} memory usage without shared",
         units: "MiB",
         priority: 20050,
+        when: Some(|s| !s.with.known.resident_is_private),
         dims: &[dim("mem").scale(1, MIB).absolute(|s| {
             let memory = &s.usage.memory;
             s.when_used(memory.resident.saturating_sub(memory.shared))
@@ -193,9 +194,13 @@ static USAGE: [ChartDef<Sample>; 15] = [
             dim("minor")
                 .scale(1, EVENT)
                 .absolute(|s| s.faults(|f| f.minor)),
-            dim("major")
-                .scale(1, EVENT)
-                .absolute(|s| s.faults(|f| f.major)),
+            dim("major").scale(1, EVENT).absolute(|s| {
+                if s.with.known.major_faults {
+                    s.faults(|f| f.major)
+                } else {
+                    Value::Absent
+                }
+            }),
         ],
         ..ChartDef::STACKED
     },
@@ -207,7 +212,21 @@ static USAGE: [ChartDef<Sample>; 15] = [
         title: "{} swap usage",
         units: "MiB",
         priority: 20065,
-        when: Some(|s| s.with.known.swap),
+        when: Some(|s| s.with.known.swap && !s.with.known.swap_is_committed),
+        dims: &[dim("swap")
+            .scale(1, MIB)
+            .absolute(|s| s.when_used(s.usage.memory.swap))],
+        ..ChartDef::AREA
+    },
+    ChartDef {
+        type_id: "{}",
+        id: "{}_swap_usage",
+        context: "{}.swap_usage",
+        family: "mem",
+        title: "{} private committed memory",
+        units: "MiB",
+        priority: 20065,
+        when: Some(|s| s.with.known.swap && s.with.known.swap_is_committed),
         dims: &[dim("swap")
             .scale(1, MIB)
             .absolute(|s| s.when_used(s.usage.memory.swap))],
@@ -346,10 +365,22 @@ static FILES: [ChartDef<Sample>; 2] = [
     },
 ];
 
+static HANDLES: [ChartDef<Sample>; 1] = [ChartDef {
+    type_id: "{}",
+    id: "{}_fds_open",
+    context: "{}.fds_open",
+    family: "fds",
+    title: "{} open files descriptors",
+    units: "fds",
+    priority: 20210,
+    dims: &[dim("handles").absolute(|s| s.when_used(s.usage.handles))],
+    ..ChartDef::STACKED
+}];
+
 /// The charts of one target. Dropping them leaves them as they are.
 pub struct TargetCharts {
     usage: Charts<Sample>,
-    /// None when nobody looks at open files.
+    /// Of open files, or of handles. None when nobody looks at them.
     files: Option<Charts<Sample>>,
     /// Only applications have what the eBPF plugin counts.
     ebpf: Option<ebpf::EbpfCharts>,
@@ -371,7 +402,7 @@ impl TargetCharts {
 /// Makes the charts of targets and brings them up to date.
 pub struct ChartMaker {
     usage: Table<Sample>,
-    /// None when nobody looks at open files.
+    /// Of open files, or of handles. None when nobody looks at them.
     files: Option<Table<Sample>>,
     ebpf: ebpf::EbpfTables,
     with: With,
@@ -385,9 +416,11 @@ pub struct Moment {
 }
 
 /// The title and the label of a family.
-fn texts(kind: &str) -> (&'static str, &'static str) {
+fn texts(kind: &str, known: Known) -> (&'static str, &'static str) {
     match kind {
         "app" => ("Applications Groups", "app_group"),
+        "service" => ("Windows Service", "service"),
+        "user" if !known.user_groups => ("User Processes", "user"),
         "user" => ("User", "user"),
         _ => ("User Group", "user_group"),
     }
@@ -397,7 +430,11 @@ impl ChartMaker {
     pub fn new<X>(env: &Env<X>, known: Known, settings: &Settings, proportional: bool) -> Self {
         Self {
             usage: env.table(&USAGE),
-            files: (settings.files != Files::No).then(|| env.table(&FILES)),
+            files: match settings.files {
+                _ if known.handles => Some(env.table(&HANDLES)),
+                Files::No => None,
+                Files::Yes | Files::Auto => Some(env.table(&FILES)),
+            },
             ebpf: ebpf::EbpfTables::new(env),
             with: With {
                 known,
@@ -442,7 +479,7 @@ impl ChartMaker {
     }
 
     fn charts_of(&self, kind: &'static str, target: &Target) -> TargetCharts {
-        let (title, label) = texts(kind);
+        let (title, label) = texts(kind, self.with.known);
         let instance = Instance::new(&*target.chart_name)
             .type_id(kind)
             .context(kind)

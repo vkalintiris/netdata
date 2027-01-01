@@ -10,7 +10,7 @@ use std::{
 use nd_plugin::Environment;
 use netipc::protocol::{PROFILE_BASELINE, PROFILE_SHM_FUTEX, PROFILE_SHM_HYBRID};
 
-use crate::caller::Directory;
+use crate::own::Directory;
 
 pub const PROFILES: u32 = PROFILE_BASELINE | PROFILE_SHM_HYBRID | PROFILE_SHM_FUTEX;
 pub const PREFERRED_PROFILE: u32 = PROFILE_SHM_FUTEX;

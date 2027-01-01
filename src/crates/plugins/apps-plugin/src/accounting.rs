@@ -48,7 +48,7 @@ impl<S: System> Accounting<S> {
         settings: Settings,
         update_every: u32,
     ) -> Self {
-        let follow = settings.files != Files::No;
+        let follow = settings.files != Files::No && !S::KNOWN.handles;
         let mut files = follow.then(|| OpenFiles::new(settings.files_cache, update_every));
         if let Some(files) = &mut files
             && settings.files == Files::Auto
@@ -68,7 +68,7 @@ impl<S: System> Accounting<S> {
         };
         let sampler = sample.then(|| Sampler::new(&system, settings.proportional, update_every));
         Self {
-            families: Families::new(&app_groups, limits, settings.users, settings.user_groups),
+            families: Families::new(&app_groups, limits, S::KNOWN, &settings),
             scanner: Scanner::new(files),
             system,
             app_groups,

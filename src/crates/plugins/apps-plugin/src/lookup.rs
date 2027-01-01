@@ -25,9 +25,9 @@ use netipc::{
 };
 
 use crate::{
-    caller::Directory,
     cgroups::{self, Cgroups, Container, is_host_root},
     ipc::{Endpoint, Latency, PREFERRED_PROFILE, PROFILES},
+    own::Directory,
     table::Table,
 };
 

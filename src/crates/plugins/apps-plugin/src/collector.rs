@@ -143,7 +143,7 @@ fn start(env: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
             &accounting.settings,
             accounting.has_proportional_memory(),
         ),
-        own: OwnCharts::new(env, shared.about_the_plugin),
+        own: OwnCharts::new(env, Host::KNOWN, shared.about_the_plugin),
         jvm: lock(&shared.jvm).take(),
         setup: env.setup.clone(),
     }))

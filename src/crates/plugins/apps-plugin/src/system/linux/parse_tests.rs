@@ -95,6 +95,7 @@ fn the_status_has_owner_and_memory() {
             voluntary: 12,
             involuntary: 5,
         },
+        ..Status::default()
     };
     assert_eq!(status(STATUS), Some(expected));
 }

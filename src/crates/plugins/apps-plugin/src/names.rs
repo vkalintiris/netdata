@@ -5,16 +5,19 @@ use std::path::Path;
 
 use user_names::{KeptNames, Names};
 
+use crate::own::group_names;
+
 pub struct TargetNames {
     pub users: KeptNames,
-    pub user_groups: KeptNames,
+    /// None where there are none.
+    pub user_groups: Option<KeptNames>,
 }
 
 impl TargetNames {
     pub fn new(host_prefix: &Path) -> Self {
         Self {
             users: Names::of_users(host_prefix).into(),
-            user_groups: Names::of_groups(host_prefix).into(),
+            user_groups: group_names(host_prefix),
         }
     }
 }

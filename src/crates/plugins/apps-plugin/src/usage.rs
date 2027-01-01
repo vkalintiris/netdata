@@ -20,6 +20,7 @@ pub struct Usage {
     pub estimated: u64,
     /// Different files: one that two processes have open counts once.
     pub files: FileCounts,
+    pub handles: u64,
     /// The process that is nearest to its limit of open files.
     pub files_limit_percent: f64,
     /// In seconds.
@@ -44,6 +45,7 @@ impl Usage {
         self.threads += process.threads;
         self.rates = self.rates.plus(process.rates);
         self.memory = self.memory.plus(process.memory);
+        self.handles += process.handles;
         self.estimated += process.proportion.estimate(process.memory.resident);
         self.files_limit_percent = self.files_limit_percent.max(process.files_limit.percent);
         self.uptime_min = self.uptime_min.min(process.uptime);

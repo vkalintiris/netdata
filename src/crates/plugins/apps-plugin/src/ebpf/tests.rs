@@ -13,6 +13,7 @@ use ebpf_shm::Lock;
 
 use super::*;
 use crate::{
+    ebpf::Calls,
     process::Process,
     targets::{Family, Limits, TargetId},
 };

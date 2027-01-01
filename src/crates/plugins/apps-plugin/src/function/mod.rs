@@ -36,7 +36,7 @@ const ARGUMENTS_MAX: usize = 4096;
 const ARGUMENTS_SHORT: usize = 128;
 
 /// Charts over the columns: key, name, columns.
-const CHARTS: [(&str, &str, &[&str]); 14] = [
+const CHARTS: [(&str, &str, &[&str]); 15] = [
     (
         "CPU",
         "CPU Utilization",
@@ -70,6 +70,7 @@ const CHARTS: [(&str, &str, &[&str]); 14] = [
     ("Threads", "Threads", &["Threads"]),
     ("Processes", "Processes", &["Processes"]),
     ("FDs", "File Descriptors", &columns::FILES),
+    ("Handles", "Handles", &["Handles"]),
 ];
 
 const GROUP_BY: [(&str, &str, &[&str]); 5] = [
@@ -94,7 +95,7 @@ fn answer_within<S: System>(call: &Call, accounting: &mut Accounting<S>, most: u
         Ok(Wanted::Help) => {
             return Answer {
                 format: "text/plain",
-                ..Answer::json(filter::HELP, 3600)
+                ..Answer::json(filter::help(&S::KNOWN), 3600)
             };
         }
         Ok(Wanted::Description) => None,
@@ -124,8 +125,10 @@ fn answer_within<S: System>(call: &Call, accounting: &mut Accounting<S>, most: u
         if !written {
             return Answer::error(
                 413,
-                "The table of these processes is too large. Ask for a part of them, with one of these: category:NAME, \
-                 user:NAME, group:NAME, process:NAME, pid:NUMBER, uid:NUMBER, gid:NUMBER.",
+                &format!(
+                    "The table of these processes is too large. Ask for a part of them, with one of these: {}.",
+                    filter::list(&S::KNOWN)
+                ),
             );
         }
     }
@@ -269,6 +272,9 @@ fn write_charts(json: &mut JsonWriter, columns: &[&Column]) {
 
     json.member_add_object("group_by");
     for (key, name, of) in GROUP_BY {
+        if !of.iter().all(|column| has(column)) {
+            continue;
+        }
         json.member_add_object(key);
         json.member_add_string("name", name);
         write_strings(json, "columns", of);

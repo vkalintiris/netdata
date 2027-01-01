@@ -2,7 +2,7 @@
 //! `apps.plugin`: what applications, users and groups of users take of the machine.
 //!
 //! It looks at all processes at each tick, and adds them up in *targets*: groups of `apps_groups.conf` and other programs,
-//! users, and groups of users. Each target has charts. The Function `processes` shows the processes themselves.
+//! users, groups of users, and on Windows services. Each target has charts. The Function `processes` shows the processes themselves.
 //!
 //! The way of the data, from the system to the daemon:
 //!
@@ -24,6 +24,7 @@
 //! | [`normalize`], [`proportion`], [`ebpf`] | Correct processor time to that of the whole system, estimate shared memory, and take what the eBPF plugin counted. |
 //! | [`cgroups`], [`lookup`], [`ipc`] | Ask the daemon which container a process is in, and answer other plugins about processes. |
 //! | [`jvm`] | Hands Java virtual machines to the library `apps-jvm`, and shows what it finds. |
+//! | [`own`] | What Windows does in another way than the rest, below the modules that are for all. |
 //! | [`accounting`] | All of that together, brought up to date once for each tick. |
 //! | [`aside`] | Asks the system on another thread what it may never answer. |
 //! | [`collector`] | What runs while the plugin collects. [`options`] are its arguments, [`caller`] keeps its rights from its caller. |
@@ -42,15 +43,30 @@
     )
 )]
 
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as own;
+#[cfg(windows)]
+use windows as own;
+
 mod accounting;
 mod aside;
 mod assign;
+#[cfg(unix)]
 mod caller;
 mod cgroups;
 mod charts;
 mod collector;
 mod counters;
 mod ebpf;
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "only the number of handles is known")
+)]
 mod files;
 mod function;
 mod ipc;
@@ -111,7 +127,8 @@ fn main() {
 fn prepare(plugin: &Plugin, settings: Settings) -> Result<Accounting<Host>, End> {
     if let Err(error) = system::check_rights() {
         tracing::error!(
-            "no rights to read the disk I/O and the open files of other users: {error}. The program needs {}",
+            "no rights to read {}: {error}. The program needs {}",
+            system::GUARDED,
             system::RIGHTS
         );
     }

@@ -3,14 +3,15 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use nd_plugin::{ChartDef, Charts, Cx, Env, Instance, dim};
-use nix::sys::{
-    resource::{UsageWho, getrusage},
-    time::TimeVal,
-};
+use nd_plugin::{ChartDef, Charts, Cx, Env, Instance, Value, dim};
 
 use crate::{
-    accounting::Accounting, cgroups, files, lookup, scan::States, system::System, targets::Targets,
+    accounting::Accounting,
+    cgroups, files, lookup,
+    own::processor_time,
+    scan::States,
+    system::{Known, System},
+    targets::Targets,
 };
 
 static STATES: [ChartDef<States>; 1] = [ChartDef {
@@ -30,8 +31,8 @@ static STATES: [ChartDef<States>; 1] = [ChartDef {
     ..ChartDef::LINE
 }];
 
-/// Applications, users and groups of users.
-type ByFamily = [u64; 3];
+/// Applications, users, groups of users, and services.
+type ByFamily = [u64; 4];
 
 #[derive(Default)]
 struct Own {
@@ -46,6 +47,17 @@ struct Own {
     targets: u64,
     dynamic: ByFamily,
     retired: ByFamily,
+    known: Option<Known>,
+}
+
+impl Own {
+    /// A family that only some systems have.
+    fn of_family(&self, count: u64, is_there: fn(&Known) -> bool) -> Value {
+        match &self.known {
+            Some(known) if is_there(known) => count.into(),
+            _ => Value::Absent,
+        }
+    }
 }
 
 static OWN: [ChartDef<Own>; 4] = [
@@ -96,7 +108,8 @@ static OWN: [ChartDef<Own>; 4] = [
         dims: &[
             dim("app").absolute(|s| s.dynamic[0].into()),
             dim("user").absolute(|s| s.dynamic[1].into()),
-            dim("usergroup").absolute(|s| s.dynamic[2].into()),
+            dim("usergroup").absolute(|s| s.of_family(s.dynamic[2], |k| k.user_groups)),
+            dim("service").absolute(|s| s.of_family(s.dynamic[3], |k| k.titles)),
         ],
         ..ChartDef::LINE
     },
@@ -110,7 +123,8 @@ static OWN: [ChartDef<Own>; 4] = [
         dims: &[
             dim("app").incremental(|s| s.retired[0].into()),
             dim("user").incremental(|s| s.retired[1].into()),
-            dim("usergroup").incremental(|s| s.retired[2].into()),
+            dim("usergroup").incremental(|s| s.of_family(s.retired[2], |k| k.user_groups)),
+            dim("service").incremental(|s| s.of_family(s.retired[3], |k| k.titles)),
         ],
         ..ChartDef::LINE
     },
@@ -250,20 +264,19 @@ static SERVING: [ChartDef<Serving>; 2] = [
 ];
 
 pub struct OwnCharts {
-    states: Charts<States>,
+    /// None where the system does not tell them.
+    states: Option<Charts<States>>,
     /// None when the user wants no charts about Netdata.
     own: Option<(Charts<Own>, Charts<Asking>, Charts<Serving>)>,
     processes_read: u64,
 }
 
-fn microseconds(time: TimeVal) -> u64 {
-    (time.tv_sec() * 1_000_000 + time.tv_usec()).cast_unsigned()
-}
-
 impl OwnCharts {
-    pub fn new<X>(env: &Env<X>, about_the_plugin: bool) -> Self {
+    pub fn new<X>(env: &Env<X>, known: Known, about_the_plugin: bool) -> Self {
         Self {
-            states: env.table(&STATES).charts(Instance::default()),
+            states: known
+                .states
+                .then(|| env.table(&STATES).charts(Instance::default())),
             own: about_the_plugin.then(|| {
                 (
                     env.table(&OWN).charts(Instance::default()),
@@ -282,7 +295,9 @@ impl OwnCharts {
         client: Option<&cgroups::client::Requests>,
         server: Option<&lookup::Requests>,
     ) {
-        self.states.update(cx, &accounting.scanner.states);
+        if let Some(states) = &mut self.states {
+            states.update(cx, &accounting.scanner.states);
+        }
         let Some((own, asking, serving)) = &mut self.own else {
             return;
         };
@@ -321,11 +336,11 @@ fn sample<S: System>(accounting: &mut Accounting<S>, processes_read: u64, proces
         processes,
         processes_new: accounting.scanner.started,
         targets: accounting.families.apps.targets.iter().count() as u64,
+        known: Some(S::KNOWN),
         ..Own::default()
     };
-    if let Ok(usage) = getrusage(UsageWho::RUSAGE_SELF) {
-        own.user = microseconds(usage.user_time());
-        own.system = microseconds(usage.system_time());
+    if let Some((user, system)) = processor_time() {
+        (own.user, own.system) = (user, system);
     }
     if let Some(files) = &accounting.scanner.files {
         own.files = files.len() as u64;

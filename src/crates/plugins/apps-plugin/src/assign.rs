@@ -11,13 +11,17 @@
 //! A process keeps its target until it, or an ancestor that it may have it from, becomes another program. So the children
 //! of a program that ends stay with it.
 
+use std::sync::Arc;
+
 use app_groups::AppGroups;
 use user_names::KeptNames;
 
 use crate::{
     files::OpenFiles,
     names::TargetNames,
+    options::Settings,
     process::Process,
+    system::Known,
     table::Table,
     targets::{Family, Limits, Target, TargetId, Targets},
     usage::sum_up,
@@ -26,12 +30,19 @@ use crate::{
 /// The process that all others come from.
 const FIRST: u32 = 1;
 const KERNEL: &str = "kernel";
+/// What belongs to no service.
+const NO_SERVICE: &str = "not-services";
 
 /// The families of targets.
 pub struct Families {
     pub apps: Family<String>,
     pub users: Family<u32>,
+    /// Empty where there are none, like [`Self::services`].
     pub user_groups: Family<u32>,
+    /// The services of Windows, each with the processes that it started.
+    pub services: Family<Arc<str>>,
+    no_service: Arc<str>,
+    pub known: Known,
     /// The targets of the groups of the configuration, in their order.
     configured: Vec<TargetId>,
     /// For each process of the table: whether its application was found anew.
@@ -39,8 +50,8 @@ pub struct Families {
 }
 
 impl Families {
-    /// `users` and `user_groups` tell whether these have charts. The Function shows their names in any case.
-    pub fn new(app_groups: &AppGroups, limits: Limits, users: bool, user_groups: bool) -> Self {
+    /// The settings tell which of them have charts. The Function shows the names of users and groups in any case.
+    pub fn new(app_groups: &AppGroups, limits: Limits, known: Known, settings: &Settings) -> Self {
         let mut apps = Family::new("app", limits);
         let mut add = |name: &str| apps.add_permanent(name.into(), name);
         let configured = app_groups.names.iter().map(|name| add(name)).collect();
@@ -48,11 +59,15 @@ impl Families {
             apps,
             users: Family::new("user", limits),
             user_groups: Family::new("usergroup", limits),
+            services: Family::new("service", limits),
+            no_service: NO_SERVICE.into(),
+            known,
             configured,
             moved: Vec::new(),
         };
-        all.users.targets.with_charts = users;
-        all.user_groups.targets.with_charts = user_groups;
+        all.users.targets.with_charts = settings.users;
+        all.user_groups.targets.with_charts = settings.user_groups;
+        all.services.targets.with_charts = settings.services;
         all
     }
 
@@ -75,8 +90,17 @@ impl Families {
         let targets = &mut self.users.targets;
         sum_up(targets, table, files.as_mut(), |p| p.member.user);
 
+        if self.known.titles && self.services.targets.with_charts {
+            self.assign_services(table, now);
+            let targets = &mut self.services.targets;
+            sum_up(targets, table, files.as_mut(), |p| p.member.service);
+        }
+
+        let Some(names) = &mut names.user_groups else {
+            return;
+        };
         let family = &mut self.user_groups;
-        assign_ids(family, &mut names.user_groups, table, now, |process| {
+        assign_ids(family, names, table, now, |process| {
             (process.user_group, &mut process.member.user_group)
         });
         let targets = &mut family.targets;
@@ -88,6 +112,7 @@ impl Families {
             &mut self.apps.targets,
             &mut self.users.targets,
             &mut self.user_groups.targets,
+            &mut self.services.targets,
         ]
         .into_iter()
     }
@@ -98,6 +123,7 @@ impl Families {
         for family in [&mut self.users, &mut self.user_groups] {
             retired.extend(family.retire(now));
         }
+        retired.extend(self.services.retire(now));
         retired
     }
 
@@ -136,6 +162,30 @@ impl Families {
             if let Some(process) = table.at_mut(place) {
                 process.member.app = Some(app);
                 process.member.configured = configured.is_some();
+            }
+        }
+    }
+
+    /// A process belongs to the service that runs in it, or else to that of its parent. What a manager starts has nothing to
+    /// do with the manager's own service.
+    fn assign_services(&mut self, table: &mut Table, now: u64) {
+        for place in 0..table.len() {
+            let Some(process) = table.at(place) else {
+                break;
+            };
+            let id = if let Some(name) = process.service() {
+                self.services.find(name.into(), now, Arc::clone)
+            } else {
+                let parent = table.parent_of(process);
+                let inherited = parent.filter(|parent| !parent.manager && !process.manager);
+                let inherited = inherited.and_then(|parent| parent.member.service);
+                inherited.unwrap_or_else(|| {
+                    let none = self.no_service.clone();
+                    self.services.find(none, now, Arc::clone)
+                })
+            };
+            if let Some(process) = table.at_mut(place) {
+                process.member.service = Some(id);
             }
         }
     }
@@ -186,7 +236,11 @@ fn own_name<'a>(table: &'a Table, process: &'a Process) -> &'a str {
     while let Some(parent) = guardian(table, top) {
         top = parent;
     }
-    if top.kernel { KERNEL } else { top.name() }
+    if top.kernel {
+        KERNEL
+    } else {
+        top.identity.title_or_name()
+    }
 }
 
 #[cfg(test)]

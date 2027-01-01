@@ -87,6 +87,7 @@ fn columns_are_only_of_what_the_system_tells() {
         physical_io: false,
         io_calls: false,
         cgroups: false,
+        ..Known::ALL
     });
     let missing: Vec<_> = all.iter().filter(|key| !less.contains(key)).collect();
     let (cgroups, others) = missing.split_at(14);
@@ -103,6 +104,35 @@ fn columns_are_only_of_what_the_system_tells() {
         once.dedup();
         assert_eq!(once.len(), keys.len());
     }
+}
+
+/// The columns, charts and groups that C has on Windows, in its order.
+#[test]
+fn windows_has_columns_of_its_own() {
+    let known = Known::WINDOWS;
+    let columns = columns::shown(&Has {
+        known,
+        arguments: true,
+        total_memory: true,
+        proportion: false,
+    });
+    let keys: Vec<_> = columns.iter().map(|column| column.key).collect();
+    #[rustfmt::skip]
+    let expected = [
+        "PID", "Cmd", "Name", "CmdLine", "PPID", "Category", "User", "CPU", "UserCPU", "SysCPU", "Memory", "Resident",
+        "Virtual", "Swap", "LReads", "LWrites", "ROps", "WOps", "MinFlt", "Handles", "Processes", "Threads", "Uptime",
+    ];
+    assert_eq!(keys, expected);
+
+    let mut json = JsonWriter::new(JsonOptions::MINIFY);
+    write_charts(&mut json, &columns);
+    let text = String::from_utf8(finalize_with_expiry(json, 0)).unwrap();
+    assert!(text.contains(r#""Handles":{"name":"Handles""#), "{text}");
+    for absent in ["\"Group\"", "FDs", "CPUCtxSwitches", "MajFlt"] {
+        assert!(!text.contains(absent), "{absent}");
+    }
+    assert!(!filter::help(&known).contains("gid") && filter::help(&Known::ALL).contains("gid"));
+    assert!(filter::list(&known).ends_with("process:NAME, pid:NUMBER"));
 }
 
 #[test]
@@ -142,6 +172,8 @@ fn the_first_of_a_filter_counts() {
     assert_eq!(ids(&["process:worker", "process:init"]), [6]);
 }
 
+// users have other numbers on Windows, and no groups
+#[cfg(unix)]
 #[test]
 fn users_without_charts_are_in_the_table() {
     let mut accounting = accounting(Settings {

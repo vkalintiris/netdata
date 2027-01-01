@@ -2,13 +2,9 @@
 //! Whether a path is there, asked so that nobody waits for long. The paths are arguments of processes, so any user can
 //! choose them, also one on a network file system whose server is gone.
 
-use std::{
-    ffi::OsStr,
-    os::unix::ffi::OsStrExt as _,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
-use crate::aside::Aside;
+use crate::{aside::Aside, own::path_of};
 
 pub struct Paths(Aside<PathBuf, bool>);
 
@@ -24,8 +20,7 @@ impl Default for Paths {
 impl Paths {
     /// Whether an argument is the path of a file. False also when nobody can tell in time.
     pub fn exists(&mut self, path: &[u8]) -> bool {
-        let path = Path::new(OsStr::from_bytes(path)).to_owned();
-        self.0.ask(vec![path]) == [Some(true)]
+        self.0.ask(vec![path_of(path)]) == [Some(true)]
     }
 }
 

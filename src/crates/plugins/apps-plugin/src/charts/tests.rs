@@ -13,7 +13,6 @@ use nd_plugin::{
 use super::{own::OwnCharts, *};
 use crate::{
     accounting::Accounting,
-    counters::Memory,
     names::TargetNames,
     options::Files,
     scan::now,
@@ -38,6 +37,11 @@ struct Rig {
 
 impl Rig {
     fn new(settings: Settings) -> Self {
+        Self::on(Fake::KNOWN, settings)
+    }
+
+    /// Charts as a system that knows this has them.
+    fn on(known: Known, settings: Settings) -> Self {
         let setup = Setup::bare(MemoryOptions::new([]), PathBuf::new(), 1);
         let env = setup.env(&MODULE);
         let groups = AppGroups::parse("site: web\nunused: nobody");
@@ -45,8 +49,8 @@ impl Rig {
         let system = Fake::default();
         Self {
             accounting: Accounting::new(system, groups, names, settings, 1),
-            maker: ChartMaker::new(&env, Fake::KNOWN, &settings, false),
-            own: OwnCharts::new(&env, true),
+            maker: ChartMaker::new(&env, known, &settings, false),
+            own: OwnCharts::new(&env, known, true),
             recorder: Recorder::new(),
         }
     }
@@ -87,13 +91,15 @@ impl Rig {
     }
 }
 
+// users have other numbers on Windows, and no groups
+#[cfg(unix)]
 #[test]
 fn a_target_has_the_charts_of_its_family() {
     let mut rig = Rig::new(Settings::DEFAULT);
-    let memory = Memory {
+    let memory = crate::counters::Memory {
         resident: 300,
         shared: 100,
-        ..Memory::default()
+        ..Default::default()
     };
     let status = &mut rig.system().start(5, 1, "web").status;
     status.memory = memory;
@@ -137,6 +143,37 @@ fn a_target_has_the_charts_of_its_family() {
 }
 
 #[test]
+fn windows_has_handles_and_no_more_than_it_tells() {
+    let mut rig = Rig::on(Known::WINDOWS, Settings::DEFAULT);
+    let status = &mut rig.system().start(5, 1, "web").status;
+    (status.handles, status.memory.swap) = (7, 1 << 20);
+    status.user = 3_999_999_999;
+    rig.tick();
+    let handles = rig.chart("app.site_fds_open");
+    assert_eq!(
+        (handles.value("handles"), handles.value("files")),
+        (Some(7), None)
+    );
+    assert_eq!(handles.title, "Applications Groups open files descriptors");
+    let swap = rig.chart("app.site_swap_usage");
+    assert_eq!((swap.value("swap"), swap.updates), (Some(1 << 20), 1));
+    assert!(swap.title.ends_with("private committed memory"));
+    let faults = rig.chart("app.site_mem_page_faults");
+    assert!(faults.dimension("minor").is_some() && faults.dimension("major").is_none());
+    let user = rig.chart("user.3999999999_processes");
+    assert_eq!(user.title, "User Processes processes");
+    for id in [
+        "app.site_mem_private_usage",
+        "app.site_cpu_context_switches",
+        "app.site_disk_physical_io",
+        "app.site_fds_open_limit",
+        "system.processes_state",
+    ] {
+        assert!(rig.recorder.chart(id).is_none(), "{id}");
+    }
+}
+
+#[test]
 fn a_target_without_processes_shows_only_that() {
     let mut rig = Rig::new(Settings::DEFAULT);
     rig.system().start(5, 1, "web");
@@ -174,6 +211,8 @@ fn charts_of_files_are_there_when_they_are_followed() {
     assert!(rig.recorder.chart("app.site_fds_open").is_none());
 }
 
+// users have other numbers on Windows, and no groups
+#[cfg(unix)]
 #[test]
 fn users_without_charts_are_counted() {
     let mut rig = Rig::new(Settings {

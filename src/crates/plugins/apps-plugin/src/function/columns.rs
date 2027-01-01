@@ -294,6 +294,7 @@ const fn open_files<const KIND: usize>() -> Column {
     count(names.column, names.title, "fds", |r| {
         Cell::Count(r.process.descriptors.counts.of(KIND).into())
     })
+    .when(|has| !has.known.handles)
 }
 
 /// The keys of the columns of open files.
@@ -320,7 +321,7 @@ const fn logical_writes() -> Column {
     })
 }
 
-static COLUMNS: [Column; 69] = [
+static COLUMNS: [Column; 72] = [
     id("PID", "Process ID", |r| Cell::Count(r.process.id.into()))
         .sticky()
         .unique(),
@@ -328,6 +329,11 @@ static COLUMNS: [Column; 69] = [
         Cell::Text(r.process.name().into())
     })
     .sticky(),
+    text("Name", "Process Friendly Name", |r| {
+        Cell::Text(r.process.identity.title_or_name().into())
+    })
+    .sticky()
+    .when(|has| has.known.titles),
     text("CmdLine", "Command Line", |r| {
         let line = &r.process.identity.command_line;
         Cell::Text(if line.is_empty() {
@@ -346,11 +352,13 @@ static COLUMNS: [Column; 69] = [
     })
     .sticky(),
     text("User", "User Owner", |r| Cell::Text(r.user.into())).shown(),
-    id("Uid", "User ID", |r| Cell::Count(r.process.user.into())),
-    text("Group", "Group Owner", |r| Cell::Text(r.user_group.into())),
+    id("Uid", "User ID", |r| Cell::Count(r.process.user.into())).when(|has| has.known.user_groups),
+    text("Group", "Group Owner", |r| Cell::Text(r.user_group.into()))
+        .when(|has| has.known.user_groups),
     id("Gid", "Group ID", |r| {
         Cell::Count(r.process.user_group.into())
-    }),
+    })
+    .when(|has| has.known.user_groups),
     container("CgroupStatus", "Cgroup Status", |r| known(r.cgroup.status)),
     container("CgroupPath", "Cgroup Path", |r| known(r.cgroup.path)).wide(),
     container("CgroupName", "Cgroup Name", |r| known(r.cgroup.name)),
@@ -409,13 +417,15 @@ static COLUMNS: [Column; 69] = [
         "Children User CPU Time (100% = 1 core)",
         "%",
         |r| cpu(r, |c| c.children.cpu.user),
-    ),
+    )
+    .when(|has| has.known.children),
     bar(
         "CSysCPU",
         "Children System CPU Time (100% = 1 core)",
         "%",
         |r| cpu(r, |c| c.children.cpu.system),
-    ),
+    )
+    .when(|has| has.known.children),
     bar(
         "CGuestCPU",
         "Children Guest CPU Time (100% = 1 core)",
@@ -475,7 +485,12 @@ static COLUMNS: [Column; 69] = [
         mib(r.process.memory.virtual_size)
     })
     .shown(),
-    bar("Swap", "Swap Memory", "MiB", |r| mib(r.process.memory.swap)).when(|has| has.known.swap),
+    bar("Swap", "Swap Memory", "MiB", |r| mib(r.process.memory.swap))
+        .when(|has| has.known.swap && !has.known.swap_is_committed),
+    bar("Swap", "Private Committed Memory", "MiB", |r| {
+        mib(r.process.memory.swap)
+    })
+    .when(|has| has.known.swap && has.known.swap_is_committed),
     bar("PReads", "Physical I/O Reads", "KiB/s", |r| {
         kib(r, |c| c.io.physical_read)
     })
@@ -504,29 +519,41 @@ static COLUMNS: [Column; 69] = [
     }),
     bar("MajFlt", "Major Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.own.faults.major)
-    }),
+    })
+    .when(|has| has.known.major_faults),
     bar("CMinFlt", "Children Minor Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.children.faults.minor)
-    }),
+    })
+    .when(|has| has.known.children),
     bar("CMajFlt", "Children Major Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.children.faults.major)
-    }),
+    })
+    .when(|has| has.known.children && has.known.major_faults),
     bar("TMinFlt", "Total Minor Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.own.faults.minor + c.children.faults.minor)
-    }),
+    })
+    .when(|has| has.known.children),
     bar("TMajFlt", "Total Major Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.own.faults.major + c.children.faults.major)
-    }),
+    })
+    .when(|has| has.known.children && has.known.major_faults),
     bar(
         "FDsLimitPercent",
         "Percentage of Open Descriptors vs Limits",
         "%",
         |r| Cell::Number(r.process.files_limit.percent),
     )
-    .summary(FieldSummary::Max),
+    .summary(FieldSummary::Max)
+    .when(|has| !has.known.handles),
     count("FDs", "All Open File Descriptors", "fds", |r| {
         Cell::Count(r.process.descriptors.counts.sum())
-    }),
+    })
+    .when(|has| !has.known.handles),
+    count("Handles", "Open Handles", "handles", |r| {
+        Cell::Count(r.process.handles)
+    })
+    .shown()
+    .when(|has| has.known.handles),
     open_files::<{ FileKind::File as usize }>(),
     open_files::<{ FileKind::Pipe as usize }>(),
     open_files::<{ FileKind::Socket as usize }>(),

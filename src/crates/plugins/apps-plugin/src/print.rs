@@ -39,13 +39,22 @@ fn line<S: System>(text: &mut String, accounting: &Accounting<S>, process: &Proc
     }
     let targets = &accounting.families.apps.targets;
     let target = process.member.app.and_then(|id| targets.get(id));
+    let target = target.map_or("-", |target| &target.name);
+    let command_line = String::from_utf8_lossy(&process.identity.command_line);
+    if S::KNOWN.titles {
+        let (name, title) = (process.name(), process.identity.title_or_name());
+        let _ = writeln!(
+            text,
+            "[{}] {name} (name: {title}) [{target}]: {command_line}",
+            process.id
+        );
+        return;
+    }
     let _ = writeln!(
         text,
-        "[{}] orig: '{}' new: '{}' [target: {}]: cmdline: {}",
+        "[{}] orig: '{}' new: '{}' [target: {target}]: cmdline: {command_line}",
         process.id,
         String::from_utf8_lossy(&process.identity.command),
         process.name(),
-        target.map_or("-", |target| &target.name),
-        String::from_utf8_lossy(&process.identity.command_line),
     );
 }

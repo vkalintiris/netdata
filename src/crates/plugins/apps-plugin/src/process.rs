@@ -7,7 +7,7 @@ use crate::{
     counters::{Counters, DETAIL, Effort, Io, Memory, Rate},
     ebpf::Seen,
     files::Descriptors,
-    system::State,
+    system::{State, Title},
     targets::TargetId,
 };
 use app_groups::Identity;
@@ -20,6 +20,7 @@ pub struct Membership {
     pub configured: bool,
     pub user: Option<TargetId>,
     pub user_group: Option<TargetId>,
+    pub service: Option<TargetId>,
 }
 
 /// The share of its resident memory that a process has to answer for, when the memory it shares is divided.
@@ -104,7 +105,7 @@ const GUESSES: u32 = 5;
 pub struct Process {
     // which one it is
     pub id: u32,
-    /// Ticks since the system started.
+    /// In ticks of the clock of [`System::uptime`](crate::system::System::uptime).
     pub started: u64,
     pub kernel: bool,
     /// The scan that saw it first, and the one that saw it last.
@@ -120,6 +121,8 @@ pub struct Process {
 
     // its name, and what follows from it
     pub identity: Arc<Identity>,
+    /// What people call it. The identity has the text of it that is shown.
+    pub title: Option<Title>,
     /// It only starts others. See `managers` in [`app_groups`].
     pub manager: bool,
     /// Its name or arguments are new since this scan, so that it may belong elsewhere.
@@ -139,6 +142,8 @@ pub struct Process {
     pub user_group: u32,
     pub cgroup: Option<Arc<str>>,
     pub memory: Memory,
+    /// Open handles, where open files are not known apart from others.
+    pub handles: u64,
     pub proportion: Proportion,
 
     // its counters, and the rates made of them
@@ -159,6 +164,7 @@ pub struct Process {
     /// See [`crate::counters`] for the units.
     pub rates: Counters,
     /// What the eBPF plugin counted.
+    #[cfg_attr(windows, allow(dead_code, reason = "there is none"))]
     pub ebpf: Seen,
 
     // its open files
@@ -249,6 +255,12 @@ impl Process {
     #[cfg(test)]
     pub fn grown(&self) -> &Counters {
         &self.grown
+    }
+
+    /// The name of the service that runs in this process itself.
+    pub fn service(&self) -> Option<&str> {
+        let hosts = self.title.as_ref().is_some_and(|title| title.is_service);
+        self.identity.title.as_deref().filter(|_| hosts)
     }
 
     pub fn name(&self) -> &str {

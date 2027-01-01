@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Command, Known, Stat, State, Status, System};
+use super::{Command, Known, Stat, State, Status, System, Title};
 use crate::{
     counters::{Cpu, Effort, Io},
     files::Walk,
@@ -33,6 +33,7 @@ pub struct FakeProcess {
     pub files: Vec<String>,
     pub limit: Option<u64>,
     pub proportional: Option<u64>,
+    pub title: Option<Title>,
 }
 
 #[derive(Default)]
@@ -101,6 +102,10 @@ impl System for Fake {
 
     fn status(&mut self, id: u32) -> io::Result<Status> {
         Ok(self.get(id)?.status)
+    }
+
+    fn title(&mut self, id: u32) -> Option<Title> {
+        self.get(id).ok()?.title.clone()
     }
 
     fn io_reader(&self) -> impl Fn(&u32) -> io::Result<Io> + Send + Sync + 'static {

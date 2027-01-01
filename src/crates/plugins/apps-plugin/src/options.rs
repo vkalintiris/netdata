@@ -4,7 +4,7 @@
 use nd_plugin::{End, Plugin};
 use nd_text::duration;
 
-use crate::system::FILES;
+use crate::system::{FILES, Host, System as _};
 
 /// Whether to look at open files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub struct Settings {
     /// Whether users, and groups of users, have charts.
     pub users: bool,
     pub user_groups: bool,
+    /// The same for services of Windows.
+    pub services: bool,
     pub detailed_uptime: bool,
     /// Everybody who may call the Function sees arguments, which can have secrets.
     pub show_arguments: bool,
@@ -58,6 +60,7 @@ impl Settings {
         guests: false,
         users: true,
         user_groups: true,
+        services: true,
         detailed_uptime: false,
         show_arguments: false,
         files_cache: 60,
@@ -90,6 +93,7 @@ impl Settings {
             "no-guest" | "without-guest" => self.guests = false,
             "no-users" | "without-users" => self.users = false,
             "no-groups" | "without-groups" => self.user_groups = false,
+            "no-services" | "without-services" if Host::KNOWN.titles => self.services = false,
             "with-detailed-uptime" => self.detailed_uptime = true,
             "with-function-cmdline" => self.show_arguments = true,
             "retire-targets-after" => self.retire_after = number(more, 0, "seconds")?,
@@ -134,7 +138,23 @@ fn number(more: &mut dyn Iterator<Item = String>, least: u32, what: &str) -> Res
     ))
 }
 
+/// The part of the usage that is about these. The others are accepted too, but what they are about is not known here.
+#[cfg(windows)]
+pub const USAGE: &str =
+    "  print                   show the processes as a tree with their groups, and exit
+  test-permissions, -t    tell whether the rights suffice, and exit
+  without-users           no charts of users
+  without-services        no charts of services
+  with-detailed-uptime    charts of the least, average and most uptime
+  with-function-cmdline   show the arguments of processes to all who may call the
+                          Function; they can have passwords, so this is a risk
+  retire-targets-after N  remove the charts of what had no process for N seconds, but
+                          not those of apps_groups.conf (default: 3600)
+  max-targets N           charts for at most N applications, users and services each;
+                          the rest is counted in 'other' (default: 500)
+";
 /// The part of the usage that is about these.
+#[cfg(unix)]
 pub const USAGE: &str =
     "  print                   show the processes as a tree with their groups, and exit
   test-permissions, -t    tell whether the rights suffice, and exit
