@@ -10,8 +10,6 @@ use std::{
 
 use user_names::KeptNames;
 
-pub use nd_sys::windows::processor_time;
-
 /// Microseconds of a clock that nobody sets. Never zero, which stands for no time.
 pub fn now() -> u64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);

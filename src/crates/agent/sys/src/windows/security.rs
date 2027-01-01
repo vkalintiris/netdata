@@ -24,6 +24,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
+use super::check;
 use super::text::{from_pointer, wide, wide_path};
 
 /// Full access for SYSTEM, the administrators and the owner, and nothing that the directory would add.
@@ -189,10 +190,7 @@ pub fn create_private_directory(path: &Path) -> io::Result<()> {
     let path = wide_path(path)?;
     let attributes = descriptor.attributes();
     // SAFETY: the path ends in zero, and the descriptor is valid until the end of the function
-    match unsafe { CreateDirectoryW(path.as_ptr(), &raw const attributes) } {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
+    check(unsafe { CreateDirectoryW(path.as_ptr(), &raw const attributes) })
 }
 
 /// Takes from a file, or from a directory and what is in it, what the directory above lets others do. For what an agent

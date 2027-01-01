@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::{PLUGINS, PluginConfig};
-use crate::system::{PLUGIN_SUFFIXES, is_executable};
+use crate::system::{self, PLUGIN_SUFFIXES, is_executable};
 
 /// Removed from the agent, but may still be on disk after an upgrade.
 const OBSOLETE: [&str; 1] = ["otel-signal-viewer"];
@@ -49,7 +49,7 @@ pub(super) fn scan(directory: &Path) -> std::io::Result<Vec<Found>> {
 }
 
 pub(super) fn is_obsolete(name: &str) -> bool {
-    OBSOLETE.contains(&name)
+    OBSOLETE.contains(&name) || system::OBSOLETE.contains(&name)
 }
 
 fn find_executable(directories: &[PathBuf], name: &str) -> Option<PathBuf> {

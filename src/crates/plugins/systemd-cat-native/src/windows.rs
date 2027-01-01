@@ -146,8 +146,7 @@ pub(crate) fn boot_id() -> Option<String> {
 
 /// The DNS name of the computer, else its NetBIOS name.
 pub(crate) fn hostname() -> io::Result<OsString> {
-    let key = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters";
-    match nd_sys::windows::registry::text(key, "Hostname") {
+    match nd_sys::windows::host_name() {
         Ok(name) if !name.is_empty() => Ok(name.into()),
         _ => std::env::var_os("COMPUTERNAME").ok_or_else(|| io::ErrorKind::NotFound.into()),
     }

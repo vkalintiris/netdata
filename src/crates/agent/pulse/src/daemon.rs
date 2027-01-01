@@ -300,7 +300,7 @@ impl Charts {
     }
 
     pub fn collect(&mut self, cx: &Cx<'_>, counters: &Counters, figures: &Figures, extended: bool) {
-        if let Some((user, system)) = system::process_time() {
+        if let Some((user, system)) = nd_sys::processor_time() {
             self.cpu.update(cx, &Cpu { user, system });
         }
         for (kind, sample) in self.process.threads() {

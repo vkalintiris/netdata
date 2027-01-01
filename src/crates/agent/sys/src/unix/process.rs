@@ -3,6 +3,9 @@
 
 use std::io;
 
+use nix::sys::resource::{UsageWho, getrusage};
+use nix::sys::time::TimeValLike;
+
 /// Ends the process at once: no exit handlers, which could wait for what a dying process holds, or for threads that
 /// still run. Async-signal-safe.
 pub fn exit_now(code: i32) -> ! {
@@ -14,6 +17,23 @@ pub fn exit_now(code: i32) -> ! {
 pub fn at_exit(handler: extern "C" fn()) -> bool {
     // SAFETY: a function of this program stays valid until the end, and `extern "C"` lets no panic out of it.
     unsafe { libc::atexit(handler) == 0 }
+}
+
+/// The time that this process used, in user mode and in the kernel, in microseconds.
+pub fn processor_time() -> Option<(u64, u64)> {
+    time_of(UsageWho::RUSAGE_SELF)
+}
+
+/// The time that the calling thread used, as [`processor_time`].
+pub fn thread_processor_time() -> Option<(u64, u64)> {
+    time_of(UsageWho::RUSAGE_THREAD)
+}
+
+fn time_of(who: UsageWho) -> Option<(u64, u64)> {
+    let usage = getrusage(who).ok()?;
+    let times = [usage.user_time(), usage.system_time()];
+    let [user, system] = times.map(|time| time.num_microseconds().unsigned_abs());
+    Some((user, system))
 }
 
 /// Reaps an exited child and returns its raw wait status. `nix::sys::wait` cannot give the status of a child killed

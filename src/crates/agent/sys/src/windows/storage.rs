@@ -85,11 +85,15 @@ pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     result
 }
 
+/// Whether another program has the file open and shares it with nobody. Backups and virus scanners do so for a moment.
+pub fn is_held(error: &io::Error) -> bool {
+    is(error, ERROR_SHARING_VIOLATION) || is(error, ERROR_LOCK_VIOLATION)
+}
+
 /// Whether it can be that another program has the file open.
 fn is_refused(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
-        || is(error, ERROR_SHARING_VIOLATION)
-        || is(error, ERROR_LOCK_VIOLATION)
+        || is_held(error)
         || is(error, ERROR_USER_MAPPED_FILE)
 }
 

@@ -24,11 +24,7 @@ nd-stream-proto = { workspace = true }
 nd-sys = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 
-[target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["resource"] }
-
 [dev-dependencies]
 nd-memdb = { workspace = true }
 nd-system-info = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

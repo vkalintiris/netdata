@@ -14,7 +14,6 @@ use std::time::Instant;
 
 use socket2::{SockRef, Socket as NewSocket};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Networking::WinSock::{
     self, SIO_TCP_INFO, SOCKET, TCP_INFO_v0, TCPSTATE, TCPSTATE_CLOSE_WAIT, TCPSTATE_CLOSED,
     TCPSTATE_CLOSING, TCPSTATE_LAST_ACK, TCPSTATE_TIME_WAIT, WSAIoctl,
@@ -23,6 +22,8 @@ use windows_sys::Win32::Networking::WinSock::{
 use crate::conn::{Connection, Stream};
 use crate::win_rules;
 
+/// Whether a file cannot be read only for now.
+pub(crate) use nd_sys::windows::is_held as is_busy;
 pub(crate) use windows_sys::Win32::Networking::WinSock::{SOCK_DGRAM, SOCK_STREAM};
 
 pub(crate) const AF_INET: i32 = WinSock::AF_INET as i32;
@@ -166,13 +167,6 @@ pub(crate) fn stays_inside(web_dir: &Path, file: &str) -> bool {
         Err(e) => tracing::warn!("not serving '{file}': cannot tell where it is: {e}"),
     }
     false
-}
-
-/// Whether a file cannot be read only for now: another program has it open and shares it with nobody.
-pub(crate) fn is_busy(error: &io::Error) -> bool {
-    [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
-        .iter()
-        .any(|code| error.raw_os_error() == Some(code.cast_signed()))
 }
 
 #[cfg(test)]

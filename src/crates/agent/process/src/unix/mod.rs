@@ -74,6 +74,9 @@ pub(crate) const OFF_BY_DEFAULT: &[&str] = &["slabinfo", "otelcol"];
 
 pub(crate) const HAS_IPMI: bool = true;
 
+/// Plugins that are obsolete only on this system.
+pub(crate) const OBSOLETE: &[&str] = &[];
+
 pub(crate) fn is_executable(path: &Path) -> bool {
     access(path, AccessFlags::X_OK).is_ok()
 }

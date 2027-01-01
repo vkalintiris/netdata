@@ -96,12 +96,13 @@ read by the tools of Windows. Cost: the PDB files of each release must be kept, 
 target can change.
 
 **44. Directories, service and names stay those of the C agent**, so that one installer replaces the other and the way back
-stays open. Paths of MSYS in files of users are read; files of users are not rewritten. Code: `config/src/paths`,
+stays open. Paths of MSYS in files of users are read; files of users are not rewritten. Code: `config/src/paths.rs`,
 `sys/src/install.rs`.
 
-**45. Scripts run in a bash that the installer ships**, as a tool and not as a runtime: `alarm-notify.sh`, custom commands and
-shell plugins must not do less than with the C agent. Plugins themselves start without a shell. Code:
-`process/src/windows`.
+**45. No shell is shipped.** Nothing of MSYS2 is in our installer, so `alarm-notify.sh` and other shell scripts do not run on
+Windows. Alerts still work and reach Netdata Cloud, one line in the log says what is missing, and programs, PowerShell and batch
+files of users run. Cost: the agent itself sends no notifications there, as the C agent does. `edit-config` is a PowerShell
+script. Code: `is_supported` in `health/src/windows.rs`, `process/src/windows/program.rs`.
 
 **46. Secrets are restricted.** The agent and the installer restrict `etc\netdata` and `var\lib\netdata` to SYSTEM,
 administrators and the owner, as modes do nothing on Windows. Cost: reading them by hand needs an elevated prompt. Code:

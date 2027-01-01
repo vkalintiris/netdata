@@ -6,7 +6,7 @@
 //!
 //! | Question | Here | In other terms |
 //! |---|---|---|
-//! | settings of the machine | [`registry`] | files below `/etc` |
+//! | settings of the machine | [`registry`], [`host_name`], [`services_file`] | files below `/etc` |
 //! | counters of the system and its parts | [`perf_data`], [`perf_names`], else [`PdhCounters`] | `/proc`, `/sys` |
 //! | all processes, or one of them | [`ProcessList`], [`command_line`], [`process_path`], [`process_user`] | `/proc/PID` |
 //! | services | [`services`] | the units of systemd |
@@ -29,7 +29,7 @@
 //! **To add a call** look at `registry` or `services`, and mind what differs from Unix:
 //! - texts are UTF-16 that ends in zero ([`text::wide`], `text::wide_path`), and a size is in bytes for some calls and in
 //!   characters for others;
-//! - most calls return 0 when they fail, and tell the reason only to who asks next (`check`); others return the reason;
+//! - most calls return 0 when they fail, and tell the reason only to who asks next ([`check`]); others return the reason;
 //! - what a call needs as room can grow before the next call: ask in a loop that ends;
 //! - a handle goes into an `OwnedHandle`, or into a type of its own when something else than `CloseHandle` closes it;
 //! - calls about shares, printers, disks, drivers and accounts of a domain can hang: say so, the caller needs a thread;
@@ -71,15 +71,14 @@ pub use disks::{Disk, disks};
 pub use hardware::Hardware;
 pub use install::{INSTALL_ROOT_VARIABLE, install_root};
 pub use machine::{
-    boot_id, check_host_prefix, commit, cpus, cpuset, machine_id, memory, memory_in_reach,
-    physical_memory, since_boot,
+    boot_id, check_host_prefix, commit, cpus, cpuset, host_name, machine_id, memory,
+    memory_in_reach, physical_memory, services_file, since_boot, windows_directory,
 };
 pub use pdh::{PdhCounters, PdhRows};
 pub use performance::{perf_data, perf_names};
 pub use process::{
     anonymous_memory, is_single_threaded, memory_of_process, name_of_thread, open_files,
-    peak_memory, processor_time, thread_id, thread_name, thread_processor_time, thread_stack_size,
-    threads,
+    peak_memory, thread_id, thread_name, thread_stack_size, threads,
 };
 
 pub use crate::sid::Sid;
@@ -89,6 +88,7 @@ pub use security::{create_private_directory, make_private, with_private_access};
 pub use sensors::{Report, Sensor, SensorManager, SensorValue};
 pub use services::{Service, ServiceState, services};
 pub use spooler::{PrintJob, Printer, printers};
+pub use storage::is_held;
 pub use topology::{NumaNode, ProcessorTopology, processor_topology};
 pub use volumes::{
     DriveKind, FileSystem, Space, Volumes, device_of_volume, drive_kind, file_system,
@@ -102,12 +102,12 @@ pub const BUILT_FOR: &str = "Windows";
 pub const HAS_SYSTEMD: bool = false;
 
 /// Whether a call failed for this reason, one of the constants `ERROR_*`.
-fn is(error: &std::io::Error, code: u32) -> bool {
+pub fn is(error: &std::io::Error, code: u32) -> bool {
     error.raw_os_error() == Some(code.cast_signed())
 }
 
-/// What most calls of Windows return: 0 is a failure.
-fn check(result: i32) -> std::io::Result<()> {
+/// The result of a call that returns 0 when it fails, as most of Windows do. To be asked before any other call is made.
+pub fn check(result: i32) -> std::io::Result<()> {
     match result {
         0 => Err(std::io::Error::last_os_error()),
         _ => Ok(()),

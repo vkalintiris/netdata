@@ -10,10 +10,6 @@ use std::{
 
 use nix::{
     errno::Errno,
-    sys::{
-        resource::{UsageWho, getrusage},
-        time::TimeVal,
-    },
     time::{ClockId, clock_gettime},
 };
 use user_names::{KeptNames, Names};
@@ -40,14 +36,4 @@ pub fn path_of(argument: &[u8]) -> PathBuf {
 /// The names of the groups of users. None where users are in no groups that processes have.
 pub fn group_names(host_prefix: &Path) -> Option<KeptNames> {
     Some(Names::of_groups(host_prefix).into())
-}
-
-/// Microseconds that this program ran, for itself and in the kernel.
-pub fn processor_time() -> Option<(u64, u64)> {
-    let microseconds = |time: TimeVal| (time.tv_sec() * 1_000_000 + time.tv_usec()).cast_unsigned();
-    let usage = getrusage(UsageWho::RUSAGE_SELF).ok()?;
-    Some((
-        microseconds(usage.user_time()),
-        microseconds(usage.system_time()),
-    ))
 }

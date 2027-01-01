@@ -8,7 +8,6 @@ use nd_plugin::{ChartDef, Charts, Cx, Env, Instance, Value, dim};
 use crate::{
     accounting::Accounting,
     cgroups, files, lookup,
-    own::processor_time,
     scan::States,
     system::{Known, System},
     targets::Targets,
@@ -339,7 +338,7 @@ fn sample<S: System>(accounting: &mut Accounting<S>, processes_read: u64, proces
         known: Some(S::KNOWN),
         ..Own::default()
     };
-    if let Some((user, system)) = processor_time() {
+    if let Some((user, system)) = nd_sys::processor_time() {
         (own.user, own.system) = (user, system);
     }
     if let Some(files) = &accounting.scanner.files {

@@ -1354,7 +1354,6 @@ dependencies = [
  "libc",
  "nd-config",
  "nd-plugin",
- "nd-plugin-test",
  "nd-text",
  "netipc",
  "nix",
@@ -3521,7 +3520,6 @@ dependencies = [
  "nd-system-info",
  "nd-text",
  "nd-tls",
- "nix",
  "prost",
  "rcgen",
  "rustls",
@@ -3873,7 +3871,6 @@ dependencies = [
  "nd-promql",
  "nd-storage",
  "nd-sys",
- "nd-system-info",
  "netdata-promql-engine",
  "serde_json",
  "tempfile",
@@ -3898,8 +3895,6 @@ dependencies = [
  "nd-stream-proto",
  "nd-sys",
  "nd-system-info",
- "nix",
- "tempfile",
  "tokio",
 ]
 

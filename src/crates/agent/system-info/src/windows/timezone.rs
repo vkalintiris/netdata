@@ -3,12 +3,12 @@
 //! table that Windows brings, and the zone database is built into the program: Windows has none. So, other than in C, the
 //! abbreviation and offset are those of the configured zone.
 
-use std::env;
 use std::path::PathBuf;
 use std::ptr;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use nd_sys::windows::registry::{number, text};
+use nd_sys::windows::windows_directory;
 use windows_sys::Win32::Globalization::{GEO_ISO2, GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID};
 use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
@@ -29,9 +29,8 @@ pub struct Sources {
 impl Sources {
     /// The files of this machine.
     pub fn system() -> Self {
-        let root = env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         Self {
-            mapping: PathBuf::from(root).join(r"Globalization\Time Zone\TimezoneMapping.xml"),
+            mapping: windows_directory().join(r"Globalization\Time Zone\TimezoneMapping.xml"),
         }
     }
 

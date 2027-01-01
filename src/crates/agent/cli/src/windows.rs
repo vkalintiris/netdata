@@ -11,7 +11,7 @@ use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nd_sys::windows::install_root;
+use nd_sys::windows::{install_root, is};
 use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 
@@ -72,10 +72,7 @@ impl Connection {
                 .security_qos_flags(SECURITY_IDENTIFICATION)
                 .open(channel);
             match opened {
-                Err(e)
-                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed())
-                        && start.elapsed() < BUSY =>
-                {
+                Err(e) if is(&e, ERROR_PIPE_BUSY) && start.elapsed() < BUSY => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 opened => return opened.map(Self),

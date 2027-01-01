@@ -22,7 +22,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 nd-promql = { workspace = true, features = ["fake"] }
-nd-system-info = { workspace = true }
 netdata-promql-engine = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

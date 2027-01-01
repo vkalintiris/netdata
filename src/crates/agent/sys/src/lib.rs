@@ -66,7 +66,7 @@ pub use types::{ClockState, HardwareValue, Memory};
 // this process and its threads
 pub use family::limits::open_files_limits;
 pub use family::malloc::{allocator, trim_malloc, tune_malloc};
-pub use family::process::{at_exit, exit_now};
+pub use family::process::{at_exit, exit_now, processor_time, thread_processor_time};
 pub use family::sched::{nice_level, set_nice_level};
 pub use system::{
     anonymous_memory, is_single_threaded, memory_of_process, open_files, peak_memory, thread_id,

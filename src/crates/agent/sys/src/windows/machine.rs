@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Memory, processors, clocks and identity of the machine.
 
+use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -73,6 +75,24 @@ pub fn cpuset() -> Option<usize> {
 pub fn since_boot() -> Duration {
     // SAFETY: always safe to call
     Duration::from_millis(unsafe { GetTickCount64() })
+}
+
+/// The DNS name of the machine.
+pub fn host_name() -> io::Result<String> {
+    registry::text(
+        r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
+        "Hostname",
+    )
+}
+
+/// Where Windows is installed: `C:\Windows`.
+pub fn windows_directory() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from)
+}
+
+/// The file with the names of ports, `/etc/services` of other systems.
+pub fn services_file() -> PathBuf {
+    windows_directory().join(r"System32\drivers\etc\services")
 }
 
 /// The UUID of the machine, which the setup of Windows made.

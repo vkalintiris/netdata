@@ -4,11 +4,12 @@
 
 mod counters;
 
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
 use local_sockets::Socket;
 use nd_plugin::{Answer, Environment, Function, HttpAccess, ModuleDef};
-use nd_sys::windows::{ServiceState, registry, services};
+pub use nd_sys::windows::services_file;
+use nd_sys::windows::{ServiceState, services};
 use nd_text::fields::FieldOptions;
 
 use crate::{
@@ -126,15 +127,8 @@ pub fn test(sources: &Sources, name: &str, limits: &Limits) -> Option<Answer> {
     })
 }
 
-/// The file with the names of the ports.
-pub fn services_file() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    PathBuf::from(root).join(r"System32\drivers\etc\services")
-}
-
 pub fn host_name() -> Option<Vec<u8>> {
-    let key = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters";
-    Some(registry::text(key, "Hostname").ok()?.into_bytes())
+    nd_sys::windows::host_name().ok().map(String::into_bytes)
 }
 
 /// None: the numbers of users are our own, and mean nothing.

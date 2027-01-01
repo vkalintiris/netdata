@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The part of the crate for Windows; `unix.rs` has the same names.
 
-use nd_sys::windows::registry;
+use nd_sys::windows::{host_name, registry};
 use nd_text::split::Delimiters;
 
 use crate::{BuildPaths, Facts, paths};
@@ -30,20 +30,12 @@ fn username() -> String {
 
 /// The DNS name of the computer, else its NetBIOS name, else the id of the installation of Windows.
 fn hostname() -> String {
-    const NAMES: [(&str, &str); 3] = [
-        (
-            r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
-            "Hostname",
-        ),
-        (
-            r"SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName",
-            "ComputerName",
-        ),
-        (r"SOFTWARE\Microsoft\Cryptography", "MachineGuid"),
-    ];
-    NAMES
-        .iter()
-        .filter_map(|(key, value)| registry::text(key, value).ok())
+    let netbios = r"SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName";
+    let names = [host_name(), registry::text(netbios, "ComputerName")];
+    names
+        .into_iter()
+        .flatten()
+        .chain(nd_sys::machine_id())
         .find(|name| !name.trim().is_empty())
         .unwrap_or_default()
 }

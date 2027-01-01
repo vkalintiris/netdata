@@ -6,8 +6,8 @@
 //!   system ends the children when the daemon is gone, in whatever way, and nothing like the keeper of Unix is needed.
 //! - **The pipes** are named pipes, the only ones that can be read and written without a thread for each.
 //! - **There are no signals.** A child is asked by `QUIT` and the end of its stdin, and then its job is ended.
-//! - **There is no interpreter in the system.** `program` finds the one of a script; for those of Unix it is the shell
-//!   that the installer puts beside the agent.
+//! - **There is no interpreter in the system.** `program` finds the one of a script. Those of Unix need a shell,
+//!   which the installer does not bring: they run only if somebody has put a bash beside the agent.
 //!
 //! Other ways to start a process hand all inheritable handles down, and could catch one of a child that starts at the same
 //! moment: its pipe would stay open after its end. So everything in the daemon starts children through this crate.
@@ -41,6 +41,9 @@ pub(crate) const OFF_BY_DEFAULT: &[&str] = &[];
 /// Neither `ipmi.plugin` nor `freeipmi.plugin` exists here.
 pub(crate) const HAS_IPMI: bool = false;
 
+/// A shell script of older agents, in place of which go.d has a collector. There may be no shell to run it.
+pub(crate) const OBSOLETE: &[&str] = &["ioping"];
+
 /// On Unix a process watches over the children. Here their jobs do.
 pub(crate) struct Guardian;
 
@@ -73,7 +76,8 @@ pub(crate) fn exit_of(status: ExitStatus) -> Exit {
         .map_or(Exit::Unknown, |code| rules::exit_of(code.cast_unsigned()))
 }
 
-/// The program that runs shell lines: the bash of the installation. The error says that there is none.
+/// The program that runs shell lines: a bash below the installation, if somebody has put one there. The installer brings
+/// none, which the error says.
 pub fn shell() -> io::Result<PathBuf> {
     let root = install_root().unwrap_or_default();
     let bash = Path::new(root).join(r"usr\bin\bash.exe");

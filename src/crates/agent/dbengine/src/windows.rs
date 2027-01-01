@@ -13,10 +13,8 @@ use std::ptr;
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{
-    ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-    STATUS_PENDING, WIN32_ERROR,
-};
+use nd_sys::windows::{check, is, is_held};
+use windows_sys::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_IO_PENDING, STATUS_PENDING};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, ReadFile,
 };
@@ -52,15 +50,6 @@ fn open_with(options: &OpenOptions, path: &Path, flags: u32) -> io::Result<File>
         result = options.open(path);
     }
     result
-}
-
-fn is(error: &io::Error, code: WIN32_ERROR) -> bool {
-    error.raw_os_error() == Some(code.cast_signed())
-}
-
-/// Whether another program has it open and shares it with nobody.
-fn is_held(error: &io::Error) -> bool {
-    is(error, ERROR_SHARING_VIOLATION) || is(error, ERROR_LOCK_VIOLATION)
 }
 
 /// A file that many threads read at the same time.
@@ -106,7 +95,7 @@ impl SharedFile {
         // buffer and to `state` until the read has ended, and both stay where they are until then: `wait` returns after it.
         let result = unsafe {
             let started = ReadFile(file, buffer.as_mut_ptr(), length, ptr::null_mut(), state);
-            match result_of(started) {
+            match check(started) {
                 // one that is refused, also at the end of the file, has not begun; `state` says for ever that it runs
                 Err(error) if !is(&error, ERROR_IO_PENDING) => Err(error),
                 _ => wait(file, state, &mut read),
@@ -127,20 +116,12 @@ impl SharedFile {
 unsafe fn wait(file: RawHandle, state: *mut OVERLAPPED, read: &mut u32) -> io::Result<()> {
     // SAFETY: as the caller says
     unsafe {
-        let result = result_of(GetOverlappedResult(file, state, read, 1));
+        let result = check(GetOverlappedResult(file, state, read, 1));
         if (&raw const (*state).Internal).read_volatile() == STATUS_PENDING as usize {
             // the wait has failed, which it does not with an event that is open: this memory can never be used again
             std::process::abort();
         }
         result
-    }
-}
-
-/// What a function of Windows says that answers zero when it fails.
-fn result_of(answer: i32) -> io::Result<()> {
-    match answer {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
     }
 }
 

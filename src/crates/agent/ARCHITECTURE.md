@@ -43,7 +43,8 @@ Some engines come from crates outside this directory: `netdata-health-engine` (`
 - **Collectors** of Windows are modules of the daemon in `collect/src/modules/windows`. Most read performance counters: `perfdata`
   reads the bytes of the registry, `collect-framework` (`perf`) asks for them. How to add one is at the head of
   [`mod.rs`](collect/src/modules/windows/mod.rs).
-- **Paths** of Windows and of MSYS (`/c/dir`, `/etc/netdata`) are both read from the configuration (`config/src/paths`).
+- **Paths** of Windows and of MSYS (`/c/dir`, `/etc/netdata`) are both read from the configuration (`config/src/paths.rs`):
+  the C agent runs on MSYS, and its users have such paths in their files. We ship nothing of MSYS.
 
 ### Service and console
 
@@ -87,7 +88,8 @@ An external plugin is a program that prints charts and samples. The daemon super
 On Windows (`process/src/windows`) the same supervisor works with these differences:
 
 - Plugins are files named `*.plugin.exe`, `*_plugin.exe`, `*-plugin.exe` or `*.plugin`. No shell starts a program: the words of
-  `command options` are its arguments. A `*.plugin` script is run by the bash that the installer puts beside the agent.
+  `command options` are its arguments. PowerShell and batch files run too. Shell scripts need a bash in `usr\bin` of the installation, and the
+  installer brings none: see [decision 45](DECISIONS.md).
 - Each child is started with `CreateProcessW` in a job object of its own, with only its three standard handles. All that it
   starts ends with the job, and the job ends when the daemon is gone, however that happens.
 - To stop a plugin the daemon writes `QUIT`, closes its stdin, waits, and then ends the job. Nothing else reaches it. A plugin

@@ -12,7 +12,7 @@ use std::{io, ptr, vec};
 
 use logs_query::Direction;
 use nd_sys::windows::{
-    Sid, account_of, enable_security_privilege,
+    Sid, account_of, check, enable_security_privilege, is,
     text::{units_at, until_zero, wide},
 };
 use windows_sys::{
@@ -71,17 +71,6 @@ impl Drop for Handle {
     }
 }
 
-fn done(result: BOOL) -> io::Result<()> {
-    match result {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
-}
-
-fn is(error: &io::Error, code: u32) -> bool {
-    error.raw_os_error() == Some(code.cast_signed())
-}
-
 /// Calls with a buffer, and once more with a larger one when it was too small. `call` gets the buffer, its length, and
 /// where to write how much is needed or used. That counts pieces of `unit` bytes, and is what comes back.
 fn fill<T: Copy + Default>(
@@ -92,7 +81,7 @@ fn fill<T: Copy + Default>(
     let mut used = 0;
     for _ in 0..3 {
         let length = buffer.len() * size_of::<T>() / unit;
-        let result = done(call(
+        let result = check(call(
             buffer.as_mut_ptr(),
             u32::try_from(length).unwrap_or(u32::MAX),
             &raw mut used,
@@ -513,7 +502,7 @@ impl Reader for WindowsReader {
         let position = i64::try_from(position).unwrap_or(i64::MAX);
         let flags = EvtSeekRelativeToFirst | EvtSeekStrict;
         // SAFETY: the query is open, and 0 says that there is no bookmark
-        match done(unsafe { EvtSeek(self.query.0, position, 0, 0, flags) }) {
+        match check(unsafe { EvtSeek(self.query.0, position, 0, 0, flags) }) {
             Ok(()) => Ok(true),
             Err(error) if is(&error, ERROR_NOT_FOUND) => Ok(false),
             Err(error) => Err(error),
@@ -550,7 +539,7 @@ impl WindowsReader {
             let wanted = self.at_once.min(MOST_AT_ONCE);
             let mut count = 0;
             // SAFETY: the query is open, and there is room for as many handles as are wanted
-            let result = done(unsafe {
+            let result = check(unsafe {
                 EvtNext(
                     self.query.0,
                     wanted as u32,

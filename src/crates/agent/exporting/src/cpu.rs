@@ -7,13 +7,17 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use crate::system;
-
 /// Microseconds since the start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpuTime {
     pub user: u64,
     pub system: u64,
+}
+
+/// The processor time of this thread.
+fn thread_time() -> CpuTime {
+    nd_sys::thread_processor_time()
+        .map_or_else(CpuTime::default, |(user, system)| CpuTime { user, system })
 }
 
 #[derive(Default)]
@@ -31,9 +35,9 @@ impl Meter {
     }
 
     pub(crate) fn measure<T>(&self, work: impl FnOnce() -> T) -> T {
-        let before = system::thread_time();
+        let before = thread_time();
         let done = work();
-        let after = system::thread_time();
+        let after = thread_time();
         let user = after.user.saturating_sub(before.user);
         let system = after.system.saturating_sub(before.system);
         self.user.fetch_add(user, Ordering::Relaxed);
@@ -59,7 +63,7 @@ mod tests {
 
     fn burn() {
         let total = || {
-            let time = system::thread_time();
+            let time = thread_time();
             time.user + time.system
         };
         let used = total();

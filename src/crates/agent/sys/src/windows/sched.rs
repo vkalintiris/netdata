@@ -9,6 +9,8 @@ use windows_sys::Win32::System::Threading::{
     SetPriorityClass,
 };
 
+use super::check;
+
 pub fn nice_level() -> i32 {
     // SAFETY: always safe to call for the process itself
     match unsafe { GetPriorityClass(GetCurrentProcess()) } {
@@ -32,10 +34,7 @@ pub fn set_nice_level(level: i32) -> io::Result<()> {
         12.. => IDLE_PRIORITY_CLASS,
     };
     // SAFETY: always safe to call for the process itself
-    match unsafe { SetPriorityClass(GetCurrentProcess(), class) } {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
+    check(unsafe { SetPriorityClass(GetCurrentProcess(), class) })
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use std::{
 };
 
 use nd_collect_framework::Stop;
-use nd_sys::windows::install_root;
+use nd_sys::windows::{check, install_root};
 use windows_sys::Win32::{
     Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
     Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
@@ -65,10 +65,7 @@ fn take(given: BorrowedHandle<'_>) -> io::Result<File> {
 /// `handle` stays open as long as it is a standard handle of the process.
 unsafe fn replace(which: STD_HANDLE, handle: RawHandle) -> io::Result<()> {
     // SAFETY: the caller vouches for the handle
-    match unsafe { SetStdHandle(which, handle) } {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
+    check(unsafe { SetStdHandle(which, handle) })
 }
 
 /// The stdout of the program, written as bytes, so that nothing changes the ends of lines. From now on the standard output

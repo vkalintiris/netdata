@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What statsd asks of Windows. There are no unix sockets, see `nd-http`.
 
-use std::{future::Pending, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Pending, io, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
 use tokio::sync::Semaphore;
@@ -29,7 +29,5 @@ pub(crate) fn serve_unix(
 
 /// The text of the services database.
 pub(crate) fn services_database() -> String {
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let file = PathBuf::from(windows).join(r"System32\drivers\etc\services");
-    std::fs::read_to_string(file).unwrap_or_default()
+    std::fs::read_to_string(nd_sys::windows::services_file()).unwrap_or_default()
 }
