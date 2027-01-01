@@ -104,3 +104,35 @@ fn inheritable(handle: OwnedHandle) -> io::Result<OwnedHandle> {
         _ => Ok(handle),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetKernelObjectSecurity};
+
+    use super::*;
+
+    /// By default everybody may read from a pipe, and take it before the child does.
+    #[test]
+    fn other_users_may_not_open_a_pipe() {
+        const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        const ANONYMOUS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 7, 0, 0, 0];
+        const SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+
+        let pipe = pipe(Direction::ToChild).unwrap();
+        let (mut access, mut length) = ([0u8; 1024], 0);
+        // SAFETY: the pipe is open, and the buffer has the size that is told
+        let result = unsafe {
+            GetKernelObjectSecurity(
+                pipe.ours.as_raw_handle(),
+                DACL_SECURITY_INFORMATION,
+                access.as_mut_ptr().cast(),
+                access.len() as u32,
+                &raw mut length,
+            )
+        };
+        assert_ne!(result, 0, "{}", io::Error::last_os_error());
+        let names = |user: [u8; 12]| access.windows(user.len()).any(|bytes| bytes == user);
+        assert!(names(SYSTEM));
+        assert!(!names(EVERYONE) && !names(ANONYMOUS));
+    }
+}

@@ -19,7 +19,6 @@ mod handles;
 mod job;
 mod process;
 mod program;
-mod read;
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -31,7 +30,6 @@ use nd_sys::windows::{INSTALL_ROOT_VARIABLE, install_root};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 
 pub(crate) use self::process::{Process, start, start_aside};
-pub use self::read::ReadPipe;
 use crate::child::Exit;
 use crate::command::Command;
 pub(crate) use crate::rules::PLUGIN_SUFFIXES;
@@ -48,20 +46,18 @@ impl Guardian {
 
 /// The end of a pipe that the daemon keeps.
 pub(crate) type End = OwnedHandle;
+/// What a child writes.
+pub type ReadPipe = NamedPipeServer;
 pub(crate) type WritePipe = NamedPipeServer;
 
-fn connected(end: End) -> io::Result<NamedPipeServer> {
+pub(crate) fn reader(end: End) -> io::Result<ReadPipe> {
     // SAFETY: it is a named pipe made for overlapped use, and is given away
     unsafe { NamedPipeServer::from_raw_handle(end.into_raw_handle()) }
 }
 
-pub(crate) fn reader(end: End) -> io::Result<ReadPipe> {
-    connected(end).map(ReadPipe::new)
-}
-
 /// Windows tells a writer that nobody reads, so there is always a pipe.
 pub(crate) fn writer(end: End) -> io::Result<Option<WritePipe>> {
-    connected(end).map(Some)
+    reader(end).map(Some)
 }
 
 pub(crate) fn exit_of(status: ExitStatus) -> Exit {

@@ -84,7 +84,8 @@ fn file(path: &Path, args: &[OsString]) -> io::Result<Launch> {
         Kind::Program => Launch::program(&path, args),
         Kind::PowerShell => {
             let powershell = system_directory()?.join(r"WindowsPowerShell\v1.0\powershell.exe");
-            // a question would wait for an answer for ever
+            // `-File` runs nothing that is in an argument. But `-name` is a parameter for a script that has parameters, and
+            // `-name:value` arrives as two. A question would wait for an answer for ever
             let mut all: Vec<OsString> = ["-NoProfile", "-NonInteractive"]
                 .into_iter()
                 .chain(["-ExecutionPolicy", "Bypass", "-File"])

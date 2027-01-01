@@ -18,6 +18,7 @@
 //!
 //! Every process group of a child is also known to a small shell, the keeper, which reads them from a pipe. When
 //! the daemon dies in any way, the pipe closes and the keeper ends the groups that are left.
+//! On Windows each child has a job instead, which the system ends with the daemon.
 
 #![deny(unsafe_code)]
 #![cfg_attr(

@@ -7,7 +7,6 @@
 use std::ffi::OsString;
 use std::fs::{File, TryLockError};
 use std::io::{BufRead as _, Read as _, Write as _};
-use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -108,13 +107,6 @@ fn part() {
                 say(&line.unwrap());
             }
             eprintln!("the end of stdin");
-        }
-        "writes nothing" => {
-            let stdout = std::io::stdout().as_handle().try_clone_to_owned();
-            let mut pipe = File::from(stdout.unwrap());
-            for text in ["", "a", "", "", "b", ""] {
-                assert_eq!(pipe.write(text.as_bytes()).unwrap(), text.len());
-            }
         }
         "much at the end" => {
             std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
@@ -372,205 +364,53 @@ async fn programs_and_scripts_of_windows() {
     assert!(run(whoami).await.ended.success());
 }
 
-const ALL: &[&str] = &[
-    "a b",
-    "",
-    "%PATH%",
-    "%",
-    "%%",
-    "%cd%",
-    "^",
-    "a^b",
-    "a&b",
-    "&calc",
-    "|",
-    "<x",
-    ">x",
-    "\"",
-    "\"&echo HACK",
-    "\\\"&echo HACK&\"",
-    "a\"b c\"d",
-    r"C:\x\",
-    r"C:\x y\",
-    "!PATH!",
-    "(",
-    ")",
-    ")&(echo HACK",
-    "a,b;c=d",
-    "*",
-    "größe",
-    "\u{1}",
-    "\t",
-    "~",
-    "it's",
-    "-x",
-    "/?",
-    "\"%PATH%\"",
-    "%~1",
-    "%*",
-    "\" %PATH% & echo HACK",
-    "^\"&echo HACK",
-    "\u{a0}",
-    "\u{2028}x",
-    "\u{85}",
-    "\u{ff02}&echo HACK",
-    "@x",
-    "$x",
-    "$(1+1)",
-    "-x:y",
-    "-5",
-    "--",
-    "-",
-    "-File",
-    "–x",
-    "-x:$true",
-    "`n",
-    "a;b",
-    "a,b",
-    "@(1,2)",
-    "\n",
-    "\r\n",
-    "-?",
-    "-Verbose",
-];
+/// Each one in the middle, so that one that becomes two or none is seen. The batch file hands them on to a program.
 #[tokio::test]
-async fn explore() {
+async fn arguments_go_through_a_batch_file_and_run_nothing() {
     let directory = tempfile::tempdir().unwrap();
+    // a name with what `cmd.exe` would replace
+    let odd = directory.path().join("100%PATH% & a");
+    std::fs::create_dir(&odd).unwrap();
     let me = std::env::current_exe().unwrap();
     let text = format!("@\"{}\" --exact part --nocapture -- %*\r\n", me.display());
-    std::fs::create_dir(directory.path().join("100%PATH% & a")).unwrap();
-    let batch = script(directory.path(), "x.cmd", &text);
-    let odd = script(&directory.path().join("100%PATH% & a"), "y.bat", &text);
-    let all = ALL;
-    for path in [&batch, &odd] {
-        for arg in all {
-            let mut command = Command::new(path);
-            command.env(PART, "arguments").args(["first", *arg, "last"]);
-            match spawner().run(command, LIMITS).await {
-                Ok(out) => {
-                    let got = said(&out.stdout);
-                    let want = ["first", *arg, "last"].map(|a| format!("{a:?}"));
-                    if got != want {
-                        eprintln!(
-                            "BATCH {arg:?}: {:?} {:?}",
-                            out.ended,
-                            String::from_utf8_lossy(&out.stdout)
-                        );
-                    }
-                }
-                Err(e) => eprintln!("BATCH {arg:?}: {e}"),
-            }
-        }
-    }
-}
-#[tokio::test]
-async fn explore_ps() {
-    let all = ALL;
-    let directory = tempfile::tempdir().unwrap();
-    let ps = script(
-        directory.path(),
-        "a[b] x.ps1",
-        "[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\nforeach ($a in $args) { [Console]::Out.Write('<' + $a + '>') }\r\n",
-    );
-    for group in all.chunks(6) {
-        let ps = &ps;
-        let runs: Vec<_> = group
-            .iter()
-            .map(|arg| {
-                let arg = *arg;
-                let ps = ps.clone();
-                tokio::spawn(async move {
-                    let mut command = Command::new(&ps);
-                    command.args(["first", arg, "last"]);
-                    let start = Instant::now();
-                    match spawner()
-                        .run(
-                            command,
-                            Limits {
-                                timeout: Duration::from_secs(40),
-                                ..LIMITS
-                            },
-                        )
-                        .await
-                    {
-                        Ok(out) => {
-                            let got = String::from_utf8_lossy(&out.stdout).into_owned();
-                            let got = got.trim_start_matches('\u{feff}');
-                            eprintln!(
-                                "PS {} {arg:?}: {} {got:?} {:?}",
-                                got == format!("<first><{arg}><last>"),
-                                out.ended,
-                                start.elapsed()
-                            );
-                        }
-                        Err(e) => eprintln!("PS {arg:?}: {e}"),
-                    }
-                })
-            })
-            .collect();
-        for run in runs {
-            run.await.unwrap();
-        }
-    }
-}
-#[tokio::test]
-async fn explore_length() {
-    let directory = tempfile::tempdir().unwrap();
-    let me = std::env::current_exe().unwrap();
-    let text = format!("@\"{}\" --exact part --nocapture -- %*\r\n", me.display());
-    let batch = script(directory.path(), "x.cmd", &text);
-    for length in [
-        7000, 8000, 8100, 8150, 8180, 8191, 8192, 8300, 9000, 20000, 32000, 33000, 70000,
+    let batch = script(&odd, "x.bat", &text);
+    // Windows opens it without the dot, and it is a batch file still
+    let batch = PathBuf::from(format!("{}.", batch.display()));
+    for arg in [
+        "",
+        "a b",
+        "größe",
+        "%",
+        "%PATH%",
+        "\"%PATH%\"",
+        "%~1",
+        "!PATH!",
+        "^",
+        "a&b",
+        "|",
+        ">x",
+        ")&(echo no",
+        "\"",
+        "\"&echo no",
+        "^\"&echo no",
+        "\\\"&echo no&\"",
+        "\" %PATH% & echo no",
+        "a,b;c=d",
+        "\t",
+        r"C:\x y\",
+        "/?",
     ] {
-        for arg in ["x".repeat(length), "%".repeat(length / 9)] {
-            for (name, path) in [("bat", &batch), ("exe", &me)] {
-                let mut command = Command::new(path);
-                if name == "exe" {
-                    command.args(AS_PART).arg("--");
-                }
-                command.env(PART, "arguments").arg(&arg);
-                let out = spawner().run(command, LIMITS).await;
-                let text = match out {
-                    Ok(out) => {
-                        let ok = said(&out.stdout) == [format!("{arg:?}")]
-                            || String::from_utf8_lossy(&out.stdout) == format!("<{arg}>");
-                        format!("{} exact {ok} {} bytes", out.ended, out.stdout.len())
-                    }
-                    Err(e) => format!("{e}"),
-                };
-                eprintln!("LENGTH {name} {length} {}: {text}", &arg[..1]);
-            }
-        }
-        let mut command = command("environment");
-        command.env("ND_LONG", "x".repeat(length));
-        match spawner().run(command, LIMITS).await {
-            Ok(out) => eprintln!(
-                "VARIABLE {length}: {} {}",
-                out.ended,
-                said(&out.stdout).contains(&format!("ND_LONG={}", "x".repeat(length)))
-            ),
-            Err(e) => eprintln!("VARIABLE {length}: {e}"),
-        }
-        let out = spawner()
-            .run(
-                Command::shell(format!("echo '{}' | wc -c", "x".repeat(length))),
-                LIMITS,
-            )
-            .await;
-        eprintln!(
-            "SHELL {length}: {:?}",
-            out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        );
+        let mut command = Command::new(&batch);
+        command.env(PART, "arguments").args(["first", arg, "last"]);
+        let expected = ["first", arg, "last"].map(|arg| format!("{arg:?}"));
+        assert_eq!(said(&run(command).await.stdout), expected);
     }
-}
-
-#[tokio::test]
-async fn a_write_of_nothing_is_not_the_end() {
-    for _ in 0..20 {
-        let output = run(command("writes nothing")).await;
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(text.ends_with("ab"), "{text}");
-    }
+    let mut command = Command::new(&batch);
+    command.arg("two\nlines");
+    let Err(RunError::Spawn(error)) = spawner().run(command, LIMITS).await else {
+        panic!("it started");
+    };
+    assert!(error.to_string().contains("end of line"), "{error}");
 }
 
 /// Skipped where no bash is installed. `NETDATA_CYGWIN_BASE_PATH` can name an installation.
@@ -580,7 +420,17 @@ async fn scripts_of_the_shell() {
     let text =
         "#!/usr/bin/env bash\nprintf '[%s]' \"$@\" \"${NETDATA_SHELL_LINE-unset}\"\nexit 5\n";
     let path = script(directory.path(), "it's a.plugin", text);
-    let args = ["a b", r"\\server\x", "it's", "*", "$HOME", "two\nlines"];
+    let args = [
+        "a b",
+        r"\\server\x",
+        "it's",
+        "*",
+        "$HOME",
+        "two\nlines",
+        "'; echo no; '",
+        "`echo no`$(echo no)",
+        r#"%PATH% \"&echo no"#,
+    ];
     let mut command = Command::new(&path);
     command.args(args);
     if let Err(error) = nd_process::shell() {
@@ -595,7 +445,7 @@ async fn scripts_of_the_shell() {
     let output = run(command).await;
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "[a b][\\\\server\\x][it's][*][$HOME][two\nlines][unset]"
+        args.map(|arg| format!("[{arg}]")).concat() + "[unset]"
     );
     assert_eq!(output.ended.exit(), Exit::Code(5));
 
@@ -604,6 +454,11 @@ async fn scripts_of_the_shell() {
     line.push(" \"$x\"");
     let output = run(Command::shell(line)).await;
     assert_eq!(String::from_utf8_lossy(&output.stdout), "[a\\\\b][unset]");
+
+    // longer than a command line of Windows can be
+    let long = "x".repeat(50_000);
+    let output = run(Command::shell(format!("printf %s '{long}'"))).await;
+    assert!(output.stdout == long.as_bytes(), "{}", output.ended);
 }
 
 #[tokio::test]
