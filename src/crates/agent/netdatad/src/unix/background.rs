@@ -45,7 +45,9 @@ pub fn start(arguments: Vec<String>) {
     if nd_base::lock(&READY).is_some() {
         return;
     }
-    if cmdline::open_configuration(arguments).is_some() {
+    // these are open files of this process, which the second one does not have
+    let is_open_file = |file: String| file == "/dev/stdin" || file.starts_with("/dev/fd/");
+    if cmdline::configuration(arguments).is_some_and(is_open_file) {
         fatal!(
             "With an open file as the configuration, Netdata cannot go to the background: use -D too."
         );

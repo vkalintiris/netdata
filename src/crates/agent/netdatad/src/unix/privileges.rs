@@ -276,8 +276,20 @@ fn apply_policy(config: &Config, policy: &Policy, id: i32) -> bool {
     }
 }
 
-/// `[global] process scheduling policy`, `process scheduling priority` and `process nice level`.
+fn set_nice_level(config: &Config) {
+    let level = settings::global::nice_level(config);
+    let level = i32::try_from(level).unwrap_or(0);
+    if let Err(e) = sys::nice(level) {
+        tracing::error!("Cannot set netdata CPU nice level to {level}: {e}");
+    }
+}
+
+/// `[global] process scheduling policy`, `process scheduling priority` and `process nice level`. Only the last one where
+/// a process cannot have a policy, as with C.
 fn set_scheduling(config: &Config) {
+    if !nd_sys::unix::HAS_POLICIES {
+        return set_nice_level(config);
+    }
     let wanted = settings::global::scheduling_policy(config);
     if wanted != "keep" && wanted != "none" {
         let policy = POLICIES.iter().find(|p| p.name == wanted);
@@ -289,11 +301,7 @@ fn set_scheduling(config: &Config) {
             }
         };
         if !done {
-            let level = settings::global::nice_level(config);
-            let level = i32::try_from(level).unwrap_or(0);
-            if let Err(e) = sys::nice(level) {
-                tracing::error!("Cannot set netdata CPU nice level to {level}: {e}");
-            }
+            set_nice_level(config);
         }
     }
     if let Ok((id, priority)) = nd_sys::unix::scheduler()

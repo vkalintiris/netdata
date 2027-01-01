@@ -36,8 +36,8 @@ pub use crate::system::{
 
 // this process and its children
 pub use crate::system::{
-    SCHED_BATCH, SCHED_IDLE, SPAWN_CLOSES_OTHERS, has_rights_of_its_file, oom_score, scheduler,
-    set_oom_score, set_scheduler,
+    HAS_POLICIES, SCHED_BATCH, SCHED_IDLE, SPAWN_CLOSES_OTHERS, has_rights_of_its_file, oom_score,
+    scheduler, set_oom_score, set_scheduler,
 };
 pub use environment::clear_environment;
 pub use limits::set_open_files_limits;

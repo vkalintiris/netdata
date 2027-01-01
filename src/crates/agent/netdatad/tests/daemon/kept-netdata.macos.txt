@@ -35,7 +35,7 @@
 	# host access prefix = 
 	# glibc malloc arena max for plugins = 1
 	# timezone = <machine>
-	# process scheduling policy = keep
+	# process nice level = 0
 	# is ephemeral node = no
 	# has unstable connection = no
 

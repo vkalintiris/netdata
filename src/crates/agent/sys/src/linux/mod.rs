@@ -11,7 +11,7 @@ mod signals;
 
 pub use crate::unix::not_apple::{
     pinned::Pinned,
-    policy::{scheduler, set_scheduler},
+    policy::{HAS_POLICIES, scheduler, set_scheduler},
     process::thread_processor_time,
     storage::{open_uncached, space, sync_to_drive, sync_to_medium},
 };

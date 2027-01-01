@@ -4,6 +4,9 @@
 use std::ffi::c_int;
 use std::io;
 
+/// Whether a process can have a scheduling policy.
+pub const HAS_POLICIES: bool = false;
+
 /// The policy of the process and its priority: there is none to be told.
 pub fn scheduler() -> io::Result<(c_int, c_int)> {
     Err(io::ErrorKind::Unsupported.into())

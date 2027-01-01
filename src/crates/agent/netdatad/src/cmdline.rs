@@ -69,8 +69,8 @@ pub fn keeps_open_files(arguments: &[String]) -> bool {
         || arguments.windows(2).any(|w| w == ["-W", "keepopenfds"])
 }
 
-/// The open file that `-c` names, as `-c <(...)` does in a shell. It must stay open until the parse reads it.
-pub fn open_configuration(arguments: Vec<String>) -> Option<c_int> {
+/// The file that the last `-c` names.
+pub fn configuration(arguments: Vec<String>) -> Option<String> {
     let mut words = Words {
         words: arguments.into_iter(),
         letters: String::new(),
@@ -82,13 +82,19 @@ pub fn open_configuration(arguments: Vec<String>) -> Option<c_int> {
         }
         let value = words.value()?;
         if letter == 'c' {
-            let name = value
-                .strip_prefix("/dev/fd/")
-                .or_else(|| value.strip_prefix("/proc/self/fd/"));
-            found = name.and_then(|number| number.parse().ok());
+            found = Some(value);
         }
     }
     found
+}
+
+/// The open file that `-c` names, as `-c <(...)` does in a shell. It must stay open until the parse reads it.
+pub fn open_configuration(arguments: Vec<String>) -> Option<c_int> {
+    let file = configuration(arguments)?;
+    let number = file
+        .strip_prefix("/dev/fd/")
+        .or_else(|| file.strip_prefix("/proc/self/fd/"))?;
+    number.parse().ok()
 }
 
 /// The help with the file that is read when `-c` names none.

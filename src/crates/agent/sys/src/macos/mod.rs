@@ -68,7 +68,7 @@ pub use process::{
     anonymous_memory, is_single_threaded, memory_of_process, open_files, parent_and_is_zombie,
     peak_memory, thread_id, thread_name, thread_processor_time, thread_stack_size, threads,
 };
-pub use sched::{scheduler, set_scheduler};
+pub use sched::{HAS_POLICIES, scheduler, set_scheduler};
 pub use semaphore::{semaphore_limits, semaphores_used};
 pub use signals::{harmless_signals, signal_code_name};
 pub use storage::{open_uncached, space, sync_to_drive, sync_to_medium};

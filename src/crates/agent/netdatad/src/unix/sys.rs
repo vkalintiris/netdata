@@ -239,11 +239,11 @@ fn die_of(signal: c_int) {
 /// must not allocate, lock, or log. When it crashes itself, or takes longer than [`WATCHDOG_S`], the process dies of
 /// the first signal.
 ///
-/// Only for `SIGSEGV`, which a stack overflow raises, does the handler run on the alternate stack that Rust gives each
-/// thread; on macOS for `SIGBUS` too, which it is there on all threads but the first. That has 8 KiB on most processors, of which the kernel's copy of the registers takes over 3: there is room
-/// for one record and its stack trace, not for a second signal on top. So the other signals use the stack of the
-/// thread, and a fault inside their handler finds the alternate one empty. A fault inside the handler of `SIGSEGV`
-/// ends in `SIGSEGV` also when there is no room.
+/// Only for the signals of a stack overflow (`SIGSEGV`, on macOS `SIGBUS` too) does the handler run on the alternate stack
+/// that Rust gives each thread. That has 8 KiB on most processors, of which the kernel's copy of the registers takes over 3:
+/// there is room for one record and its stack trace, not for a second signal on top. So the other signals use the stack of
+/// the thread, and a fault inside their handler finds the alternate one empty. A fault inside the handler of an overflow
+/// ends in its signal also when there is no room.
 ///
 /// # Safety
 ///

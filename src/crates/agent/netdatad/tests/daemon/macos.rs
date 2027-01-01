@@ -49,6 +49,21 @@ fn signals_that_ask_for_nothing_do_not_end_it() {
     assert!(running.stop(Signal::SIGTERM).success());
 }
 
+/// A process has no scheduling policy there, so the nice level counts without one.
+#[test]
+fn the_nice_level_is_as_configured() {
+    let agent = Agent::new();
+    let path = agent.at("etc/netdata.conf");
+    let conf = std::fs::read_to_string(&path).unwrap() + "\n[global]\n  process nice level = 7\n";
+    std::fs::write(&path, conf).unwrap();
+    let own = nd_sys::nice_level();
+    let running = agent.start();
+    // SAFETY: only numbers
+    let level = unsafe { libc::getpriority(libc::PRIO_PROCESS, running.child.id()) };
+    assert_eq!(level, own + 7);
+    assert!(running.stop(Signal::SIGTERM).success());
+}
+
 /// The daemon is a second process there: who starts it has to learn how its start ended.
 #[test]
 fn a_start_in_the_background_tells_of_what_fails() {
@@ -60,16 +75,22 @@ fn a_start_in_the_background_tells_of_what_fails() {
     assert!(said.contains("Another netdata runs"), "{said}");
     assert!(running.stop(Signal::SIGTERM).success());
 
-    let line = format!("'{}' -c <(echo)", env!("CARGO_BIN_EXE_netdata"));
-    let of_pipe = agent
-        .command("/bin/bash")
-        .args(["-c", &line])
-        .stderr(Stdio::piped())
-        .output()
-        .unwrap();
-    assert_eq!(of_pipe.status.code(), Some(1));
-    let said = String::from_utf8_lossy(&of_pipe.stderr);
-    assert!(said.contains("use -D"), "{said}");
+    // what the first process read is not there for the second
+    let netdata = env!("CARGO_BIN_EXE_netdata");
+    for line in [
+        format!("'{netdata}' -c <(echo)"),
+        format!("echo | '{netdata}' -c /dev/stdin"),
+    ] {
+        let of_pipe = agent
+            .command("/bin/bash")
+            .args(["-c", &line])
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&of_pipe.stderr);
+        assert_eq!(of_pipe.status.code(), Some(1), "{line}: {said}");
+        assert!(said.contains("use -D"), "{line}: {said}");
+    }
 }
 
 #[test]

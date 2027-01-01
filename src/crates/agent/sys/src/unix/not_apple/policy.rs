@@ -13,6 +13,9 @@ fn parameters(priority: c_int) -> libc::sched_param {
     param
 }
 
+/// Whether a process can have a scheduling policy.
+pub const HAS_POLICIES: bool = true;
+
 /// The policy of the process and its priority.
 pub fn scheduler() -> io::Result<(c_int, c_int)> {
     let mut param = parameters(0);
