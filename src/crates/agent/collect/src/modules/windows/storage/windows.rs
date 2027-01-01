@@ -11,7 +11,7 @@ use nd_sys::windows::{
 use super::{
     disks::{Disks, Model},
     registry::{Scan, Shared, Volume},
-    volumes::{FileSystem, Look, Machine, OPTICAL, Space, Volumes},
+    volumes::{FileSystem, Look, Machine, NOWHERE, OPTICAL, Space, Volumes},
 };
 use crate::modules::windows::{Collector, Env, ModuleDef, windows_module};
 use crate::{Failure, Module};
@@ -70,7 +70,7 @@ impl Machine for Windows {
     fn look(&self, path: &Path) -> io::Result<Look> {
         let drive = match drive_kind(path)? {
             DriveKind::Unknown => "unknown",
-            DriveKind::NoRoot => "norootdir",
+            DriveKind::NoRoot => NOWHERE,
             DriveKind::Removable => "removable",
             DriveKind::Fixed => "fixed",
             DriveKind::Remote => "remote",

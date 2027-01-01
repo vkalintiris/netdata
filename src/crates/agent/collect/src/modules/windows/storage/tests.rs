@@ -15,7 +15,7 @@ use nd_collect_framework::perf::{CounterType, FakeObject};
 use super::{
     disks::{Disks, Model},
     registry::{Scan, Volume},
-    volumes::{FileSystem, Look, Machine, OPTICAL, Space, Volumes},
+    volumes::{FileSystem, Look, Machine, NOWHERE, OPTICAL, Space, Volumes},
 };
 use crate::modules::windows::{Rig, tests};
 
@@ -197,6 +197,8 @@ struct State {
     sizes: HashMap<String, Space>,
     /// Calls on it do not return.
     hangs: Option<String>,
+    /// Nothing is mounted there.
+    nowhere: Option<String>,
     drive: Option<&'static str>,
     is_read_only: bool,
     calls: HashMap<String, usize>,
@@ -231,7 +233,11 @@ impl Machine for Fake {
         let state = state.unwrap_or_else(PoisonError::into_inner);
         let space = state.sizes.get(path).copied();
         Ok(Look {
-            drive: state.drive.unwrap_or("fixed"),
+            drive: if state.nowhere.as_deref() == Some(path) {
+                NOWHERE
+            } else {
+                state.drive.unwrap_or("fixed")
+            },
             space: space.ok_or_else(|| io::ErrorKind::NotFound.into()),
             file_system: Ok(FileSystem {
                 name: "NTFS".into(),
@@ -407,6 +413,26 @@ fn what_is_always_full_has_no_chart() {
     until(&mut rig, |rig| rig.recorder.live().len() == 1);
     fake.change(|state| state.drive = Some(OPTICAL));
     until(&mut rig, |rig| rig.recorder.live().is_empty());
+}
+
+#[test]
+fn a_letter_that_is_gone_has_no_chart_though_the_counters_keep_it() {
+    let (mut rig, fake) = volumes(&[r"R:\"], &[]);
+    let machine = rig.setup.shared.machine.clone();
+    machine.set([logical_disks(&["R:"])]);
+    rig.collect().unwrap();
+    until(&mut rig, |rig| rig.recorder.live() == ["disk_space.R:"]);
+
+    // the volume is S: now, and the counters name both
+    machine.set([logical_disks(&["R:", "S:"])]);
+    fake.change(|state| {
+        state.scan.volumes = vec![mounted(1, r"S:\")];
+        state.sizes = [(r"S:\".into(), SIZE)].into();
+        state.nowhere = Some(r"R:\".into());
+    });
+    until(&mut rig, |rig| rig.recorder.live() == ["disk_space.S:"]);
+    rig.after(200).unwrap();
+    assert_eq!(rig.recorder.live(), ["disk_space.S:"]);
 }
 
 #[test]

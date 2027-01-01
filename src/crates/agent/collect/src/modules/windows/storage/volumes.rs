@@ -74,6 +74,8 @@ pub(super) struct FileSystem {
 
 /// The label of a drive for discs.
 pub(super) const OPTICAL: &str = "cdrom";
+/// The label of a path where nothing is mounted.
+pub(super) const NOWHERE: &str = "norootdir";
 
 /// What a volume says of itself.
 pub(super) struct Look {
@@ -190,8 +192,8 @@ impl Volume {
                 Some(space)
             }
             Err(error) => {
-                // a drive without a disc is no trouble
-                if self.drive != OPTICAL {
+                // a drive without a disc, or a letter that is gone, is no trouble
+                if self.drive != OPTICAL && self.drive != NOWHERE {
                     self.trouble(name, format_args!("cannot read its size: {error}"));
                 }
                 None
@@ -200,8 +202,9 @@ impl Volume {
     }
 
     fn show(&mut self, cx: &Cx<'_>, name: &str, space: Option<Space>) {
-        // they are full from the start, and would alarm for ever
-        if self.drive == OPTICAL || self.is_read_only() {
+        // Discs and read-only volumes are full from the start, and would alarm for ever. The performance counters go on
+        // with a letter that the volume no longer has, beside the new one.
+        if self.drive == OPTICAL || self.drive == NOWHERE || self.is_read_only() {
             self.charts.obsolete();
         } else if let Some(space) = space {
             self.alive = cx.tick.uptime;
