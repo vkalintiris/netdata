@@ -23,7 +23,8 @@
 #
 # On a machine with the tools of packaging/installer/methods/macos.md, Go and Rust:
 #   build          From the C agent to the Rust one, an update with netdata-updater.sh, and back to C. Builds four
-#                  times. Then after-reboot and remove. JOBS (2) is the number of build jobs; the Rust programs are built without LTO, to save memory.
+#                  times. Then after-reboot and remove. JOBS (2) is the number of build jobs; the Rust programs are built
+#                  without LTO, to save memory.
 #
 # With CLOUD_TLS=1, `run` also tries to claim with a token that does not exist, to see that Cloud's certificate is trusted.
 # That is the only request to Netdata Cloud; no account is involved. Without it the check is skipped.
@@ -147,6 +148,8 @@ new_reports() {
     done
 }
 
+has_new_report() { [ -n "$(new_reports)" ]; }
+
 # ----------------------------------------------------------------------------------------------------------------------
 # What must be kept
 
@@ -177,6 +180,7 @@ first_alert() {
 }
 
 contains() { case "$2" in *"$1"*) ;; *) return 1 ;; esac; }
+# The history is compared with itself: that only passes for a row of numbers.
 remembered() {
     same_history "$(cat "$STATE/history")" "$(cat "$STATE/history")" && [ -s "$STATE/alert" ] && contains kept.example "$(cat "$STATE/registry")"
 }
@@ -351,7 +355,8 @@ check_crash() {
     check "the API answers after the crash" "nothing at $API" wait_for 180 answers
     # The metrics of the last minutes were in memory only, with the C agent too: only the identity is checked.
     same "the GUID outlives the crash" "$(cat "$STATE/guid")" "$(guid)"
-    run sleep 20 # macOS writes the report of this crash, which is wanted
+    # macOS writes the report of this crash some time later, and it must not count as a new one
+    wait_for 90 has_new_report || printf >&2 'no report of the crash after 90 s\n'
     reports_seen
 }
 
@@ -478,7 +483,7 @@ phase_run() {
     reports_seen
 
     stage=install
-    install_tree --dont-wait
+    install_tree
     check "the installer ends well" "exit code $?" [ $? -eq 0 ]
     check_files
     check_service
@@ -503,7 +508,7 @@ phase_run() {
     stage='update while it runs'
     before=$(inode "$PREFIX/usr/sbin/netdata")
     pid=$(job pid)
-    install_tree --dont-wait
+    install_tree
     check "the installer ends well" "exit code $?" [ $? -eq 0 ]
     check "the program is a new file, not an overwritten one" "the same inode" [ "$before" != "$(inode "$PREFIX/usr/sbin/netdata")" ]
     check "the new program runs" "process $pid is still there" new_process "$pid"
