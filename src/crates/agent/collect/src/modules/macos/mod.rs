@@ -4,18 +4,27 @@
 //! What asks the system, with its `unsafe` code, is in `nd_sys::macos`, so that a module gets plain values.
 
 mod interfaces;
+mod load;
+mod memory;
 mod power;
+mod processor;
+mod uptime;
 
 use std::sync::Arc;
 
 use nd_functions::HostFunctions;
 
-use super::common::{idlejitter, timex};
+use super::common::{idlejitter, sampled, timex};
 use crate::{ModuleDef, NetworkInterfaces, Options, Setup, Start};
 
 /// All of them, in the order in which they run.
 pub const ALL: &[ModuleDef] = &[
     // processor and memory
+    load::MODULE,
+    memory::SWAP,
+    uptime::MODULE,
+    processor::MODULE,
+    memory::PAGES,
     // protocols
     // power sources
     power::MODULE,
@@ -53,6 +62,24 @@ const fn macos_module(
         thread: "P[macos]",
         start,
         on_end: None,
+    }
+}
+
+/// A module of the values of `sysctl()`, as `[plugin:macos:sysctl]` has them.
+const fn sysctl_module(start: Start) -> ModuleDef {
+    macos_module("sysctl", "sysctl", "sysctl", start)
+}
+
+/// A module of the values of Mach. The section of its options has a shorter name than its switch.
+const fn mach_module(start: Start) -> ModuleDef {
+    ModuleDef {
+        own_section: "plugin:macos:mach_smi",
+        ..macos_module(
+            "mach system management interface",
+            "mach_smi",
+            "mach_smi",
+            start,
+        )
     }
 }
 

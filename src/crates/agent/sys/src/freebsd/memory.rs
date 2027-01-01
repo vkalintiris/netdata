@@ -5,28 +5,11 @@ use std::ffi::{CStr, c_int};
 use std::io;
 
 use super::sysctl::{self, kernel_structures};
+pub use crate::unix::bsd::load::load_average;
 
 /// A counter or size of 32 or 64 bits.
 pub fn counter(name: &CStr) -> io::Result<u64> {
     sysctl::number(name).ok_or_else(|| io::Error::other(format!("cannot read the number {name:?}")))
-}
-
-/// `vm.loadavg`: `struct loadavg`.
-#[repr(C)]
-struct LoadAverage {
-    load: [u32; 3],
-    scale: libc::c_long,
-}
-
-/// The load of the last 1, 5 and 15 minutes.
-pub fn load_average() -> io::Result<[f64; 3]> {
-    let average: LoadAverage = sysctl::structure(c"vm.loadavg")?;
-    if average.scale <= 0 {
-        return Err(io::Error::other("vm.loadavg has no scale"));
-    }
-    Ok(average
-        .load
-        .map(|one| f64::from(one) / average.scale as f64))
 }
 
 /// `vm.vmtotal`: `struct vmtotal`. Sizes are in pages. The threads are counted in 16 bits, without a sign here, so that
@@ -171,14 +154,13 @@ pub struct NetisrWork {
 }
 
 const _: () = {
-    assert!(size_of::<LoadAverage>() == 24);
     assert!(size_of::<VmTotal>() == 88);
     assert!(size_of::<XswDev>() == 32);
     assert!(size_of::<NetisrWorkstream>() == 64);
     assert!(size_of::<NetisrWork>() == 128);
 };
 
-kernel_structures!(LoadAverage, VmTotal, XswDev, NetisrWorkstream, NetisrWork);
+kernel_structures!(VmTotal, XswDev, NetisrWorkstream, NetisrWork);
 
 /// The entries of one of the lists of `net.isr`.
 fn netisr<T: sysctl::KernelStructure>(name: &CStr, version: fn(&T) -> u32) -> io::Result<Vec<T>> {
@@ -212,7 +194,6 @@ mod tests {
 
     #[test]
     fn the_kernel_answers() {
-        assert!(load_average().is_ok_and(|load| load.iter().all(|l| *l >= 0.0)));
         assert!(vmtotal().is_ok_and(|total| total.resident_pages > 0));
         let swap = SwapDevices::new().and_then(|swap| swap.read());
         assert!(swap.is_ok_and(|devices| devices.iter().all(|d| d.used_pages <= d.pages)));

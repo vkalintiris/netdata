@@ -29,6 +29,7 @@ mod process;
 mod sched;
 mod semaphore;
 mod signals;
+pub mod statistics;
 mod storage;
 mod user;
 mod volfs;

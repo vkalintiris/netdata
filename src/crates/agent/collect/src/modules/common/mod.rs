@@ -5,7 +5,12 @@ pub(in crate::modules) mod idlejitter;
 // Linux asks more of it than the others
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(in crate::modules) mod probe;
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+mod sampled;
 #[cfg(unix)]
 pub(in crate::modules) mod timex;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(in crate::modules) mod zfs;
+
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+pub(in crate::modules) use sampled::sampled;

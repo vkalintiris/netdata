@@ -22,7 +22,7 @@ fn ask<T: Copy>(
 }
 
 /// The right to ask about the machine. Each call for it makes one more, so it is asked for once.
-fn host() -> mach_port_t {
+pub(super) fn host() -> mach_port_t {
     static HOST: OnceLock<mach_port_t> = OnceLock::new();
     // SAFETY: always safe to call.
     *HOST.get_or_init(|| unsafe { libc::mach_host_self() })
