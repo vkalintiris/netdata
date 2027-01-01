@@ -17,7 +17,7 @@ fn main() -> ExitCode {
         windows::message_box("Netdata Claim", netdata_claim::HELP);
         return ExitCode::SUCCESS;
     }
-    netdata_claim::claim(args, std::env::current_dir, windows::create_private).into()
+    netdata_claim::claim(args, std::env::current_dir, nd_sys::private_file).into()
 }
 
 #[cfg(not(windows))]

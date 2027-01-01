@@ -122,3 +122,71 @@ impl Drop for Descriptor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+
+    use super::*;
+    use crate::windows::text::from_pointer;
+    use crate::{Access, private_file, replace_file, write_private_file};
+
+    fn access(path: &Path) -> String {
+        let descriptor = Descriptor::of(path).unwrap();
+        let mut text = ptr::null_mut();
+        // SAFETY: the descriptor is valid, and there is room for the pointer
+        let result = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor.as_ptr(),
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &raw mut text,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(result, 0);
+        // SAFETY: the text ends in zero, and only this has it
+        unsafe {
+            let access = from_pointer(text);
+            LocalFree(text.cast());
+            access
+        }
+    }
+
+    #[test]
+    fn a_private_file_inherits_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        private_file(&at("key")).unwrap().write_all(b"x").unwrap();
+        assert_eq!(access(&at("key")), PRIVATE);
+        // the one who made it can read it, whoever that is
+        assert_eq!(std::fs::read(at("key")).unwrap(), b"x");
+        let error = private_file(&at("key")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        std::fs::write(at("usual"), "").unwrap();
+        assert_ne!(access(&at("usual")), PRIVATE);
+        write_private_file(&at("usual"), b"secret").unwrap();
+        assert_eq!(access(&at("usual")), PRIVATE);
+    }
+
+    #[test]
+    fn a_replaced_file_has_the_access_that_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join("file"), dir.path().join("other"));
+        std::fs::write(&other, "").unwrap();
+        let usual = access(&other);
+        for (asked, expected) in [
+            (Access::Kept, usual.as_str()),
+            (Access::GroupReads, PRIVATE),
+            (Access::Kept, PRIVATE),
+            (Access::EverybodyReads, &usual),
+            (Access::Kept, &usual),
+            (Access::Usual, &usual),
+        ] {
+            replace_file(&path, b"new", asked).unwrap();
+            assert_eq!(access(&path), expected, "{asked:?}");
+        }
+    }
+}

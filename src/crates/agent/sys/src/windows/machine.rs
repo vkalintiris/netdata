@@ -118,3 +118,48 @@ pub fn system_is_shutting_down() -> bool {
     // SAFETY: always safe to call
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+    use crate::{Hardware, HardwareValue};
+
+    #[test]
+    fn windows_management_says_the_same() {
+        let script = "$c = Get-CimInstance Win32_ComputerSystem; $o = Get-CimInstance Win32_OperatingSystem; \
+            $p = Get-CimInstance Win32_ComputerSystemProduct; $b = Get-CimInstance Win32_BIOS; \
+            $c.TotalPhysicalMemory; $c.NumberOfLogicalProcessors; \
+            ([DateTimeOffset]$o.LastBootUpTime).ToUnixTimeSeconds(); $c.Model; $p.UUID; $b.SMBIOSBIOSVersion";
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let mut lines = text.lines().map(str::trim);
+        let mut next = || lines.next().unwrap().to_owned();
+
+        assert_eq!(memory().unwrap().total, next().parse::<u64>().unwrap());
+        assert_eq!(cpus().unwrap(), next().parse::<usize>().unwrap());
+        let id = boot_id().unwrap();
+        assert_eq!(id[..8], [0; 8]);
+        let started = u64::from_ne_bytes(id[8..].try_into().unwrap());
+        assert!(started.abs_diff(next().parse().unwrap()) <= 3, "{text}");
+
+        let hardware = Hardware::new("");
+        let value = |value| String::from_utf8(hardware.value(value).unwrap()).unwrap();
+        assert_eq!(value(HardwareValue::ProductName).trim(), next());
+        assert_eq!(value(HardwareValue::SystemUuid), next().to_lowercase());
+        assert_eq!(value(HardwareValue::BiosVersion).trim(), next());
+    }
+
+    #[test]
+    fn the_machine_has_an_id_and_an_interface_for_itself() {
+        let id = machine_id().next().unwrap();
+        assert_eq!((id.len(), id.matches('-').count()), (36, 4));
+        // the name of the settings is in the language of the machine, this one is not
+        assert_eq!(interface_index("loopback_0"), Some(1));
+        assert!(!system_is_shutting_down());
+    }
+}

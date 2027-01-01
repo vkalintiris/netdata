@@ -26,9 +26,13 @@ pub mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
 mod replace;
-// it reads bytes, so its tests run everywhere
+// these two read bytes, so their tests run everywhere
+#[cfg(any(windows, test))]
+mod sid;
 #[cfg(any(windows, test))]
 mod smbios;
+#[cfg(test)]
+mod tests;
 mod types;
 #[cfg(unix)]
 pub mod unix;

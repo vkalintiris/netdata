@@ -53,3 +53,31 @@ pub fn number(key: &str, value: &str) -> io::Result<u32> {
     let [low, high] = buffer.map(u32::from);
     Ok(high << 16 | low)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+
+    #[test]
+    fn values_are_read_by_their_kind() {
+        assert!(
+            text(VERSION, "CurrentBuildNumber")
+                .unwrap()
+                .parse::<u32>()
+                .is_ok()
+        );
+        assert!(number(VERSION, "CurrentMajorVersionNumber").unwrap() >= 10);
+        // more than the first buffer has
+        let path = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        assert!(text(path, "PATHEXT").unwrap().starts_with(".COM;"));
+        for (key, value) in [(VERSION, "no such value"), (r"SOFTWARE\no such key", "")] {
+            assert_eq!(
+                text(key, value).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+        }
+        assert!(number(VERSION, "CurrentBuildNumber").is_err());
+    }
+}

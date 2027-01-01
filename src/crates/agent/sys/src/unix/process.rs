@@ -36,40 +36,12 @@ pub fn wait_raw(pid: i32) -> io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use crate::unix::{bind_in, clear_environment, path_of};
-    use crate::*;
 
     #[test]
-    fn this_process_is_known() {
-        let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        // the thread names itself, which can be after `spawn` returns
-        let (tell, told) = std::sync::mpsc::channel();
-        let other = std::thread::Builder::new()
-            .name("OTHER[1]".into())
-            .spawn(move || {
-                let mut buffer = [0; 32];
-                let name = thread_name(&mut buffer).to_owned();
-                tell.send((name, thread_id())).unwrap();
-                stopped.recv().is_err()
-            })
-            .unwrap();
-        let (name, id) = told.recv().unwrap();
-        assert!(!is_single_threaded());
+    fn the_environment_stays_while_there_are_threads() {
+        // the harness itself has another one
+        assert!(!crate::is_single_threaded());
         assert!(clear_environment().is_err());
-        let mut seen = Vec::new();
-        threads(|thread| seen.push((thread.id, thread.name.to_owned())));
-        assert!(seen.len() > 1);
-        drop(stop);
-        assert!(other.join().unwrap());
-        assert_eq!(name, "OTHER[1]");
-        assert!(seen.contains(&(u32::try_from(id).unwrap(), name)));
-
-        let memory = memory_of_process();
-        assert!(memory.resident.is_some_and(|bytes| bytes > 0));
-        assert!(memory.threads.is_some_and(|threads| threads > 0));
-        assert!(peak_memory() > 0);
-        assert!(open_files().is_some_and(|files| files > 0));
-        let (soft, hard) = open_files_limits().unwrap();
-        assert!(soft > 0 && soft <= hard);
     }
 
     #[test]

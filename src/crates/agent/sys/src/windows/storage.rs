@@ -201,3 +201,63 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
         _ => Ok(free),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    use super::*;
+    use crate::replace_file;
+
+    /// Opens a file as a program does that lets nobody rename or delete it.
+    fn hold(path: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_file_that_another_holds_for_a_moment_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, "old").unwrap();
+        let held = hold(&path);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                sleep(Duration::from_millis(100));
+                drop(held);
+            });
+            replace_file(&path, b"new", Access::Usual).unwrap();
+        });
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+
+        let held = hold(&path);
+        let start = Instant::now();
+        assert!(replace_file(&path, b"newer", Access::Usual).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(held);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_read_only_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, "old").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        for name in ["file", "file.tmp"] {
+            fs::write(dir.path().join("new"), "left").unwrap();
+            fs::rename(dir.path().join("new"), dir.path().join(name)).unwrap();
+            fs::set_permissions(dir.path().join(name), permissions.clone()).unwrap();
+        }
+        replace_file(&path, b"new", Access::Kept).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+    }
+}

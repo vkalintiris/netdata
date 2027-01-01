@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the Unix systems are asked about the machine in the same way.
+//! Interfaces and the shutdown of the machine.
 
 use std::path::Path;
 
@@ -17,20 +17,6 @@ pub fn system_is_shutting_down() -> bool {
 #[cfg(test)]
 mod tests {
     use crate::unix::is_null_device;
-    use crate::*;
-
-    #[test]
-    fn the_machine_is_known() {
-        let memory = memory().unwrap();
-        assert!(memory.total > 0 && memory.available <= memory.total);
-        assert!(memory_in_reach().is_some_and(|m| m.total <= memory.total));
-        assert!(physical_memory() > 0);
-        assert!(cpus().is_some_and(|cpus| cpus > 0));
-        assert!(!since_boot().is_zero());
-        assert_eq!(interface_index("no such interface"), None);
-        // what a container has of these is not known: they are asked for without a failure
-        let _ = (boot_id(), machine_id().count());
-    }
 
     #[test]
     fn the_null_device_is_told_from_others() {

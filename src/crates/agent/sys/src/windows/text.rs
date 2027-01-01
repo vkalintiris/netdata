@@ -40,8 +40,47 @@ pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
+/// The text at an address, up to its zero; empty when there is none.
+///
+/// # Safety
+///
+/// The address is null or that of a text that ends in zero.
+pub(crate) unsafe fn from_pointer(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let mut length = 0;
+    // SAFETY: the caller vouches for a zero, and nothing behind it is read
+    let units = unsafe {
+        while *text.add(length) != 0 {
+            length += 1;
+        }
+        std::slice::from_raw_parts(text, length)
+    };
+    String::from_utf16_lossy(units)
+}
+
 /// The text up to the first zero.
 pub(crate) fn until_zero(units: &[u16]) -> String {
     let text = units.split(|unit| *unit == 0).next().unwrap_or_default();
     String::from_utf16_lossy(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_gets_its_prefix() {
+        let text = |path: &str| until_zero(&wide_path(Path::new(path)).unwrap());
+        let long = "x".repeat(300);
+        assert_eq!(text(r"C:\a\..\b/c"), r"C:\b\c");
+        assert_eq!(text(&format!(r"C:\{long}")), format!(r"\\?\C:\{long}"));
+        assert_eq!(
+            text(&format!(r"\\host\share\{long}")),
+            format!(r"\\?\UNC\host\share\{long}")
+        );
+        assert_eq!(text(&format!(r"\\?\C:\{long}")), format!(r"\\?\C:\{long}"));
+        assert!(wide("a\0b").is_err());
+    }
 }

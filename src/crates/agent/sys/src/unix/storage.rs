@@ -154,36 +154,4 @@ mod tests {
         fs::create_dir(at("directory")).unwrap();
         assert!(crate::write_private_file(&at("directory"), b"").is_err());
     }
-
-    #[test]
-    fn a_directory_is_locked_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = DirLock::take(dir.path()).unwrap().unwrap();
-        // the test means nothing where the file system has no locks
-        if first.unsupported().is_none() {
-            assert!(DirLock::take(dir.path()).unwrap().is_none());
-        }
-        drop(first);
-        assert!(DirLock::take(dir.path()).unwrap().is_some());
-        assert!(DirLock::take(&dir.path().join("none")).is_err());
-    }
-
-    #[test]
-    fn a_place_in_a_file_is_read_and_written() {
-        let file = tempfile::tempfile().unwrap();
-        write_all_at(&file, b"0123456789", 5).unwrap();
-        let mut some = [0; 4];
-        read_exact_at(&file, &mut some, 11).unwrap();
-        assert_eq!(&some, b"6789");
-        let error = read_exact_at(&file, &mut some, 12).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
-        assert_eq!(read_at(&file, &mut some, 13).unwrap(), 2);
-        assert_eq!(read_at(&file, &mut some, 15).unwrap(), 0);
-    }
-
-    #[test]
-    fn the_space_of_a_missing_path_is_an_error() {
-        assert!(free_space(Path::new("/")).is_ok());
-        assert!(free_space(Path::new("/no such path")).is_err());
-    }
 }
