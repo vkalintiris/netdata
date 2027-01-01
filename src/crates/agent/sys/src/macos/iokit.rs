@@ -112,7 +112,7 @@ pub fn entry(path: &str) -> Option<Entry> {
 }
 
 impl Entry {
-    fn object(&self) -> sys::io_object_t {
+    pub(super) fn object(&self) -> sys::io_object_t {
         self.0.0
     }
 

@@ -23,6 +23,7 @@ pub mod interfaces;
 pub mod iokit;
 mod mach;
 mod machine;
+pub mod nvme;
 mod pinned;
 pub mod power;
 mod proc;

@@ -3,10 +3,12 @@
 //!
 //! What asks the system, with its `unsafe` code, is in `nd_sys::macos`, so that a module gets plain values.
 
+mod disks;
 mod interfaces;
 mod load;
 mod memory;
 mod mounts;
+mod nvme;
 mod power;
 mod processor;
 mod protocols;
@@ -33,6 +35,8 @@ pub const ALL: &[ModuleDef] = &[
     power::MODULE,
     // mounts, disks and their hardware
     mounts::MODULE,
+    disks::MODULE,
+    nvme::MODULE,
     // interfaces
     interfaces::MODULE,
     // graphics and sensors
