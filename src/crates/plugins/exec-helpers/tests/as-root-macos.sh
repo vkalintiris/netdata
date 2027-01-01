@@ -36,7 +36,7 @@ cleanup() {
     rm -f -- "${usr_program}" "${brew_program}"
     [[ -z "${image_device}" ]] || hdiutil detach -quiet -force "${image_device}"
     for ((i = ${#created_dirs[@]} - 1; i >= 0; i--)); do rmdir -- "${created_dirs[i]}"; done
-    for ((i = 0; i < ${#groups[@]}; i++)); do dseditgroup -q -o delete "${groups[i]}"; done
+    for ((i = 0; i < ${#groups[@]}; i++)); do dseditgroup -q -o delete "${groups[i]}" >/dev/null; done
     rm -rf -- "${work}"
 }
 trap cleanup EXIT
@@ -81,6 +81,8 @@ for n in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do
     echo "${n}" > "${work}/${group}"
     chgrp "${group}" "${work}/${group}"
     chmod 0040 "${work}/${group}"
+    # macOS gives the number of a deleted group again, and remembers its members for a while
+    dsmemberutil flushcache
     "${nd_run}" /bin/cat "${work}/${group}" >/dev/null 2>&1 || unreadable=$((unreadable + 1))
     dseditgroup -q -o edit -a "${account}" -t user "${group}"
 done
