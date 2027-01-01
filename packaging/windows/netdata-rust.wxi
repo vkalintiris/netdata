@@ -3,9 +3,9 @@
 <!-- What the installer of the Rust agent does better than that of the C one. netdata.wxs.in includes it. -->
 <Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
 
-            <!-- The claim, keys of streaming, private keys and tokens are for the system and administrators only, also
-                 when a C agent made these files. Access that an administrator gave by hand stays. The files come last:
-                 two actions above make them. A file that does not exist is an error that is ignored.
+            <!-- The claim, keys of streaming and of jobs, private keys and tokens are for the system and administrators only,
+                 also when a C agent made these files. What is in the two directories inherits that. netdatad does the same
+                 when it starts, which would leave the files open until then.
                  The dot is there because a final backslash would take the quote that follows with it. -->
             <SetProperty
                 Id="NDProtectState"
@@ -22,27 +22,13 @@
                 Impersonate="no"
             />
             <SetProperty
-                Id="NDProtectClaim"
-                Value="&quot;[System64Folder]icacls.exe&quot; &quot;[ETCDIRNETDATA]claim.conf&quot; /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F"
-                Before="NDProtectClaim"
+                Id="NDProtectConfig"
+                Value="&quot;[System64Folder]icacls.exe&quot; &quot;[ETCDIRNETDATA].&quot; /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F"
+                Before="NDProtectConfig"
                 Sequence="execute"
             />
             <CustomAction
-                Id="NDProtectClaim"
-                BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
-                DllEntry="WixQuietExec"
-                Execute="deferred"
-                Return="ignore"
-                Impersonate="no"
-            />
-            <SetProperty
-                Id="NDProtectStream"
-                Value="&quot;[System64Folder]icacls.exe&quot; &quot;[ETCDIRNETDATA]stream.conf&quot; /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F"
-                Before="NDProtectStream"
-                Sequence="execute"
-            />
-            <CustomAction
-                Id="NDProtectStream"
+                Id="NDProtectConfig"
                 BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                 DllEntry="WixQuietExec"
                 Execute="deferred"
@@ -91,8 +77,7 @@
 
             <InstallExecuteSequence>
                 <Custom Action="NDProtectState" After="CreateFolders" Condition="NOT REMOVE" />
-                <Custom Action="NDProtectClaim" After="NDCreateNewFiles" Condition="NOT REMOVE" />
-                <Custom Action="NDProtectStream" After="NDProtectClaim" Condition="NOT REMOVE" />
+                <Custom Action="NDProtectConfig" After="NDProtectState" Condition="NOT REMOVE" />
                 <Custom Action="NDSizeChannels" After="InstallManifest" Condition="NOT REMOVE AND (NOT NDCHANNELSIZE OR NDCHANNELSIZE = &quot;#1052672&quot;)" />
                 <Custom Action="NDRemoveManifest" After="NDKillProcess" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
             </InstallExecuteSequence>
