@@ -1,28 +1,19 @@
 //! A raw connection, plain or TLS.
 
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
+
+use crate::system::{MOST_PER_WRITE, UnixStream};
 
 pub(crate) enum Stream {
     Tcp(TcpStream),
     Unix(UnixStream),
     Tls(Box<TlsStream<TcpStream>>),
-}
-
-impl Stream {
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        match self {
-            Stream::Tcp(s) => s.as_fd(),
-            Stream::Unix(s) => s.as_fd(),
-            Stream::Tls(s) => s.get_ref().0.as_fd(),
-        }
-    }
 }
 
 macro_rules! delegate {
@@ -51,6 +42,7 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        let buf = buf.get(..MOST_PER_WRITE).unwrap_or(buf);
         delegate!(self, s => Pin::new(s).poll_write(cx, buf))
     }
 
@@ -67,13 +59,6 @@ impl AsyncWrite for Stream {
 /// client used it, stays underneath.
 pub struct Connection {
     pub(crate) stream: Stream,
-}
-
-/// For the options and addresses of the socket. Reading or writing it directly breaks TLS.
-impl AsFd for Connection {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.stream.fd()
-    }
 }
 
 impl AsyncRead for Connection {

@@ -31,6 +31,9 @@ zlib-rs = "0.6"
 libc = { workspace = true }
 rustix = { version = "1", features = ["event"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_IO"] }
+
 [dev-dependencies]
 flate2 = { workspace = true }
 rcgen = { workspace = true }

@@ -3597,6 +3597,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
  "zlib-rs",
 ]
 
@@ -3956,7 +3957,6 @@ dependencies = [
  "nd-sys",
  "nd-system-info",
  "nd-text",
- "nix",
  "parking_lot",
  "serde_json",
  "socket2",

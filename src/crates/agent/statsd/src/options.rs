@@ -50,7 +50,6 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        let files = nd_sys::open_files_limits().map_or(1024, |(soft, _)| soft);
         Self {
             update_every: 1,
             private_charts_matching: "*".into(),
@@ -63,7 +62,7 @@ impl Default for Options {
             dictionary_max_unique: 200,
             events_dimension: false,
             gaps: Gaps::default(),
-            max_tcp_sockets: usize::try_from(files / 4).unwrap_or(usize::MAX),
+            max_tcp_sockets: nd_http::default_max_sockets(),
             bind_to: "udp:localhost tcp:localhost".into(),
             default_port: 8125,
             listen_backlog: 4096,

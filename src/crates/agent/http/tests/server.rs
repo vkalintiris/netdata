@@ -1,10 +1,14 @@
 //! A running server over real sockets. The redirect and host selection tables are those of
 //! `web_client-unittest.c`.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -159,6 +163,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     tcp: SocketAddr,
     forced: SocketAddr,
+    #[cfg(unix)]
     unix: PathBuf,
     log: Arc<Mutex<Vec<u16>>>,
     records: Arc<Mutex<Vec<Record>>>,
@@ -226,6 +231,7 @@ fn start_app(protected: bool, change: impl FnOnce(&mut Config)) -> Fixture {
         dir,
         tcp,
         forced,
+        #[cfg(unix)]
         unix,
         log,
         records,
@@ -484,6 +490,175 @@ fn static_files_and_redirects() {
 }
 
 #[test]
+fn nothing_outside_the_web_directory_is_served() {
+    let server = start(|_| {});
+    // `key.pem` lies next to the web directory
+    for target in [
+        "/../key.pem",
+        "/%2e%2e%2fkey.pem",
+        "/v3/..%2F..%2Fkey.pem",
+        "/..%5Ckey.pem",
+        "/%5C..%5Ckey.pem",
+        "/C:/Windows/win.ini",
+        "/%5C%5Chost%5Cshare%5Cx",
+        "//../key.pem",
+        "/app.js::$DATA",
+        "/app.js:stream",
+        "/con",
+        "/nul.js",
+        "/v3/aux",
+        "/app.js.",
+        "/app.js%20",
+        "/v3/../../key.pem",
+        "/v3/.../.../key.pem",
+        "/v3%2F..%5C..%5Ckey.pem",
+        "/%252e%252e/key.pem",
+        "/%c0%ae%c0%ae/key.pem",
+        "/%EF%BC%8E%EF%BC%8E/key.pem",
+        "/app.js%00/../../key.pem",
+        "/v1/../key.pem",
+        "/v9//../key.pem",
+        // a short name of Windows, and its long forms for devices, shares and drives
+        "/../KEY~1.PEM",
+        "/V3~1/x.js",
+        "/%5C%5C.%5CC:%5CWindows%5Cwin.ini",
+        "/%5C%5C%3F%5CC:%5CWindows%5Cwin.ini",
+        "//localhost/C$/Windows/win.ini",
+        "/C:key.pem",
+        "/COM1.js",
+        "/CON/x.js",
+        "/v3/::$INDEX_ALLOCATION/x.js",
+    ] {
+        let (header, body) = get(server.tcp, target);
+        // a refusal, or an index of the dashboard for a name that no file has
+        let code = status(&header);
+        assert!(!body.contains("PRIVATE KEY"), "{target}");
+        assert!(
+            matches!(code, 400 | 404) || (code == 200 && body.starts_with("<p>")),
+            "{target}: {code}"
+        );
+    }
+    // names have no case on Windows
+    let (header, body) = get(server.tcp, "/APP.JS");
+    if cfg!(windows) {
+        assert_eq!(body, "x()");
+    } else {
+        assert_eq!(status(&header), 404);
+    }
+}
+
+#[test]
+fn a_second_server_on_the_port_fails() {
+    let server = start(|_| {});
+    let config = Config {
+        bind_to: server.tcp.to_string(),
+        ..Config::default()
+    };
+    let handler = Arc::new(|_: &Request, _: &mut Response| {});
+    let error = Server::bind(config, handler).err().unwrap().to_string();
+    assert!(error.contains("Is Netdata already running?"), "{error}");
+}
+
+/// The daemon of [`restarts_under_load`], a program of its own: it serves until its input ends.
+fn daemon(bind_to: String) {
+    let handler = Arc::new(|_: &Request, resp: &mut Response| {
+        resp.text(200, "x".repeat(256 * 1024));
+    });
+    let config = Config {
+        bind_to,
+        ..Config::default()
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let server = Server::bind(config, handler).unwrap();
+    println!("\nlistening {}", server.listeners()[0].address.unwrap());
+    runtime.block_on(server.run(async {
+        let rest = tokio::task::spawn_blocking(|| std::io::stdin().read_to_end(&mut Vec::new()));
+        let _ = rest.await;
+    }));
+}
+
+/// A daemon that ends, cleanly or not, while clients are connected is followed by one that gets its port, and no other
+/// program gets it while one listens.
+#[test]
+fn restarts_under_load() {
+    const DAEMON: &str = "ND_HTTP_TEST_DAEMON";
+    if let Ok(bind_to) = std::env::var(DAEMON) {
+        return daemon(bind_to);
+    }
+    let start_daemon = |bind_to: &str| {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "restarts_under_load", "--nocapture"])
+            .env(DAEMON, bind_to)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let address = lines.find_map(|line| {
+            let line = line.unwrap();
+            let address = line.strip_prefix("listening ")?;
+            Some(address.parse::<SocketAddr>().unwrap())
+        });
+        (child, address.expect("the daemon did not start"), lines)
+    };
+
+    let (mut child, address, mut lines) = start_daemon("127.0.0.1:0");
+    let over = Arc::new(AtomicBool::new(false));
+    // some read their answers, some leave them
+    let clients: Vec<_> = (0..8)
+        .map(|n| {
+            let over = over.clone();
+            std::thread::spawn(move || {
+                let mut kept = Vec::new();
+                while !over.load(Ordering::Relaxed) {
+                    let limit = Duration::from_millis(200);
+                    let Ok(mut stream) = TcpStream::connect_timeout(&address, limit) else {
+                        continue;
+                    };
+                    let _ = stream.set_read_timeout(Some(limit));
+                    let _ = stream.write_all(b"GET /api/v1/x HTTP/1.1\r\n\r\n");
+                    if n % 2 == 0 {
+                        let _ = stream.read_to_end(&mut Vec::new());
+                    } else {
+                        kept.push(stream);
+                        if kept.len() > 4 {
+                            kept.remove(0);
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+
+    for round in 0..100 {
+        assert_eq!(status(&get(address, "/api/v1/x").0), 200, "{round}");
+        if round % 25 == 0 {
+            let config = Config {
+                bind_to: address.to_string(),
+                ..Config::default()
+            };
+            let handler = Arc::new(|_: &Request, _: &mut Response| {});
+            let error = Server::bind(config, handler).err().unwrap().to_string();
+            assert!(error.contains("Is Netdata already running?"), "{error}");
+        }
+        if round % 2 == 0 {
+            child.kill().unwrap();
+        } else {
+            drop(child.stdin.take());
+        }
+        // what it still says must be read for it to end
+        lines.by_ref().for_each(drop);
+        child.wait().unwrap();
+        (child, _, lines) = start_daemon(&address.to_string());
+    }
+    over.store(true, Ordering::Relaxed);
+    clients.into_iter().for_each(|c| c.join().unwrap());
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
 fn host_selection() {
     let server = start(|_| {});
     let app = App {
@@ -547,9 +722,10 @@ fn access_lists() {
     assert!(matches!(stream.read(&mut [0]), Ok(0) | Err(_)));
 }
 
+#[cfg(unix)]
 #[test]
-fn unix_socket_and_timeout() {
-    let server = start(|c| c.first_request_timeout = Duration::from_millis(200));
+fn unix_socket() {
+    let server = start(|_| {});
     let mut stream = UnixStream::connect(&server.unix).unwrap();
     stream
         .write_all(b"GET /netdata.conf HTTP/1.1\r\n\r\n")
@@ -557,7 +733,11 @@ fn unix_socket_and_timeout() {
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply).unwrap();
     assert_eq!(split(&reply).1, b"[web]\n");
+}
 
+#[test]
+fn an_incomplete_request_times_out() {
+    let server = start(|c| c.first_request_timeout = Duration::from_millis(200));
     // an incomplete request does not outlive the first request timeout
     let reply = exchange(server.tcp, b"GET /");
     assert!(reply.is_empty());

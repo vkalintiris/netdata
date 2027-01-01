@@ -1,7 +1,6 @@
 //! The request: completeness, method and target, headers. Follows `http_request_validate()`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Weak;
 use std::time::Instant;
 
@@ -11,6 +10,7 @@ use uuid::Uuid;
 use crate::acl::{Acl, Auth, AuthMethod, Role, access};
 use crate::memory::Room;
 use crate::protocol::{ContentType, url_decode};
+use crate::system::{Socket, peer_closed};
 
 /// The request, headers and body together, may not exceed this.
 pub const MAX_REQUEST_SIZE: usize = 1024 * 1024;
@@ -143,7 +143,7 @@ pub struct Request {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Link {
     /// Not there for a request that came another way.
-    pub(crate) socket: Option<Weak<OwnedFd>>,
+    pub(crate) socket: Option<Weak<Socket>>,
     pub(crate) room: Room,
     pub(crate) stopping: Option<watch::Receiver<bool>>,
     pub(crate) received: Option<Instant>,
@@ -152,11 +152,9 @@ pub(crate) struct Link {
 impl Link {
     /// The client left, or its connection was given up.
     pub fn gone(&self) -> bool {
-        self.socket.as_ref().is_some_and(|socket| {
-            socket
-                .upgrade()
-                .is_none_or(|fd| crate::sys::peer_closed(fd.as_fd()))
-        })
+        self.socket
+            .as_ref()
+            .is_some_and(|socket| socket.upgrade().is_none_or(|socket| peer_closed(&socket)))
     }
 
     pub fn stopping(&self) -> bool {

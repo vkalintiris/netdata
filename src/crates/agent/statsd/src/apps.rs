@@ -175,8 +175,14 @@ impl Apps {
     }
 
     fn read_file(&mut self, path: &Path, stock_dir: &Path, state: State, depth: usize) {
-        match std::fs::read(path) {
-            Ok(text) => self.read(&text, path, stock_dir, state, depth),
+        let data = std::fs::read(path);
+        // users edit these files, and editors of Windows may mark them
+        let text = data
+            .as_deref()
+            .map_err(ToString::to_string)
+            .and_then(|data| nd_files::users_text(data).map_err(|e| e.to_string()));
+        match text {
+            Ok(text) => self.read(text, path, stock_dir, state, depth),
             Err(e) => tracing::error!("STATSD: cannot read '{}': {e}", path.display()),
         }
     }

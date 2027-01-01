@@ -2,14 +2,16 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+use nd_files::Links;
 
 use crate::acl::Acl;
 use crate::protocol::{ContentType, html_escape};
 use crate::request::Request;
 use crate::response::Response;
+use crate::system::{is_busy, may_name, stays_inside};
 
 const PATH_MAX: usize = 4096;
 
@@ -97,6 +99,9 @@ impl StaticFiles {
 
     /// The file for `name`, whether it is a directory index, and the updated trailing slash hint.
     fn find(&self, name: &str, hints: &mut PathHints) -> Option<(String, std::fs::Metadata, bool)> {
+        if !may_name(name) {
+            return None;
+        }
         let version = hints.version.map(|v| format!("v{v}"));
         let (mut path, fallback) = match &version {
             Some(v) if hints.extension => (self.path(&[v, name]), Some(self.path(&[name]))),
@@ -121,7 +126,7 @@ impl StaticFiles {
             path.push_str("/index.html");
             meta = std::fs::metadata(&path).ok()?;
         }
-        Some((path, meta, is_dir))
+        stays_inside(&self.web_dir, &path).then_some((path, meta, is_dir))
     }
 
     /// `web_server_static_file()`. `name` is the decoded path, version prefix removed.
@@ -179,7 +184,7 @@ impl StaticFiles {
                 resp.cacheable = true;
                 resp.code = 200;
             }
-            Err(e) if matches!(e.kind(), ErrorKind::ResourceBusy | ErrorKind::WouldBlock) => {
+            Err(e) if is_busy(&e) => {
                 tracing::error!("file '{path}' is busy");
                 resp.headers.push_str(&format!("Location: /{name}\r\n"));
                 let message = format!(
@@ -211,11 +216,9 @@ fn read_regular(path: &str, meta: &std::fs::Metadata) -> std::io::Result<(Vec<u8
     if !meta.is_file() {
         return Err(invalid());
     }
-    // O_NONBLOCK covers a FIFO put in its place meanwhile
-    let mut file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    let mut file: File = nd_files::open_regular(Path::new(path), &options, Links::Followed)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(invalid());

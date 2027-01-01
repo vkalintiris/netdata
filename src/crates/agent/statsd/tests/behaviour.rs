@@ -147,6 +147,7 @@ fn total(flush: &Flush, id: &str) -> Option<i64> {
 async fn network() {
     let socket = tempfile::tempdir().unwrap();
     let path = socket.path().join("statsd.sock");
+    // where there is none, the entry is refused and the others serve
     let options = Options {
         bind_to: format!("udp:127.0.0.1:0 tcp:127.0.0.1:0 unix:{}", path.display()),
         max_tcp_sockets: 2,
@@ -176,9 +177,12 @@ async fn network() {
     // closed by the server after a second of silence
     until(&statsd, |f| total(f, "statsd_t.counter") == Some(7)).await;
 
-    let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
-    stream.write_all(b"x:1|c\n").await.unwrap();
-    until(&statsd, |f| total(f, "statsd_x.counter") == Some(1)).await;
+    #[cfg(unix)]
+    {
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        stream.write_all(b"x:1|c\n").await.unwrap();
+        until(&statsd, |f| total(f, "statsd_x.counter") == Some(1)).await;
+    }
 
     // a line that does not fit the buffer ends the connection
     let mut stream = tokio::net::TcpStream::connect(tcp).await.unwrap();
@@ -189,6 +193,18 @@ async fn network() {
     until(&statsd, |f| total(f, "statsd_y.counter") == Some(1)).await;
 
     running.abort();
+}
+
+/// A second daemon must not take the port of the first.
+#[test]
+fn a_taken_port_is_refused() {
+    let options = |bind_to: String| Options {
+        bind_to,
+        ..Options::default()
+    };
+    let first = Server::bind(&options("tcp:127.0.0.1:0".into())).unwrap();
+    let port = first.local_addresses()[0].1.port();
+    assert!(Server::bind(&options(format!("tcp:127.0.0.1:{port}"))).is_err());
 }
 
 #[test]

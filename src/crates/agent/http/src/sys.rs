@@ -1,50 +1,76 @@
-//! The system calls that std does not offer, through safe crates.
+//! Names of hosts and services, asked of all systems in the same way.
 
 use std::net::SocketAddr;
-use std::os::fd::BorrowedFd;
 
 use dns_lookup::{AddrInfoHints, getaddrinfo, getnameinfo};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use crate::system::{AF_INET, AI_PASSIVE, NI_NAMEREQD, SOCK_DGRAM, SOCK_STREAM};
 
 /// The name of an address, only when it has one.
 pub(crate) fn reverse_lookup(addr: SocketAddr) -> Option<String> {
-    getnameinfo(&addr, libc::NI_NAMEREQD)
+    getnameinfo(&addr, NI_NAMEREQD)
         .ok()
         .map(|(host, _service)| host)
-}
-
-/// Whether the other side has closed the connection, without consuming anything.
-pub(crate) fn peer_closed(fd: BorrowedFd<'_>) -> bool {
-    let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::RDHUP)];
-    let now = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    poll(&mut fds, Some(&now)).is_ok_and(|n| n > 0)
-        && fds[0]
-            .revents()
-            .intersects(PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR)
-}
-
-/// The soft limit of open files.
-pub(crate) fn open_files_limit() -> usize {
-    nd_sys::open_files_limits().map_or(usize::MAX, |(soft, _)| {
-        usize::try_from(soft).unwrap_or(usize::MAX)
-    })
 }
 
 /// The port of a service name from the services database.
 pub(crate) fn service_port(name: &str, udp: bool) -> Option<u16> {
     let hints = AddrInfoHints {
-        flags: libc::AI_PASSIVE,
-        address: libc::AF_INET,
-        socktype: if udp {
-            libc::SOCK_DGRAM
-        } else {
-            libc::SOCK_STREAM
-        },
+        flags: AI_PASSIVE,
+        address: AF_INET,
+        socktype: if udp { SOCK_DGRAM } else { SOCK_STREAM },
         protocol: 0,
     };
     let mut entries = getaddrinfo(None, Some(name), Some(hints)).ok()?;
     entries.find_map(Result::ok).map(|e| e.sockaddr.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    use crate::system::peer_closed;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = listener.accept().unwrap().0;
+        // as the sockets of the server are
+        server.set_nonblocking(true).unwrap();
+        (client, server)
+    }
+
+    fn soon(server: &TcpStream) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !peer_closed(server) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        peer_closed(server)
+    }
+
+    #[test]
+    fn a_client_that_has_gone_away_is_noticed() {
+        let (client, server) = pair();
+        assert!(!peer_closed(&server));
+        client.shutdown(Shutdown::Write).unwrap();
+        assert!(soon(&server));
+
+        // also behind bytes that nobody has read
+        let (mut client, server) = pair();
+        client.write_all(b"more").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!peer_closed(&server));
+        drop(client);
+        assert!(soon(&server));
+
+        // a reset, which a close with no linger sends
+        let (client, server) = pair();
+        socket2::SockRef::from(&client)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(client);
+        assert!(soon(&server));
+    }
 }

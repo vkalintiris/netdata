@@ -1,15 +1,17 @@
 //! The `bind to` syntax and the listening sockets, as `listen-sockets.c` sets them up.
 
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::acl::Acl;
+use crate::system::{StdUnixListener, bind_address, open_unix};
 
 const MAX_LISTENERS: usize = 50;
-const RECEIVE_BUFFER: usize = 32 * 1024 * 1024;
+pub(crate) const RECEIVE_BUFFER: usize = 32 * 1024 * 1024;
+/// How long all sockets of one server together wait for addresses that are still taken, see [`crate::bind_address`].
+pub const BIND_PATIENCE: Duration = Duration::from_secs(5);
 pub(crate) const DEFAULT_PORT: u16 = 19999;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +135,7 @@ impl Binding {
 
 pub(crate) enum ListenSocket {
     Tcp(TcpListener),
-    Unix(UnixListener),
+    Unix(StdUnixListener),
     /// Bound like C does; nothing speaks HTTP over it.
     Udp(#[allow(dead_code)] UdpSocket),
 }
@@ -148,19 +150,12 @@ pub struct Listener {
     pub(crate) socket: ListenSocket,
 }
 
-fn open_unix(path: &str, backlog: i32, user: Option<u32>) -> std::io::Result<UnixListener> {
-    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-    socket.set_nonblocking(true)?;
-    let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
-    let place = nd_files::make_place_for_socket(Path::new(path), user)?;
-    // before the file is there: its path is not used again, which others may have replaced
-    nd_sys::unix::allow_all_to_connect(&socket)?;
-    place.bind(&socket)?;
-    socket.listen(backlog)?;
-    Ok(socket.into())
-}
-
-fn open_inet(address: SocketAddr, kind: BindKind, backlog: i32) -> std::io::Result<ListenSocket> {
+fn open_inet(
+    address: SocketAddr,
+    kind: BindKind,
+    backlog: i32,
+    until: Instant,
+) -> std::io::Result<ListenSocket> {
     let (ty, protocol) = match kind {
         BindKind::Udp => (Type::DGRAM, Protocol::UDP),
         _ => (Type::STREAM, Protocol::TCP),
@@ -172,7 +167,7 @@ fn open_inet(address: SocketAddr, kind: BindKind, backlog: i32) -> std::io::Resu
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
     }
-    socket.bind(&address.into())?;
+    bind_address(&socket, address, until)?;
     if kind == BindKind::Udp {
         return Ok(ListenSocket::Udp(socket.into()));
     }
@@ -210,6 +205,7 @@ pub(crate) fn open(
     user: Option<u32>,
 ) -> Vec<Listener> {
     let mut listeners = Vec::new();
+    let until = Instant::now() + BIND_PATIENCE;
     for binding in Binding::parse_list(bind_to, default_port) {
         if binding.kind == BindKind::Unix {
             let path = binding.host.as_deref().unwrap_or_default();
@@ -243,7 +239,7 @@ pub(crate) fn open(
             if let (SocketAddr::V6(v6), Some(scope)) = (&mut address, scope) {
                 v6.set_scope_id(scope);
             }
-            match open_inet(address, binding.kind, backlog) {
+            match open_inet(address, binding.kind, backlog, until) {
                 Ok(socket) => {
                     let bound = match &socket {
                         ListenSocket::Tcp(s) => s.local_addr().ok(),
@@ -270,8 +266,6 @@ pub(crate) fn open(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     /// The reading of `bind_to_this()` in `listen-sockets.c`.
@@ -361,39 +355,31 @@ mod tests {
     }
 
     #[test]
-    fn a_unix_socket_has_its_mode_from_the_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sock");
-        // what the umask leaves of all bits
-        std::fs::write(dir.path().join("file"), "").unwrap();
-        let mode = |name: &str| {
-            let of = std::fs::symlink_metadata(dir.path().join(name)).unwrap();
-            // systems differ about the right to execute a socket, which means nothing
-            of.permissions().mode() & 0o666
-        };
-        // the second time there is an old socket
-        for _ in 0..2 {
-            open_unix(path.to_str().unwrap(), 5, None).unwrap();
-            assert_eq!(mode("sock"), mode("file"));
-        }
-        // nothing but a socket is replaced
-        std::fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("file"), &path).unwrap();
-        for name in ["sock", "file"] {
-            let path = dir.path().join(name);
-            assert!(open_unix(path.to_str().unwrap(), 5, None).is_err());
-            assert!(path.metadata().unwrap().is_file());
-        }
-    }
-
-    #[test]
     fn service_names_and_interfaces() {
-        // loopback with a service name, and with its interface
-        for entry in ["127.0.0.1:http", "[::1]%lo:0"] {
+        // loopback with a service name, and with an interface, whose name only Linux is sure to have
+        let interface: &[&str] = if cfg!(target_os = "linux") {
+            &["[::1]%lo:0"]
+        } else {
+            &[]
+        };
+        for entry in ["127.0.0.1:http"].iter().chain(interface) {
             let addresses = resolve(&Binding::parse(entry, 19999)).unwrap();
             let port = if entry.ends_with("http") { 80 } else { 0 };
             assert_eq!(addresses[0].port(), port, "{entry}");
         }
         assert!(resolve(&Binding::parse("127.0.0.1:no-such-service", 1)).is_err());
+    }
+
+    #[test]
+    fn a_taken_port_is_not_shared() {
+        let first = open("127.0.0.1:0 udp:127.0.0.1:0", 1, 5, None);
+        assert_eq!(first.len(), 2);
+        let taken: Vec<_> = first.iter().filter_map(|l| l.address).collect();
+        // UDP is shared on Unix with whoever asks for the same, as in C
+        assert!(open(&format!("127.0.0.1:{}", taken[0].port()), 1, 5, None).is_empty());
+        if cfg!(windows) {
+            let udp = format!("udp:127.0.0.1:{}", taken[1].port());
+            assert!(open(&udp, 1, 5, None).is_empty());
+        }
     }
 }

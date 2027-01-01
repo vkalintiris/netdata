@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UnixListener};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -25,6 +25,7 @@ use crate::request::{
     Validation,
 };
 use crate::response::{Encoded, Gzip, HTTPS_UPGRADE, HeaderSettings, Later, Response, encode};
+use crate::system::UnixListener;
 use crate::tls::TlsConfig;
 use crate::websocket::{self, Callbacks, Clients};
 use crate::workers::{Key, NotRun, Workers};
@@ -46,6 +47,12 @@ const UNSENT: u32 = 64 * 1024;
 /// How long the end of the server waits, for the answers that are on their way and for the handlers. Less than the 3 s
 /// that the daemon gives to this step of its shutdown.
 const STOP: Duration = Duration::from_millis(2500);
+
+/// How many sockets clients may have when nobody set it: a quarter of the files that the process may have open.
+pub fn default_max_sockets() -> usize {
+    let files = nd_sys::open_files_limits().map_or(1024, |(soft, _)| soft);
+    usize::try_from(files / 4).unwrap_or(usize::MAX)
+}
 
 /// The `[web]` section.
 #[derive(Debug, Clone)]
@@ -256,7 +263,7 @@ impl Server {
             names: light("WEBNAMES", NAME_THREADS),
         });
         let max = match shared.config.max_sockets {
-            0 => crate::sys::open_files_limit() / 4,
+            0 => default_max_sockets(),
             n => n,
         };
         let permits = max
@@ -1020,7 +1027,7 @@ impl Session {
                     share.belongs_to(&user);
                     key = user;
                 }
-                socket = stream.fd().try_clone_to_owned().ok().map(Arc::new);
+                socket = stream.socket().try_clone_to_owned().ok().map(Arc::new);
                 req.link = Link {
                     socket: socket.as_ref().map(Arc::downgrade),
                     room: Room(Arc::downgrade(&share)),

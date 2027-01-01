@@ -4,9 +4,8 @@
 use std::{
     io,
     net::{SocketAddr, ToSocketAddrs},
-    path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nd_http::{BindKind, Binding};
@@ -14,12 +13,16 @@ use parking_lot::Mutex;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    net::{TcpListener, UdpSocket, UnixListener},
+    net::{TcpListener, UdpSocket},
     sync::Semaphore,
     task::JoinSet,
 };
 
-use crate::{aggregator::Statsd, options::Options};
+use crate::{
+    aggregator::Statsd,
+    options::Options,
+    system::{UnixSocket, open_unix, serve_unix, services_database},
+};
 
 /// The largest datagram, and the longest line of a stream.
 const BUFFER: usize = 65535;
@@ -40,7 +43,7 @@ impl std::error::Error for ServerError {}
 enum Listener {
     Udp(std::net::UdpSocket),
     Tcp(std::net::TcpListener),
-    Unix(std::os::unix::net::UnixListener),
+    Unix(UnixSocket),
 }
 
 /// The open sockets of `bind to`.
@@ -50,7 +53,7 @@ pub struct Server {
     max_streams: usize,
 }
 
-fn open_inet(address: SocketAddr, udp: bool, backlog: i32) -> io::Result<Listener> {
+fn open_inet(address: SocketAddr, udp: bool, backlog: i32, until: Instant) -> io::Result<Listener> {
     let (kind, protocol) = if udp {
         (Type::DGRAM, Protocol::UDP)
     } else {
@@ -64,26 +67,13 @@ fn open_inet(address: SocketAddr, udp: bool, backlog: i32) -> io::Result<Listene
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
     }
-    socket.bind(&address.into())?;
+    nd_http::bind_address(&socket, address, until)?;
     Ok(if udp {
         Listener::Udp(socket.into())
     } else {
         socket.listen(backlog)?;
         Listener::Tcp(socket.into())
     })
-}
-
-fn open_unix(path: &str, backlog: i32) -> io::Result<Listener> {
-    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-    socket.set_nonblocking(true)?;
-    // the daemon is who it runs as already
-    let place = nd_files::make_place_for_socket(Path::new(path), None)?;
-    place.bind(&socket)?;
-    if let Err(e) = place.open_to_all() {
-        tracing::error!("STATSD: cannot let all users write to '{path}': {e}");
-    }
-    socket.listen(backlog)?;
-    Ok(Listener::Unix(socket.into()))
 }
 
 /// The port of `name` in the text of a services database: `name port/protocol [alias...] [# comment]`.
@@ -117,15 +107,15 @@ fn addresses(binding: &Binding, services: impl Fn() -> String) -> io::Result<Vec
         Some(host) => (host.as_str(), port).to_socket_addrs()?.collect(),
     };
     if let Some(interface) = &binding.interface {
-        match nix::net::if_::if_nametoindex(interface.as_str()) {
-            Ok(index) => {
+        match nd_sys::interface_index(interface) {
+            Some(index) => {
                 for address in &mut all {
                     if let SocketAddr::V6(v6) = address {
                         v6.set_scope_id(index);
                     }
                 }
             }
-            Err(e) => tracing::error!("STATSD: no network interface named '{interface}': {e}"),
+            None => tracing::error!("STATSD: no network interface named '{interface}'"),
         }
     }
     Ok(all)
@@ -135,18 +125,18 @@ impl Server {
     /// Opens every address of `bind to`. What fails is logged and skipped; it is an error when nothing opens.
     pub fn bind(options: &Options) -> Result<Self, ServerError> {
         let mut listeners = Vec::new();
+        let until = Instant::now() + nd_http::BIND_PATIENCE;
         for binding in Binding::parse_list(&options.bind_to, options.default_port) {
             let backlog = options.listen_backlog;
             if binding.kind == BindKind::Unix {
                 let path = binding.host.as_deref().unwrap_or_default();
                 match open_unix(path, backlog) {
-                    Ok(listener) => listeners.push(listener),
+                    Ok(socket) => listeners.push(Listener::Unix(socket)),
                     Err(e) => tracing::error!("STATSD: cannot listen on unix:{path}: {e}"),
                 }
                 continue;
             }
-            let services = || std::fs::read_to_string("/etc/services").unwrap_or_default();
-            let addresses = match addresses(&binding, services) {
+            let addresses = match addresses(&binding, services_database) {
                 Ok(addresses) => addresses,
                 Err(e) => {
                     tracing::error!(
@@ -158,7 +148,7 @@ impl Server {
                 }
             };
             for address in addresses {
-                match open_inet(address, binding.kind == BindKind::Udp, backlog) {
+                match open_inet(address, binding.kind == BindKind::Udp, backlog, until) {
                     Ok(listener) => listeners.push(listener),
                     Err(e) => tracing::error!("STATSD: cannot listen on {address}: {e}"),
                 }
@@ -217,21 +207,7 @@ impl Server {
                     });
                 }
                 Listener::Unix(socket) => {
-                    let listener = UnixListener::from_std(socket)?;
-                    tasks.spawn(async move {
-                        let mut connections = JoinSet::new();
-                        loop {
-                            tokio::select! {
-                                accepted = listener.accept() => match accepted {
-                                    Ok((stream, _)) => {
-                                        serve(&mut connections, stream, &statsd, &streams, idle);
-                                    }
-                                    Err(e) => accept_failed(e).await,
-                                },
-                                Some(_) = connections.join_next() => {}
-                            }
-                        }
-                    });
+                    tasks.spawn(serve_unix(socket, statsd, streams, idle)?);
                 }
             }
         }
@@ -243,7 +219,7 @@ impl Server {
 }
 
 /// Out of file descriptors, most likely: wait for some to be released.
-async fn accept_failed(e: io::Error) {
+pub(crate) async fn accept_failed(e: io::Error) {
     tracing::error!("STATSD: accept() failed: {e}");
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
@@ -271,7 +247,7 @@ async fn datagrams(socket: UdpSocket, statsd: Arc<Mutex<Statsd>>) {
     }
 }
 
-fn serve(
+pub(crate) fn serve(
     connections: &mut JoinSet<()>,
     stream: impl AsyncRead + Unpin + Send + 'static,
     statsd: &Arc<Mutex<Statsd>>,

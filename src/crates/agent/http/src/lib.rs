@@ -7,6 +7,9 @@
 //! the connection over.
 //! A `udp:` entry of `bind to` is opened, but nothing serves it.
 //!
+//! On Windows there are no `unix:` entries, a port belongs to one socket alone, and the dashboard serves no file that a
+//! link or the rules for names would take from elsewhere.
+//!
 //! # What requests may use
 //!
 //! [`Limits`] has the figures. They hold for every request, also those of handlers that know nothing of them:
@@ -20,7 +23,9 @@
 //!   not refused, so what changes something belongs inside it.
 //! - A handler that takes long asks [`Request::cancelled`], also when the server stops.
 
-#![forbid(unsafe_code)]
+// Windows has a call that no safe crate wraps, in `windows.rs` alone
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![deny(unsafe_code)]
 
 mod acl;
 mod conn;
@@ -38,13 +43,26 @@ mod sys;
 mod tls;
 mod url_log;
 mod websocket;
+#[cfg(any(windows, test))]
+mod win_rules;
 mod workers;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use acl::{AccessLists, Acl, Auth, AuthMethod, Role, access};
 pub use conn::Connection;
 pub use files::StaticFiles;
 pub use handler::{Completed, Handler, Lane, StreamReply};
-pub use listen::{BindKind, Binding, Listener};
+pub use listen::{BIND_PATIENCE, BindKind, Binding, Listener};
 pub use memory::Room;
 pub use pattern::AccessPattern;
 pub use protocol::{ContentType, html_escape, url_decode};
@@ -54,7 +72,9 @@ pub use request::{
 };
 pub use response::{Gzip, GzipStrategy, HeaderSettings, Later, Response};
 pub use server::{
-    CloudReply, CloudScope, Config, Limits, Load, LoadFigures, Server, ServerError, execute_cloud,
+    CloudReply, CloudScope, Config, Limits, Load, LoadFigures, Server, ServerError,
+    default_max_sockets, execute_cloud,
 };
+pub use system::bind_address;
 pub use tls::TlsConfig;
 pub use websocket::{Message, Protocol, Sender, Session};
