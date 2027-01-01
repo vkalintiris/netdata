@@ -18,7 +18,7 @@ use crate::runtime::RuntimeDetection;
 use crate::script::{SCRIPT_TIMEOUT, ScriptError, StartupAnswer};
 use crate::windows_facts::Facts;
 
-/// What C reports of every agent on Windows, where no installer writes the file.
+/// What C reports of every agent on Windows, whatever the file of the installer says.
 pub(crate) const INSTALL_TYPE: Option<&str> = Some("netdata_installer.exe");
 
 /// Somebody still waits for an answer of Windows.

@@ -168,12 +168,20 @@ fn the_plugins_are_those_of_the_system_and_of_the_directories() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn there_is_one_install_type_whatever_the_file_says() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".install-type"), "INSTALL_TYPE='custom'\n").unwrap();
+    let found = InstallType::read(dir.path());
+    assert_eq!(found.install_type.as_deref(), Some("netdata_installer.exe"));
+}
+
+#[cfg(not(windows))]
 #[test]
 fn the_install_type_file_is_read() {
     let dir = tempfile::tempdir().unwrap();
-    let without = InstallType::read(dir.path());
-    let known = cfg!(windows).then_some("netdata_installer.exe");
-    assert_eq!(without.install_type.as_deref(), known);
+    assert_eq!(InstallType::read(dir.path()), InstallType::default());
     std::fs::write(
         dir.path().join(".install-type"),
         "INSTALL_TYPE='kickstart-static'\nPREBUILT_ARCH='x86_64' \nOTHER='x'\n",

@@ -355,7 +355,8 @@ these differences:
 - **`netdatacli`** needs an elevated prompt.
 - **Environment**: for plugins and scripts, `PATH` has the programs of Windows first and those of Netdata last. `HOME` is that of the account of the service. `command options` of a plugin are not shell text.
 - **MSYS2** is not there: no `msys2.exe`, no bash and no `alarm-notify.sh`. Netdata runs no shell scripts, also when you
-  install a bash: plugins and scripts are `.exe`, `.com`, `.ps1`, `.bat` or `.cmd`. Without a script of your own, the
+  install a bash. Plugins of your own are named `NAME.plugin.exe`, `.plugin.ps1`, `.plugin.bat` or `.plugin.cmd`; scripts
+  are `.exe`, `.com`, `.ps1`, `.bat` or `.cmd`. Without a script of your own, the
   agent sends no alert notifications; Netdata Cloud does.
 - **`edit-config`** is a PowerShell script with the same arguments, and opens Notepad unless `EDITOR` or `--editor` names
   another program. In an elevated prompt, in `cmd` or PowerShell:

@@ -183,7 +183,8 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 ### Plugins, scripts and environment
 
 - Shell scripts (`.sh`) do not run, also when you install a bash: neither plugins nor scripts of alerts. `.exe`, `.com`,
-  `.ps1`, `.bat` and `.cmd` run.
+  `.ps1`, `.bat` and `.cmd` run. Name a script of your own that is a plugin `NAME.plugin.ps1`, `NAME.plugin.bat` or
+  `NAME.plugin.cmd`.
 - `command options` of a plugin are plain options, not shell text: `$NAME`, `*` and `;` have no meaning.
 - For plugins and scripts, `PATH` has the programs of Windows first and those of Netdata last, so
   `curl`, `find` and `sort` are those of Windows. Change it in `[environment variables] PATH`.

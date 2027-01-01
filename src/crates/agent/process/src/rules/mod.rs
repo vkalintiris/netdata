@@ -11,9 +11,17 @@ pub(crate) mod paths;
 
 use crate::child::Exit;
 
-/// How the files of plugins end, as in C. The last one is for scripts.
-pub(crate) const PLUGIN_SUFFIXES: &[&str] =
-    &[".plugin.exe", "_plugin.exe", "-plugin.exe", ".plugin"];
+/// How the files of plugins end. The first four are those of C, where `.plugin` is a script for bash, which is refused here
+/// with a line in the log. The others are the scripts that Windows can run.
+pub(crate) const PLUGIN_SUFFIXES: &[&str] = &[
+    ".plugin.exe",
+    "_plugin.exe",
+    "-plugin.exe",
+    ".plugin",
+    ".plugin.ps1",
+    ".plugin.bat",
+    ".plugin.cmd",
+];
 
 /// The code of a program that Ctrl-C ended. C gives it to what it ends, and so do we.
 pub(crate) const STOPPED: u32 = 0xC000_013A;
