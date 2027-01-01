@@ -3,8 +3,6 @@
 //!
 //! It knows the words that these two schemas use, and fails on others rather than overlook a rule.
 
-use std::{fs, path::Path};
-
 use regex::Regex;
 use serde_json::{Map, Value};
 
@@ -12,20 +10,25 @@ pub struct Schema(Value);
 
 /// Of the Functions that answer with a table, of all errors, and of the descriptions of all Functions.
 pub fn table() -> Schema {
-    Schema::read("FUNCTION_UI_SCHEMA.json")
+    // in the program of the test, which may run on a machine without the sources
+    Schema::read(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../plugins.d/FUNCTION_UI_SCHEMA.json"
+    )))
 }
 
 pub fn topology() -> Schema {
-    Schema::read("FUNCTION_TOPOLOGY_SCHEMA.json")
+    Schema::read(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../plugins.d/FUNCTION_TOPOLOGY_SCHEMA.json"
+    )))
 }
 
 type Checked = Result<(), String>;
 
 impl Schema {
-    fn read(name: &str) -> Self {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins.d");
-        let text = fs::read_to_string(dir.join(name)).unwrap();
-        Self(serde_json::from_str(&text).unwrap())
+    fn read(text: &str) -> Self {
+        Self(serde_json::from_str(text).unwrap())
     }
 
     /// Panics where the value breaks the schema.

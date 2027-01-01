@@ -6,21 +6,23 @@ use std::{io, time::Duration};
 use nd_plugin::{Answer, End, Plugin};
 
 use crate::{
-    command_line::{Test, read_payload},
-    connections,
-    functions::Sources,
-    limits::Limits,
-    system, topology,
+    command_line::Test, connections, functions::Sources, limits::Limits, system, topology,
 };
 
 /// How long `debug` waits for its answers.
 const PATIENCE: Duration = Duration::from_secs(600);
 
 /// The answer of one Function, and nothing around it.
-pub fn test(plugin: &Plugin, sources: &Sources, test: &Test) -> Result<(), End> {
+pub fn test(
+    plugin: &Plugin,
+    sources: &Sources,
+    test: &Test,
+    payload: Option<io::Result<Vec<u8>>>,
+) -> Result<(), End> {
     let answer = match test.name {
         topology::NAME => {
-            let payload = read_payload(io::stdin().lock()).map_err(End::failed)?;
+            let payload = payload.unwrap_or_else(|| Ok(Vec::new()));
+            let payload = payload.map_err(End::failed)?;
             let limits = Limits::new(test.timeout);
             topology::answer_within(sources, &test.words, Some(&payload), &limits)
         }

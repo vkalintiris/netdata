@@ -10,44 +10,31 @@
 
 #![forbid(unsafe_code)]
 
-use std::{
-    io::{self, Read as _},
-    path::Path,
-};
+use std::{io, path::Path};
 
+#[cfg(unix)]
 mod file;
 mod identity;
 mod pattern;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
+#[cfg(unix)]
 pub use file::open;
 pub use identity::{Identity, fit, line};
 pub use pattern::Patterns;
 
 use identity::INTERPRETERS;
+use system::MANAGERS;
 
-/// Names of processes that only start others. What they start is grouped by its own name, and not with them.
-#[cfg(target_os = "linux")]
-const MANAGERS: &[&str] = &[
-    "init",
-    "systemd",
-    "containerd-shim-runc-v2",
-    "docker-init",
-    "tini",
-    "dumb-init",
-    "openrc-run.sh",
-    "crond",
-    "gnome-shell",
-    "plasmashell",
-    "xfwm4",
-    "*python3*bin/yugabyted*",
-    // the parents of all plugins: the daemon, or the C daemon's own process for that, which has this name only on Linux
-    "netdata",
-    "spawn-plugins",
-];
-#[cfg(target_os = "freebsd")]
-const MANAGERS: &[&str] = &["init", "spawn-plugins"];
-
-/// Bytes of the file that are read.
+/// The most bytes of the file.
 const LARGEST: u64 = 16 << 20;
 
 pub struct AppGroups {
@@ -62,11 +49,8 @@ pub struct AppGroups {
 
 impl AppGroups {
     pub fn read(directory: &Path) -> io::Result<Self> {
-        let mut text = Vec::new();
-        open(&directory.join("apps_groups.conf"))?
-            .take(LARGEST)
-            .read_to_end(&mut text)?;
-        Ok(Self::parse(&String::from_utf8_lossy(&text)))
+        let text = system::read(&directory.join("apps_groups.conf"), LARGEST)?;
+        Ok(Self::parse(&text))
     }
 
     pub fn parse(text: &str) -> Self {
@@ -165,6 +149,7 @@ mod tests {
             command: name.as_bytes().into(),
             name: name.into(),
             command_line: command_line.as_bytes().into(),
+            title: None,
         }
     }
 
@@ -209,22 +194,23 @@ mod tests {
     #[test]
     fn managers_and_interpreters_can_be_added_and_cleared() {
         let groups = AppGroups::parse("managers: supervisord\ninterpreters: ruby\n");
-        assert!(groups.is_manager(&process("init", "")));
+        assert!(groups.is_manager(&process(MANAGERS[0], "")));
         assert!(groups.is_manager(&process("supervisord", "")));
         assert!(groups.interpreters.any(&process("ruby", "")));
         assert!(groups.interpreters.any(&process("bash", "")));
 
         let groups = AppGroups::parse("managers: clear\nmanagers: mine\n");
-        assert!(!groups.is_manager(&process("init", "")));
+        assert!(!groups.is_manager(&process(MANAGERS[0], "")));
         assert!(groups.is_manager(&process("mine", "")));
         assert!(groups.interpreters.any(&process("bash", "")));
     }
 
     #[test]
     fn the_file_that_is_installed_can_be_read() {
-        let directory =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../collectors/apps.plugin");
-        let groups = AppGroups::read(&directory).unwrap();
+        let installed = include_str!("../../../../collectors/apps.plugin/apps_groups.conf");
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("apps_groups.conf"), installed).unwrap();
+        let groups = AppGroups::read(directory.path()).unwrap();
         assert!(groups.names.len() > 50);
         assert_eq!(group(&groups, "rsyncd-not"), None);
         assert_eq!(group(&groups, "freshclam"), Some("clam"));

@@ -31,6 +31,10 @@ netipc = { workspace = true }
 [target.'cfg(target_os = "freebsd")'.dependencies]
 nd-sys = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+nd-perfdata = { workspace = true }
+nd-sys = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["hostname", "time"] }
 

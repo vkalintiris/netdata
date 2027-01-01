@@ -16,6 +16,7 @@ use crate::{
     cell::Cell,
     cgroup::{FIELDS, Placement},
     host::Host,
+    system,
     words::protocol_name,
 };
 
@@ -226,7 +227,7 @@ pub fn actors<'a>() -> Vec<Column<Actor<'a>>> {
 }
 
 fn user_id(instance: &Instance) -> Cell<'_> {
-    let uid = instance.process.uid;
+    let uid = system::shown_uid(instance.process.uid);
     uid.map_or(Cell::None, |uid| Cell::Number(uid.into()))
 }
 

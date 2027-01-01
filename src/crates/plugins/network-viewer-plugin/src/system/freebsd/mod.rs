@@ -10,7 +10,7 @@ use nd_plugin::{Answer, Environment, Function, HttpAccess, ModuleDef};
 
 use crate::{
     ebpf::SocketRates,
-    functions::{Cgroups, Sources},
+    functions::{Cgroups, Placements, Sources},
     limits::Limits,
 };
 
@@ -35,6 +35,9 @@ impl Own {
     pub fn socket_rates(&self) -> SocketRates {
         SocketRates::default()
     }
+
+    /// Cgroups say it already.
+    pub fn name_groups(&self, _: &mut Placements) {}
 }
 
 pub fn functions(sources: &Arc<Sources>) -> Vec<Function> {

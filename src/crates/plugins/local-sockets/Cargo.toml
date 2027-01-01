@@ -20,6 +20,15 @@ rustix = { version = "1.1", features = ["fs"] }
 [target.'cfg(target_os = "freebsd")'.dependencies]
 nd-sys = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+nd-sys = { workspace = true }
+user-names = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 netlink = { workspace = true, features = ["testing"] }
 

@@ -3,6 +3,8 @@
 
 use std::{fs, path::Path};
 
+use crate::system;
+
 /// The longest name of a host that is shown.
 const NAME_MAX: usize = 1024;
 
@@ -40,9 +42,7 @@ fn name(host_prefix: &Path) -> String {
         true => None,
         false => of_file(),
     };
-    let given = given
-        .or_else(|| Some(nix::unistd::gethostname().ok()?.into_encoded_bytes()))
-        .unwrap_or_default();
+    let given = given.or_else(system::host_name).unwrap_or_default();
     // as the labels of hosts, so that it is the same name everywhere
     let clean = nd_text::sanitize::label_value(given.trim_ascii(), NAME_MAX);
     match String::from_utf8(clean) {

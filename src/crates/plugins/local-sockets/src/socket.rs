@@ -48,7 +48,8 @@ pub struct Entry {
     pub inode: u64,
     /// The network namespace that the socket is in. Compare it with [`crate::Snapshot::own_namespace`].
     pub namespace: u64,
-    /// The user who made the socket. On FreeBSD, the one that the process runs as.
+    /// The user who made the socket. On FreeBSD, the one that the process runs as; on Windows the same, as a number that
+    /// stands for its id.
     pub uid: Option<u32>,
     /// Whether a socket of IPv6 refuses IPv4. The kernel tells it only of sockets without another side, and only over netlink.
     pub v6_only: Option<bool>,
@@ -148,6 +149,8 @@ pub enum Queues {
         /// Written by the process, and not yet acknowledged by the other side.
         send: u32,
     },
+    /// The system does not tell: Windows.
+    Unknown,
 }
 
 /// What the kernel measured on a TCP connection. A field is `None` if the kernel is too old for it.
@@ -174,10 +177,10 @@ pub struct Process {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    /// The short name, at most 15 bytes on Linux and 19 on FreeBSD.
+    /// The short name, at most 15 bytes on Linux and 19 on FreeBSD; the file name of the program on Windows.
     pub name: String,
     pub parent: u32,
     /// Together with the PID it identifies a process for ever. On Linux in clock ticks since boot, on FreeBSD in
-    /// microseconds since the epoch.
+    /// microseconds since the epoch, on Windows in steps of 100 ns since 1601.
     pub start_time: u64,
 }

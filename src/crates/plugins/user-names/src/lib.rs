@@ -8,23 +8,27 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    io,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use nix::{
-    errno::Errno,
-    unistd::{Gid, Group, Uid, User},
-};
-
 mod host;
 mod system;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
 use host::HostFile;
 pub use system::Ask;
 use system::System;
+#[cfg(unix)]
+use unix as own;
+#[cfg(windows)]
+use windows as own;
+#[cfg(windows)]
+pub use windows::{UNKNOWN, number_of};
 
 /// How long a call waits for a name, and a round of calls for all of its names. A system that hangs costs it only once.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -35,32 +39,10 @@ pub struct Names {
     system: Arc<System>,
 }
 
-fn user(id: u32) -> io::Result<Option<String>> {
-    let user = known(User::from_uid(Uid::from_raw(id)))?;
-    Ok(user.map(|user| user.name))
-}
-
-fn group(id: u32) -> io::Result<Option<String>> {
-    let group = known(Group::from_gid(Gid::from_raw(id)))?;
-    Ok(group.map(|group| group.name))
-}
-
-/// Some systems say by one of these errors that there is no such number.
-fn known<T>(found: nix::Result<Option<T>>) -> io::Result<Option<T>> {
-    match found {
-        Err(Errno::ENOENT | Errno::ESRCH | Errno::EBADF | Errno::EPERM) => Ok(None),
-        found => Ok(found?),
-    }
-}
-
 impl Names {
     /// `host_prefix` leads to the `/` of the host when we are in a container, and is empty otherwise.
     pub fn of_users(host_prefix: &Path) -> Self {
-        Self::new(HostFile::new(host_prefix, "etc/passwd"), user)
-    }
-
-    pub fn of_groups(host_prefix: &Path) -> Self {
-        Self::new(HostFile::new(host_prefix, "etc/group"), group)
+        Self::new(HostFile::new(host_prefix, "etc/passwd"), own::user)
     }
 
     fn new(host: HostFile, ask: Ask) -> Self {
@@ -80,10 +62,10 @@ impl Names {
         Self::new(HostFile::with(names), |_| Ok(None))
     }
 
-    /// The name. The number when it has none, or when the name does not come soon.
+    /// The name. The number, or the id of Windows, when it has none, or when the name does not come soon.
     pub fn name(&self, id: u32) -> Arc<str> {
         self.until(id, Instant::now() + PATIENCE)
-            .unwrap_or_else(|| id.to_string().into())
+            .unwrap_or_else(|| own::nameless(id).into())
     }
 
     /// None when the name did not come in time.
@@ -129,16 +111,17 @@ impl KeptNames {
         if !self.late.contains(&id) {
             self.late.push(id);
         }
-        id.to_string().into()
+        own::nameless(id).into()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{io, sync::Mutex};
 
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn names_of_the_host_win() {
         let host = tempfile::tempdir().unwrap();

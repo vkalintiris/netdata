@@ -3,6 +3,8 @@
 
 use std::{collections::HashMap, fs};
 
+use crate::system;
+
 /// The names of ports that services have.
 pub struct Services {
     /// By port and protocol, as `tcp`.
@@ -11,7 +13,7 @@ pub struct Services {
 
 impl Services {
     pub fn new() -> Self {
-        let file = fs::read("/etc/services").unwrap_or_default();
+        let file = fs::read(system::services_file()).unwrap_or_default();
         Self::parse(&String::from_utf8_lossy(&file))
     }
 

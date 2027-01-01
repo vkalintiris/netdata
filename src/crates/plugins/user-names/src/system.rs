@@ -15,6 +15,8 @@ use std::{
 
 use indexmap::IndexSet;
 
+use crate::own::nameless;
+
 /// Names are asked again after this time, for they may change. The old one counts until there is an answer.
 const KEPT: Duration = Duration::from_secs(600);
 
@@ -92,7 +94,7 @@ impl System {
             let known = state.answers.get(&id).map(|answer| {
                 let name = answer.name.clone();
                 (
-                    name.unwrap_or_else(|| id.to_string().into()),
+                    name.unwrap_or_else(|| nameless(id).into()),
                     answer.since.elapsed() < self.kept,
                 )
             });

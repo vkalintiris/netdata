@@ -80,10 +80,12 @@ pub fn answer_within(
         return finish(Err(stop));
     }
     let cgroups = sources.cgroups(&snapshot.sockets);
+    let mut placements = placements(&snapshot.sockets, &cgroups, &sources.users);
+    sources.own.name_groups(&mut placements);
     let found = Found {
         sockets: &snapshot.sockets,
         own_namespace: snapshot.own_namespace,
-        placements: placements(&snapshot.sockets, &cgroups, &sources.users),
+        placements,
         cgroups,
         host: &sources.host(),
         users: &sources.users,

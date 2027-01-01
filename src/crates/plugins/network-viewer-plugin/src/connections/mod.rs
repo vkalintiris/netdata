@@ -55,11 +55,13 @@ pub fn answer(sources: &Sources, words: &[String], limits: &Limits<'_>) -> Answe
         return finish(Err(stop));
     }
     let cgroups = sources.cgroups(&snapshot.sockets);
+    let mut placements = placements(&snapshot.sockets, &cgroups, &sources.users);
+    sources.own.name_groups(&mut placements);
     let context = row::Context {
         own_namespace: snapshot.own_namespace,
         users: &sources.users,
         services: &sources.services,
-        placements: &placements(&snapshot.sockets, &cgroups, &sources.users),
+        placements: &placements,
         rates: &sources.socket_rates(),
     };
     finish(table(view, &context, &snapshot.sockets, limits))

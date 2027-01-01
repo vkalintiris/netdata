@@ -5,7 +5,7 @@
 //! inside the word stands for any text. Upper and lower case are the same.
 //!
 //! Names are two: the one that is shown, and the one that the kernel has. Words match either, but one with a star inside
-//! looks only at the name that is shown.
+//! looks only at the name that is shown. Where a process has a title, all words look at it too.
 
 use memchr::memmem::Finder;
 use rustc_hash::FxHashMap;
@@ -83,8 +83,10 @@ impl Rule {
             Self::Name(text) => process.names().any(|name| name == &**text),
             Self::Start(text) => process.names().any(|name| name.starts_with(text)),
             Self::End(text) => process.names().any(|name| name.ends_with(text)),
-            Self::Parts(parts) => parts.are_in(&process.name),
-            Self::InCommandLine(parts) => parts.are_in(&process.command_line),
+            Self::Parts(parts) => process.shown().any(|name| parts.are_in(name)),
+            Self::InCommandLine(parts) => {
+                parts.are_in(&process.command_line) || process.title().any(|it| parts.are_in(it))
+            }
         }
     }
 }
@@ -94,12 +96,21 @@ struct Lowered {
     name: Vec<u8>,
     command: Vec<u8>,
     command_line: Vec<u8>,
+    title: Option<Vec<u8>>,
 }
 
 impl Lowered {
+    fn title(&self) -> impl Iterator<Item = &[u8]> {
+        self.title.as_deref().into_iter()
+    }
+
+    fn shown(&self) -> impl Iterator<Item = &[u8]> {
+        [&*self.name].into_iter().chain(self.title())
+    }
+
     /// What is shown, and what the kernel says.
     fn names(&self) -> impl Iterator<Item = &[u8]> {
-        [&*self.name, &*self.command].into_iter()
+        self.shown().chain([&*self.command])
     }
 }
 
@@ -139,6 +150,10 @@ impl Patterns {
             name: process.name.to_ascii_lowercase().into_bytes(),
             command: process.command.to_ascii_lowercase(),
             command_line,
+            title: process
+                .title
+                .as_ref()
+                .map(|title| title.to_ascii_lowercase().into_bytes()),
         };
         let name = lowered
             .names()
@@ -177,6 +192,7 @@ mod tests {
             command: command.as_bytes().into(),
             name: name.into(),
             command_line: command_line.as_bytes().into(),
+            title: None,
         }
     }
 
@@ -269,6 +285,26 @@ mod tests {
         assert!(matches("pyth*", &script) && matches("*up", &script));
         // a star inside looks only at the shown name
         assert!(!matches("p*3", &script) && matches("b*p", &script));
+    }
+
+    #[test]
+    fn a_title_is_a_name_too() {
+        let mut dhcp = process("svchost", "svchost", "svchost.exe -k net");
+        for word in ["dhcp client", "dhcp*", "*client", "d*t", "*cp cl*"] {
+            assert!(!matches(word, &dhcp), "{word}");
+        }
+        dhcp.title = Some("DHCP Client".into());
+        for word in [
+            "dhcp client",
+            "dhcp*",
+            "*client",
+            "d*t",
+            "*cp cl*",
+            "*-k*",
+            "svchost",
+        ] {
+            assert!(matches(word, &dhcp), "{word}");
+        }
     }
 
     #[test]

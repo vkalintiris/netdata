@@ -5,9 +5,12 @@
 //! command line has the rest: the whole name, or the path of the script.
 
 use nd_text::sanitize::text_sanitize;
-use nd_text::split::{Delimiters, split};
+use nd_text::split::split;
 
-use crate::pattern::Patterns;
+use crate::{
+    pattern::Patterns,
+    system::{DELIMITERS, EXTENSIONS, is_path, separates},
+};
 
 /// Programs whose first argument that is a file is the name to show.
 pub const INTERPRETERS: &[&str] = &[
@@ -15,7 +18,6 @@ pub const INTERPRETERS: &[&str] = &[
     "perl",
 ];
 
-const EXTENSIONS: [&[u8]; 4] = [b".sh", b".py", b".pl", b".js"];
 /// The most bytes of a name. The ids of charts have it in them, and the daemon reads only so much of an id.
 const NAME_MAX: usize = 100;
 /// Arguments that are looked at to find a script.
@@ -28,6 +30,8 @@ pub struct Identity {
     /// The one that is shown, which is part of the ids of charts.
     pub name: Box<str>,
     pub command_line: Box<[u8]>,
+    /// What people call it, where the system knows that besides the name of the program.
+    pub title: Option<Box<str>>,
 }
 
 impl Identity {
@@ -43,6 +47,7 @@ impl Identity {
             command: command.into(),
             name: clean(command),
             command_line: command_line.into(),
+            title: None,
         };
         if identity.name.is_empty() {
             identity.name = program(command_line);
@@ -56,6 +61,19 @@ impl Identity {
         }
         identity.name = fit(&identity.name).into();
         identity
+    }
+
+    /// Adds what people call the process. One that has nothing to show is none.
+    pub fn titled(mut self, title: Option<&str>) -> Self {
+        let title = title.map(|title| clean(title.as_bytes()));
+        let title = title.as_deref().map(fit);
+        self.title = title.filter(|title| !title.is_empty()).map(Into::into);
+        self
+    }
+
+    /// What its group is called when nothing else names it.
+    pub fn title_or_name(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
     }
 }
 
@@ -88,7 +106,7 @@ pub fn line(mut arguments: Box<[u8]>) -> Box<[u8]> {
 /// The file name of the first argument, for processes that have taken away their own name.
 fn program(command_line: &[u8]) -> Box<str> {
     let path = command_line.split(|byte| *byte == b' ').next();
-    let name = path.and_then(|path| path.rsplit(|byte| *byte == b'/').next());
+    let name = path.and_then(|path| path.rsplit(|byte| separates(*byte)).next());
     let name = clean(without_extension(name.unwrap_or_default()));
     if name.is_empty() {
         "unknown".into()
@@ -140,12 +158,12 @@ fn whole_name(name: &str, command_line: &[u8]) -> Option<Box<str>> {
 /// The name of the first argument that is an existing file.
 fn script(command_line: &[u8], mut exists: impl FnMut(&[u8]) -> bool) -> Option<Box<str>> {
     let mut line = command_line.to_vec();
-    split(&mut line, Delimiters::Whitespace, ARGUMENTS_MAX)
+    split(&mut line, DELIMITERS, ARGUMENTS_MAX)
         .into_iter()
         .skip(1)
         .map(executed)
-        .filter(|word| word.starts_with(b"/") && exists(word))
-        .find_map(|path| path.rsplit(|byte| *byte == b'/').next())
+        .filter(|word| is_path(word) && exists(word))
+        .find_map(|path| path.rsplit(|byte| separates(*byte)).next())
         .map(|name| clean(without_extension(name)))
         .filter(|name| !name.is_empty())
 }
@@ -196,6 +214,7 @@ mod tests {
         assert_eq!(name("kworker/0:1-eve", ""), "kworker/0:1-eve");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_script_gives_its_name() {
         assert_eq!(
@@ -210,6 +229,8 @@ mod tests {
         // the first that exists
         assert_eq!(name("bash", "bash /gone/a.sh /opt/b.sh"), "b");
         assert_eq!(name("bash", "bash"), "bash");
+        let long = "x".repeat(1200);
+        assert_eq!(name("bash", &format!("bash /opt/{long}y")), long[..100]);
         // no interpreter
         assert_eq!(name("cat", "cat /opt/b.sh"), "cat");
     }
@@ -218,7 +239,6 @@ mod tests {
     fn long_names_are_cut() {
         let long = "x".repeat(1200);
         assert_eq!(name("xxxxxxxxxxxxxxx", &long), long[..100]);
-        assert_eq!(name("bash", &format!("bash /opt/{long}y")), long[..100]);
         // not in the middle of a character
         let text = format!("a{}", "\u{e9}".repeat(100));
         assert_eq!(fit(&text), &text[..99]);
@@ -234,6 +254,14 @@ mod tests {
         assert_eq!(name("", ""), "unknown");
         // the path of a script can end with a slash
         assert_eq!(name("bash", "bash /opt/"), "bash");
+    }
+
+    #[test]
+    fn a_title_is_made_fit() {
+        let titled = |title| Identity::default().titled(Some(title)).title;
+        assert_eq!(titled("DHCP \"Client\"\n"), Some("DHCP _Client_".into()));
+        assert_eq!(titled(" "), None);
+        assert_eq!(titled(&"x".repeat(200)), Some("x".repeat(100).into()));
     }
 
     #[test]

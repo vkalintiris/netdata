@@ -10,7 +10,10 @@ use super::{
     graph::{Actor, What},
     options::Grouping,
 };
-use crate::cgroup::{Cgroup, FIELDS, Placement};
+use crate::{
+    cgroup::{Cgroup, FIELDS, Placement},
+    system,
+};
 
 const OURS: &str = "network-connections";
 /// The source of the labels that containers and pods bring with them.
@@ -124,7 +127,7 @@ impl Labels {
         };
         add("pid", &instance.process.pid.to_string(), kind);
         add("ppid", &instance.parent.to_string(), Attribute);
-        if let Some(uid) = instance.process.uid {
+        if let Some(uid) = system::shown_uid(instance.process.uid) {
             add("uid", &uid.to_string(), Attribute);
         }
         add("net_ns_inode", &instance.namespace.to_string(), kind);

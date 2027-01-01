@@ -6,6 +6,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 
 use local_sockets::{Direction, Protocol, Query, Queues, Snapshot, Socket, State};
 
+/// Windows tells nothing of queues and round trip times.
+const MEASURED: bool = !cfg!(windows);
+
 /// Whether the kernel is asked over netlink. Only Linux has two ways.
 const WAYS: &[bool] = if cfg!(target_os = "linux") {
     &[true, false]
@@ -47,10 +50,13 @@ fn finds_a_connection_and_its_listener() {
         assert_eq!(found.direction, Direction::Listen);
         assert_eq!(found.entry.state, State::Listen);
         assert_eq!(found.entry.namespace, snapshot.own_namespace);
-        assert!(matches!(
-            found.entry.queues,
-            Queues::Listener { waiting: 0, backlog } if backlog.is_some() == netlink
-        ));
+        match found.entry.queues {
+            Queues::Listener {
+                waiting: 0,
+                backlog,
+            } => assert!(MEASURED && backlog.is_some() == netlink),
+            queues => assert!(!MEASURED && queues == Queues::Unknown, "{queues:?}"),
+        }
         assert_eq!(found.process.as_ref().unwrap().pid, std::process::id());
         assert!(found.command_line().contains("own_sockets"));
         assert!(found.identity().unwrap().start_time > 0);
@@ -58,7 +64,7 @@ fn finds_a_connection_and_its_listener() {
         let found = find(&snapshot, caller.local_addr().unwrap());
         assert_eq!(found.direction, Direction::LocalOutbound);
         assert_eq!(found.entry.remote, listener.local_addr().unwrap());
-        assert_eq!(found.entry.tcp_info.is_some(), netlink);
+        assert_eq!(found.entry.tcp_info.is_some(), netlink && MEASURED);
 
         let found = snapshot
             .sockets
@@ -67,13 +73,12 @@ fn finds_a_connection_and_its_listener() {
             .unwrap();
         assert_eq!(found.entry.local, accepted.local_addr().unwrap());
         assert_eq!(found.direction, Direction::LocalInbound);
-        assert_eq!(
-            found.entry.queues,
-            Queues::Data {
-                receive: 6,
-                send: 0
-            }
-        );
+        let unread = Queues::Data {
+            receive: 6,
+            send: 0,
+        };
+        let queues = if MEASURED { unread } else { Queues::Unknown };
+        assert_eq!(found.entry.queues, queues);
 
         let found = find(&snapshot, udp.local_addr().unwrap());
         assert_eq!(found.entry.protocol, Protocol::Udp);

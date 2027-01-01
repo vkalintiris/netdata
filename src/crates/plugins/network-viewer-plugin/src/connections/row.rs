@@ -68,7 +68,7 @@ impl ShownQueues {
                     ..Self::default()
                 }
             }
-            Queues::Data { .. } => Self::default(),
+            Queues::Data { .. } | Queues::Unknown => Self::default(),
         }
     }
 }

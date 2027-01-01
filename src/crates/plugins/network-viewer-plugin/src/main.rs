@@ -8,7 +8,7 @@
 //! | `network-connections` | a table of the sockets | [`connections`] |
 //! | `topology:network-connections` | the same sockets as a graph of processes and their peers | [`topology`] |
 //! | `dns-queries` | the DNS queries of this host; only on Linux | `system::linux` |
-//! | `network-protocols` | what TCP and UDP do; only on FreeBSD | `system::freebsd` |
+//! | `network-protocols` | what TCP and UDP do; on FreeBSD and Windows | `system::freebsd`, `system::windows` |
 //!
 //! The way of the data, for each call:
 //!
@@ -41,6 +41,11 @@ mod ebpf;
 mod functions;
 mod host;
 mod limits;
+// it reads nothing, so its tests run everywhere
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "system/windows/network_protocols.rs"]
+mod network_protocols;
 mod once;
 #[cfg(test)]
 mod samples;
@@ -85,6 +90,13 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // before `run`, which on Windows takes stdin away from all but the plugin itself
+    let payload = match &task {
+        Task::Test(test) if test.name == topology::NAME => {
+            Some(command_line::read_payload(std::io::stdin().lock()))
+        }
+        _ => None,
+    };
     run(&ABOUT, |mut plugin| {
         let kept = match plugin.read_options("netdata.conf") {
             true => {
@@ -97,7 +109,7 @@ fn main() {
         let sources = Sources::new(plugin.host_prefix.clone(), &plugin.environment, kept);
         let sources = Arc::new(sources.map_err(End::failed)?);
         match task {
-            Task::Test(test) => once::test(&plugin, &sources, &test),
+            Task::Test(test) => once::test(&plugin, &sources, &test, payload),
             Task::Debug => once::debug(&plugin, &sources),
             Task::Collect => {
                 plugin.arguments(|_, _| Ok(false))?;

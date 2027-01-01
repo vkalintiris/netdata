@@ -13,8 +13,13 @@ workspace = true
 memchr = { workspace = true }
 nd-text = { workspace = true }
 rustc-hash = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
 # opens a file by the rights of the caller, which neither std nor nix can check for an open one
 rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+nd-files = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

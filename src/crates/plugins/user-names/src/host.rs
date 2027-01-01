@@ -113,7 +113,8 @@ mod tests {
         assert_eq!(file.name(1).as_deref(), Some("one"));
         fs::write(&path, "two:x:1:").unwrap();
         let later = SystemTime::now() + Duration::from_secs(9);
-        fs::File::open(&path).unwrap().set_modified(later).unwrap();
+        let file_there = fs::File::options().write(true).open(&path).unwrap();
+        file_there.set_modified(later).unwrap();
         assert_eq!(file.name(1).as_deref(), Some("two"));
         // the names stay when the file goes
         fs::remove_file(&path).unwrap();

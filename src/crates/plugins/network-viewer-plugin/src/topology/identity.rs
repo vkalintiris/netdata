@@ -17,7 +17,7 @@
 use std::{fmt::Write, net::IpAddr};
 
 use super::options::Grouping;
-use crate::{functions::ProcessKey, host::Host};
+use crate::{functions::ProcessKey, host::Host, system};
 
 /// What stands for a user that is not known.
 const NO_USER: u32 = u32::MAX;
@@ -57,7 +57,7 @@ impl<'a> Ids<'a> {
             Grouping::Container => format!("container:{node}|name={}", encode(container)),
             Grouping::Pid => {
                 let ProcessKey { pid, uid } = process;
-                let uid = uid.unwrap_or(NO_USER);
+                let uid = system::shown_uid(uid).unwrap_or(NO_USER);
                 format!("process:{node}|pid={pid}|uid={uid}|ns={namespace}")
             }
         }
@@ -104,9 +104,11 @@ mod tests {
             id(Grouping::Container, None),
             "container:aa-bb|name=a%2fb.c"
         );
+        // Windows shows no number of a user
+        let shown = system::shown_uid(Some(1000)).unwrap_or(NO_USER);
         assert_eq!(
             id(Grouping::Pid, Some(1000)),
-            "process:aa-bb|pid=7|uid=1000|ns=42"
+            format!("process:aa-bb|pid=7|uid={shown}|ns=42")
         );
         assert_eq!(
             id(Grouping::Pid, None),
