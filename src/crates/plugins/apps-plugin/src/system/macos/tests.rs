@@ -98,6 +98,42 @@ fn a_zombie_keeps_what_it_did() {
     assert!(system.stat(id).is_err());
 }
 
+/// It takes milliseconds to give back the memory, and the kernel does not call it a zombie yet.
+#[test]
+fn a_process_that_ends_slowly_is_never_lost() {
+    use std::{
+        io::Read as _,
+        process::{Command, Stdio},
+    };
+
+    for _ in 0..4 {
+        let mut child = Command::new("/usr/bin/perl");
+        child.args(["-e", "$| = 1; $a = 'x' x (200 << 20); print 1; <STDIN>"]);
+        child.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        let out = child.stdout.as_mut().unwrap();
+        out.read_exact(&mut [0]).unwrap();
+        let (mut system, _) = scanned();
+        let alive = system.stat(child.id()).unwrap();
+        assert!(alive.own.cpu.system > 0);
+        drop(child.stdin.take());
+        let begin = Instant::now();
+        loop {
+            system.begin_scan().unwrap();
+            let stat = system.stat(child.id()).unwrap();
+            assert!(stat.own.cpu.system >= alive.own.cpu.system);
+            if super::parent_and_is_zombie(child.id().cast_signed())
+                .unwrap()
+                .1
+            {
+                break;
+            }
+            assert!(begin.elapsed() < Duration::from_secs(20));
+        }
+        child.wait().unwrap();
+    }
+}
+
 #[test]
 fn open_files_have_kinds() {
     let (mut system, own) = scanned();

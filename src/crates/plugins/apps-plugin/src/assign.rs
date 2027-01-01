@@ -6,7 +6,8 @@
 //! 1. The group of `apps_groups.conf` whose words name the process.
 //! 2. The target of its parent, since a program often starts helpers. Not so when the parent only starts others: the first
 //!    process of the system, or a manager.
-//! 3. A target with the name of the group that its program is in by itself, which macOS has, or with its own name. All threads of the kernel are in one target `kernel`.
+//! 3. A target with the name of the group that its program is in by its place, which only macOS has, or with its own name.
+//!    All threads of the kernel are in one target `kernel`.
 //!
 //! A process keeps its target until it, or an ancestor that it may have it from, becomes another program. So the children
 //! of a program that ends stay with it.

@@ -328,3 +328,21 @@ fn a_group_of_the_system_comes_before_the_own_name() {
     rig.scan();
     assert_eq!(rig.name(10), "other");
 }
+
+#[test]
+fn a_group_that_comes_late_is_taken_at_once() {
+    let mut rig = Rig::new("", 100);
+    let held = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let guard = held.lock().unwrap();
+    let process = rig.system.start(10, 1, "helper");
+    (process.group, process.group_held) = (Some("Maker".into()), Some(held.clone()));
+    rig.scan();
+    assert_eq!(rig.name(10), "helper");
+    drop(guard);
+    // not only when it is its turn again, after 30 scans; the thread needs a moment
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        rig.scan();
+    }
+    assert_eq!(rig.name(10), "Maker");
+}

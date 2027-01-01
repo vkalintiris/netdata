@@ -131,7 +131,7 @@ pub struct Process {
     pub renamed: bool,
     /// What the kernel calls it since this scan. It has no name for that before its arguments were asked for.
     pub new_command: Option<Box<[u8]>>,
-    /// Its arguments are to be read, and did not come yet.
+    /// Its arguments and the group of its program are to be read, and did not all come yet.
     pub arguments_wanted: bool,
     pub member: Membership,
 

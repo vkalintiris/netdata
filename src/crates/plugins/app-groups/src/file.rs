@@ -56,6 +56,8 @@ mod system {
 
 /// A file cannot be looked at so here. Instead the program is its caller while it opens the file: what that does to a device,
 /// the caller could do without us. A pipe does not hold us.
+///
+/// **All threads are the caller meanwhile**, so this is only for the start, when no other one asks the system for anything.
 #[cfg(target_os = "macos")]
 mod system {
     use nix::unistd::{getegid, geteuid, getgid, getuid, setegid, seteuid};

@@ -138,7 +138,7 @@ impl Scanner {
         Ok(())
     }
 
-    /// Reads the arguments of those that need it, which may give them another name.
+    /// Reads the arguments of those that need it, which may give them another name, and the groups of their programs.
     fn read_arguments<S: System>(&mut self, system: &S, app_groups: &AppGroups) {
         let reader = &mut self.arguments;
         let reader = reader.get_or_insert_with(|| arguments_of(system));
@@ -150,7 +150,7 @@ impl Scanner {
         let groups = if S::KNOWN.program_groups {
             let new = || {
                 Aside::new(
-                    "P[appspaths]",
+                    "P[appsplaces]",
                     "the programs of processes",
                     system.group_reader(),
                 )
@@ -163,6 +163,7 @@ impl Scanner {
             let Some(process) = self.table.at_mut(place) else {
                 continue;
             };
+            let group_is_late = S::KNOWN.program_groups && group.is_none();
             // one that ends has no path any more, and stays where it was
             if let Some(group) = group
                 && (group.is_some() || process.new_command.is_some())
@@ -171,7 +172,7 @@ impl Scanner {
                 process.group = group;
                 process.renamed = true;
             }
-            process.arguments_wanted = answer.is_none();
+            process.arguments_wanted = answer.is_none() || group_is_late;
             let command_line = answer.and_then(|answer| {
                 let failed = |error: &io::Error| {
                     let (logged, identity) = (&mut process.logged.command_line, &process.identity);

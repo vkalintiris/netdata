@@ -28,7 +28,7 @@ use crate::{
     counters::{Cpu, Effort, Faults, Io, Memory, Switches},
     files::Walk,
     options::Files,
-    own::now,
+    own::{is_gone, now},
 };
 
 mod bundle;
@@ -156,7 +156,7 @@ impl Process {
         }
     }
 
-    /// One that ended and waits for its parent. It has nothing any more, and nobody can ask what it did. `old` knows that from
+    /// One that ends, or ended and waits for its parent. It has nothing any more, and nobody can ask what it did. `old` knows that from
     /// the scan before. This must not get lost: the parent will have it too, and then it would count twice.
     fn zombie(record: &processes::Process, old: Option<Self>) -> Self {
         let nothing = Usage {
@@ -238,19 +238,20 @@ impl System for MacOs {
         let old = std::mem::take(&mut *seen);
         for record in records {
             let id = id_of(record.pid);
-            let is_zombie = || {
+            // One with much memory needs milliseconds to end. It has no usage any more then, and is not yet called a zombie.
+            let has_ended = |error: &io::Error| {
                 record.state == processes::State::Zombie
-                    || parent_and_is_zombie(record.pid).is_some_and(|(_, is_zombie)| is_zombie)
+                    || is_gone(error) && parent_and_is_zombie(record.pid).is_some()
             };
-            let process = if let Ok(usage) = processes::usage(record.pid) {
-                Process::new(&record, &usage)
-            } else if is_zombie() {
-                let old = old.get(&id).copied();
-                let started = record.started * 1000;
-                Process::zombie(&record, old.filter(|old| old.stat.started == started))
-            } else {
+            let process = match processes::usage(record.pid) {
+                Ok(usage) => Process::new(&record, &usage),
+                Err(error) if has_ended(&error) => {
+                    let old = old.get(&id).copied();
+                    let started = record.started * 1000;
+                    Process::zombie(&record, old.filter(|old| old.stat.started == started))
+                }
                 // it is gone, or not ours to see
-                continue;
+                Err(_) => continue,
             };
             seen.insert(id, process);
         }

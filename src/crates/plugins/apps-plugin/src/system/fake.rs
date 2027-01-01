@@ -36,6 +36,8 @@ pub struct FakeProcess {
     pub proportional: Option<u64>,
     pub title: Option<Title>,
     pub group: Option<Box<str>>,
+    /// While this is locked, who asks for the group waits.
+    pub group_held: Option<Arc<Mutex<()>>>,
 }
 
 #[derive(Default)]
@@ -148,7 +150,13 @@ impl System for Fake {
 
     fn group_reader(&self) -> impl Fn(&u32) -> Option<Box<str>> + Send + Sync + 'static {
         let seen = self.seen.clone();
-        move |id| seen.lock().unwrap().get(id)?.group.clone()
+        move |id| {
+            let process = seen.lock().unwrap().get(id).cloned()?;
+            if let Some(held) = process.group_held {
+                drop(held.lock());
+            }
+            process.group
+        }
     }
 
     fn namespace_ids(&mut self, id: u32) -> io::Result<Vec<u32>> {
