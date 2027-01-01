@@ -268,7 +268,7 @@ fn find(
         return Err(failed(io::Error::other("the directories are too deep")));
     }
     for entry in fs::read_dir(directory).map_err(failed)? {
-        let path = entry.map_err(failed)?.path();
+        let path = crate::system::in_one_form(entry.map_err(failed)?.path());
         if path.is_dir() {
             find(root, &path, depth + 1, found)?;
         } else if path
@@ -389,6 +389,17 @@ mod tests {
             (vec!["a"], 0),
             "{problems:?}"
         );
+    }
+
+    /// The name goes into the command to edit it, and the path into the source that people and programs get.
+    #[test]
+    fn a_file_has_slashes_on_every_system() {
+        let user = Directory::new("below");
+        user.write("a/b/c.yaml", &rule("a"));
+        let mut files = Files::default();
+        files.load(&user.0, None, Default::default());
+        let path = files.path("a/b/c.yaml").expect("the file");
+        assert!(!path.to_string_lossy().contains('\\'), "{path:?}");
     }
 
     // links, pipes and devices of Unix

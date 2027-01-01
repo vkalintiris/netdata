@@ -18,17 +18,16 @@ use crate::log::NodeLog;
 use crate::node::in_words;
 use crate::scripts::{STOPPED, Script};
 use crate::sql::Id;
+use crate::system::OF_ONE_SCRIPT;
 use nd_base::lock;
 
 /// The most and the fewest scripts that run at once, whatever memory there is. The other messages wait.
 pub(crate) const MOST_AT_ONCE: usize = 1024;
 const FEWEST_AT_ONCE: usize = 64;
 
-/// How many scripts run at once. Measured, one that waits has 5.6 MiB of its own, without the program that sends: a shell that
-/// has read `alarm-notify.sh`, and a child. If all hang they take about a quarter of the memory.
+/// How many scripts run at once. If all hang they take about a quarter of the memory.
 pub(crate) fn scripts_at_once(memory: Option<u64>) -> usize {
-    const OF_ONE: u64 = 8 << 20;
-    let fitting = memory.map_or(0, |bytes| bytes / 4 / OF_ONE);
+    let fitting = memory.map_or(0, |bytes| bytes / 4 / OF_ONE_SCRIPT);
     usize::try_from(fitting)
         .unwrap_or(MOST_AT_ONCE)
         .clamp(FEWEST_AT_ONCE, MOST_AT_ONCE)
@@ -187,7 +186,7 @@ impl Health {
         let edit = if place.is_empty() {
             b"UNKNOWN=0=UNKNOWN".to_vec()
         } else {
-            edit_command(place, &settings.user_directory, &self.own_registry_name())
+            edit_command(place, &settings.editor, &self.own_registry_name())
         };
         let summary = if settings.is_summary_used {
             or(&texts.summary, &event.name)

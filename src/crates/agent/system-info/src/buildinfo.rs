@@ -2,6 +2,7 @@
 //! The build information of `-W buildinfo`, `-W buildinfojson` and the API, under the keys of C. The values describe
 //! this build.
 
+use std::env::consts::EXE_SUFFIX;
 use std::path::Path;
 
 use nd_text::{JsonOptions, JsonWriter};
@@ -88,7 +89,6 @@ const BUILT_IN: &[BuildSlot] = {
         S::LibCryptography,
         S::LibStackTraces,
         S::PluginStatsd,
-        S::PluginTimex,
         S::PluginIdlejitter,
         S::PluginBash,
         S::ExportPrometheusExporter,
@@ -105,20 +105,33 @@ const BUILT_IN: &[BuildSlot] = {
 };
 
 /// The collectors in the daemon for one system.
-const OF_SYSTEM: [(BuildSlot, &str); 5] = {
+const OF_SYSTEM: [(BuildSlot, &str); 8] = {
     use BuildSlot as S;
     [
         (S::PluginLinuxCgroups, "Linux"),
         (S::PluginLinuxProc, "Linux"),
         (S::PluginLinuxTc, "Linux"),
         (S::PluginLinuxDiskspace, "Linux"),
+        (S::PluginTimex, "Linux"),
         (S::PluginFreebsd, "FreeBSD"),
+        (S::PluginTimex, "FreeBSD"),
+        (S::PluginWindows, "Windows"),
+    ]
+};
+
+/// What the other systems do not mention, unlike C.
+const ONLY_ON: [(BuildSlot, &str); 3] = {
+    use BuildSlot as S;
+    [
+        (S::PluginFreebsd, "FreeBSD"),
+        (S::PluginWindows, "Windows"),
+        (S::PluginWindowsEvents, "Windows"),
     ]
 };
 
 /// The plugins that are programs of their own, under the names of their files. A packaged build has each of them in a
 /// package that may not be installed, so the plugins directories say what there is.
-const PROGRAMS: [(BuildSlot, &str); 12] = {
+const PROGRAMS: [(BuildSlot, &str); 13] = {
     use BuildSlot as S;
     [
         (S::PluginApps, "apps.plugin"),
@@ -129,6 +142,7 @@ const PROGRAMS: [(BuildSlot, &str); 12] = {
         (S::PluginFreeipmi, "freeipmi.plugin"),
         (S::PluginNetworkViewer, "network-viewer.plugin"),
         (S::PluginSystemdJournal, "systemd-journal.plugin"),
+        (S::PluginWindowsEvents, "windows-events.plugin"),
         (S::PluginNfacct, "nfacct.plugin"),
         (S::PluginPerf, "perf.plugin"),
         (S::PluginSlabinfo, "slabinfo.plugin"),
@@ -293,7 +307,9 @@ impl BuildInfo {
             info.set_enabled(slot, true);
         }
         for (slot, system) in OF_SYSTEM {
-            info.set_enabled(slot, system == nd_sys::BUILT_FOR);
+            if system == nd_sys::BUILT_FOR {
+                info.set_enabled(slot, true);
+            }
         }
         for entry in &TABLE {
             if matches!(
@@ -343,7 +359,8 @@ impl BuildInfo {
         directories: impl Iterator<Item = &'a Path> + Clone,
     ) {
         for (slot, file) in PROGRAMS {
-            let is_there = directories.clone().any(|dir| dir.join(file).is_file());
+            let file = format!("{file}{EXE_SUFFIX}");
+            let is_there = directories.clone().any(|dir| dir.join(&file).is_file());
             self.set_enabled(slot, is_there);
         }
     }
@@ -380,13 +397,15 @@ impl BuildInfo {
     }
 
     fn entries(&self, category: Category) -> impl Iterator<Item = (&Entry, &Value)> {
-        // unlike C, Linux says nothing of a collector for FreeBSD
-        let is_known =
-            |entry: &Entry, value: &Value| entry.slot != BuildSlot::PluginFreebsd || value.enabled;
+        let is_known = |entry: &Entry| {
+            ONLY_ON
+                .iter()
+                .all(|(slot, system)| entry.slot != *slot || *system == nd_sys::BUILT_FOR)
+        };
         TABLE
             .iter()
             .zip(&self.values)
-            .filter(move |(entry, value)| entry.category == category && is_known(entry, value))
+            .filter(move |(entry, _)| entry.category == category && is_known(entry))
     }
 
     /// `print_build_info()`: the text of `-W buildinfo`.

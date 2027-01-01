@@ -633,6 +633,10 @@ fn ask_notification_methods(parts: &mut Parts, scripts: Scripts, told: Arc<OnceL
         tracing::info!("Alarm notify script {SCRIPT} not found.");
         return;
     }
+    // on Windows there may be none, and health has said what that means
+    if nd_process::shell().is_err() {
+        return;
+    }
     parts.task(
         Step::MainThreads,
         "notification methods",

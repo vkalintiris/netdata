@@ -60,7 +60,8 @@ pub struct Sender {
     pub machine_guid: String,
     /// Of the daemon itself: there a user edits an alert.
     pub own_registry_hostname: String,
-    pub user_directory: String,
+    /// The command that edits a file of the user, without its name.
+    pub editor: String,
 }
 
 /// The settings that do not change while the daemon runs.

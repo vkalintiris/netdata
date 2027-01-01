@@ -96,6 +96,13 @@ impl Command<'_> {
     }
 }
 
+/// The script of a line, in its quotes, to name it in the log.
+pub fn script_of(line: &[u8]) -> Cow<'_, str> {
+    let start = line.strip_prefix(b"exec ").unwrap_or(line);
+    let end = position(start, b"' '").map_or(start.len(), |at| at + 1);
+    String::from_utf8_lossy(&start[..end])
+}
+
 /// A text for an argument of the script, which writes it into JSON as it is: a quote or a backslash would break the message.
 pub fn fitted(text: &[u8]) -> Vec<u8> {
     let text = text.split(|byte| *byte == 0).next().unwrap_or_default();
@@ -187,10 +194,8 @@ pub fn as_c_prints(value: f64, decimals: usize) -> String {
 }
 
 /// The command with which a user edits an alert, from its source: `line=N,file=PATH`, or `N@PATH` of older Agents. Empty when it
-/// is neither, for example for an alert of the dashboard.
-pub fn edit_command(source: &[u8], user_directory: &[u8], registry_hostname: &[u8]) -> Vec<u8> {
-    let source = with_slashes(source);
-    let source = &*source;
+/// is neither, for example for an alert of the dashboard. `editor` is the command without the name of the file.
+pub fn edit_command(source: &[u8], editor: &[u8], registry_hostname: &[u8]) -> Vec<u8> {
     let Some((line, file)) = line_and_file(source) else {
         return Vec::new();
     };
@@ -199,44 +204,19 @@ pub fn edit_command(source: &[u8], user_directory: &[u8], registry_hostname: &[u
     let file = place(b"/alerts.d/")
         .or_else(|| place(b"/health.d/"))
         .unwrap_or_else(|| [b"health.d/", file].concat());
-    edit_line(&file, line, user_directory, registry_hostname)
+    edit_line(&file, line, editor, registry_hostname)
 }
 
-/// The command with which a user edits a line of a file below their directory.
-pub fn edit_line(
-    file: &[u8],
-    line: &[u8],
-    user_directory: &[u8],
-    registry_hostname: &[u8],
-) -> Vec<u8> {
-    let mut command = [
-        b"sudo ",
-        user_directory,
-        b"/edit-config ",
-        file,
-        b"=",
-        line,
-        b"=",
-        registry_hostname,
-    ]
-    .concat();
+/// The command with which a user edits a line of a file below their directory: `COMMAND FILE=LINE=HOST`.
+pub fn edit_line(file: &[u8], line: &[u8], editor: &[u8], registry_hostname: &[u8]) -> Vec<u8> {
+    let mut command = [editor, b" ", file, b"=", line, b"=", registry_hostname].concat();
     command.truncate(EDIT_SIZE - 1);
     command
 }
 
-/// A path of Windows can start it: a drive or a share.
-fn is_of_windows(path: &[u8]) -> bool {
-    matches!(path, [letter, b':', ..] if letter.is_ascii_alphabetic()) || path.starts_with(br"\\")
-}
-
-/// A source with a path of Windows, in the form in which its parts are looked for.
-fn with_slashes(source: &[u8]) -> Cow<'_, [u8]> {
-    let path = position(source, b"file=").map(|at| &source[at + b"file=".len()..]);
-    if !path.is_some_and(is_of_windows) {
-        return source.into();
-    }
-    let slash = |c: &u8| if *c == b'\\' { b'/' } else { *c };
-    source.iter().map(slash).collect::<Vec<_>>().into()
+/// Of Unix, or with the letter of a drive.
+fn is_absolute(path: &[u8]) -> bool {
+    matches!(path, [b'/', ..] | [b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..])
 }
 
 fn line_and_file(source: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -248,7 +228,7 @@ fn line_and_file(source: &[u8]) -> Option<(&[u8], &[u8])> {
     }
     let number = position(source, b"line=")? + b"line=".len();
     let path = position(source, b"file=")? + b"file=".len();
-    if !source[path..].starts_with(b"/") && !is_of_windows(&source[path..]) {
+    if !is_absolute(&source[path..]) {
         return None;
     }
     let slash = path + last_slash(&source[path..])?;

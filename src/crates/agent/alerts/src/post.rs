@@ -197,7 +197,7 @@ impl Post for Script<'_> {
             false => edit_line(
                 format!("alerts.d/{}", origin.name).as_bytes(),
                 origin.line.to_string().as_bytes(),
-                sender.user_directory.as_bytes(),
+                sender.editor.as_bytes(),
                 sender.own_registry_hostname.as_bytes(),
             ),
         };
@@ -214,7 +214,7 @@ impl Post for Script<'_> {
         let fitted_name = fit(name);
 
         let command = Command {
-            script: &crate::system::script(sender.script.as_bytes()),
+            script: sender.script.as_bytes(),
             recipient: &fit(&to),
             registry_hostname: sender.registry_hostname.as_bytes(),
             // one incident for the receivers that group by it

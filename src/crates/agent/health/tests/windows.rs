@@ -216,10 +216,13 @@ mod windows {
         );
         failed += usize::from(!was_running || is_running);
 
-        // this program is in no installation, so there is no shell
-        let script = processes.start(&line(&scripts.join("notify.sh")));
-        println!("notify.sh without bash: started: {}", script.is_some());
-        failed += usize::from(script.is_some());
+        // nothing would change with another try. This program is in no installation, so there is no shell either
+        for name in ["missing.ps1", "notify.sh"] {
+            let script = processes.start(&line(&scripts.join(name)));
+            let code = script.and_then(|mut script| script.result());
+            println!("{name}, which cannot start: {code:?}");
+            failed += usize::from(code != Some(127));
+        }
 
         assert_eq!(failed, 0, "cases failed");
         println!("all cases passed");

@@ -62,6 +62,10 @@ fn the_arguments_and_their_order() {
         .replace("'$this'", "'_this > 80'")
         .replace("'[ ]'", "'[ _this = 80.5 ]'");
     assert_eq!(line(&command()), expected);
+    assert_eq!(
+        script_of(expected.as_bytes()),
+        "'/usr/libexec/alarm-notify.sh'"
+    );
 }
 
 #[test]
@@ -150,8 +154,12 @@ fn numbers_are_as_c_prints_them() {
 #[test]
 fn the_command_to_edit_an_alert() {
     let edit = |source: &str| {
-        String::from_utf8(edit_command(source.as_bytes(), b"/etc/netdata", b"parent"))
-            .expect("UTF-8")
+        String::from_utf8(edit_command(
+            source.as_bytes(),
+            b"sudo /etc/netdata/edit-config",
+            b"parent",
+        ))
+        .expect("UTF-8")
     };
     let of = |file: &str, line: &str| format!("sudo /etc/netdata/edit-config {file}={line}=parent");
     assert_eq!(
@@ -186,7 +194,7 @@ fn the_command_to_edit_an_alert() {
 fn a_long_command_to_edit_is_cut() {
     let source = format!("line=7,file=/{}", "a".repeat(5000));
     assert_eq!(
-        edit_command(source.as_bytes(), b"/etc", b"parent").len(),
+        edit_command(source.as_bytes(), b"sudo /etc/edit-config", b"parent").len(),
         EDIT_SIZE - 1
     );
 }
@@ -221,10 +229,10 @@ fn a_text_is_cut_so_that_it_fits() {
 
 #[test]
 fn an_alert_of_a_file_of_windows_can_be_edited() {
-    let source = br"line=7,file=C:\Program Files\Netdata\etc\netdata\health.d/sub\cpu.conf";
-    let command = edit_command(source, br"C:\Netdata\etc", b"parent");
+    let source = b"line=7,file=C:/Program Files/Netdata/etc/netdata/health.d/sub/cpu.conf";
+    let command = edit_command(source, b"sudo /etc/netdata/edit-config", b"parent");
     assert_eq!(
         String::from_utf8_lossy(&command),
-        r"sudo C:\Netdata\etc/edit-config health.d/sub/cpu.conf=7=parent"
+        "sudo /etc/netdata/edit-config health.d/sub/cpu.conf=7=parent"
     );
 }

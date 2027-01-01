@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The part of the crate for Windows; `unix.rs` has the same names.
 
-use std::borrow::Cow;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use netdata_health_engine::exec;
 
-/// The script as it goes into the line. It comes from `netdata.conf`, whose reader has translated paths of MSYS.
-pub(crate) fn script(script: &[u8]) -> Cow<'_, [u8]> {
-    exec::script_for_windows(script, str::to_owned).into()
-}
-
 /// The line as `nd-process` gets it.
 pub(crate) fn line(line: Vec<u8>) -> OsString {
-    exec::line_for_windows(&line).into()
+    exec::line(&line).into()
+}
+
+/// The path of a rule file as users and scripts get it: with slashes, as the alerts of `health.d` have it. One that is no
+/// valid Unicode stays as it is.
+pub(crate) fn in_one_form(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(text) => exec::with_slashes(text).into(),
+        None => path,
+    }
 }

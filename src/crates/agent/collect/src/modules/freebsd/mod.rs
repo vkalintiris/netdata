@@ -73,8 +73,8 @@ pub const ALL: &[ModuleDef] = &[
     idlejitter::MODULE,
 ];
 
-/// The options of `[plugins]` that switch the modules which only this system has.
-pub const SWITCHES: &[&str] = &["freebsd"];
+/// The options of `[plugins]` that switch the modules which not every system has.
+pub const SWITCHES: &[&str] = &["freebsd", "timex"];
 
 /// A module of `freebsd.plugin`, on the thread they share. `name` is its option in `[plugin:freebsd]`, below `[plugins]
 /// freebsd`, and its section is `[plugin:freebsd:NAME]`. `job` is its name in the charts of the daemon about itself.

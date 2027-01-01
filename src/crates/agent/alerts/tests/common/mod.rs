@@ -241,7 +241,7 @@ impl Daemon for TestDaemon {
             registry_hostname: "local".into(),
             machine_guid: LOCAL.into(),
             own_registry_hostname: "local".into(),
-            user_directory: "/etc/netdata".into(),
+            editor: "sudo /etc/netdata/edit-config".into(),
         }
     }
 

@@ -310,7 +310,9 @@ fn prepare(
     let now_s = nd_base::now_s();
     let timezone = environment::timezone(&settings, &tz, now_s);
     status.tell(|now| now.timezone.clone_from(&timezone.name));
-    memory::tune(settings.malloc.arena_max, settings.malloc.trim_threshold);
+    if let Some(malloc) = &settings.malloc {
+        memory::tune(malloc.arena_max, malloc.trim_threshold);
+    }
 
     // the last two have files that an earlier run as another user made
     let others = [

@@ -660,6 +660,18 @@ impl Outbox for Letters<'_> {
         };
         // the entry drops its texts as soon as it is saved and decided
         let state = entry.now();
+        let settings = &self.agent.node.health.settings;
+        let uses_default = |texts: &Texts| texts.rule.definition.exec == settings.script;
+        if !settings.is_script_supported && state.texts.as_deref().is_some_and(uses_default) {
+            entry.set(flags::PROCESSED);
+            self.log(
+                entry,
+                "Health not sending",
+                " (its script is not supported)",
+            );
+            self.decided.push(entry.clone());
+            return;
+        }
         self.log(entry, "Sending", ".");
         if entry.event.last_repeat != 0 {
             // The rows of the others are saved by now. No message goes before its row.

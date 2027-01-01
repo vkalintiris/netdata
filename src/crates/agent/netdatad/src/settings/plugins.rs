@@ -23,7 +23,6 @@ pub fn load(config: &Config) -> Plugins {
     for name in nd_collect::modules::SWITCHES {
         get(name, true);
     }
-    get("timex", true);
     Plugins { pulse, profile }
 }
 

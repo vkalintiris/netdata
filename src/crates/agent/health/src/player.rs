@@ -278,6 +278,7 @@ pub(crate) struct Setup<'a> {
     /// Seconds until a host that went away is archived.
     pub(crate) cleanup_hosts_after: i64,
     pub(crate) scripts_at_once: usize,
+    pub(crate) is_script_supported: bool,
     pub(crate) database: Arc<Database>,
     pub(crate) page: Arc<dyn crate::Page>,
     pub(crate) cloud: Arc<dyn crate::Cloud>,
@@ -297,6 +298,7 @@ impl<'a> Setup<'a> {
             history: 3600,
             cleanup_hosts_after: 1 << 30,
             scripts_at_once: MOST_AT_ONCE,
+            is_script_supported: true,
             database: database(Location::Memory),
             page: Arc::new(()),
             cloud: Arc::new(()),
@@ -337,6 +339,7 @@ impl Stage {
             history,
             cleanup_hosts_after,
             scripts_at_once,
+            is_script_supported,
             database,
             page,
             cloud,
@@ -355,6 +358,7 @@ impl Stage {
             },
         );
         settings.scripts_at_once = scripts_at_once;
+        settings.is_script_supported = is_script_supported;
         if !is_script_set {
             // as the traces have it: Windows would translate it, read from the configuration
             settings.script = b"/bin/true".to_vec();

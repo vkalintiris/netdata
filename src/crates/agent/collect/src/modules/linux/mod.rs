@@ -103,8 +103,8 @@ pub const ALL: &[ModuleDef] = &[
     cgroups::MODULE,
 ];
 
-/// The options of `[plugins]` that switch the modules which only this system has, in the order of C.
-pub const SWITCHES: &[&str] = &["tc", "diskspace", "proc", "cgroups"];
+/// The options of `[plugins]` that switch the modules which not every system has, in the order of C.
+pub const SWITCHES: &[&str] = &["tc", "diskspace", "proc", "cgroups", "timex"];
 
 /// The variables that a collector needs in the children of the daemon.
 pub fn variables_of_children(options: &dyn Options) -> Vec<(String, String)> {

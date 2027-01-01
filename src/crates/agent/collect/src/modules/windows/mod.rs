@@ -135,7 +135,7 @@ pub const ALL: &[ModuleDef] = &[
     idlejitter::MODULE,
 ];
 
-/// The options of `[plugins]` that switch the modules which only this system has.
+/// The options of `[plugins]` that switch the modules which not every system has.
 pub const SWITCHES: &[&str] = &["windows"];
 
 /// How a module of this folder starts.

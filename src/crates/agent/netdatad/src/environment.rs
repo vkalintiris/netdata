@@ -86,7 +86,9 @@ pub fn of_children(settings: &Settings, found: Found<'_>) -> (PluginEnv, Vec<(St
         path: environment::path(config, &path),
         pythonpath: environment::pythonpath(config, &inherited("PYTHONPATH").unwrap_or_default()),
         tz: found.tz,
-        malloc_arena_max: u32::try_from(settings.malloc.arena_max_for_plugins).unwrap_or(1),
+        malloc_arena_max: settings
+            .malloc
+            .map(|malloc| u32::try_from(malloc.arena_max_for_plugins).unwrap_or(1)),
         log: found.log,
         system_info: Vec::new(),
     };

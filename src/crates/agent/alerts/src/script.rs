@@ -2,17 +2,21 @@
 //! The processes that tell people of alerts: the notification script, run by the shell.
 
 use nd_process::{Command, Exit, Grace, Spawner, Stderr};
-use std::{ffi::OsString, time::Duration};
+use netdata_health_engine::message::script_of;
+use std::{ffi::OsString, io, time::Duration};
 use tokio::{runtime::Handle, sync::oneshot};
 
 /// What a script that was stopped, or that nobody could wait for, is stored with.
 pub const STOPPED: i32 = 128;
+/// What a shell ends with when it cannot find the program. Windows starts some scripts without one.
+const NOT_FOUND: i32 = 127;
 /// A script that is stopped gets this long after SIGTERM.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
 /// Starts scripts.
 pub trait Scripts {
-    /// Has the shell run a line. None if that did not work, which is in the log then.
+    /// Has the shell run a line. None if that did not work, but may the next time; the log has
+    /// the reason.
     fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>>;
 }
 
@@ -59,6 +63,24 @@ fn code_of(exit: Exit) -> i32 {
     }
 }
 
+/// Whether another try would fail too: there is no such program, or nobody can start it with this line.
+fn is_hopeless(error: &io::Error) -> bool {
+    use io::ErrorKind::{InvalidFilename, InvalidInput, NotFound, PermissionDenied};
+    matches!(
+        error.kind(),
+        InvalidFilename | InvalidInput | NotFound | PermissionDenied
+    )
+}
+
+/// A script that never ran.
+struct NotStarted;
+
+impl Script for NotStarted {
+    fn result(&mut self) -> Option<i32> {
+        Some(NOT_FOUND)
+    }
+}
+
 impl Script for Running {
     fn result(&mut self) -> Option<i32> {
         match self.ended.try_recv() {
@@ -72,6 +94,7 @@ impl Script for Running {
 
 impl Scripts for Processes {
     fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>> {
+        let script = script_of(&line).into_owned();
         let mut command = Command::shell(crate::system::line(line));
         command
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
@@ -82,8 +105,8 @@ impl Scripts for Processes {
         let mut child = match self.spawner.spawn(&command) {
             Ok(child) => child,
             Err(error) => {
-                tracing::error!(source = "health", "cannot start a script: {error}");
-                return None;
+                tracing::error!(source = "health", "cannot start {script}: {error}");
+                return is_hopeless(&error).then(|| Box::new(NotStarted) as Box<dyn Script>);
             }
         };
         let (tell, ended) = oneshot::channel();

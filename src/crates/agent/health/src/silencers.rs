@@ -41,7 +41,8 @@ impl Health {
             context,
             host: node,
         };
-        self.silencers.in_use().silence(subject) != Silence::None
+        !self.settings.is_script_supported
+            || self.silencers.in_use().silence(subject) != Silence::None
     }
 
     /// Nothing is silenced until the file is loaded.

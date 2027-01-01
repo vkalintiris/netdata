@@ -30,6 +30,7 @@ fn the_variables_of_c() {
         .map(|name| (name, String::new()))
         .into(),
         user_plugins_dirs: vec!["/a".into(), "/b".into()],
+        malloc_arena_max: Some(1),
         ..PluginEnv::default()
     };
     let variables = env.variables();

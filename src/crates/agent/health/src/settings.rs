@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What `netdata.conf` says about alerts.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use nd_config::Config;
@@ -9,6 +9,7 @@ use nd_sys::memory;
 use netdata_health_engine::rule::Repeat;
 
 use crate::messages::scripts_at_once;
+use crate::system::{self, bytes};
 
 const SECTION: &str = "health";
 const DIRECTORIES: &str = "directories";
@@ -29,9 +30,11 @@ pub struct Settings {
     pub enabled_alerts: Vec<u8>,
     /// The program that sends the messages, and to whom, for the rules that name none.
     pub script: Vec<u8>,
+    /// Without it nobody is told of the alerts that use this script.
+    pub is_script_supported: bool,
     pub recipient: Vec<u8>,
-    /// Where users edit their configuration.
-    pub user_directory: Vec<u8>,
+    /// The command that edits a file of the user, without its name.
+    pub editor: Vec<u8>,
     pub silencers_file: Vec<u8>,
     /// In seconds; 0 for no repetition.
     pub repeat_warning: u32,
@@ -56,10 +59,6 @@ pub struct Paths<'a> {
     /// The first plugins directory.
     pub plugins: &'a Path,
     pub lib: &'a Path,
-}
-
-fn bytes(path: PathBuf) -> Vec<u8> {
-    path.into_os_string().into_encoded_bytes()
 }
 
 fn seconds(config: &Config, name: &str, default: u32) -> u32 {
@@ -96,11 +95,9 @@ impl Settings {
             config.set_duration_seconds(SECTION, retention, log_retention.into());
         }
 
-        let script = config.get_filename(
-            SECTION,
-            "script to execute on alarm",
-            &paths.plugins.join("alarm-notify.sh"),
-        );
+        let default = paths.plugins.join("alarm-notify.sh");
+        let script = config.get_filename(SECTION, "script to execute on alarm", &default);
+        let is_script_supported = system::is_supported(&script, &default);
         let enabled_alerts = config.get(SECTION, "enabled alarms", "*").into_bytes();
         let round_every = seconds(config, "run at least every", 10).max(1);
         let pause_after_sleep = seconds(config, "postpone alarms during hibernation for", 60);
@@ -124,8 +121,9 @@ impl Settings {
             stock_files,
             enabled_alerts,
             script: bytes(script),
+            is_script_supported,
             recipient: b"root".into(),
-            user_directory: bytes(paths.user_config.to_owned()),
+            editor: system::editor(paths.user_config),
             silencers_file: bytes(silencers_file),
             repeat_warning,
             repeat_critical,
@@ -180,10 +178,10 @@ mod tests {
 
     #[test]
     fn scripts_have_a_quarter_of_the_memory() {
-        let of = |gib: u64| scripts_at_once(Some(gib << 30));
+        let of = |scripts: u64| scripts_at_once(Some(4 * scripts * system::OF_ONE_SCRIPT));
         assert_eq!(
-            [0, 1, 2, 4, 16, 32, 1000].map(of),
-            [64, 64, 64, 128, 512, 1024, 1024]
+            [0, 32, 64, 128, 1024, 9999].map(of),
+            [64, 64, 64, 128, 1024, 1024]
         );
         assert_eq!(scripts_at_once(None), 64);
     }
@@ -197,8 +195,9 @@ mod tests {
             stock_files: Some(joined("conf.d", "health.d")),
             enabled_alerts: b"*".into(),
             script: joined("plugins.d", "alarm-notify.sh"),
+            is_script_supported: cfg!(unix),
             recipient: b"root".into(),
-            user_directory: b"etc".into(),
+            editor: settings.editor.clone(),
             silencers_file: joined("lib", "health.silencers.json"),
             repeat_warning: 0,
             repeat_critical: 0,

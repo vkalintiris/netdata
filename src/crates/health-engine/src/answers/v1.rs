@@ -208,7 +208,7 @@ pub struct Node<'a> {
     pub script: &'a [u8],
     pub recipient: &'a [u8],
     /// Of the Agent.
-    pub user_directory: &'a [u8],
+    pub editor: &'a [u8],
     pub registry_hostname: &'a [u8],
 }
 
@@ -275,7 +275,7 @@ impl<'a> Log<'a> {
         // the command says in which file and line a user edits the rule
         let command = match entry.source {
             Some(source) if !source.is_empty() => {
-                edit_command(source, node.user_directory, node.registry_hostname)
+                edit_command(source, node.editor, node.registry_hostname)
             }
             _ => b"UNKNOWN=0=UNKNOWN".into(),
         };

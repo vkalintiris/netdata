@@ -68,7 +68,8 @@ pub struct PluginEnv {
     pub pythonpath: String,
     /// `[environment variables] TZ`, `:/etc/localtime` unless set.
     pub tz: String,
-    pub malloc_arena_max: u32,
+    /// `MALLOC_ARENA_MAX`, where the allocator has arenas.
+    pub malloc_arena_max: Option<u32>,
     /// What the logger gives children so that they log where it does.
     pub log: Vec<(&'static str, String)>,
     /// The `NETDATA_SYSTEM_*` values that `system-info.sh` reported.
@@ -138,7 +139,9 @@ impl PluginEnv {
             set(name, value.into());
         }
         set("NETDATA_UPDATE_EVERY", self.update_every.to_string().into());
-        set("MALLOC_ARENA_MAX", self.malloc_arena_max.to_string().into());
+        if let Some(most) = self.malloc_arena_max {
+            set("MALLOC_ARENA_MAX", most.to_string().into());
+        }
         for (name, value) in &self.log {
             set(name, value.into());
         }

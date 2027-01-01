@@ -195,7 +195,7 @@ impl Daemon for ForRules {
                 .unwrap_or_default(),
             registry_hostname: name(host),
             own_registry_hostname: name(self.hosts.localhost()),
-            user_directory: text(&settings.user_directory),
+            editor: text(&settings.editor),
         }
     }
 

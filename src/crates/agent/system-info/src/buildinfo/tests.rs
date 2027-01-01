@@ -75,8 +75,12 @@ fn categories_and_keys_are_those_of_c() {
     for (category, keys) in expected {
         let found = object[category].as_object().unwrap();
         let mut keys: Vec<&str> = keys.split(' ').collect();
-        if category == "plugins" && cfg!(target_os = "freebsd") {
-            keys.push("freebsd");
+        if category == "plugins" {
+            keys.extend(match nd_sys::BUILT_FOR {
+                "FreeBSD" => &["freebsd"][..],
+                "Windows" => &["windows", "windows-events"],
+                _ => &[],
+            });
         }
         for key in &keys {
             assert!(found.contains_key(*key), "{category}.{key}");
@@ -145,6 +149,23 @@ fn values_come_from_the_build_the_system_and_the_runtime() {
         assert!(features.contains(&name), "{name}");
     }
     assert!(!features.contains(&"StreamChild") && !features.contains(&"perf"));
+}
+
+#[test]
+fn the_plugins_are_those_of_the_system_and_of_the_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(format!("apps.plugin{EXE_SUFFIX}")), "").unwrap();
+    let mut info = build();
+    info.set_installed_plugins([dir.path()].into_iter());
+    let plugins = &json(&info, &SystemInfo::default())["plugins"];
+    assert_eq!(plugins["apps"], true);
+    assert_eq!(plugins["network-viewer"], false);
+    assert_eq!(plugins["timex"], !cfg!(windows));
+    assert_eq!(plugins["proc"], cfg!(target_os = "linux"));
+    if cfg!(windows) {
+        assert_eq!(plugins["windows"], true);
+        assert_eq!(plugins["windows-events"], false);
+    }
 }
 
 #[test]

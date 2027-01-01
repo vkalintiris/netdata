@@ -136,13 +136,15 @@ async fn scan<H: Handler>(context: Arc<Context<H>>) {
     let settings = &context.settings;
     let run_new = config.boolean(PLUGINS, "enable running new plugins", true);
     // disabled unless somebody enables them
-    config.boolean(PLUGINS, "slabinfo", false);
-    config.boolean(PLUGINS, "otelcol", false);
-    let ipmi = discovery::select_ipmi(
-        config,
-        &settings.directories,
-        settings.ipmi_by_default && run_new,
-    );
+    for name in system::OFF_BY_DEFAULT {
+        config.boolean(PLUGINS, name, false);
+    }
+    let ipmi = system::HAS_IPMI
+        .then(|| {
+            let by_default = settings.ipmi_by_default && run_new;
+            discovery::select_ipmi(config, &settings.directories, by_default)
+        })
+        .flatten();
 
     // Dropping the set, when the supervisor is dropped, kills the plugins.
     let mut workers = JoinSet::new();

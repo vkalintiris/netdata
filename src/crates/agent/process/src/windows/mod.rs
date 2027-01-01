@@ -35,6 +35,12 @@ use crate::command::Command;
 pub(crate) use crate::rules::PLUGIN_SUFFIXES;
 use crate::{rules, shell_text};
 
+/// None of the plugins that run only when somebody enables them exists here.
+pub(crate) const OFF_BY_DEFAULT: &[&str] = &[];
+
+/// Neither `ipmi.plugin` nor `freeipmi.plugin` exists here.
+pub(crate) const HAS_IPMI: bool = false;
+
 /// On Unix a process watches over the children. Here their jobs do.
 pub(crate) struct Guardian;
 

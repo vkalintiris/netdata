@@ -170,8 +170,8 @@ pub fn start(
     let every = u32::try_from(every).unwrap_or(of_host).max(1);
     let sink = HostSink::new(localhost.clone());
     let counters: Arc<Counters> = pulse.counters().clone();
-    let mut glibc = settings
-        .extended_pulse
+    // without such an allocator its option would mean nothing
+    let mut glibc = (settings.extended_pulse && nd_sys::allocator().is_some())
         .then(|| Glibc::new(settings::pulse::glibc_every(&settings.config, every)));
     let mut last: Option<Duration> = None;
     parts.ticking(

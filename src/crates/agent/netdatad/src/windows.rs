@@ -38,6 +38,12 @@ pub use service::main;
 /// The daemon never runs in a pod here.
 pub const HAS_KUBERNETES: bool = false;
 
+/// The allocator of Windows has no such options as that of glibc.
+pub const HAS_MALLOC_OPTIONS: bool = false;
+
+/// Windows has no option for merging equal pages.
+pub const HAS_KSM: bool = false;
+
 /// Errors that Windows shows in a box, such as a plugin whose DLL is missing, become errors of the calls: nobody sees the
 /// box of a service, and the process would wait for an answer. Children inherit this. How a crash is handled stays.
 pub fn begin(_: &[String]) {

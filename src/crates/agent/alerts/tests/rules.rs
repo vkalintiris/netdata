@@ -410,8 +410,7 @@ groups:
     );
     assert_eq!(last["summary"], "Disk / is 10% full");
     assert_eq!(last["info"], "it's _5 'now'");
-    // the file is named with the separators of the system
-    let source = last["src"].replace(std::path::MAIN_SEPARATOR, "/");
+    let source = &last["src"];
     assert!(source.starts_with("line=6,file=") && source.ends_with("/alerts.d/a.yaml"));
     assert!(
         last["edit"].contains("/edit-config alerts.d/a.yaml=6="),

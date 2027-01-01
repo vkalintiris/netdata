@@ -275,7 +275,7 @@ impl Daemon for Rules {
             registry_hostname: "agent".into(),
             machine_guid: node.into(),
             own_registry_hostname: "agent".into(),
-            user_directory: "/etc/netdata".into(),
+            editor: "sudo /etc/netdata/edit-config".into(),
         }
     }
     fn scripts(&self) -> &dyn nd_alerts::Scripts {

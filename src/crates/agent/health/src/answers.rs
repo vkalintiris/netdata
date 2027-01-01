@@ -155,7 +155,7 @@ impl Health {
             utc_offset: info.utc_offset,
             script: &settings.script,
             recipient: &settings.recipient,
-            user_directory: &settings.user_directory,
+            editor: &settings.editor,
             registry_hostname: &own_registry_name,
         };
         let mut log = Log::begin(&head, sink);

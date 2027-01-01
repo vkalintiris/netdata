@@ -42,6 +42,12 @@ pub use sys::{abort, exit_now, set_environment, watch_crashes};
 /// The daemon can run in a pod, and a script asks for the labels of it.
 pub const HAS_KUBERNETES: bool = true;
 
+/// The options of the allocator of glibc are shown.
+pub const HAS_MALLOC_OPTIONS: bool = true;
+
+/// The option for merging equal pages is shown.
+pub const HAS_KSM: bool = true;
+
 /// Runs the program, which gets its arguments.
 pub fn main(run: fn(Vec<OsString>) -> u8) -> ExitCode {
     run(std::env::args_os().skip(1).collect()).into()

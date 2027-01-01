@@ -207,7 +207,7 @@ impl<'a> Writer<'a> {
         }
         edit_command(
             row.text(SOURCE),
-            &self.settings.user_directory,
+            &self.settings.editor,
             &self.own_registry_name,
         )
     }

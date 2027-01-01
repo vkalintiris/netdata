@@ -69,6 +69,11 @@ pub(crate) fn exit_of(status: ExitStatus) -> Exit {
 /// How the files of plugins end.
 pub(crate) const PLUGIN_SUFFIXES: &[&str] = &[".plugin", "_plugin", "-plugin"];
 
+/// The plugins that run only when somebody enables them.
+pub(crate) const OFF_BY_DEFAULT: &[&str] = &["slabinfo", "otelcol"];
+
+pub(crate) const HAS_IPMI: bool = true;
+
 pub(crate) fn is_executable(path: &Path) -> bool {
     access(path, AccessFlags::X_OK).is_ok()
 }

@@ -38,7 +38,7 @@ use nd_config::{Config, Facts, NetdataConf, Startup};
 use self::db::Db;
 use self::global::{Malloc, Profile, ProfileDefaults};
 use self::plugins::Plugins;
-use crate::built;
+use crate::{built, system};
 
 /// Everything read before the daemon starts its parts. Only `config` and `cloud` can change while it runs, by `netdatacli
 /// write-config`. The typed fields do not follow, so a new value counts only for what reads the option after that.
@@ -54,7 +54,8 @@ pub struct Settings {
     pub profile: Profile,
     pub defaults: ProfileDefaults,
     pub host: Host,
-    pub malloc: Malloc,
+    /// `None` where the allocator has no options.
+    pub malloc: Option<Malloc>,
     pub db: Db,
     pub plugins: Plugins,
     pub extended_pulse: bool,
@@ -75,7 +76,7 @@ impl Settings {
         let profile = global::detect(&config, &facts);
         let defaults = profile.defaults();
         let host = host_options::host(&config, &facts, &ThisHost);
-        let malloc = global::malloc(&config, &facts, profile);
+        let malloc = system::HAS_MALLOC_OPTIONS.then(|| global::malloc(&config, &facts, profile));
         let db = db::load(&config, &defaults);
         let extended_pulse = pulse::extended(&config);
         let plugins = plugins::load(&config);

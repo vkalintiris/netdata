@@ -9,6 +9,7 @@ use nd_contexts::{CardinalityLimit, Settings as Contexts};
 use nd_stream_proto::conf::Replication;
 
 use super::global::{Profile, ProfileDefaults};
+use crate::system;
 
 const SECTION: &str = "db";
 const REPLICATION_THREADS_MAX: i64 = 256;
@@ -48,8 +49,6 @@ pub struct Db {
     pub mode: DbMode,
     /// Samples kept per metric by the modes without dbengine.
     pub history_entries: i64,
-    /// Memory deduplication.
-    pub(crate) ksm: OnDemand,
     pub cleanup_orphan_hosts_seconds: i64,
     /// Zero keeps ephemeral hosts.
     pub cleanup_ephemeral_hosts_seconds: i64,
@@ -122,7 +121,10 @@ pub fn load(config: &Config, profile: &ProfileDefaults) -> Db {
         }
     }
 
-    let ksm = config.get_on_demand(SECTION, "memory deduplication (ksm)", OnDemand::Auto);
+    if system::HAS_KSM {
+        // nothing uses it; /netdata.conf shows it as that of C does
+        config.get_on_demand(SECTION, "memory deduplication (ksm)", OnDemand::Auto);
+    }
 
     let orphan = at_least(config, "cleanup orphan hosts after", 3600, 10);
     let mut ephemeral = config.get_duration_seconds(SECTION, "cleanup ephemeral hosts after", 0);
@@ -164,7 +166,6 @@ pub fn load(config: &Config, profile: &ProfileDefaults) -> Db {
         update_every,
         mode,
         history_entries,
-        ksm,
         cleanup_orphan_hosts_seconds: orphan,
         cleanup_ephemeral_hosts_seconds: ephemeral,
         cleanup_obsolete_charts_seconds: obsolete,

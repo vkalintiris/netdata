@@ -2017,3 +2017,28 @@ fn a_file_as_notepad_of_windows_saves_it_is_read() {
     daemon.run(3, 15);
     assert_eq!(daemon.status(), Some(Status::Warning));
 }
+
+#[test]
+fn a_script_that_is_not_supported_is_not_tried() {
+    let own = format!(
+        "{}exec: /own\n",
+        RAISED.replace("template: ", "template: own_")
+    );
+    let directory = directory(&format!("{RAISED}\n\n{own}"));
+    let mut daemon = Daemon::new(Setup {
+        is_script_supported: false,
+        ..Setup::new(directory.path())
+    });
+    daemon.run(3, 15);
+    assert_eq!(daemon.status(), Some(Status::Warning));
+    assert!(daemon.stage.health.is_silenced(b"", b"rule", b"", b""));
+    daemon.stage.health.finish_messages();
+    let lines = daemon.stage.scripts.take();
+    let scripts: Vec<_> = lines.iter().map(|line| &*line[0]).collect();
+    assert_eq!(scripts, ["/own"]);
+    // both are in the history, and nothing waits or has failed
+    let raised = "SELECT COUNT(*) FROM health_log_detail WHERE new_status = 3";
+    assert_eq!(daemon.count(raised), 2);
+    let tried = "SELECT COUNT(*) FROM health_log_detail WHERE exec_run_timestamp > 0";
+    assert_eq!(daemon.count(tried), 1);
+}
