@@ -142,6 +142,20 @@ installation directory. Installing one over the other works in both directions a
 Rust agent keeps the old one. A failed installation of the C agent leaves no agent, as it always did: run an installer again.
 Removal leaves only your configuration and data.
 
+### Know this first
+
+- **Going back to the C agent leaves gaps in your history**, for example in network traffic: see
+  [Your stored data](#your-stored-data). Copy the two directories in an elevated prompt.
+- **`alarm-notify.sh` is not there**, so the agent itself sends no alert notifications. Netdata Cloud does. You can name
+  a program or script of your own (`.exe`, `.ps1`, `.bat`, `.cmd`) in `script to execute on alarm` of `[health]`.
+- **Nothing of MSYS2 is installed:** no `msys2.exe`, no bash and no `curl`. `edit-config` is a PowerShell script with the
+  same arguments, which opens Notepad; `edit-config.cmd` starts it from any prompt.
+- **You need an elevated prompt** ("Run as administrator") for `edit-config`, for `netdatacli`, and to read `etc\netdata`
+  and `var\lib\netdata`.
+- **Exchange is not verified:** the collector has never run against an Exchange server. Check its charts against
+  Performance Monitor. `exchange.http_proxy_avg_auth_latency` is shown in seconds.
+- **An automatic update task** that installs the published installer puts the C agent back over yours. Turn it off.
+
 What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say applies as far as it is not about Linux.
 
 ### Files and paths
@@ -149,17 +163,16 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 - You can write paths as `C:\dir` or in the MSYS form `/c/dir`, and `/etc/netdata` still means the directory of the
   installation. The agent writes the Windows form and does not rewrite your files.
 - A file with a byte order mark, as Notepad can save it, is read whole. A UTF-16 file is refused with an error.
-- `etc\netdata` and `var\lib\netdata` are private: only SYSTEM, administrators and the owner can read them. To read or
-  edit them by hand, use an elevated prompt.
-- Nothing of MSYS2 is installed: no `msys2.exe`, no bash and no `curl`. `edit-config` is a PowerShell script with the same
-  arguments, which opens Notepad; `edit-config.cmd` starts it from any prompt, which must be elevated.
-- `alarm-notify.sh` is not there, so the agent itself sends no alert notifications. Netdata Cloud does.
+- `etc\netdata` and `var\lib\netdata` are private: only SYSTEM, administrators and the owner can read them.
 - After you go back to the C agent, it logs one "Unknown file" for each database tier (the `.lock` file).
 
 ### Service, commands and logs
 
-- `netdatacli` needs an elevated prompt ("Run as administrator"). It works only with the agent that came with it.
-- The service shows "Running" only when the API answers. `-d` and `-u` have no effect.
+- `netdatacli` works only with the agent that came with it.
+- The service shows "Running" only when the API answers, and a start that fails is reported as failed. `-d` and `-u` have
+  no effect.
+- A service that you run under an account other than SYSTEM needs rights of its own on `etc\netdata` and
+  `var\lib\netdata`. Give them once, after the first start as SYSTEM.
 - The event log has the same publisher, channels and event ids. `wel` in `netdata.conf` means `etw`. The installer sets the
   channels to 100 MiB, unless you set a size.
 - In events, `UnixErrno` is empty and the error is in `WindowsLastError`. Lines of plugins keep their level.
@@ -169,6 +182,8 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 
 ### Plugins, scripts and environment
 
+- Shell scripts (`.sh`) do not run, also when you install a bash: neither plugins nor scripts of alerts. `.exe`, `.com`,
+  `.ps1`, `.bat` and `.cmd` run.
 - `command options` of a plugin are plain options, not shell text: `$NAME`, `*` and `;` have no meaning.
 - For plugins and scripts, `PATH` has the programs of Windows first and those of Netdata last, so
   `curl`, `find` and `sort` are those of Windows. Change it in `[environment variables] PATH`.
@@ -219,11 +234,6 @@ What [Before you switch](#before-you-switch) and [The daemon](#the-daemon) say a
 
 - An event whose publisher is gone shows as "Event 12 of ..." with its id and publisher.
 - After the clock was set back, a narrow time window near that moment can miss events.
-
-### Exchange: not verified
-
-The Exchange collector has never run against an Exchange server. Check its charts against Performance Monitor.
-`exchange.http_proxy_avg_auth_latency` is shown in seconds.
 
 ### Faults that are gone
 

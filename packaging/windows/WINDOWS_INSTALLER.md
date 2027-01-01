@@ -344,13 +344,19 @@ The published installers have the C agent. An installer with the Rust daemon and
 installs to the same place, and this page applies to it, with
 these differences:
 
+- **History**: if you go back to the C agent, data of the time of the Rust agent has gaps. Read
+  [Your stored data](/packaging/installer/RUST-DIFFERENCES.md#your-stored-data) before you switch.
+- **Automatic updates**: a task as in [Automatic Updates](#automatic-updates) installs the published C agent over yours.
+  Turn it off.
+- **Exchange**: this collector has never run against an Exchange server.
 - **Paths** in configuration files can be written as `C:\dir` or in the MSYS form `/c/dir`.
 - **Private files**: only SYSTEM, administrators and the owner can read `etc\netdata` and `var\lib\netdata`. Open them from
   an elevated prompt.
 - **`netdatacli`** needs an elevated prompt.
 - **Environment**: for plugins and scripts, `PATH` has the programs of Windows first and those of Netdata last. `HOME` is that of the account of the service. `command options` of a plugin are not shell text.
 - **MSYS2** is not there: no `msys2.exe`, no bash and no `alarm-notify.sh`. Netdata runs no shell scripts, also when you
-  install a bash: plugins and scripts are `.exe`, `.com`, `.ps1`, `.bat` or `.cmd`.
+  install a bash: plugins and scripts are `.exe`, `.com`, `.ps1`, `.bat` or `.cmd`. Without a script of your own, the
+  agent sends no alert notifications; Netdata Cloud does.
 - **`edit-config`** is a PowerShell script with the same arguments, and opens Notepad unless `EDITOR` or `--editor` names
   another program. In an elevated prompt, in `cmd` or PowerShell:
 
@@ -366,8 +372,8 @@ For everything else that you can notice, see
 
 You need 64-bit Windows with:
 
-- Visual Studio or its Build Tools, with the C++ tools for x64 (`Microsoft.VisualStudio.Component.VC.Tools.x86.x64`) and
-  a Windows SDK.
+- Visual Studio or its Build Tools, with the C++ tools for x64 (`Microsoft.VisualStudio.Component.VC.Tools.x86.x64`),
+  its CMake tools (`Microsoft.VisualStudio.Component.VC.CMake.Project`) and a Windows SDK.
 - Rust for `x86_64-pc-windows-msvc`, version 1.91 or newer, with `cargo` in `PATH`.
 - Go, in `C:\Program Files\Go` or where `GOROOT` says, in the version that `src/go/go.mod` asks for or newer.
 - Git, with `git config --global core.longpaths true`: a source of Cargo has longer paths than Windows takes by default.
@@ -378,6 +384,7 @@ MSYS2 is not needed.
 In PowerShell, at the root of the source tree:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
 $env:EXTRA_CMAKE_OPTIONS = '-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On'
 packaging\windows\install-dependencies.ps1
 packaging\windows\build.ps1

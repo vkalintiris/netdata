@@ -189,7 +189,9 @@ This configuration file can be edited using our [`edit-config` script](/docs/net
 
 ## Installations with the Rust daemon
 
-The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, Linux and FreeBSD, x86_64). The published packages and static builds do not have it. To build it, see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
+The Rust daemon is a build option (`ENABLE_RUST_DAEMON`, Linux, FreeBSD and Windows, x86_64). The published packages and static builds do not have it. To build it, see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
+
+On Windows there is no updater, and the rest of this section does not apply: see [the Windows installer](/packaging/windows/WINDOWS_INSTALLER.md#the-rust-daemon-and-plugins).
 
 The updater keeps a Rust daemon that the CMake build made: the installer, the static build or a package build. It does not know a daemon that you built with `cargo` and copied into place. An update replaces such a daemon with the C daemon.
 
