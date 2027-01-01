@@ -26,7 +26,9 @@ set(MACOS_LOGS_PLUGIN_FILES
         src/collectors/macos-logs.plugin/macos-logs-oslog.m
 )
 
-if(OS_MACOS AND OSLOG AND FOUNDATION AND HAVE_OSLOG_STORE)
+if(OS_MACOS AND macos-logs-plugin IN_LIST NETDATA_RUST_PROGRAMS)
+        netdata_install_rust_program(macos-logs-plugin COMPONENT plugin-macos-logs DESTINATION ${PLUGINS_DEST})
+elseif(OS_MACOS AND OSLOG AND FOUNDATION AND HAVE_OSLOG_STORE)
         add_executable(macos-logs.plugin ${MACOS_LOGS_PLUGIN_FILES})
         target_compile_options(macos-logs.plugin PRIVATE "$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>")
         target_link_libraries(macos-logs.plugin libnetdata ${FOUNDATION} ${OSLOG})

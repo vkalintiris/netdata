@@ -120,6 +120,12 @@ if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW 
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16")
     endif()
 
+    # Every cargo call below takes this list. Without the target rustc builds for its own oldest macOS, and the C
+    # code of crates for that of the SDK.
+    if(OS_MACOS AND CMAKE_OSX_DEPLOYMENT_TARGET)
+      list(APPEND _nd_rust_release_env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+
     # The plugins share most of their dependencies. Give them identical RUSTFLAGS: when they build
     # into one cargo target directory, differing RUSTFLAGS stop cargo from reusing the dependencies they share.
     set(_nd_rust_plugin_rustflags "")

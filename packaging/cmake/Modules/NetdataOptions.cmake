@@ -189,11 +189,19 @@ set(NETDATA_SENTRY_DIST "" CACHE STRING "Sentry distribution channel reported wi
 set(NETDATA_SENTRY_DSN "" CACHE STRING "Sentry DSN crash events are submitted to")
 mark_as_advanced(NETDATA_SENTRY_ENVIRONMENT NETDATA_SENTRY_DIST NETDATA_SENTRY_DSN)
 
+# Where the Rust daemon and plugins build: 64-bit x86, and on macOS Apple Silicon only.
+set(_nd_rust_platform FALSE)
+if((OS_LINUX OR OS_FREEBSD OR OS_WINDOWS) AND CPU_X86_64 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(_nd_rust_platform TRUE)
+elseif(OS_MACOS AND CPU_ARM64 AND (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+  set(_nd_rust_platform TRUE)
+endif()
+
 # Only netdata and netdatacli change; ENABLE_RUST_PLUGINS is for the plugins and helpers.
-option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux, FreeBSD and Windows, x86_64)" OFF)
+option(ENABLE_RUST_DAEMON "Build and install the Rust netdata and netdatacli in place of the C ones (Linux, FreeBSD and Windows, x86_64; macOS, arm64)" OFF)
 if(ENABLE_RUST_DAEMON)
-  if(NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux, FreeBSD and Windows, x86_64. Pass -DENABLE_RUST_DAEMON=Off.")
+  if(NOT _nd_rust_platform)
+    message(FATAL_ERROR "ENABLE_RUST_DAEMON is supported only on Linux, FreeBSD and Windows (x86_64), and on macOS on Apple Silicon, not on Intel Macs. Pass -DENABLE_RUST_DAEMON=Off.")
   endif()
   # Its default "run as user" is fixed, so another account would be silently ignored. Windows has no such setting.
   if(NOT OS_WINDOWS AND NOT NETDATA_USER STREQUAL "netdata")
@@ -212,7 +220,7 @@ if(ENABLE_RUST_DAEMON)
   endif()
 endif()
 
-option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux, FreeBSD and Windows, x86_64)" OFF)
+option(ENABLE_RUST_PLUGINS "Build and install the Rust external plugins and helper programs in place of the C ones (Linux, FreeBSD and Windows, x86_64; macOS, arm64)" OFF)
 # The packages of src/crates/plugins that are built. The module of each program asks this list which one to install.
 set(NETDATA_RUST_PROGRAMS "")
 # False when no enabled component is in C, so that libnetdata and the libraries it needs are left out.
@@ -230,8 +238,8 @@ if(OS_WINDOWS AND (ENABLE_RUST_DAEMON OR ENABLE_RUST_PLUGINS))
   set(NETDATA_WINDOWS_NATIVE TRUE)
 endif()
 if(ENABLE_RUST_PLUGINS)
-  if(NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS) OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux, FreeBSD and Windows, x86_64. Pass -DENABLE_RUST_PLUGINS=Off.")
+  if(NOT _nd_rust_platform)
+    message(FATAL_ERROR "ENABLE_RUST_PLUGINS is supported only on Linux, FreeBSD and Windows (x86_64), and on macOS on Apple Silicon, not on Intel Macs. Pass -DENABLE_RUST_PLUGINS=Off.")
   endif()
   if(STATIC_BUILD AND (ENABLE_PLUGIN_FREEIPMI OR ENABLE_PLUGIN_XENSTAT))
     message(FATAL_ERROR "The Rust freeipmi and xenstat plugins load their libraries when they start, which a static program cannot. Pass -DENABLE_PLUGIN_FREEIPMI=Off -DENABLE_PLUGIN_XENSTAT=Off.")
@@ -245,7 +253,9 @@ if(ENABLE_RUST_PLUGINS)
     set(NETDATA_RUST_PROGRAMS apps-plugin log2journal NetdataClaim network-viewer-plugin systemd-cat-native
         windows-events-plugin)
   endif()
-  if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT)
+  # macos-logs.plugin is in C and links libnetdata, until macos-logs-plugin is in the list above.
+  if(ENABLE_RUST_DAEMON AND NOT ENABLE_CGROUPS_LOOKUP_TEST_CLIENT
+     AND (NOT OS_MACOS OR macos-logs-plugin IN_LIST NETDATA_RUST_PROGRAMS))
     set(NETDATA_BUILD_C FALSE)
   endif()
 endif()
