@@ -24,15 +24,15 @@ fn each_entry_is_one_datagram() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
-fn a_large_entry_goes_in_a_memory_file() {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn a_large_entry_goes_in_a_file() {
     let directory = tempfile::tempdir().unwrap();
     let journal = Journal::new(directory.path());
     let path = journal.path().to_owned();
     let line = [b"MESSAGE=".as_slice(), &vec![b'x'; 4 << 20], b"\n\n"].concat();
     let sender =
         std::thread::spawn(move || run(&[], &[("NETDATA_SYSTEMD_JOURNAL_PATH", &path)], &line));
-    let received = journal.receive_memory_file();
+    let received = journal.receive_file();
     assert!(sender.join().unwrap().status.success());
     assert_eq!(received.len(), "MESSAGE=\n".len() + (4 << 20));
 }

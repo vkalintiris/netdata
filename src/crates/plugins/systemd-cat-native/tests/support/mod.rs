@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The program run with a clean environment, and the journals it can talk to.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::io::Seek;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::fd::{FromRawFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
 #[cfg(unix)]
@@ -81,9 +85,9 @@ impl Journal {
         buffer
     }
 
-    /// The content of the memory file that the next message carries.
-    #[cfg(target_os = "linux")]
-    pub fn receive_memory_file(&self) -> Vec<u8> {
+    /// The content of the file that the next message carries instead of data.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn receive_file(&self) -> Vec<u8> {
         use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg};
         use std::os::fd::AsRawFd;
 
@@ -105,8 +109,13 @@ impl Journal {
                 _ => None,
             })
             .expect("a descriptor");
-        // opened anew, so that reading starts at the beginning
-        std::fs::read(format!("/proc/self/fd/{fd}")).expect("the memory file")
+        // SAFETY: the message gave the descriptor to this process, and nothing else owns it
+        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        // the sender shares the position of the file, which it left at the end
+        file.rewind().expect("the start of the file");
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).expect("the file");
+        content
     }
 
     /// Whether nothing else has arrived.

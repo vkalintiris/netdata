@@ -262,6 +262,10 @@ fn symlinked_directories_and_files_are_followed() {
     paths.sort();
     assert_eq!(paths, want);
 
+    // FSEvents reports nothing of what is behind a symlink below the watched directory
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let created = root.join("link").join("user-1000.journal");
     std::fs::write(target.join("user-1000.journal"), b"").unwrap();
     assert!(wait_until(&registry, &mut events, |paths| paths.contains(&created)));
@@ -1041,4 +1045,43 @@ fn time_range_for_current_file_is_applied_before_replacement_event() {
         [(_, journal_registry::TimeRange::Bounded { .. })]
     ));
     assert_eq!(registry.file_identity(&file), current);
+}
+
+/// A watched directory that is reached through a symlink, as `/var` is on macOS.
+#[cfg(unix)]
+#[test]
+fn events_name_files_below_the_asked_path() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (mut monitor, mut events) = Monitor::new().unwrap();
+    monitor.watch_directory(link.to_str().unwrap()).unwrap();
+
+    let file = link.join("system.journal");
+    let mut saw = |wanted: fn(&notify::EventKind) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            while let Ok(event) = events.try_recv() {
+                if wanted(&event.kind) && event.paths.contains(&file) {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+
+    let mut writer = std::fs::File::create(real.join("system.journal")).unwrap();
+    assert!(saw(notify::EventKind::is_create), "no create");
+    writer.write_all(b"more").unwrap();
+    writer.sync_all().unwrap();
+    assert!(saw(notify::EventKind::is_modify), "no growth");
+    drop(writer);
+    std::fs::remove_file(real.join("system.journal")).unwrap();
+    assert!(saw(notify::EventKind::is_remove), "no remove");
+    monitor.unwatch_directory(link.to_str().unwrap()).unwrap();
 }

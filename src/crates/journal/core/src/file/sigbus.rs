@@ -45,9 +45,30 @@ fn is_missing_page(code: libc::c_int) -> bool {
 }
 
 /// FreeBSD reports an access past the end of a mapped file as `BUS_OBJERR`.
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
 fn is_missing_page(code: libc::c_int) -> bool {
     code == libc::BUS_ADRERR || code == libc::BUS_OBJERR
+}
+
+/// macOS reports an access past the end of a mapped file as `BUS_ADRALN` too.
+#[cfg(target_os = "macos")]
+fn is_missing_page(code: libc::c_int) -> bool {
+    matches!(code, libc::BUS_ADRALN | libc::BUS_ADRERR | libc::BUS_OBJERR)
+}
+
+/// A real fault of alignment comes with the same code and stays when the page is replaced: a page
+/// that keeps failing is not a missing one. Threads that were already failing on it get through.
+#[cfg(target_os = "macos")]
+fn keeps_failing(page: usize) -> bool {
+    static PAGE: AtomicUsize = AtomicUsize::new(0);
+    static TIMES: AtomicUsize = AtomicUsize::new(0);
+    if PAGE.swap(page, Ordering::Relaxed) != page {
+        TIMES.store(0, Ordering::Relaxed);
+    }
+    TIMES.fetch_add(1, Ordering::Relaxed) >= 64
 }
 
 /// Writable, because the failed access can be a write.
@@ -61,6 +82,10 @@ unsafe fn replace_page(address: usize) -> bool {
         return false;
     }
     let page = address - address % page_size;
+    #[cfg(target_os = "macos")]
+    if keeps_failing(page) {
+        return false;
+    }
     // SAFETY: see above; the new mapping covers only the page of `address`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let mapped = unsafe {

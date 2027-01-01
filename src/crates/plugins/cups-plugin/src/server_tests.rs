@@ -49,16 +49,32 @@ fn without_configuration_the_socket_then_localhost() {
     assert_eq!(server.version, (2, 0));
     assert_eq!(server.user, "netdata");
 
-    system.readable = vec!["/run/cups", "/run/cups/cups.sock"];
+    let (socket, state_dir) = if cfg!(target_os = "macos") {
+        ("/private/var/run/cupsd", "/private/etc/cups")
+    } else {
+        ("/run/cups/cups.sock", "/run/cups")
+    };
+    system.readable = vec!["/run/cups", socket];
     let server = Server::discover(&system);
-    assert_eq!(
-        server.address,
-        Address::Socket("/run/cups/cups.sock".into())
-    );
-    assert_eq!(server.state_dir, PathBuf::from("/run/cups"));
+    assert_eq!(server.address, Address::Socket(socket.into()));
+    assert_eq!(server.state_dir, PathBuf::from(state_dir));
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn the_files_do_not_name_the_server_on_macos() {
+    let mut system = Fake::default();
+    system.files.insert(
+        "/var/lib/netdata/.cups/client.conf",
+        "ServerName elsewhere\nUser someone\n",
+    );
+    let server = Server::discover(&system);
+    assert_eq!(server.address, host("localhost", 631));
+    assert_eq!(server.user, "someone");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
 fn the_user_file_overrides_the_system_file_and_the_environment_both() {
     let mut system = Fake::default();
     let system_file = format!("{CONFIG_DIR}/client.conf").leak();

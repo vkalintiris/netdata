@@ -51,16 +51,30 @@ fn left(deadline: Instant) -> io::Result<Duration> {
     Ok(left)
 }
 
+impl<S: Socket> Timed<S> {
+    /// Gives the next call what is left of the deadline.
+    fn limit(&self) -> io::Result<()> {
+        match self.socket.set_timeouts(left(self.deadline)?) {
+            // macOS refuses options on a socket that the peer has closed. Nothing can block on it
+            // then, and what the server sent is still there to read.
+            Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {
+                Ok(())
+            }
+            done => done,
+        }
+    }
+}
+
 impl<S: Socket> Read for Timed<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.socket.set_timeouts(left(self.deadline)?)?;
+        self.limit()?;
         self.socket.read(buf)
     }
 }
 
 impl<S: Socket> Write for Timed<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.socket.set_timeouts(left(self.deadline)?)?;
+        self.limit()?;
         self.socket.write(buf)
     }
 
@@ -160,4 +174,22 @@ fn upgrade(server: &Server, socket: Box<dyn Stream>) -> io::Result<Box<dyn Strea
     let mut secured = BufReader::new(tls::wrap(server, plain.into_inner())?);
     http::receive(&mut secured)?;
     Ok(secured.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_is_read_from_a_server_that_has_closed() {
+        let (socket, mut server) = UnixStream::pair().expect("a pair of sockets");
+        server.write_all(b"answer").expect("the answer is sent");
+        drop(server);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = String::new();
+        Timed { socket, deadline }
+            .read_to_string(&mut got)
+            .expect("the answer is read");
+        assert_eq!(got, "answer");
+    }
 }

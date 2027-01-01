@@ -490,6 +490,18 @@ mod tests {
     }
 
     /// Whether process `pid` still runs: it exists and is not a zombie.
+    #[cfg(target_os = "macos")]
+    fn is_running(pid: u32) -> bool {
+        // no `/proc`, and a test under a sandbox cannot run `ps`: the shell asks whether the
+        // process is still there, which it is until the scheduler has reaped it
+        std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+            .status()
+            .expect("the shell runs")
+            .success()
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn is_running(pid: u32) -> bool {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             return false;

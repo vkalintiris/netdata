@@ -82,8 +82,7 @@ impl Output {
             }
             complain!("Cannot open the journal. Using stderr.");
         } else if method.as_deref() == Some("syslog") {
-            let socket = UnixDatagram::unbound().and_then(|s| s.connect("/dev/log").map(|()| s));
-            match socket {
+            match syslog_socket() {
                 Ok(socket) => {
                     return Self::Syslog {
                         socket,
@@ -131,6 +130,18 @@ impl Output {
         // one write, so that lines of concurrent scripts do not mix
         let _ = std::io::stderr().write_all(&line);
     }
+}
+
+fn syslog_socket() -> std::io::Result<UnixDatagram> {
+    let socket = UnixDatagram::unbound()?;
+    if cfg!(target_os = "macos") {
+        socket.connect("/var/run/syslog")?;
+        // without it macOS refuses a message of more than 2 KiB
+        nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::SndBuf, &(1 << 16))?;
+    } else {
+        socket.connect("/dev/log")?;
+    }
+    Ok(socket)
 }
 
 /// `<priority>Mmm dd hh:mm:ss name[pid]: `, the start of a message of the local syslog.

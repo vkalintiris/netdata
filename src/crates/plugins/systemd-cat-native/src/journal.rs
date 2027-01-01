@@ -91,17 +91,24 @@ impl Socket {
             Err(_) => unnamed_file(entry, &["/dev/shm", "/tmp"])?,
         };
         let fds = [file.as_raw_fd()];
-        let empty: [IoSlice<'_>; 0] = [];
+        // one slice of no bytes: macOS refuses a message without any slice
+        let empty = [IoSlice::new(&[])];
         sendmsg::<()>(
             self.socket.as_raw_fd(),
             &empty,
             &[ControlMessage::ScmRights(&fds)],
-            MsgFlags::MSG_NOSIGNAL,
+            NO_SIGNAL,
             None,
         )?;
         Ok(())
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+const NO_SIGNAL: MsgFlags = MsgFlags::MSG_NOSIGNAL;
+/// `nix` has no name for the flag there; a datagram socket raises no `SIGPIPE` anyway.
+#[cfg(target_os = "macos")]
+const NO_SIGNAL: MsgFlags = MsgFlags::empty();
 
 /// A memory file with `data`, that nothing can change any more. `rustix` makes the system call itself: the
 /// function of glibc is newer than the oldest systems that Netdata runs on.
@@ -192,8 +199,8 @@ mod tests {
         let failure = (0..100_000)
             .find_map(|_| journal.send(b"MESSAGE=x\n").err())
             .unwrap();
-        // FreeBSD does not wait for a full datagram socket: it refuses at once.
-        if cfg!(target_os = "freebsd") {
+        // FreeBSD and macOS do not wait for a full datagram socket: they refuse at once.
+        if cfg!(any(target_os = "freebsd", target_os = "macos")) {
             assert_eq!(
                 failure.raw_os_error(),
                 Some(nix::errno::Errno::ENOBUFS as i32)

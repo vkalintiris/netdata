@@ -2,7 +2,7 @@
 
 //! Which CUPS server to ask, as CUPS clients decide it: `client.conf` of the system, then
 //! `~/.cups/client.conf`, then the environment; without a server name the local domain socket,
-//! and without that `localhost`.
+//! and without that `localhost`. On macOS the files cannot name the server.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,12 @@ const CONFIG_DIR: &str = "/etc/cups";
 /// The port installs there.
 #[cfg(target_os = "freebsd")]
 const CONFIG_DIR: &str = "/usr/local/etc/cups";
+#[cfg(target_os = "macos")]
+const CONFIG_DIR: &str = "/private/etc/cups";
+#[cfg(not(target_os = "macos"))]
 const SOCKETS: [&str; 2] = ["/run/cups/cups.sock", "/var/run/cups/cups.sock"];
+#[cfg(target_os = "macos")]
+const SOCKETS: [&str; 1] = ["/private/var/run/cupsd"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Address {
@@ -70,7 +75,8 @@ impl Settings {
                 continue;
             };
             match key.to_ascii_lowercase().as_str() {
-                "servername" => self.server_name = Some(value),
+                // as libcups there: a Mac asks its own server whatever the file says
+                "servername" if !cfg!(target_os = "macos") => self.server_name = Some(value),
                 "user" => self.user = Some(value),
                 "encryption" => self.encryption = Some(encryption(&value)),
                 _ => {}
@@ -194,12 +200,7 @@ impl Server {
         let state_dir = system
             .variable("CUPS_STATEDIR")
             .map(PathBuf::from)
-            .or_else(|| {
-                SOCKETS
-                    .iter()
-                    .find_map(|socket| existing_parent(system, socket))
-            })
-            .unwrap_or_else(|| PathBuf::from("/run/cups"));
+            .unwrap_or_else(|| default_state_dir(system));
 
         Self {
             address,
@@ -211,9 +212,20 @@ impl Server {
     }
 }
 
-fn existing_parent(system: &impl System, socket: &str) -> Option<PathBuf> {
-    let parent = Path::new(socket).parent()?;
-    system.is_readable(parent).then(|| parent.to_path_buf())
+/// The directory of the socket.
+#[cfg(not(target_os = "macos"))]
+fn default_state_dir(system: &impl System) -> PathBuf {
+    SOCKETS
+        .iter()
+        .filter_map(|socket| Path::new(socket).parent())
+        .find(|parent| system.is_readable(parent))
+        .map_or_else(|| PathBuf::from("/run/cups"), Path::to_path_buf)
+}
+
+/// `StateDir` of `cups-files.conf` there; the socket is elsewhere.
+#[cfg(target_os = "macos")]
+fn default_state_dir(_: &impl System) -> PathBuf {
+    PathBuf::from("/private/etc/cups")
 }
 
 /// The real system.
