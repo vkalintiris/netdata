@@ -1,54 +1,16 @@
-//! The response of the Netdata function.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The histogram of an answer, in the format of the charts of the dashboard.
 //!
-//! A histogram has a count for each value and time slot. A tree of JSON values takes a hundred
-//! bytes or more for each, so the counts stay in arrays and become JSON when the response is
-//! written.
+//! It has a count for each value and time slot. A tree of JSON values takes a hundred bytes or
+//! more for each, so the counts stay in arrays and become JSON when the answer is written.
 
-use super::now_unix_seconds;
+use crate::text::now_unix_seconds;
 use serde::Serialize;
-use serde::ser::{SerializeMap, SerializeSeq, Serializer};
-use serde_json::{Map, Value, json};
-
-/// The response to a request. `serde_json` writes it.
-#[derive(Debug)]
-pub struct NetdataFunctionResponse {
-    pub(super) members: Map<String, Value>,
-    /// The histogram and the name of its member.
-    pub(super) histogram: Option<(&'static str, HistogramChart)>,
-}
-
-impl NetdataFunctionResponse {
-    /// The HTTP status code.
-    pub fn status(&self) -> u64 {
-        self.number("status").unwrap_or(500)
-    }
-
-    /// The Unix time at which the response expires.
-    pub fn expires(&self) -> Option<u64> {
-        self.number("expires")
-    }
-
-    fn number(&self, member: &str) -> Option<u64> {
-        self.members.get(member).and_then(Value::as_u64)
-    }
-}
-
-impl Serialize for NetdataFunctionResponse {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let members = self.members.len() + usize::from(self.histogram.is_some());
-        let mut map = serializer.serialize_map(Some(members))?;
-        for (name, value) in &self.members {
-            map.serialize_entry(name, value)?;
-        }
-        if let Some((name, histogram)) = &self.histogram {
-            map.serialize_entry(name, histogram)?;
-        }
-        map.end()
-    }
-}
+use serde::ser::{SerializeSeq, Serializer};
+use serde_json::{Value, json};
 
 #[derive(Debug)]
-pub(super) struct HistogramChart {
+pub(crate) struct HistogramChart {
     field: String,
     /// The start of each time slot, in milliseconds.
     slots: Vec<u64>,
@@ -65,7 +27,7 @@ pub(super) struct HistogramChart {
 }
 
 #[derive(Debug)]
-pub(super) struct HistogramDimension {
+pub(crate) struct HistogramDimension {
     id: String,
     /// `None` when it is the same as the id.
     name: Option<String>,
@@ -77,7 +39,7 @@ pub(super) struct HistogramDimension {
 }
 
 impl HistogramDimension {
-    pub(super) fn new(id: String, name: String, counts: Option<Vec<u64>>) -> Self {
+    pub(crate) fn new(id: String, name: String, counts: Option<Vec<u64>>) -> Self {
         let slots = counts.as_deref().unwrap_or_default();
         let min = slots.iter().copied().min().unwrap_or(0);
         let max = slots.iter().copied().max().unwrap_or(0);
@@ -100,7 +62,7 @@ impl HistogramDimension {
 }
 
 impl HistogramChart {
-    pub(super) fn new(
+    pub(crate) fn new(
         field: String,
         slots: Vec<u64>,
         update_every: u64,
@@ -441,11 +403,12 @@ struct SlotRow<'a> {
 
 impl Serialize for SlotRow<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Plain numbers, not references: this runs for each value in each slot.
+        let at_slot = |numbers: &Vec<u64>| numbers.get(self.slot).copied().unwrap_or(0);
         let mut row = serializer.serialize_seq(Some(self.chart.dimensions.len() + 1))?;
-        row.serialize_element(&self.chart.slots[self.slot])?;
+        row.serialize_element(&at_slot(&self.chart.slots))?;
         for dimension in &self.chart.dimensions {
-            let count = dimension.counts.as_ref().map(|counts| counts[self.slot]);
-            row.serialize_element(&(count, 0, 0))?;
+            row.serialize_element(&(dimension.counts.as_ref().map(at_slot), 0, 0))?;
         }
         row.end()
     }

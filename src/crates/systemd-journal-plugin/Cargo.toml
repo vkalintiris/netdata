@@ -20,6 +20,7 @@ journal = { workspace = true }
 journal-core = { workspace = true }
 inotify = { version = "0.11", default-features = false }
 libc = { workspace = true }
+logs-query = { workspace = true }
 netdata-plugin-protocol = { workspace = true }
 netdata-plugin-rt = { workspace = true }
 nix = { workspace = true, features = ["fs", "net", "socket"] }

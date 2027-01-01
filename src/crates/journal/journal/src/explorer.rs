@@ -1,7 +1,9 @@
 use super::*;
-use crate::page::{RowClock, insert_page_row, page_accepts};
 use journal_core::file::{DataObject, offset_array::InlinedCursor};
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use logs_query::{
+    PageRow, RowClock, bucket_index_from_bounds, cut_value, insert_page_row, page_accepts,
+};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HISTOGRAM_TARGET_BUCKETS: usize = 150;
@@ -41,24 +43,6 @@ pub enum ExplorerStrategy {
 impl Default for ExplorerStrategy {
     fn default() -> Self {
         Self::Traversal
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExplorerFilter {
-    pub field: Vec<u8>,
-    pub values: Vec<Vec<u8>>,
-}
-
-impl ExplorerFilter {
-    pub fn new(
-        field: impl Into<Vec<u8>>,
-        values: impl IntoIterator<Item = impl Into<Vec<u8>>>,
-    ) -> Self {
-        Self {
-            field: field.into(),
-            values: values.into_iter().map(Into::into).collect(),
-        }
     }
 }
 
@@ -133,42 +117,6 @@ pub struct ExplorerSampling {
     pub file_head_seqnum: u64,
     pub file_tail_seqnum: u64,
     pub file_entries: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExplorerFtsPattern {
-    pub parts: Vec<Vec<u8>>,
-    pub negative: bool,
-}
-
-impl ExplorerFtsPattern {
-    pub fn substring(pattern: impl Into<Vec<u8>>, negative: bool) -> Self {
-        let pattern = pattern.into();
-        let parts = pattern
-            .split(|byte| *byte == b'*')
-            .filter(|part| !part.is_empty())
-            .map(|part| part.to_vec())
-            .collect();
-        Self { parts, negative }
-    }
-
-    fn matches(&self, value: &[u8]) -> bool {
-        if value.is_empty() {
-            return false;
-        }
-        if self.parts.is_empty() {
-            return true;
-        }
-
-        let mut haystack = value;
-        for part in &self.parts {
-            let Some(index) = find_ascii_case_insensitive(haystack, part) else {
-                return false;
-            };
-            haystack = &haystack[index.saturating_add(part.len())..];
-        }
-        true
-    }
 }
 
 impl ExplorerQuery {
@@ -248,53 +196,17 @@ pub struct ExplorerRow {
     pub payloads: Vec<Vec<u8>>,
 }
 
+impl PageRow for ExplorerRow {
+    #[inline]
+    fn page_time(&self) -> u64 {
+        self.realtime_usec
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExplorerRowPayloadMode {
     Expand,
     CursorOnly,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExplorerHistogramBucket {
-    pub start_realtime_usec: u64,
-    pub end_realtime_usec: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExplorerHistogram {
-    pub field: Vec<u8>,
-    pub buckets: Vec<ExplorerHistogramBucket>,
-    /// The counts of each value that has any, one for each bucket.
-    pub values: HashMap<Vec<u8>, Vec<u64>>,
-}
-
-impl ExplorerHistogram {
-    fn add(&mut self, value: &[u8], bucket_index: usize, count: u64) {
-        if !self.values.contains_key(value) {
-            self.values
-                .insert(value.to_vec(), vec![0; self.buckets.len()]);
-        }
-        if let Some(total) = self
-            .values
-            .get_mut(value)
-            .and_then(|counts| counts.get_mut(bucket_index))
-        {
-            *total = total.saturating_add(count);
-        }
-    }
-
-    pub(crate) fn add_counts(&mut self, value: Vec<u8>, counts: Vec<u64>) {
-        match self.values.entry(value) {
-            Entry::Vacant(entry) => {
-                entry.insert(counts);
-            }
-            Entry::Occupied(mut entry) => {
-                for (total, count) in entry.get_mut().iter_mut().zip(counts) {
-                    *total = total.saturating_add(count);
-                }
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1113,7 +1025,7 @@ impl ExplorerAccumulator {
         }
         if flags & FACET_HISTOGRAM != 0
             && let Some(realtime_usec) = realtime_usec
-            && let Some(bucket_index) = histogram_bucket_index_from_bounds(
+            && let Some(bucket_index) = bucket_index_from_bounds(
                 realtime_usec,
                 self.histogram_start_realtime_usec,
                 self.histogram_bucket_width_usec,
@@ -1151,7 +1063,7 @@ impl ExplorerAccumulator {
             let Some(buckets) = self.field_histogram_unset_buckets[field_index].as_mut() else {
                 continue;
             };
-            if let Some(bucket_index) = histogram_bucket_index_from_bounds(
+            if let Some(bucket_index) = bucket_index_from_bounds(
                 realtime_usec,
                 self.histogram_start_realtime_usec,
                 self.histogram_bucket_width_usec,
@@ -1661,10 +1573,20 @@ impl FileReader {
         page_time: u64,
     ) -> Result<()> {
         if query.page.contains(page_time)
-            && page_accepts(&result.rows, query.limit, query.direction, page_time)
+            && page_accepts(
+                &result.rows,
+                query.limit,
+                page_direction(query.direction),
+                page_time,
+            )
         {
             let row = self.current_explorer_row(page_time, &mut result.stats, row_payload_mode)?;
-            insert_page_row(&mut result.rows, query.limit, query.direction, row);
+            insert_page_row(
+                &mut result.rows,
+                query.limit,
+                page_direction(query.direction),
+                row,
+            );
         }
         Ok(())
     }
@@ -2503,7 +2425,7 @@ fn indexed_count_histogram_entries(
         if !timestamp_in_range(query, realtime) {
             return Ok(());
         }
-        let Some(bucket_index) = histogram_bucket_index_from_bounds(
+        let Some(bucket_index) = bucket_index_from_bounds(
             realtime,
             histogram_start,
             histogram_bucket_width,
@@ -2552,7 +2474,7 @@ fn indexed_count_histogram_unset_entries(
         if !timestamp_in_range(query, realtime) {
             return Ok(());
         }
-        let Some(bucket_index) = histogram_bucket_index_from_bounds(
+        let Some(bucket_index) = bucket_index_from_bounds(
             realtime,
             histogram_start,
             histogram_bucket_width,
@@ -2851,21 +2773,6 @@ fn classify_unstructured_payload(
     }
 }
 
-fn histogram_bucket_index_from_bounds(
-    realtime_usec: u64,
-    start_realtime_usec: u64,
-    bucket_width_usec: u64,
-    bucket_count: usize,
-) -> Option<usize> {
-    if bucket_count == 0 {
-        return None;
-    }
-    realtime_usec
-        .saturating_sub(start_realtime_usec)
-        .checked_div(bucket_width_usec.max(1))
-        .map(|index| (index as usize).min(bucket_count - 1))
-}
-
 fn validate_query(query: &ExplorerQuery) -> Result<()> {
     if query
         .after_realtime_usec
@@ -3085,12 +2992,25 @@ fn should_stop_when_rows_full(
 
 fn row_candidate_to_keep(query: &ExplorerQuery, rows: &[ExplorerRow], realtime_usec: u64) -> bool {
     query.page.contains(realtime_usec)
-        && page_accepts(rows, query.limit, query.direction, realtime_usec)
+        && page_accepts(
+            rows,
+            query.limit,
+            page_direction(query.direction),
+            realtime_usec,
+        )
+}
+
+/// The direction for the crate that makes the pages.
+fn page_direction(direction: Direction) -> logs_query::Direction {
+    match direction {
+        Direction::Forward => logs_query::Direction::Forward,
+        Direction::Backward => logs_query::Direction::Backward,
+    }
 }
 
 fn row_clock(query: &ExplorerQuery) -> RowClock {
     RowClock::new(
-        query.direction,
+        page_direction(query.direction),
         query.after_realtime_usec,
         query.before_realtime_usec,
         &query.page,
@@ -3113,7 +3033,7 @@ fn add_special_histogram_value(
     let Some(histogram) = histogram else {
         return;
     };
-    let Some(bucket_index) = histogram_bucket_index(histogram, realtime_usec) else {
+    let Some(bucket_index) = histogram.bucket_index(realtime_usec) else {
         return;
     };
     histogram.add(value, bucket_index, count);
@@ -3166,24 +3086,6 @@ fn add_estimated_histogram_range(
         touched = touched.saturating_add(1);
     }
     stats.histogram_updates = stats.histogram_updates.saturating_add(touched);
-}
-
-fn histogram_bucket_index(histogram: &ExplorerHistogram, realtime_usec: u64) -> Option<usize> {
-    let first = histogram.buckets.first()?;
-    let width = first
-        .end_realtime_usec
-        .saturating_sub(first.start_realtime_usec)
-        .max(1);
-    histogram_bucket_index_from_bounds(
-        realtime_usec,
-        first.start_realtime_usec,
-        width,
-        histogram.buckets.len(),
-    )
-}
-
-pub(crate) fn cut_value(value: &[u8], max_length: usize) -> &[u8] {
-    &value[..value.len().min(max_length)]
 }
 
 fn payload_from_parts(field: &[u8], value: &[u8]) -> Vec<u8> {
@@ -3313,21 +3215,6 @@ fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
     })
 }
 
-fn find_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    if haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).position(|window| {
-        window
-            .iter()
-            .zip(needle)
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
-    })
-}
-
 fn timestamp_in_range(query: &ExplorerQuery, timestamp: u64) -> bool {
     if query
         .after_realtime_usec
@@ -3371,66 +3258,11 @@ fn skip_by_commit_time(query: &ExplorerQuery, commit_realtime: u64) -> bool {
 
 fn new_histogram(field: &[u8], query: &ExplorerQuery) -> ExplorerHistogram {
     let (start, end) = histogram_bounds(query);
-    let target_buckets = query.histogram_target_buckets.max(1);
-    let mut width = histogram_bar_width_usec(start, end, target_buckets);
-    let start = histogram_slot_baseline_usec(start, width);
-    let mut end = histogram_slot_baseline_usec(end, width).saturating_add(width);
-    let mut bucket_count = end
-        .saturating_sub(start)
-        .checked_div(width)
-        .unwrap_or(0)
-        .saturating_add(1) as usize;
-    if bucket_count > 1001 {
-        bucket_count = 1001;
-        width = end
-            .saturating_sub(start)
-            .checked_div(1000)
-            .unwrap_or(0)
-            .max(1);
-        end = start.saturating_add(width.saturating_mul(1000));
-    }
-    let mut buckets = Vec::with_capacity(bucket_count);
-    for index in 0..bucket_count {
-        let bucket_start = start.saturating_add(width.saturating_mul(index as u64));
-        let bucket_end = if index + 1 == bucket_count {
-            end.saturating_add(1)
-        } else {
-            bucket_start.saturating_add(width)
-        };
-        buckets.push(ExplorerHistogramBucket {
-            start_realtime_usec: bucket_start,
-            end_realtime_usec: bucket_end,
-        });
-    }
-    ExplorerHistogram {
-        field: field.to_vec(),
-        buckets,
-        values: HashMap::new(),
-    }
+    ExplorerHistogram::new(field, start, end, query.histogram_target_buckets)
 }
 
 pub(crate) fn empty_histogram_for_query(field: &[u8], query: &ExplorerQuery) -> ExplorerHistogram {
     new_histogram(field, query)
-}
-
-fn histogram_bar_width_usec(after: u64, before: u64, target_buckets: usize) -> u64 {
-    const USEC_PER_SEC: u64 = 1_000_000;
-    const VALID_DURATIONS_SECONDS: &[u64] = &[
-        1, 2, 5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 21600, 28800, 43200,
-        86400, 172800, 259200, 432000, 604800, 1209600, 2592000,
-    ];
-    let duration = before.saturating_sub(after);
-    for seconds in VALID_DURATIONS_SECONDS.iter().rev() {
-        let width = seconds.saturating_mul(USEC_PER_SEC);
-        if width != 0 && duration / width >= target_buckets as u64 {
-            return width;
-        }
-    }
-    USEC_PER_SEC
-}
-
-fn histogram_slot_baseline_usec(value: u64, width: u64) -> u64 {
-    value.saturating_sub(value % width.max(1))
 }
 
 fn histogram_bounds(query: &ExplorerQuery) -> (u64, u64) {

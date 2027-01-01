@@ -1,0 +1,14 @@
+[package]
+name = "logs-query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Tables of logs: the protocol of the Functions that show logs, and an engine fed row by row"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

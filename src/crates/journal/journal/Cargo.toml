@@ -13,6 +13,7 @@ workspace = true
 journal-core = { workspace = true }
 journal-registry = { workspace = true }
 journal-log-writer = { workspace = true }
+logs-query = { workspace = true }
 
 # Serialization
 serde = { workspace = true, features = ["derive"] }

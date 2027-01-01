@@ -1,12 +1,12 @@
 //! The `systemd-journal` Function.
 
-use crate::arguments::{self, Arguments};
 use crate::files::{JournalFiles, QueryState};
 use crate::test_cli::FUNCTION_NAME;
 use async_trait::async_trait;
 use journal::netdata::{
     NetdataFunctionProgress, NetdataFunctionRunOptions, NetdataJournalFunction,
 };
+use logs_query::{Words, help_text, parse_words};
 use netdata_plugin_protocol::{FunctionCall, FunctionDeclaration, FunctionResult, HttpAccess};
 use netdata_plugin_rt::{CallDeadline, FunctionCallContext, ProgressState, ResultHandler};
 use serde_json::{Value, json};
@@ -19,12 +19,14 @@ pub(crate) const DEFAULT_TIMEOUT_SECONDS: u32 = 60;
 /// More calls than this wait for their turn.
 pub(crate) const MAX_CONCURRENT_QUERIES: usize = 5;
 
+const DESCRIPTION: &str = "View, search and analyze systemd journal entries.";
+
 pub(crate) fn declaration() -> FunctionDeclaration {
     FunctionDeclaration {
         global: true,
         name: FUNCTION_NAME.to_string(),
         timeout: DEFAULT_TIMEOUT_SECONDS,
-        help: "View, search and analyze systemd journal entries.".to_string(),
+        help: DESCRIPTION.to_string(),
         tags: Some("logs".to_string()),
         access: Some(HttpAccess::SIGNED_ID | HttpAccess::SAME_SPACE | HttpAccess::SENSITIVE_DATA),
         priority: Some(100),
@@ -103,16 +105,29 @@ fn parse_request(call: &FunctionCall) -> Result<Value, Response> {
     match &call.payload {
         Some(payload) => serde_json::from_slice(payload)
             .map_err(|err| error_response(400, &format!("cannot parse the payload: {err}"))),
-        None => match arguments::parse(&call.args) {
-            Arguments::Request(request) => Ok(request),
-            Arguments::Help => Err(Response {
+        None => match parse_words(&call.args) {
+            Words::Request(request) => Ok(request),
+            Words::Help => Err(Response {
                 status: 200,
                 format: "text/plain",
                 expires: unix_now() + 3600,
-                body: arguments::HELP.as_bytes().to_vec(),
+                body: help().into_bytes(),
             }),
         },
     }
+}
+
+fn help() -> String {
+    const SLICE: &str =
+        "      When it is turned on, the plugin uses the indexes of the journal files.
+      When it is off, the plugin reads all entries.
+";
+    help_text(
+        "systemd-journal.plugin",
+        FUNCTION_NAME,
+        DESCRIPTION,
+        Some(SLICE),
+    )
 }
 
 fn run(

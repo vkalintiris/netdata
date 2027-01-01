@@ -1,51 +1,42 @@
 use crate::directory::is_journal_file_name;
 use crate::explorer::{
-    ExplorerSamplingState, cut_value, empty_histogram_for_query, histogram_bucket_count_for_query,
+    ExplorerSamplingState, empty_histogram_for_query, histogram_bucket_count_for_query,
 };
 use crate::{
-    Direction, ExplorerControl, ExplorerFieldMode, ExplorerFilter, ExplorerFtsPattern,
-    ExplorerHistogram, ExplorerPage, ExplorerProgress, ExplorerQuery, ExplorerResult, ExplorerRow,
-    ExplorerSampling, ExplorerStats, ExplorerStopReason, ExplorerStrategy, FileHeader, FileReader,
-    ReaderOptions, Result, SdkError,
+    ExplorerControl, ExplorerFieldMode, ExplorerProgress, ExplorerQuery, ExplorerResult,
+    ExplorerRow, ExplorerSampling, ExplorerStats, ExplorerStopReason, ExplorerStrategy, FileHeader,
+    FileReader, ReaderOptions, Result, SdkError,
 };
 use chrono::{DateTime, Utc};
-use serde_json::{Map, Value, json};
+use logs_query::{
+    ALL_SOURCES, Answer, AnswerDetails, ColumnStyle, Columns, Direction, FULL_PAGE_CHECK_ROWS,
+    Facets, Fields, Found, HISTOGRAM_SLOTS, Histogram, Items, LogsFunction, MAX_VALUE_LENGTH,
+    Message, NoteStatus, OptionOrder, PageCounter, PageCounts, Presentation, Request, SearchTerm,
+    SourceChoices, SourceFacts, TableRow, UNSET_VALUE, add_facet_count, cut_value, info_answer,
+    last_value,
+};
+use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 #[cfg(unix)]
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-mod response;
+pub use logs_query::{Answer as NetdataFunctionResponse, Scope as DisplayScope};
 
-pub use response::NetdataFunctionResponse;
-use response::{HistogramChart, HistogramDimension};
-
-const UNSET_VALUE: &[u8] = b"-";
 const DEFAULT_FUNCTION_HELP: &str = "View, search and analyze systemd journal entries.";
 const DEFAULT_FUNCTION_NAME: &str = "systemd-journal";
 const DEFAULT_SOURCE_SELECTOR_NAME: &str = "Journal Sources";
 const DEFAULT_SOURCE_SELECTOR_HELP: &str = "Select the logs source to query";
-const DEFAULT_ITEMS_TO_RETURN: usize = 200;
-const DEFAULT_TIME_WINDOW_SECONDS: i64 = 3600;
-const DEFAULT_ITEMS_SAMPLING: u64 = 1_000_000;
-const DATA_ONLY_CHECK_EVERY_ROWS: u64 = 128;
-const API_RELATIVE_TIME_MAX_SECONDS: i64 = 3 * 365 * 86_400;
-const MIN_MICROSECOND_TIMESTAMP: i64 = 1_000_000_000_000;
-const NETDATA_MISSING_AFTER_RELATIVE_SECONDS: i64 = 600;
-const DEFAULT_HISTOGRAM_BUCKETS: usize = 150;
 const EFFECTIVELY_DISABLED_TIMEOUT_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 const NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC: u64 = 5_000_000;
 const NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC: u64 = 2 * 60 * 1_000_000;
-const NETDATA_EMPTY_STRING_FACET_HASH_ID: &str = "CzGfAU2z3TC";
-const NETDATA_UNAVAILABLE_FIELD_LABEL: &str = "[unavailable field]";
-const NETDATA_FACET_MAX_VALUE_LENGTH: usize = 8192;
 const NETDATA_MAX_DIRECTORY_SCAN_DEPTH: usize = 64;
 const NETDATA_MAX_DIRECTORY_SCAN_COUNT: usize = 8192;
-const SOURCE_TYPE_ALL: u64 = 1 << 0;
+const SOURCE_TYPE_ALL: u64 = ALL_SOURCES;
 const SOURCE_TYPE_LOCAL_ALL: u64 = 1 << 1;
 const SOURCE_TYPE_REMOTE_ALL: u64 = 1 << 2;
 const SOURCE_TYPE_LOCAL_SYSTEM: u64 = 1 << 3;
@@ -61,23 +52,15 @@ pub const NETDATA_SOURCE_TYPE_LOCAL_USER: u64 = SOURCE_TYPE_LOCAL_USER;
 pub const NETDATA_SOURCE_TYPE_LOCAL_NAMESPACE: u64 = SOURCE_TYPE_LOCAL_NAMESPACE;
 pub const NETDATA_SOURCE_TYPE_LOCAL_OTHER: u64 = SOURCE_TYPE_LOCAL_OTHER;
 
-const NETDATA_ACCEPTED_PARAMS: &[&str] = &[
-    "info",
-    "__logs_sources",
-    "after",
-    "before",
-    "anchor",
-    "direction",
-    "last",
-    "query",
-    "facets",
-    "histogram",
-    "if_modified_since",
-    "data_only",
-    "delta",
-    "tail",
-    "sampling",
-    "slice",
+/// The groups that sources are selected by, in the order in which they are listed.
+const SOURCE_GROUPS: &[(&str, u64)] = &[
+    ("all", SOURCE_TYPE_ALL),
+    ("all-local-logs", SOURCE_TYPE_LOCAL_ALL),
+    ("all-local-namespaces", SOURCE_TYPE_LOCAL_NAMESPACE),
+    ("all-local-system-logs", SOURCE_TYPE_LOCAL_SYSTEM),
+    ("all-local-user-logs", SOURCE_TYPE_LOCAL_USER),
+    ("all-remote-systems", SOURCE_TYPE_REMOTE_ALL),
+    ("all-uncategorized", SOURCE_TYPE_LOCAL_OTHER),
 ];
 
 const SYSTEMD_DEFAULT_VIEW_KEYS: &[&str] = &[
@@ -201,6 +184,25 @@ impl NetdataFunctionConfig {
     }
 }
 
+impl NetdataFunctionConfig {
+    fn logs_function(&self) -> LogsFunction {
+        LogsFunction {
+            help: self.function_help.clone(),
+            source_selector_name: self.source_selector_name.clone(),
+            source_selector_help: self.source_selector_help.clone(),
+            source_noun: ("files", "files"),
+            source_groups: SOURCE_GROUPS,
+            default_facets: self.default_facets.clone(),
+            default_columns: self.default_view_keys.clone(),
+            default_histogram: self.default_histogram.clone(),
+            has_slice: true,
+            filter_value: normalize_filter_value,
+            check_field: check_field_name,
+            unreadable: "Failed to open systemd journal file.",
+        }
+    }
+}
+
 impl Default for NetdataFunctionConfig {
     fn default() -> Self {
         Self::systemd_journal()
@@ -214,13 +216,6 @@ pub struct DisplayContext {
     boot_first_realtime: BTreeMap<Vec<u8>, u64>,
     uid_display_cache: RefCell<BTreeMap<String, String>>,
     gid_display_cache: RefCell<BTreeMap<String, String>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum DisplayScope {
-    Data,
-    Facet,
-    Histogram,
 }
 
 pub trait NetdataFunctionProfile {
@@ -241,11 +236,49 @@ pub trait NetdataFunctionProfile {
         }
     }
 
-    fn row_options(&self, fields: &BTreeMap<String, Vec<Vec<u8>>>) -> Value {
+    fn row_options(&self, fields: &Fields) -> Value {
         if let Some(priority) = last_value(fields, "PRIORITY") {
             return json!({ "severity": priority_to_row_severity(priority) });
         }
         json!({ "severity": "normal" })
+    }
+}
+
+/// How a profile shows journal entries, with what it has to know about the host.
+struct JournalPresentation<'a, P> {
+    profile: &'a P,
+    context: DisplayContext,
+}
+
+impl<P: NetdataFunctionProfile> Presentation for JournalPresentation<'_, P> {
+    fn column(&self, field: &str) -> ColumnStyle {
+        ColumnStyle {
+            visible: matches!(field, "_HOSTNAME" | "ND_JOURNAL_PROCESS" | "MESSAGE"),
+            is_facet: systemd_column_is_facet(field),
+            full_width: field == "MESSAGE",
+            expanded_filter: matches!(field, "PRIORITY" | "SYSLOG_FACILITY" | "MESSAGE_ID"),
+            is_xml: false,
+        }
+    }
+
+    fn value(&self, scope: DisplayScope, field: &str, value: &[u8]) -> Value {
+        self.profile
+            .field_display_value(&self.context, scope, field, value)
+    }
+
+    fn option_name(&self, field: &str, value: &[u8]) -> String {
+        self.profile.facet_option_name(&self.context, field, value)
+    }
+
+    fn option_order(&self, field: &str) -> OptionOrder {
+        match field {
+            "MESSAGE_ID" | "_BOOT_ID" | "SYSLOG_FACILITY" => OptionOrder::Name,
+            _ => OptionOrder::Value,
+        }
+    }
+
+    fn row_options(&self, fields: &Fields) -> Value {
+        self.profile.row_options(fields)
     }
 }
 
@@ -454,13 +487,14 @@ where
         request: &Value,
         options: &mut NetdataFunctionRunOptions<'_>,
     ) -> Result<NetdataFunctionResponse> {
-        let request = match NetdataRequest::parse(request, &self.config) {
+        let function = self.config.logs_function();
+        let request = match Request::parse(request, &function) {
             Ok(request) => request,
-            Err(message) => return Ok(netdata_function_error(400, &message)),
+            Err(message) => return Ok(Answer::error(400, &message)),
         };
         let paths = collection.files;
         if request.info {
-            return Ok(self.info_response(request.echo, &paths, options));
+            return Ok(self.info_response(&function, request.echo, &paths, options));
         }
         let annotation_paths = paths.clone();
 
@@ -477,7 +511,7 @@ where
         let mut combined = self.explore_files(&selected.files, &request, deadline, options)?;
         combined.skipped_files = combined.skipped_files.saturating_add(collection.skipped);
         combined.file_errors.extend(collection.errors);
-        if let Some(response) = unusable_result_response(&request, &combined) {
+        if let Some(response) = unusable_result_response(&function, &request, &combined) {
             return Ok(response);
         }
         // The dashboard also lists the values that no selected entry has.
@@ -488,7 +522,7 @@ where
             );
             combined.add_zero_count_selected_filter_values(&request);
         }
-        Ok(self.query_response(request, &annotation_paths, combined, options))
+        Ok(self.query_response(&function, &request, &annotation_paths, combined, options))
     }
 
     pub fn run_directory_request_bytes(
@@ -518,17 +552,18 @@ where
     fn explore_files(
         &self,
         files: &[SelectedJournalFile],
-        request: &NetdataRequest,
+        request: &Request,
         deadline: Option<&dyn Fn() -> Instant>,
         options: &mut NetdataFunctionRunOptions<'_>,
     ) -> Result<CombinedResult> {
-        let query = request.to_explorer_query(
+        let query = explorer_query(
+            request,
             files.len() as u64,
             None,
             NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
         );
         let mut combined = CombinedResult::default();
-        let page_window = RefCell::new(NetdataPageWindow::for_request(request));
+        let page_window = RefCell::new(PageCounter::for_request(request));
         combined.sampling_enabled = query.sampling.is_some();
         let mut sampling_state =
             ExplorerSamplingState::for_query(&query, histogram_bucket_count_for_query(&query));
@@ -550,7 +585,7 @@ where
             else {
                 continue;
             };
-            let query = request.file_query(files.len(), reader.header(), &file.order);
+            let query = file_query(request, files.len(), reader.header(), &file.order);
             collect_column_fields_for_file(&mut reader, request, path, &mut combined);
             let explored = self.explore_single_file(
                 &mut reader,
@@ -593,7 +628,6 @@ where
                 options,
                 request,
                 file,
-                &query,
                 result,
                 stop_reason,
                 &mut combined,
@@ -605,7 +639,7 @@ where
             }
         }
         combined.expand_row_payloads(self.config.reader_options);
-        combined.page_counters = Some(page_window.into_inner().counters());
+        combined.page_counters = page_window.into_inner().counters();
         Ok(combined)
     }
 
@@ -631,12 +665,12 @@ where
     fn explore_single_file(
         &self,
         reader: &mut FileReader,
-        request: &NetdataRequest,
+        request: &Request,
         query: &ExplorerQuery,
         deadline: Option<&dyn Fn() -> Instant>,
         options: &mut NetdataFunctionRunOptions<'_>,
         combined: &CombinedResult,
-        page_window: &RefCell<NetdataPageWindow>,
+        page_window: &RefCell<PageCounter>,
         sampling_state: Option<&mut ExplorerSamplingState>,
         progress: ProgressContext,
         realtime_delta_usec: u64,
@@ -680,799 +714,123 @@ where
 
     fn info_response(
         &self,
+        function: &LogsFunction,
         echo: Value,
         paths: &[PathBuf],
         options: &NetdataFunctionRunOptions<'_>,
     ) -> NetdataFunctionResponse {
-        response_of(json!({
-            "_request": echo,
-            "versions": { "sources": sources_version(options) },
-            "v": 3,
-            "accepted_params": self.accepted_params_from_fields(&[]),
-            "required_params": self.required_source_params(paths, options),
-            "show_ids": true,
-            "has_history": true,
-            "pagination": {
-                "enabled": true,
-                "key": "anchor",
-                "column": "timestamp",
-                "units": "timestamp_usec",
-            },
-            "status": 200,
-            "type": "table",
-            "help": self.config.function_help.as_str(),
-        }))
-    }
-
-    fn query_response(
-        &self,
-        request: NetdataRequest,
-        annotation_paths: &[PathBuf],
-        mut combined: CombinedResult,
-        options: &NetdataFunctionRunOptions<'_>,
-    ) -> NetdataFunctionResponse {
-        let artifacts =
-            self.query_response_artifacts(&request, annotation_paths, &mut combined, options);
-        let mut response = base_query_response(&request, &combined, options);
-        self.add_query_response_metadata(&mut response, &request, &combined, artifacts);
-        response
-    }
-
-    fn query_response_artifacts(
-        &self,
-        request: &NetdataRequest,
-        annotation_paths: &[PathBuf],
-        combined: &mut CombinedResult,
-        options: &NetdataFunctionRunOptions<'_>,
-    ) -> QueryResponseArtifacts {
-        let reportable_facet_fields = self.reportable_facet_fields(request, combined);
-        let reportable_facet_field_names = string_fields(&reportable_facet_fields);
-        let columns = self.build_columns(
-            &request,
-            &reportable_facet_fields,
-            &combined.rows,
-            &combined.facets,
-            &combined.column_fields,
-        );
-        let boot_ids = response_boot_ids(
-            &columns.order,
-            &combined.rows,
-            &combined.facets,
-            combined.histogram.as_ref(),
-        );
-        let context = DisplayContext {
-            boot_first_realtime: boots_first_realtime(
-                annotation_paths,
-                self.config.reader_options,
-                boot_ids,
-                options.state.as_deref(),
-            ),
-            user_names: options
-                .state
-                .as_deref()
-                .map(|state| state.user_names())
-                .unwrap_or_default(),
-            group_names: options
-                .state
-                .as_deref()
-                .map(|state| state.group_names())
-                .unwrap_or_default(),
-            ..DisplayContext::default()
-        };
-        let data =
-            self.build_data_rows(&context, &columns.order, &combined.rows, request.direction);
-        let facets = self.build_facets(&context, &reportable_facet_fields, &combined.facets);
-        let histogram = self.query_histogram_artifact(request, combined, &context);
-        let message = query_message(
-            combined.timed_out,
-            combined.partial && !combined.timed_out,
-            options
-                .state
-                .as_deref()
-                .is_none_or(|state| state.is_scan_complete()),
-            &combined.stats,
-        );
-        let items = response_items(request, combined, data.len() as u64);
-        QueryResponseArtifacts {
-            reportable_facet_field_names,
-            columns,
-            data,
-            facets,
-            histogram,
-            message,
-            items,
-        }
-    }
-
-    fn add_query_response_metadata(
-        &self,
-        response: &mut NetdataFunctionResponse,
-        request: &NetdataRequest,
-        combined: &CombinedResult,
-        artifacts: QueryResponseArtifacts,
-    ) {
-        let object = &mut response.members;
-        if !request.data_only {
-            self.add_full_query_response_metadata(object, request, combined, &artifacts);
-        } else if request.histogram.is_some() {
-            object.insert(
-                "available_histograms".to_string(),
-                self.available_histograms(request, combined),
-            );
-        }
-        add_last_modified_if_needed(object, request, combined);
-        add_sampling_if_needed(object, combined);
-        // Moved, because the rows can take many megabytes.
-        object.insert("columns".to_string(), Value::Object(artifacts.columns.map));
-        object.insert("data".to_string(), Value::Array(artifacts.data));
-        if !request.data_only || request.delta {
-            let (facets_key, histogram_key, items_key) = response_analysis_keys(request.data_only);
-            object.insert(facets_key.to_string(), artifacts.facets);
-            object.insert(items_key.to_string(), artifacts.items);
-            match artifacts.histogram {
-                Some(histogram) => response.histogram = Some((histogram_key, histogram)),
-                None => {
-                    object.insert(histogram_key.to_string(), Value::Null);
-                }
-            }
-        }
-    }
-
-    /// Takes the histogram out of the result.
-    fn query_histogram_artifact(
-        &self,
-        request: &NetdataRequest,
-        combined: &mut CombinedResult,
-        context: &DisplayContext,
-    ) -> Option<HistogramChart> {
-        let histogram = match combined.histogram.take() {
-            Some(histogram) => histogram,
-            None => {
-                let histogram_field = request.histogram.as_ref()?;
-                if request.data_only && !request.delta {
-                    return None;
-                }
-                let query = request.to_explorer_query(
-                    combined.matched_files,
-                    None,
-                    NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
-                );
-                empty_histogram_for_query(histogram_field.as_bytes(), &query)
-            }
-        };
-        let known_values = combined.facets.get(histogram.field.as_slice());
-        Some(self.build_histogram(context, histogram, known_values))
-    }
-
-    fn add_full_query_response_metadata(
-        &self,
-        object: &mut Map<String, Value>,
-        request: &NetdataRequest,
-        combined: &CombinedResult,
-        artifacts: &QueryResponseArtifacts,
-    ) {
-        object.insert("message".to_string(), artifacts.message.clone());
-        object.insert("update_every".to_string(), Value::from(1));
-        object.insert(
-            "help".to_string(),
-            Value::from(self.config.function_help.as_str()),
-        );
-        object.insert(
-            "accepted_params".to_string(),
-            self.accepted_params_from_fields(&artifacts.reportable_facet_field_names),
-        );
-        object.insert("default_sort_column".to_string(), Value::from("timestamp"));
-        object.insert("default_charts".to_string(), Value::Array(Vec::new()));
-        object.insert(
-            "available_histograms".to_string(),
-            self.available_histograms(request, combined),
-        );
-    }
-
-    fn build_columns(
-        &self,
-        request: &NetdataRequest,
-        reportable_facet_fields: &[Vec<u8>],
-        rows: &[LocatedRow],
-        facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
-        column_fields: &BTreeSet<String>,
-    ) -> Columns {
-        let mut order = vec!["timestamp".to_string(), "rowOptions".to_string()];
-        // What the user asked for comes first.
-        if request.facets_are_requested {
-            push_unique_many(&mut order, &string_fields(reportable_facet_fields));
-        }
-        push_unique_many(&mut order, &self.config.default_view_keys);
-        push_unique_many(&mut order, &string_fields(reportable_facet_fields));
-        if let Some(histogram) = &request.histogram {
-            push_unique(&mut order, histogram);
-        }
-        for field in column_fields {
-            push_unique(&mut order, field);
-        }
-
-        for (field, values) in facets {
-            if !facet_group_is_reportable(values) {
-                continue;
-            }
-            push_unique(&mut order, &String::from_utf8_lossy(field));
-        }
-        for row in rows {
-            let fields = row_fields(row);
-            for field in fields.keys() {
-                push_unique(&mut order, field);
-            }
-        }
-
-        let mut map = Map::new();
-        for (index, key) in order.iter().enumerate() {
-            map.insert(key.clone(), column_metadata(key, index));
-        }
-        Columns { order, map }
-    }
-
-    fn build_data_rows(
-        &self,
-        context: &DisplayContext,
-        column_order: &[String],
-        rows: &[LocatedRow],
-        direction: Direction,
-    ) -> Vec<Value> {
-        let row_iter: Box<dyn Iterator<Item = &LocatedRow> + '_> = match direction {
-            Direction::Forward => Box::new(rows.iter().rev()),
-            Direction::Backward => Box::new(rows.iter()),
-        };
-        row_iter
-            .map(|located| {
-                let fields = row_fields(located);
-                let mut row = Vec::with_capacity(column_order.len());
-                for column in column_order {
-                    let value = match column.as_str() {
-                        "timestamp" => Value::from(located.row.realtime_usec),
-                        "rowOptions" => self.profile.row_options(&fields),
-                        field => last_value(&fields, field)
-                            .map(|value| {
-                                self.profile.field_display_value(
-                                    context,
-                                    DisplayScope::Data,
-                                    field,
-                                    value,
-                                )
-                            })
-                            .unwrap_or(Value::Null),
-                    };
-                    row.push(value);
-                }
-                Value::Array(row)
-            })
-            .collect()
-    }
-
-    fn build_facets(
-        &self,
-        context: &DisplayContext,
-        requested: &[Vec<u8>],
-        facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
-    ) -> Value {
-        let mut out = Vec::new();
-        let order_by_field = display_order(&string_fields(requested));
-        for field in requested {
-            let values = facets.get(field);
-            let field_name = String::from_utf8_lossy(field).into_owned();
-            let mut options: Vec<_> = values
-                .into_iter()
-                .flat_map(|values| values.iter())
-                .filter(|(value, count)| {
-                    (!value.is_empty() && value.as_slice() != UNSET_VALUE)
-                        || (**count == 0 && value.is_empty())
-                })
-                .map(|(value, count)| {
-                    if *count == 0 && value.is_empty() {
-                        return json!({
-                            "id": NETDATA_EMPTY_STRING_FACET_HASH_ID,
-                            "name": NETDATA_UNAVAILABLE_FIELD_LABEL,
-                            "count": count,
-                        });
-                    }
-                    json!({
-                        "id": String::from_utf8_lossy(value).into_owned(),
-                        "name": self.profile.facet_option_name(context, &field_name, value),
-                        "count": count,
-                    })
-                })
-                .collect();
-            sort_facet_options(&field_name, &mut options);
-            for (idx, option) in options.iter_mut().enumerate() {
-                if let Some(object) = option.as_object_mut() {
-                    object.insert("order".to_string(), Value::from((idx + 1) as u64));
-                }
-            }
-            out.push(json!({
-                "id": &field_name,
-                "name": &field_name,
-                "order": order_by_field.get(&field_name).copied().unwrap_or(0),
-                "options": options,
-            }));
-        }
-        Value::Array(out)
-    }
-
-    fn build_histogram(
-        &self,
-        context: &DisplayContext,
-        histogram: ExplorerHistogram,
-        known_values: Option<&BTreeMap<Vec<u8>, u64>>,
-    ) -> HistogramChart {
-        let field = String::from_utf8_lossy(&histogram.field).into_owned();
-        let update_every = histogram_update_every_seconds(&histogram);
-        let window = (
-            histogram_after_seconds(&histogram),
-            histogram_before_seconds(&histogram),
-        );
-        let slots = histogram
-            .buckets
-            .iter()
-            .map(|bucket| bucket.start_realtime_usec / 1000)
-            .collect();
-        let mut values: BTreeMap<Vec<u8>, Option<Vec<u64>>> = histogram
-            .values
-            .into_iter()
-            .map(|(value, counts)| (value, Some(counts)))
-            .collect();
-        for value in known_values.into_iter().flat_map(BTreeMap::keys) {
-            if !value.is_empty() && value.as_slice() != UNSET_VALUE && !values.contains_key(value) {
-                values.insert(value.clone(), None);
-            }
-        }
-        let dimensions = values
-            .into_iter()
-            .map(|(value, counts)| {
-                let name = match self.profile.field_display_value(
-                    context,
-                    DisplayScope::Histogram,
-                    &field,
-                    &value,
-                ) {
-                    Value::String(name) => name,
-                    other => other.to_string(),
-                };
-                HistogramDimension::new(string_from_utf8_lossy(value), name, counts)
-            })
-            .collect();
-        HistogramChart::new(field, slots, update_every, window, dimensions)
-    }
-
-    fn accepted_params_from_fields(&self, fields: &[String]) -> Value {
-        NETDATA_ACCEPTED_PARAMS
-            .iter()
-            .copied()
-            .chain(fields.iter().map(String::as_str))
-            .map(|field| Value::String(field.to_string()))
-            .collect()
-    }
-
-    fn required_source_params(
-        &self,
-        paths: &[PathBuf],
-        options: &NetdataFunctionRunOptions<'_>,
-    ) -> Value {
-        let mut all = JournalSourceSummary::default();
-        let mut local = JournalSourceSummary::default();
-        let mut local_namespaces = JournalSourceSummary::default();
-        let mut local_system = JournalSourceSummary::default();
-        let mut local_user = JournalSourceSummary::default();
-        let mut remote = JournalSourceSummary::default();
-        let mut other = JournalSourceSummary::default();
-        let mut exact = BTreeMap::<String, JournalSourceSummary>::new();
-
+        let mut choices = SourceChoices::new(function.source_groups);
         for path in paths {
             let metadata = file_metadata(options, path);
+            let Some(facts) = source_facts(path, self.config.reader_options, metadata.as_ref())
+            else {
+                continue;
+            };
             let source_type = metadata
                 .as_ref()
                 .and_then(|metadata| metadata.source_type)
                 .unwrap_or_else(|| journal_file_source_type(path));
-            all.add_path(path, self.config.reader_options, metadata.as_ref());
-            if source_type & SOURCE_TYPE_LOCAL_ALL != 0 {
-                local.add_path(path, self.config.reader_options, metadata.as_ref());
-            }
-            if source_type & SOURCE_TYPE_LOCAL_NAMESPACE != 0 {
-                local_namespaces.add_path(path, self.config.reader_options, metadata.as_ref());
-            }
-            if source_type & SOURCE_TYPE_LOCAL_SYSTEM != 0 {
-                local_system.add_path(path, self.config.reader_options, metadata.as_ref());
-            }
-            if source_type & SOURCE_TYPE_LOCAL_USER != 0 {
-                local_user.add_path(path, self.config.reader_options, metadata.as_ref());
-            }
-            if source_type & SOURCE_TYPE_REMOTE_ALL != 0 {
-                remote.add_path(path, self.config.reader_options, metadata.as_ref());
-            }
-            if source_type & SOURCE_TYPE_LOCAL_OTHER != 0 {
-                other.add_path(path, self.config.reader_options, metadata.as_ref());
-            }
             let source_name = metadata
                 .as_ref()
-                .and_then(|metadata| metadata.source_name.as_deref().map(str::to_owned))
+                .and_then(|metadata| metadata.source_name.clone())
                 .or_else(|| journal_file_exact_source_name(path));
-            if let Some(source_name) = source_name {
-                exact.entry(source_name).or_default().add_path(
-                    path,
-                    self.config.reader_options,
-                    metadata.as_ref(),
-                );
-            }
+            choices.add(source_type, source_name.as_deref(), &facts);
         }
-
-        let mut source_options = Vec::new();
-        push_source_option(&mut source_options, "all", &all);
-        push_source_option(&mut source_options, "all-local-logs", &local);
-        push_source_option(
-            &mut source_options,
-            "all-local-namespaces",
-            &local_namespaces,
-        );
-        push_source_option(&mut source_options, "all-local-system-logs", &local_system);
-        push_source_option(&mut source_options, "all-local-user-logs", &local_user);
-        push_source_option(&mut source_options, "all-remote-systems", &remote);
-        push_source_option(&mut source_options, "all-uncategorized", &other);
-        for (name, summary) in exact {
-            push_source_option(&mut source_options, &name, &summary);
-        }
-
-        json!([{
-            "id": "__logs_sources",
-            "name": self.config.source_selector_name.as_str(),
-            "help": self.config.source_selector_help.as_str(),
-            "type": "multiselect",
-            "options": source_options,
-        }])
+        let sources = choices.options(function.source_noun);
+        info_answer(function, echo, sources_version(options), sources)
     }
 
-    /// The facets a request names are all reported. Without any, a default facet is reported when
-    /// the view always has it, or when the journals have the field.
-    fn reportable_facet_fields(
+    fn query_response(
         &self,
-        request: &NetdataRequest,
-        combined: &CombinedResult,
-    ) -> Vec<Vec<u8>> {
-        let is_known = |field: &[u8]| {
-            let Ok(name) = std::str::from_utf8(field) else {
-                return false;
-            };
-            self.config.default_view_keys.iter().any(|key| key == name)
-                || combined.column_fields.contains(name)
-                || combined
-                    .facets
-                    .get(field)
-                    .is_some_and(facet_group_is_reportable)
+        function: &LogsFunction,
+        request: &Request,
+        annotation_paths: &[PathBuf],
+        mut combined: CombinedResult,
+        options: &NetdataFunctionRunOptions<'_>,
+    ) -> NetdataFunctionResponse {
+        let histogram = query_histogram(request, &mut combined);
+        let found = Found {
+            request,
+            function,
+            rows: &combined.rows,
+            facets: &combined.facets,
+            fields: &combined.column_fields,
         };
-        let mut fields: Vec<Vec<u8>> = Vec::new();
-        for field in &request.facets {
-            if !fields.contains(field) && (request.facets_are_requested || is_known(field)) {
-                fields.push(field.clone());
-            }
-        }
-        fields
-    }
-
-    fn available_histograms(&self, request: &NetdataRequest, combined: &CombinedResult) -> Value {
-        let mut fields = string_fields(&self.reportable_facet_fields(request, combined));
-        if request.data_only {
-            if let Some(histogram) = &request.histogram {
-                push_unique(&mut fields, histogram);
-            }
-        }
-        let order_by_field = display_order(&fields);
-
-        fields
-            .into_iter()
-            .map(|field| {
-                let order = order_by_field.get(&field).copied().unwrap_or(0);
+        let mut presentation = JournalPresentation {
+            profile: &self.profile,
+            context: DisplayContext::default(),
+        };
+        let columns = found.columns(&presentation);
+        let boot_ids = response_boot_ids(
+            &columns,
+            &combined.rows,
+            &combined.facets,
+            histogram.as_ref(),
+        );
+        let state = options.state.as_deref();
+        presentation.context = DisplayContext {
+            boot_first_realtime: boots_first_realtime(
+                annotation_paths,
+                self.config.reader_options,
+                boot_ids,
+                state,
+            ),
+            user_names: state.map(|state| state.user_names()).unwrap_or_default(),
+            group_names: state.map(|state| state.group_names()).unwrap_or_default(),
+            ..DisplayContext::default()
+        };
+        let stats = &combined.stats;
+        let details = AnswerDetails {
+            sources_version: sources_version(options),
+            source_reports: ("_journal_files", std::mem::take(&mut combined.file_reports)),
+            stats: json!({
+                "files_read": combined.matched_files,
+                "files_skipped": combined.skipped_files,
+                "file_errors": &combined.file_errors,
+                "sdk_explorer": stats,
+            }),
+            is_partial: combined.partial,
+            message: query_message(
+                combined.timed_out,
+                combined.partial && !combined.timed_out,
+                state.is_none_or(|state| state.is_scan_complete()),
+                stats,
+            ),
+            last_modified_usec: stats.last_realtime_usec,
+            sampling: combined.sampling_enabled.then(|| {
                 json!({
-                    "id": field,
-                    "name": field,
-                    "order": order,
+                    "sampled": stats.sampling_sampled,
+                    "unsampled": stats.sampling_unsampled,
+                    "estimated": stats.sampling_estimated,
                 })
-            })
-            .collect()
-    }
-}
-
-/// Copies only when the bytes are not UTF-8.
-fn string_from_utf8_lossy(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes)
-        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
-}
-
-fn histogram_after_seconds(histogram: &ExplorerHistogram) -> u64 {
-    histogram
-        .buckets
-        .first()
-        .map(|bucket| bucket.start_realtime_usec / 1_000_000)
-        .unwrap_or(0)
-}
-
-fn histogram_before_seconds(histogram: &ExplorerHistogram) -> u64 {
-    histogram
-        .buckets
-        .last()
-        .map(|bucket| bucket.end_realtime_usec / 1_000_000)
-        .unwrap_or(0)
-}
-
-fn now_unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-#[derive(Debug, Clone)]
-struct NetdataRequest {
-    info: bool,
-    echo: Value,
-    after_realtime_usec: Option<u64>,
-    before_realtime_usec: Option<u64>,
-    if_modified_since_usec: u64,
-    anchor: Option<u64>,
-    direction: Direction,
-    limit: usize,
-    slice: bool,
-    data_only: bool,
-    delta: bool,
-    tail: bool,
-    sampling: u64,
-    source_type: u64,
-    exact_sources: Vec<String>,
-    filters: Vec<ExplorerFilter>,
-    facets: Vec<Vec<u8>>,
-    /// False when `facets` are the defaults of the function.
-    facets_are_requested: bool,
-    histogram: Option<String>,
-    fts_terms: Vec<ExplorerFtsPattern>,
-    fts_patterns: Vec<Vec<u8>>,
-    fts_negative_patterns: Vec<Vec<u8>>,
-}
-
-impl NetdataRequest {
-    /// The error is a message for the client.
-    fn parse(value: &Value, config: &NetdataFunctionConfig) -> std::result::Result<Self, String> {
-        let object = value
-            .as_object()
-            .ok_or("the request payload is not a JSON object")?;
-        let object = &typed_request_members(object)?;
-        let now_seconds = unix_now_seconds();
-        let info = get_bool(object, "info").unwrap_or(false);
-        let after = get_i64(object, "after");
-        let before = get_i64(object, "before");
-        let (after_realtime_usec, before_realtime_usec) =
-            normalize_time_window(now_seconds, after, before);
-        let direction = request_direction(object);
-        let if_modified_since_usec = get_u64(object, "if_modified_since").unwrap_or_default();
-        let data_only = get_bool(object, "data_only").unwrap_or(false);
-        let delta = request_delta(data_only, object);
-        let tail = request_tail(data_only, if_modified_since_usec, object);
-        // `slice: false` asks for a query that reads all entries: nothing is sampled, and the facet
-        // of a filtered field also counts the values that the filter leaves out.
-        let slice = get_bool(object, "slice").unwrap_or(true);
-        let sampling = get_u64(object, "sampling").unwrap_or(DEFAULT_ITEMS_SAMPLING);
-        let (anchor, direction) = request_anchor_and_direction(
-            object,
-            tail,
-            direction,
-            after_realtime_usec,
-            before_realtime_usec,
-        );
-        let requested_limit = request_limit(object);
-        let limit = requested_limit.max(2);
-        let requested_facets = parse_string_array(object.get("facets"));
-        let requested_histogram = request_histogram(object);
-        let histogram = request_histogram_or_default(&requested_histogram, config);
-        let requested_query = request_query(object);
-        let (fts_terms, fts_patterns, fts_negative_patterns) = requested_query
-            .as_deref()
-            .map(parse_fts_query_patterns)
-            .unwrap_or_default();
-        let source_selection = parse_source_selection(object.get("selections"));
-        let filters = parse_filters(object.get("selections"));
-        let facets = request_facets(&requested_facets, &filters, config);
-        let field_names = facets
-            .iter()
-            .map(Vec::as_slice)
-            .chain(histogram.iter().map(String::as_bytes));
-        for name in field_names {
-            if name.is_empty() || name.contains(&b'=') {
-                let name = String::from_utf8_lossy(name);
-                return Err(format!("'{name}' is not a journal field name"));
-            }
-        }
-
-        let echo_input = RequestEchoInput {
-            info,
-            after_realtime_usec,
-            before_realtime_usec,
-            if_modified_since_usec,
-            anchor,
-            direction,
-            limit: requested_limit,
-            slice,
-            data_only,
-            delta,
-            tail,
-            sampling,
-            source_type: source_selection.source_type,
-            requested_facets: requested_facets.as_deref(),
-            selections: object.get("selections"),
-            histogram: requested_histogram.as_deref(),
-            query: requested_query.as_deref(),
-        };
-        let echo = normalized_request_echo(&echo_input);
-
-        Ok(Self {
-            info,
-            echo,
-            after_realtime_usec,
-            before_realtime_usec,
-            if_modified_since_usec,
-            anchor,
-            direction,
-            limit,
-            slice,
-            data_only,
-            delta,
-            tail,
-            sampling: if slice { sampling } else { 0 },
-            source_type: source_selection.source_type,
-            exact_sources: source_selection.exact_sources,
-            filters,
-            facets,
-            facets_are_requested: requested_facets.is_some(),
+            }),
+            items: Items {
+                examined: stats.rows_examined,
+                page: combined.page_counters,
+                unsampled: stats.rows_unsampled,
+                estimated: stats.rows_estimated,
+            },
             histogram,
-            fts_terms,
-            fts_patterns,
-            fts_negative_patterns,
-        })
-    }
-
-    fn matches_source(&self, source_type: u64, source_name: Option<&str>) -> bool {
-        let nothing_is_selected = self.source_type == 0 && self.exact_sources.is_empty();
-        nothing_is_selected
-            || self.source_type & (SOURCE_TYPE_ALL | source_type) != 0
-            || source_name.is_some_and(|name| {
-                self.exact_sources
-                    .iter()
-                    .any(|pattern| wildcard_matches(pattern, name))
-            })
-    }
-
-    /// A tail request returns what is newer than its anchor, although it reads backward.
-    fn pages_backward(&self) -> bool {
-        self.direction == Direction::Backward && !self.tail
-    }
-
-    fn to_explorer_query(
-        &self,
-        matched_files: u64,
-        file_header: Option<FileHeader>,
-        realtime_slack_usec: u64,
-    ) -> ExplorerQuery {
-        let analysis_enabled = !self.data_only || self.delta;
-        // Rows beyond the anchor of a page are still part of the counters, unless only data was asked.
-        let page = ExplorerPage {
-            ignore_rows_outside: self.data_only,
-            ..match (self.anchor, self.pages_backward()) {
-                (anchor, true) => ExplorerPage {
-                    older_than_usec: anchor,
-                    ..ExplorerPage::default()
-                },
-                (anchor, false) => ExplorerPage {
-                    newer_than_usec: anchor,
-                    ..ExplorerPage::default()
-                },
-            }
         };
-        let after_realtime_usec = self.after_realtime_usec;
-        let before_realtime_usec = self.before_realtime_usec;
-        let sampling = (!self.data_only
-            && self.sampling != 0
-            && matched_files != 0
-            && after_realtime_usec.is_some()
-            && before_realtime_usec.is_some())
-        .then(|| {
-            let header = file_header.unwrap_or(FileHeader {
-                signature: [0; 8],
-                compatible_flags: 0,
-                incompatible_flags: 0,
-                state: 0,
-                file_id: [0; 16],
-                machine_id: [0; 16],
-                header_size: 0,
-                arena_size: 0,
-                data_hash_table_size: 0,
-                field_hash_table_size: 0,
-                n_objects: 0,
-                n_entries: 0,
-                head_entry_realtime: 0,
-                tail_entry_realtime: 0,
-                tail_entry_monotonic: 0,
-                head_entry_seqnum: 0,
-                tail_entry_seqnum: 0,
-                tail_entry_boot_id: [0; 16],
-                seqnum_id: [0; 16],
-                n_data: 0,
-                n_fields: 0,
-                n_tags: 0,
-                n_entry_arrays: 0,
-                data_hash_chain_depth: 0,
-                field_hash_chain_depth: 0,
-            });
-            let messages_in_file = header
-                .tail_entry_seqnum
-                .checked_sub(header.head_entry_seqnum)
-                .and_then(|span| span.checked_add(1))
-                .filter(|_| header.head_entry_seqnum != 0 && header.tail_entry_seqnum != 0)
-                .unwrap_or(header.n_entries);
-            ExplorerSampling {
-                budget: self.sampling,
-                matched_files,
-                file_head_realtime_usec: header.head_entry_realtime,
-                file_tail_realtime_usec: header.tail_entry_realtime,
-                file_head_seqnum: header.head_entry_seqnum,
-                file_tail_seqnum: header.tail_entry_seqnum,
-                file_entries: messages_in_file,
-            }
-        });
-        ExplorerQuery {
-            after_realtime_usec,
-            before_realtime_usec,
-            page,
-            direction: self.direction,
-            limit: self.limit,
-            filters: self.filters.clone(),
-            facets: analysis_enabled
-                .then(|| self.facets.clone())
-                .unwrap_or_default(),
-            histogram: analysis_enabled
-                .then(|| {
-                    self.histogram
-                        .as_ref()
-                        .map(|field| field.as_bytes().to_vec())
-                })
-                .flatten(),
-            histogram_after_realtime_usec: self.after_realtime_usec,
-            histogram_before_realtime_usec: self.before_realtime_usec,
-            histogram_target_buckets: DEFAULT_HISTOGRAM_BUCKETS,
-            fts_terms: self.fts_terms.clone(),
-            fts_patterns: self.fts_patterns.clone(),
-            fts_negative_patterns: self.fts_negative_patterns.clone(),
-            field_mode: ExplorerFieldMode::LastValue,
-            exclude_facet_field_filters: !self.slice,
-            use_source_realtime: true,
-            max_value_length: NETDATA_FACET_MAX_VALUE_LENGTH,
-            realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
-            stop_when_rows_full: self.data_only && !(self.tail && self.anchor.is_some()),
-            stop_when_rows_full_check_every: DATA_ONLY_CHECK_EVERY_ROWS,
-            sampling,
-            debug_collect_column_fields_by_row_traversal: false,
-        }
+        found.answer(columns, details, &presentation)
     }
+}
 
-    fn file_query(
-        &self,
-        matched_files: usize,
-        file_header: FileHeader,
-        order: &JournalFileOrderInfo,
-    ) -> ExplorerQuery {
-        let mut query = self.to_explorer_query(
-            matched_files as u64,
-            Some(file_header),
-            order.journal_vs_realtime_delta_usec,
-        );
-        if self.data_only && self.delta {
-            query.stop_when_rows_full = false;
+/// Takes the histogram out of the result.
+fn query_histogram(request: &Request, combined: &mut CombinedResult) -> Option<Histogram> {
+    combined.histogram.take().or_else(|| {
+        let field = request.histogram.as_ref()?;
+        if !request.wants_counts() {
+            return None;
         }
-        query
-    }
+        let query = explorer_query(
+            request,
+            combined.matched_files,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
+        Some(empty_histogram_for_query(field.as_bytes(), &query))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1481,112 +839,43 @@ struct LocatedRow {
     row: ExplorerRow,
 }
 
-#[derive(Debug, Default)]
-struct JournalSourceSummary {
-    files: u64,
-    total_size: u64,
-    first_realtime_usec: Option<u64>,
-    last_realtime_usec: Option<u64>,
-}
-
-impl JournalSourceSummary {
-    #[cfg(test)]
-    fn from_paths(
-        paths: &[PathBuf],
-        reader_options: ReaderOptions,
-        options: &NetdataFunctionRunOptions<'_>,
-    ) -> Self {
-        let mut summary = Self::default();
-        for path in paths {
-            let metadata = file_metadata(options, path);
-            summary.add_path(path, reader_options, metadata.as_ref());
-        }
-        summary
+impl TableRow for LocatedRow {
+    fn time_usec(&self) -> u64 {
+        self.row.realtime_usec
     }
 
-    fn add_path(
-        &mut self,
-        path: &Path,
-        reader_options: ReaderOptions,
-        metadata: Option<&NetdataJournalFileMetadata>,
-    ) {
-        if let Ok(metadata) = std::fs::metadata(path) {
-            self.files = self.files.saturating_add(1);
-            self.total_size = self.total_size.saturating_add(metadata.len());
-        }
-        if let Some(metadata) = metadata {
-            let metadata_first = metadata.msg_first_realtime_usec;
-            let metadata_last = metadata.msg_last_realtime_usec;
-            if let Some(first) = metadata_first {
-                self.first_realtime_usec = Some(
-                    self.first_realtime_usec
-                        .map_or(first, |current| current.min(first)),
-                );
-            }
-            if let Some(last) = metadata_last {
-                self.last_realtime_usec = Some(
-                    self.last_realtime_usec
-                        .map_or(last, |current| current.max(last)),
-                );
-            }
-            if metadata_first.is_some() && metadata_last.is_some() {
-                return;
-            }
-        }
-        let Ok(reader) = FileReader::open_with_options(path, reader_options) else {
-            return;
-        };
+    fn fields(&self) -> Fields {
+        row_fields(self)
+    }
+}
+
+/// What is known about a file that is still there. What the caller does not know comes from its
+/// header.
+fn source_facts(
+    path: &Path,
+    reader_options: ReaderOptions,
+    metadata: Option<&NetdataJournalFileMetadata>,
+) -> Option<SourceFacts> {
+    let mut facts = SourceFacts {
+        size: std::fs::metadata(path).ok()?.len(),
+        entries: 0,
+        first_usec: metadata.and_then(|metadata| metadata.msg_first_realtime_usec),
+        last_usec: metadata.and_then(|metadata| metadata.msg_last_realtime_usec),
+    };
+    if facts.first_usec.is_some() && facts.last_usec.is_some() {
+        return Some(facts);
+    }
+    if let Ok(reader) = FileReader::open_with_options(path, reader_options) {
         let header = reader.header();
-        if header.head_entry_realtime != 0 {
-            self.first_realtime_usec = Some(
-                self.first_realtime_usec
-                    .map_or(header.head_entry_realtime, |current| {
-                        current.min(header.head_entry_realtime)
-                    }),
-            );
-        }
-        if header.tail_entry_realtime != 0 {
-            self.last_realtime_usec = Some(
-                self.last_realtime_usec
-                    .map_or(header.tail_entry_realtime, |current| {
-                        current.max(header.tail_entry_realtime)
-                    }),
-            );
-        }
+        let known = |usec: u64| Some(usec).filter(|usec| *usec != 0);
+        let first = facts
+            .first_usec
+            .into_iter()
+            .chain(known(header.head_entry_realtime));
+        facts.first_usec = first.min();
+        facts.last_usec = facts.last_usec.max(known(header.tail_entry_realtime));
     }
-
-    fn info(&self) -> String {
-        let coverage = match (self.first_realtime_usec, self.last_realtime_usec) {
-            (Some(first), Some(last)) if last > first && (last - first) >= 1_000_000 => {
-                human_duration_seconds((last - first) / 1_000_000)
-            }
-            _ => "off".to_string(),
-        };
-        let last_entry = self
-            .last_realtime_usec
-            .and_then(|usec| DateTime::<Utc>::from_timestamp((usec / 1_000_000) as i64, 0))
-            .map(|datetime| datetime.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        format!(
-            "{} files, total size {}, covering {}, last entry at {}",
-            self.files,
-            human_binary_size(self.total_size),
-            coverage,
-            last_entry
-        )
-    }
-}
-
-fn push_source_option(target: &mut Vec<Value>, id: &str, summary: &JournalSourceSummary) {
-    if summary.files == 0 {
-        return;
-    }
-    target.push(json!({
-        "id": id,
-        "name": id,
-        "info": summary.info(),
-        "pill": human_binary_size(summary.total_size),
-    }));
+    Some(facts)
 }
 
 fn expand_located_row_payloads(
@@ -1613,7 +902,7 @@ fn expand_located_row_payloads(
     payloads.clear();
     reader.visit_entry_payloads(|payload| {
         if let Some((field, value)) = split_payload(payload) {
-            let length = field.len() + 1 + netdata_facet_value(value).len();
+            let length = field.len() + 1 + cut_value(value, MAX_VALUE_LENGTH).len();
             payloads.push(payload[..length].to_vec());
         }
         Ok(())
@@ -1623,11 +912,11 @@ fn expand_located_row_payloads(
 #[derive(Debug, Default)]
 struct CombinedResult {
     rows: Vec<LocatedRow>,
-    facets: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
-    histogram: Option<ExplorerHistogram>,
+    facets: Facets,
+    histogram: Option<Histogram>,
     column_fields: BTreeSet<String>,
     stats: ExplorerStats,
-    page_counters: Option<NetdataPageCounters>,
+    page_counters: PageCounts,
     matched_files: u64,
     matched_paths: Vec<PathBuf>,
     skipped_files: u64,
@@ -1639,283 +928,11 @@ struct CombinedResult {
     sampling_enabled: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct NetdataPageCounters {
-    matched: u64,
-    before: u64,
-    after: u64,
-}
-
 #[derive(Clone, Copy)]
 struct ProgressContext {
     current_file: usize,
     total_files: usize,
     started: Instant,
-}
-
-#[derive(Debug)]
-enum NetdataPageHeap {
-    Backward(BinaryHeap<Reverse<u64>>),
-    Forward(BinaryHeap<u64>),
-}
-
-#[derive(Debug)]
-struct NetdataPageWindow {
-    direction: Direction,
-    anchor_start_usec: Option<u64>,
-    anchor_stop_usec: Option<u64>,
-    limit: usize,
-    heap: NetdataPageHeap,
-    oldest_retained_usec: Option<u64>,
-    newest_retained_usec: Option<u64>,
-    matched: u64,
-    skips_before: u64,
-    skips_after: u64,
-    shifts: u64,
-}
-
-impl NetdataPageWindow {
-    fn for_request(request: &NetdataRequest) -> Self {
-        let (anchor_start_usec, anchor_stop_usec) = if request.tail {
-            (None, request.anchor)
-        } else {
-            (request.anchor, None)
-        };
-        let heap = match request.direction {
-            Direction::Backward => NetdataPageHeap::Backward(BinaryHeap::new()),
-            Direction::Forward => NetdataPageHeap::Forward(BinaryHeap::new()),
-        };
-        Self {
-            direction: request.direction,
-            anchor_start_usec,
-            anchor_stop_usec,
-            limit: request.limit,
-            heap,
-            oldest_retained_usec: None,
-            newest_retained_usec: None,
-            matched: 0,
-            skips_before: 0,
-            skips_after: 0,
-            shifts: 0,
-        }
-    }
-
-    fn candidate_to_keep(&self, realtime_usec: u64) -> bool {
-        if self.limit == 0 {
-            return false;
-        }
-        // Entries before the anchor count too while the page has room. Without them the scan spends
-        // its sampling budget, and ends, before it gets to the page.
-        if self.retained_len() < self.limit {
-            return true;
-        }
-        self.entry_within_anchor_readonly(realtime_usec)
-            && self
-                .oldest_retained_usec
-                .zip(self.newest_retained_usec)
-                .is_some_and(|(oldest, newest)| realtime_usec >= oldest && realtime_usec <= newest)
-    }
-
-    fn observe(&mut self, realtime_usec: u64) {
-        if !self.entry_within_anchor(realtime_usec) || self.limit == 0 {
-            return;
-        }
-        self.matched = self.matched.saturating_add(1);
-        match (&mut self.heap, self.direction) {
-            (NetdataPageHeap::Backward(heap), Direction::Backward) => {
-                if heap.len() < self.limit {
-                    heap.push(Reverse(realtime_usec));
-                    self.add_retained_bound(realtime_usec);
-                    return;
-                }
-                let Some(Reverse(oldest)) = heap.peek().copied() else {
-                    heap.push(Reverse(realtime_usec));
-                    self.refresh_retained_bounds();
-                    return;
-                };
-                if realtime_usec < oldest {
-                    self.skips_after = self.skips_after.saturating_add(1);
-                    return;
-                }
-                heap.pop();
-                heap.push(Reverse(realtime_usec));
-                self.refresh_retained_bounds();
-                if realtime_usec > oldest {
-                    self.shifts = self.shifts.saturating_add(1);
-                }
-            }
-            (NetdataPageHeap::Forward(heap), Direction::Forward) => {
-                if heap.len() < self.limit {
-                    heap.push(realtime_usec);
-                    self.add_retained_bound(realtime_usec);
-                    return;
-                }
-                let Some(newest) = heap.peek().copied() else {
-                    heap.push(realtime_usec);
-                    self.refresh_retained_bounds();
-                    return;
-                };
-                if realtime_usec > newest {
-                    self.skips_before = self.skips_before.saturating_add(1);
-                    return;
-                }
-                heap.pop();
-                heap.push(realtime_usec);
-                self.refresh_retained_bounds();
-                if realtime_usec < newest {
-                    self.shifts = self.shifts.saturating_add(1);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn retained_len(&self) -> usize {
-        match &self.heap {
-            NetdataPageHeap::Backward(heap) => heap.len(),
-            NetdataPageHeap::Forward(heap) => heap.len(),
-        }
-    }
-
-    fn add_retained_bound(&mut self, realtime_usec: u64) {
-        self.oldest_retained_usec = Some(
-            self.oldest_retained_usec
-                .map_or(realtime_usec, |current| current.min(realtime_usec)),
-        );
-        self.newest_retained_usec = Some(
-            self.newest_retained_usec
-                .map_or(realtime_usec, |current| current.max(realtime_usec)),
-        );
-    }
-
-    fn refresh_retained_bounds(&mut self) {
-        let (oldest, newest) = match &self.heap {
-            NetdataPageHeap::Backward(heap) => heap
-                .iter()
-                .map(|Reverse(usec)| *usec)
-                .fold((None, None), retained_bounds_fold),
-            NetdataPageHeap::Forward(heap) => heap
-                .iter()
-                .copied()
-                .fold((None, None), retained_bounds_fold),
-        };
-        self.oldest_retained_usec = oldest;
-        self.newest_retained_usec = newest;
-    }
-
-    fn entry_within_anchor(&mut self, realtime_usec: u64) -> bool {
-        match self.direction {
-            Direction::Backward => {
-                if self
-                    .anchor_start_usec
-                    .is_some_and(|anchor| realtime_usec >= anchor)
-                {
-                    self.skips_before = self.skips_before.saturating_add(1);
-                    return false;
-                }
-                if self
-                    .anchor_stop_usec
-                    .is_some_and(|anchor| realtime_usec <= anchor)
-                {
-                    self.skips_after = self.skips_after.saturating_add(1);
-                    return false;
-                }
-            }
-            Direction::Forward => {
-                if self
-                    .anchor_start_usec
-                    .is_some_and(|anchor| realtime_usec <= anchor)
-                {
-                    self.skips_after = self.skips_after.saturating_add(1);
-                    return false;
-                }
-                if self
-                    .anchor_stop_usec
-                    .is_some_and(|anchor| realtime_usec >= anchor)
-                {
-                    self.skips_before = self.skips_before.saturating_add(1);
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn entry_within_anchor_readonly(&self, realtime_usec: u64) -> bool {
-        match self.direction {
-            Direction::Backward => {
-                if self
-                    .anchor_start_usec
-                    .is_some_and(|anchor| realtime_usec >= anchor)
-                {
-                    return false;
-                }
-                if self
-                    .anchor_stop_usec
-                    .is_some_and(|anchor| realtime_usec <= anchor)
-                {
-                    return false;
-                }
-            }
-            Direction::Forward => {
-                if self
-                    .anchor_start_usec
-                    .is_some_and(|anchor| realtime_usec <= anchor)
-                {
-                    return false;
-                }
-                if self
-                    .anchor_stop_usec
-                    .is_some_and(|anchor| realtime_usec >= anchor)
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn counters(&self) -> NetdataPageCounters {
-        NetdataPageCounters {
-            matched: self.matched,
-            before: self.skips_before,
-            after: self.skips_after.saturating_add(self.shifts),
-        }
-    }
-
-    fn can_stop_delta_file(&self, realtime_usec: u64, slack_usec: u64) -> bool {
-        if self.limit == 0 {
-            return false;
-        }
-        match (&self.heap, self.direction) {
-            (NetdataPageHeap::Backward(heap), Direction::Backward) => {
-                if heap.len() < self.limit {
-                    return false;
-                }
-                heap.peek().is_some_and(|Reverse(oldest)| {
-                    realtime_usec < oldest.saturating_sub(slack_usec)
-                })
-            }
-            (NetdataPageHeap::Forward(heap), Direction::Forward) => {
-                if heap.len() < self.limit {
-                    return false;
-                }
-                heap.peek()
-                    .is_some_and(|newest| realtime_usec > newest.saturating_add(slack_usec))
-            }
-            _ => false,
-        }
-    }
-}
-
-fn retained_bounds_fold(
-    (oldest, newest): (Option<u64>, Option<u64>),
-    realtime_usec: u64,
-) -> (Option<u64>, Option<u64>) {
-    (
-        Some(oldest.map_or(realtime_usec, |current| current.min(realtime_usec))),
-        Some(newest.map_or(realtime_usec, |current| current.max(realtime_usec))),
-    )
 }
 
 impl CombinedResult {
@@ -1939,7 +956,9 @@ impl CombinedResult {
             if let Some(counts) = histogram.values.remove(b"".as_slice()) {
                 histogram.add_counts(UNSET_VALUE.to_vec(), counts);
             }
-            merge_histogram(&mut self.histogram, histogram)?;
+            Histogram::merge(&mut self.histogram, histogram).map_err(|_| {
+                SdkError::Unsupported("inconsistent Netdata histogram bucket shape")
+            })?;
         }
 
         if stats.entries_lost {
@@ -1964,7 +983,7 @@ impl CombinedResult {
         for (field, values) in facets {
             let target = self.facets.entry(field).or_default();
             for (value, count) in values {
-                add_netdata_facet_count(target, &value, count);
+                add_facet_count(target, &value, count);
             }
         }
         self.sort_and_limit(direction, limit);
@@ -2120,7 +1139,7 @@ impl CombinedResult {
                 };
                 let mut values = Vec::new();
                 let visited = reader.visit_unique_values(field_name, |value| {
-                    values.push(netdata_facet_value(value).to_vec());
+                    values.push(cut_value(value, MAX_VALUE_LENGTH).to_vec());
                     Ok(())
                 });
                 if visited.is_err() || values.is_empty() {
@@ -2128,13 +1147,13 @@ impl CombinedResult {
                 }
                 let target = self.facets.entry(field.clone()).or_default();
                 for value in values {
-                    add_netdata_facet_count(target, &value, 0);
+                    add_facet_count(target, &value, 0);
                 }
             }
         }
     }
 
-    fn add_zero_count_selected_filter_values(&mut self, request: &NetdataRequest) {
+    fn add_zero_count_selected_filter_values(&mut self, request: &Request) {
         let mut report_fields: HashSet<Vec<u8>> = request.facets.iter().cloned().collect();
         if let Some(histogram) = &request.histogram {
             report_fields.insert(histogram.as_bytes().to_vec());
@@ -2145,27 +1164,9 @@ impl CombinedResult {
             }
             let target = self.facets.entry(filter.field.clone()).or_default();
             for value in &filter.values {
-                add_netdata_facet_count(target, value, 0);
+                add_facet_count(target, value, 0);
             }
         }
-    }
-}
-
-fn netdata_function_error(status: u64, message: &str) -> NetdataFunctionResponse {
-    response_of(json!({
-        "status": status,
-        "errorMessage": message,
-    }))
-}
-
-/// `value` is a JSON object.
-fn response_of(value: Value) -> NetdataFunctionResponse {
-    let Value::Object(members) = value else {
-        unreachable!("a response is a JSON object");
-    };
-    NetdataFunctionResponse {
-        members,
-        histogram: None,
     }
 }
 
@@ -2174,7 +1175,7 @@ fn query_message(
     unreadable_files: bool,
     scan_complete: bool,
     stats: &ExplorerStats,
-) -> Value {
+) -> Message {
     let total = stats
         .sampling_sampled
         .saturating_add(stats.rows_unsampled)
@@ -2184,57 +1185,51 @@ fn query_message(
     let unsampled_percent = stats.rows_unsampled as f64 * 100.0 / total as f64;
     let estimated_percent = stats.rows_estimated as f64 * 100.0 / total as f64;
 
-    let mut title = String::new();
-    let mut description = String::new();
-    let mut status = "info";
-    if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
-        status = "notice";
-    }
+    let mut message = Message::default();
     if !scan_complete {
-        title.push_str("Journals are still being scanned. ");
-        description.push_str(
+        message.note(
+            NoteStatus::Warning,
+            "Journals are still being scanned. ",
             "LIBRARY SCAN: The journal files are still being scanned, you are probably viewing incomplete data. ",
         );
-        status = "warning";
     }
     if timed_out {
-        title.push_str("Query timed-out, incomplete data. ");
-        description.push_str(
-            "QUERY TIMEOUT: The query timed out and may not include all the data of the selected window. ",
-        );
-        status = "warning";
+        message.timed_out();
     }
     if unreadable_files {
-        title.push_str("Some journal files could not be read, incomplete data. ");
-        description.push_str(
+        message.note(
+            NoteStatus::Warning,
+            "Some journal files could not be read, incomplete data. ",
             "UNREADABLE FILES: Some journal files are damaged or could not be opened, so their data may be missing. ",
         );
-        status = "warning";
     }
     if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
-        title.push_str(&format!("{real_percent:.2}% real data"));
-        description.push_str(&format!(
-            "ACTUAL DATA: The filters counters reflect {real_percent:.2}% of the data. "
-        ));
+        message.note(
+            NoteStatus::Notice,
+            &format!("{real_percent:.2}% real data"),
+            &format!("ACTUAL DATA: The filters counters reflect {real_percent:.2}% of the data. "),
+        );
     }
     if stats.rows_unsampled != 0 {
-        title.push_str(&format!(", {unsampled_percent:.2}% unsampled"));
-        description.push_str(&format!(
+        message.note(
+            NoteStatus::Notice,
+            &format!(", {unsampled_percent:.2}% unsampled"),
+            &format!(
             "UNSAMPLED DATA: {unsampled_percent:.2}% of the events exist and have been counted, but their values have not been evaluated, so they are not included in the filters counters. "
-        ));
+        ),
+        );
     }
     if stats.rows_estimated != 0 {
-        title.push_str(&format!(", {estimated_percent:.2}% estimated"));
-        description.push_str(&format!(
+        message.note(
+            NoteStatus::Notice,
+            &format!(", {estimated_percent:.2}% estimated"),
+            &format!(
             "ESTIMATED DATA: The query selected a large amount of data, so to avoid delaying too much, the presented data are estimated by {estimated_percent:.2}%. "
-        ));
+        ),
+        );
     }
 
-    json!({
-        "title": title,
-        "status": status,
-        "description": description,
-    })
+    message
 }
 
 fn merged_progress_stats(completed: &ExplorerStats, current: &ExplorerStats) -> ExplorerStats {
@@ -2296,178 +1291,12 @@ fn merged_progress_stats(completed: &ExplorerStats, current: &ExplorerStats) -> 
     stats
 }
 
-struct Columns {
-    order: Vec<String>,
-    map: Map<String, Value>,
-}
-
-struct QueryResponseArtifacts {
-    reportable_facet_field_names: Vec<String>,
-    columns: Columns,
-    data: Vec<Value>,
-    facets: Value,
-    histogram: Option<HistogramChart>,
-    message: Value,
-    items: Value,
-}
-
-fn base_query_response(
-    request: &NetdataRequest,
-    combined: &CombinedResult,
-    options: &NetdataFunctionRunOptions<'_>,
-) -> NetdataFunctionResponse {
-    response_of(json!({
-        "_request": &request.echo,
-        "versions": { "sources": sources_version(options) },
-        "_journal_files": &combined.file_reports,
-        "status": 200,
-        "partial": combined.partial,
-        "type": "table",
-        "show_ids": true,
-        "has_history": true,
-        "pagination": {
-            "enabled": true,
-            "key": "anchor",
-            "column": "timestamp",
-            "units": "timestamp_usec",
-        },
-        "_stats": {
-            "files_read": combined.matched_files,
-            "files_skipped": combined.skipped_files,
-            "file_errors": &combined.file_errors,
-            "sdk_explorer": &combined.stats,
-        },
-        "expires": unix_now_seconds() + if request.data_only { 3600 } else { 0 },
-    }))
-}
-
-fn response_items(request: &NetdataRequest, combined: &CombinedResult, returned: u64) -> Value {
-    let unsampled = combined.stats.rows_unsampled;
-    let estimated = combined.stats.rows_estimated;
-    let fallback_rows_after_returned =
-        response_fallback_rows_after_returned(&combined.stats, returned);
-    let page_counters = combined
-        .page_counters
-        .unwrap_or_else(|| NetdataPageCounters {
-            matched: combined.stats.rows_matched,
-            before: 0,
-            after: fallback_rows_after_returned,
-        });
-    json!({
-        "evaluated": combined.stats.rows_examined.saturating_add(unsampled).saturating_add(estimated),
-        "matched": page_counters.matched.saturating_add(unsampled).saturating_add(estimated),
-        "unsampled": unsampled,
-        "estimated": estimated,
-        "returned": returned,
-        "max_to_return": request.limit as u64,
-        "before": page_counters.before,
-        "after": page_counters.after,
-    })
-}
-
-fn response_fallback_rows_after_returned(stats: &ExplorerStats, returned: u64) -> u64 {
-    let source_rows = if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
-        stats.rows_examined
-    } else {
-        stats.rows_matched
-    };
-    source_rows.saturating_sub(returned)
-}
-
-fn add_last_modified_if_needed(
-    object: &mut Map<String, Value>,
-    request: &NetdataRequest,
-    combined: &CombinedResult,
-) {
-    if !request.data_only || request.tail {
-        object.insert(
-            "last_modified".to_string(),
-            Value::from(combined.stats.last_realtime_usec),
-        );
-    }
-}
-
-fn add_sampling_if_needed(object: &mut Map<String, Value>, combined: &CombinedResult) {
-    if combined.sampling_enabled {
-        object.insert(
-            "_sampling".to_string(),
-            json!({
-                "sampled": combined.stats.sampling_sampled,
-                "unsampled": combined.stats.sampling_unsampled,
-                "estimated": combined.stats.sampling_estimated,
-            }),
-        );
-    }
-}
-
-fn response_analysis_keys(data_only: bool) -> (&'static str, &'static str, &'static str) {
-    if data_only {
-        ("facets_delta", "histogram_delta", "items_delta")
-    } else {
-        ("facets", "histogram", "items")
-    }
-}
-
-fn merge_histogram(
-    target: &mut Option<ExplorerHistogram>,
-    source: ExplorerHistogram,
-) -> Result<()> {
-    let Some(target) = target else {
-        *target = Some(source);
-        return Ok(());
-    };
-    if target.field != source.field
-        || target.buckets.len() != source.buckets.len()
-        || target
-            .buckets
-            .iter()
-            .zip(source.buckets.iter())
-            .any(|(target_bucket, source_bucket)| {
-                target_bucket.start_realtime_usec != source_bucket.start_realtime_usec
-                    || target_bucket.end_realtime_usec != source_bucket.end_realtime_usec
-            })
-    {
-        return Err(SdkError::Unsupported(
-            "inconsistent Netdata histogram bucket shape",
-        ));
-    }
-    for (value, counts) in source.values {
-        target.add_counts(value, counts);
-    }
-    Ok(())
-}
-
-fn facet_group_is_reportable(values: &BTreeMap<Vec<u8>, u64>) -> bool {
-    values
-        .iter()
-        .any(|(value, _count)| !value.is_empty() && value.as_slice() != UNSET_VALUE)
-}
-
-fn netdata_facet_value(value: &[u8]) -> &[u8] {
-    cut_value(value, NETDATA_FACET_MAX_VALUE_LENGTH)
-}
-
-fn add_netdata_facet_count(target: &mut BTreeMap<Vec<u8>, u64>, value: &[u8], count: u64) {
-    // An entry with an empty value counts as an entry without the field.
-    let value = if value.is_empty() && count != 0 {
-        UNSET_VALUE
-    } else {
-        value
-    };
-    *target
-        .entry(netdata_facet_value(value).to_vec())
-        .or_default() += count;
-}
-
 fn not_modified_before_scan_response(
-    request: &NetdataRequest,
+    request: &Request,
     selected: &SelectedJournalFiles,
 ) -> Option<NetdataFunctionResponse> {
     if request.if_modified_since_usec != 0 && !selected.files_are_newer {
-        Some(netdata_function_error(
-            304,
-            "No new data since the previous call.",
-        ))
+        Some(Answer::no_new_data())
     } else {
         None
     }
@@ -2574,27 +1403,22 @@ fn sources_version(options: &NetdataFunctionRunOptions<'_>) -> u64 {
 
 /// The response of a scan that has nothing to show, for a reason that the client must know.
 fn unusable_result_response(
-    request: &NetdataRequest,
+    function: &LogsFunction,
+    request: &Request,
     combined: &CombinedResult,
 ) -> Option<NetdataFunctionResponse> {
     if combined.cancelled {
-        return Some(netdata_function_error(499, "Request cancelled."));
+        return Some(Answer::cancelled());
     }
     if combined.matched_files == 0 && combined.partial && !combined.timed_out {
-        return Some(netdata_function_error(
-            500,
-            "Failed to open systemd journal file.",
-        ));
+        return Some(Answer::error(500, function.unreadable));
     }
     if request.if_modified_since_usec != 0
         && !combined.partial
         && combined.matched_files != 0
         && combined.stats.rows_matched == 0
     {
-        return Some(netdata_function_error(
-            304,
-            "No additional useful data since the previous call.",
-        ));
+        return Some(Answer::no_useful_data());
     }
     None
 }
@@ -2621,7 +1445,7 @@ fn should_stop_before_file(
 
 fn collect_column_fields_for_file(
     reader: &mut FileReader,
-    request: &NetdataRequest,
+    request: &Request,
     path: &Path,
     combined: &mut CombinedResult,
 ) {
@@ -2645,28 +1469,25 @@ struct ExploredFile {
 }
 
 fn delta_scan_can_stop(
-    request: &NetdataRequest,
-    page_window: &RefCell<NetdataPageWindow>,
+    request: &Request,
+    page_window: &RefCell<PageCounter>,
     realtime_usec: u64,
     rows_matched: u64,
     realtime_delta_usec: u64,
 ) -> bool {
     let mut page_window = page_window.borrow_mut();
     page_window.observe(realtime_usec);
-    // The counters of a tail request are about everything after its anchor, not only the page.
-    request.data_only
-        && request.delta
-        && !(request.tail && request.anchor.is_some())
-        && rows_matched % DATA_ONLY_CHECK_EVERY_ROWS == 0
-        && page_window.can_stop_delta_file(realtime_usec, realtime_delta_usec)
+    request.delta
+        && request.may_stop_at_full_page()
+        && rows_matched % FULL_PAGE_CHECK_ROWS == 0
+        && page_window.is_past_page(realtime_usec, realtime_delta_usec)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn finish_explored_file(
     options: &mut NetdataFunctionRunOptions<'_>,
-    request: &NetdataRequest,
+    request: &Request,
     file: &SelectedJournalFile,
-    query: &ExplorerQuery,
     result: ExplorerResult,
     stop_reason: Option<ExplorerStopReason>,
     combined: &mut CombinedResult,
@@ -2675,7 +1496,7 @@ fn finish_explored_file(
     progress: ProgressContext,
 ) -> Result<bool> {
     update_learned_realtime_delta(options, &file.path, &file.order, &result.stats);
-    combined.merge(&file.path, result, query.direction, request.limit)?;
+    combined.merge(&file.path, result, request.direction, request.limit)?;
     emit_progress_for_combined(options, combined, progress);
     if request_cancelled(options) {
         combined.partial = true;
@@ -2733,7 +1554,7 @@ fn normalize_journal_vs_realtime_delta_usec(delta_usec: u64) -> u64 {
 }
 
 #[cfg(test)]
-fn file_may_overlap_request(header: crate::FileHeader, request: &NetdataRequest) -> bool {
+fn file_may_overlap_request(header: crate::FileHeader, request: &Request) -> bool {
     if header.tail_entry_realtime == 0 {
         return true;
     }
@@ -2777,7 +1598,7 @@ struct SelectedJournalFiles {
 
 fn select_journal_files_for_request(
     paths: Vec<PathBuf>,
-    request: &NetdataRequest,
+    request: &Request,
     reader_options: ReaderOptions,
     options: &NetdataFunctionRunOptions<'_>,
 ) -> SelectedJournalFiles {
@@ -2792,7 +1613,10 @@ fn select_journal_files_for_request(
             .as_ref()
             .and_then(|metadata| metadata.source_name.clone())
             .or_else(|| journal_file_exact_source_name(&path));
-        if !request.matches_source(source_type, source_name.as_deref()) {
+        if !request
+            .sources
+            .includes(source_type, source_name.as_deref())
+        {
             continue;
         }
         let order = journal_file_order_info(&path, reader_options, metadata.as_ref());
@@ -2821,7 +1645,7 @@ fn select_journal_files_for_request(
 
 fn remaining_files_cannot_affect_data_page(
     combined: &CombinedResult,
-    request: &NetdataRequest,
+    request: &Request,
     files: &[SelectedJournalFile],
     next_file_index: usize,
 ) -> bool {
@@ -2848,10 +1672,7 @@ fn remaining_files_cannot_affect_data_page(
     })
 }
 
-fn journal_file_order_may_overlap_request(
-    info: &JournalFileOrderInfo,
-    request: &NetdataRequest,
-) -> bool {
+fn journal_file_order_may_overlap_request(info: &JournalFileOrderInfo, request: &Request) -> bool {
     if info.msg_last_realtime_usec == 0 {
         return true;
     }
@@ -2951,13 +1772,13 @@ fn collect_boot_first_realtime(
 }
 
 fn response_boot_ids(
-    column_order: &[String],
+    columns: &Columns,
     rows: &[LocatedRow],
-    facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
-    histogram: Option<&ExplorerHistogram>,
+    facets: &Facets,
+    histogram: Option<&Histogram>,
 ) -> BTreeSet<Vec<u8>> {
     let mut boot_ids = BTreeSet::new();
-    let row_needs_boot_id = column_order.iter().any(|field| field == "_BOOT_ID");
+    let row_needs_boot_id = columns.names().iter().any(|field| field == "_BOOT_ID");
     if row_needs_boot_id {
         for row in rows {
             if let Some(values) = row_fields(row).get("_BOOT_ID") {
@@ -2996,7 +1817,7 @@ fn record_boot_first_realtime(
     }
 }
 
-fn row_fields(row: &LocatedRow) -> BTreeMap<String, Vec<Vec<u8>>> {
+fn row_fields(row: &LocatedRow) -> Fields {
     let mut fields = BTreeMap::new();
     for payload in &row.row.payloads {
         let Some((field, value)) = split_payload(payload) else {
@@ -3020,7 +1841,7 @@ fn row_fields(row: &LocatedRow) -> BTreeMap<String, Vec<Vec<u8>>> {
     fields
 }
 
-fn dynamic_process_name(fields: &BTreeMap<String, Vec<Vec<u8>>>) -> String {
+fn dynamic_process_name(fields: &Fields) -> String {
     let base = last_value(fields, "CONTAINER_NAME")
         .or_else(|| last_value(fields, "SYSLOG_IDENTIFIER"))
         .or_else(|| last_value(fields, "_COMM"))
@@ -3036,16 +1857,6 @@ fn dynamic_process_name(fields: &BTreeMap<String, Vec<Vec<u8>>>) -> String {
         }
         _ => base,
     }
-}
-
-/// The value that is shown and counted for a field that an entry has more than once.
-/// An empty value is the same as no value.
-fn last_value<'a>(fields: &'a BTreeMap<String, Vec<Vec<u8>>>, field: &str) -> Option<&'a [u8]> {
-    fields
-        .get(field)
-        .and_then(|values| values.last())
-        .map(Vec::as_slice)
-        .filter(|value| !value.is_empty())
 }
 
 fn split_payload(payload: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -3091,253 +1902,18 @@ fn retain_boundary_group(rows: &mut Vec<LocatedRow>, direction: Direction, limit
     rows.truncate(keep_count);
 }
 
-fn column_metadata(key: &str, index: usize) -> Value {
-    let (visible, filter, full_width) = match key {
-        "timestamp" => (true, "none", false),
-        "rowOptions" => (false, "none", false),
-        "_HOSTNAME" => (true, "facet", false),
-        "ND_JOURNAL_PROCESS" | "MESSAGE" => (true, "none", key == "MESSAGE"),
-        "ND_JOURNAL_FILE" | "_SOURCE_REALTIME_TIMESTAMP" => (false, "none", false),
-        _ if systemd_column_is_facet(key) => (false, "facet", false),
-        _ => (false, "none", false),
-    };
-    let column_type = if key == "timestamp" {
-        "timestamp"
-    } else if key == "rowOptions" {
-        "none"
-    } else {
-        "string"
-    };
-    let visualization = if key == "rowOptions" {
-        "rowOptions"
-    } else {
-        "value"
-    };
-    let mut metadata = json!({
-        "index": index,
-        "unique_key": key == "timestamp",
-        "name": if key == "timestamp" { "Timestamp" } else { key },
-        "visible": visible,
-        "type": column_type,
-        "visualization": visualization,
-        "value_options": {
-            "transform": if key == "timestamp" { "datetime_usec" } else { "none" },
-            "decimal_points": 0,
-            "default_value": if key == "timestamp" || key == "rowOptions" {
-                Value::Null
-            } else {
-                Value::String("-".to_string())
-            },
-        },
-        "sort": if key == "timestamp" { "descending" } else { "ascending" },
-        "sortable": false,
-        "sticky": false,
-        "summary": "count",
-        "filter": filter,
-        "full_width": full_width,
-        "wrap": key != "rowOptions",
-        "default_expanded_filter": matches!(key, "PRIORITY" | "SYSLOG_FACILITY" | "MESSAGE_ID"),
-    });
-    if key == "rowOptions" {
-        if let Some(object) = metadata.as_object_mut() {
-            object.insert("dummy".to_string(), Value::Bool(true));
-        }
-    }
-    metadata
-}
-
 fn systemd_column_is_facet(key: &str) -> bool {
     if key == "MESSAGE_ID" {
         return true;
+    }
+    // These two are made for the table, so the journal cannot be searched by them.
+    if matches!(key, "ND_JOURNAL_PROCESS" | "ND_JOURNAL_FILE") {
+        return false;
     }
     if key.contains("MESSAGE") || key.contains("TIMESTAMP") || key.starts_with("__") {
         return false;
     }
     true
-}
-
-/// Orders the options of a facet by value, as numbers when all of them are. Message ids, boot
-/// ids and facility numbers say nothing to a reader, so they are ordered by the text shown for them.
-fn sort_facet_options(field: &str, options: &mut [Value]) {
-    let by = match field {
-        "MESSAGE_ID" | "_BOOT_ID" | "SYSLOG_FACILITY" => "name",
-        _ => "id",
-    };
-    let text = |option: &Value| option[by].as_str().unwrap_or_default().to_string();
-    let is_number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
-    if options.iter().all(|option| is_number(&text(option))) {
-        options.sort_by_cached_key(|option| {
-            let digits = text(option).trim_start_matches('0').to_string();
-            (digits.len(), digits)
-        });
-    } else {
-        options.sort_by_cached_key(|option| {
-            let text = text(option);
-            (netdata_reorder_key(&text), text)
-        });
-    }
-}
-
-fn parse_fts_query_patterns(query: &str) -> (Vec<ExplorerFtsPattern>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
-    let bytes = query.as_bytes();
-    let mut index = 0usize;
-    let mut terms = Vec::new();
-    let mut positives = Vec::new();
-    let mut negatives = Vec::new();
-
-    while let Some((pattern, negative)) = next_fts_pattern(bytes, &mut index) {
-        push_fts_pattern(
-            pattern,
-            negative,
-            &mut terms,
-            &mut positives,
-            &mut negatives,
-        );
-    }
-
-    (terms, positives, negatives)
-}
-
-fn next_fts_pattern(bytes: &[u8], index: &mut usize) -> Option<(Vec<u8>, bool)> {
-    while *index < bytes.len() {
-        skip_fts_separators(bytes, index);
-        let negative = consume_fts_negative_marker(bytes, index);
-        let pattern = read_fts_pattern(bytes, index);
-        if !pattern.is_empty() {
-            return Some((pattern, negative));
-        }
-    }
-    None
-}
-
-fn skip_fts_separators(bytes: &[u8], index: &mut usize) {
-    while *index < bytes.len() && bytes[*index] == b'|' {
-        *index += 1;
-    }
-}
-
-fn consume_fts_negative_marker(bytes: &[u8], index: &mut usize) -> bool {
-    if bytes.get(*index) == Some(&b'!') {
-        *index += 1;
-        true
-    } else {
-        false
-    }
-}
-
-fn read_fts_pattern(bytes: &[u8], index: &mut usize) -> Vec<u8> {
-    let mut pattern = Vec::new();
-    let mut escaped = false;
-    while *index < bytes.len() {
-        let byte = bytes[*index];
-        *index += 1;
-        if byte == b'\\' && !escaped {
-            escaped = true;
-            continue;
-        }
-        if byte == b'|' && !escaped {
-            break;
-        }
-        pattern.push(byte);
-        escaped = false;
-    }
-    pattern
-}
-
-fn push_fts_pattern(
-    pattern: Vec<u8>,
-    negative: bool,
-    terms: &mut Vec<ExplorerFtsPattern>,
-    positives: &mut Vec<Vec<u8>>,
-    negatives: &mut Vec<Vec<u8>>,
-) {
-    terms.push(ExplorerFtsPattern::substring(pattern.clone(), negative));
-    if negative {
-        negatives.push(pattern);
-    } else {
-        positives.push(pattern);
-    }
-}
-
-fn parse_filters(value: Option<&Value>) -> Vec<ExplorerFilter> {
-    let Some(Value::Object(selections)) = value else {
-        return Vec::new();
-    };
-    let mut filters = Vec::new();
-    for (field, values) in selections {
-        if matches!(field.as_str(), "query" | "source" | "__logs_sources") {
-            continue;
-        }
-        let Some(values) = parse_string_array(Some(values)) else {
-            continue;
-        };
-        filters.push(ExplorerFilter::new(
-            field.as_bytes().to_vec(),
-            values
-                .into_iter()
-                .map(|value| normalize_filter_value(field, &value)),
-        ));
-    }
-    filters
-}
-
-#[derive(Debug, Clone)]
-struct SourceSelection {
-    source_type: u64,
-    exact_sources: Vec<String>,
-}
-
-fn parse_source_selection(value: Option<&Value>) -> SourceSelection {
-    let mut selection = SourceSelection {
-        source_type: SOURCE_TYPE_ALL,
-        exact_sources: Vec::new(),
-    };
-    let Some(Value::Object(selections)) = value else {
-        return selection;
-    };
-    let Some(values) = parse_string_array(selections.get("__logs_sources")) else {
-        return selection;
-    };
-    selection.source_type = 0;
-    for value in values {
-        match source_type_for_name(&value) {
-            Some(source_type) => selection.source_type |= source_type,
-            None => selection.exact_sources.push(value),
-        }
-    }
-    selection
-}
-
-/// Matches a source name that may have `*` in place of any text, such as `remote-*`.
-fn wildcard_matches(pattern: &str, text: &str) -> bool {
-    let Some((prefix, rest)) = pattern.split_once('*') else {
-        return pattern == text;
-    };
-    let Some(mut text) = text.strip_prefix(prefix) else {
-        return false;
-    };
-    let mut parts: Vec<&str> = rest.split('*').collect();
-    let suffix = parts.pop().unwrap_or_default();
-    for part in parts {
-        let Some(position) = text.find(part) else {
-            return false;
-        };
-        text = &text[position + part.len()..];
-    }
-    text.ends_with(suffix)
-}
-
-fn source_type_for_name(value: &str) -> Option<u64> {
-    match value {
-        "all" => Some(SOURCE_TYPE_ALL),
-        "all-local-logs" => Some(SOURCE_TYPE_LOCAL_ALL),
-        "all-remote-systems" => Some(SOURCE_TYPE_REMOTE_ALL),
-        "all-local-system-logs" => Some(SOURCE_TYPE_LOCAL_SYSTEM),
-        "all-local-user-logs" => Some(SOURCE_TYPE_LOCAL_USER),
-        "all-local-namespaces" => Some(SOURCE_TYPE_LOCAL_NAMESPACE),
-        "all-uncategorized" => Some(SOURCE_TYPE_LOCAL_OTHER),
-        _ => None,
-    }
 }
 
 /// The type bits of a journal file and the name of its source, when it has one.
@@ -3414,6 +1990,139 @@ fn journal_file_exact_source_name(path: &Path) -> Option<String> {
     local_namespace_source_name(path)
 }
 
+fn explorer_query(
+    request: &Request,
+    matched_files: u64,
+    file_header: Option<FileHeader>,
+    realtime_slack_usec: u64,
+) -> ExplorerQuery {
+    let analysis_enabled = request.wants_counts();
+    let after_realtime_usec = request.after_realtime_usec;
+    let before_realtime_usec = request.before_realtime_usec;
+    let sampling = (!request.data_only
+        && request.sampling != 0
+        && matched_files != 0
+        && after_realtime_usec.is_some()
+        && before_realtime_usec.is_some())
+    .then(|| {
+        let header = file_header.unwrap_or(FileHeader {
+            signature: [0; 8],
+            compatible_flags: 0,
+            incompatible_flags: 0,
+            state: 0,
+            file_id: [0; 16],
+            machine_id: [0; 16],
+            header_size: 0,
+            arena_size: 0,
+            data_hash_table_size: 0,
+            field_hash_table_size: 0,
+            n_objects: 0,
+            n_entries: 0,
+            head_entry_realtime: 0,
+            tail_entry_realtime: 0,
+            tail_entry_monotonic: 0,
+            head_entry_seqnum: 0,
+            tail_entry_seqnum: 0,
+            tail_entry_boot_id: [0; 16],
+            seqnum_id: [0; 16],
+            n_data: 0,
+            n_fields: 0,
+            n_tags: 0,
+            n_entry_arrays: 0,
+            data_hash_chain_depth: 0,
+            field_hash_chain_depth: 0,
+        });
+        let messages_in_file = header
+            .tail_entry_seqnum
+            .checked_sub(header.head_entry_seqnum)
+            .and_then(|span| span.checked_add(1))
+            .filter(|_| header.head_entry_seqnum != 0 && header.tail_entry_seqnum != 0)
+            .unwrap_or(header.n_entries);
+        ExplorerSampling {
+            budget: request.sampling,
+            matched_files,
+            file_head_realtime_usec: header.head_entry_realtime,
+            file_tail_realtime_usec: header.tail_entry_realtime,
+            file_head_seqnum: header.head_entry_seqnum,
+            file_tail_seqnum: header.tail_entry_seqnum,
+            file_entries: messages_in_file,
+        }
+    });
+    let search_texts = |negative: bool| {
+        let terms = request.search.iter();
+        let terms = terms.filter(|term| term.negative == negative);
+        terms.map(|term| term.text.clone()).collect()
+    };
+    ExplorerQuery {
+        after_realtime_usec,
+        before_realtime_usec,
+        page: request.page(),
+        direction: file_direction(request.direction),
+        limit: request.limit,
+        filters: request.filters.clone(),
+        facets: analysis_enabled
+            .then(|| request.facets.clone())
+            .unwrap_or_default(),
+        histogram: analysis_enabled
+            .then(|| {
+                request
+                    .histogram
+                    .as_ref()
+                    .map(|field| field.as_bytes().to_vec())
+            })
+            .flatten(),
+        histogram_after_realtime_usec: request.after_realtime_usec,
+        histogram_before_realtime_usec: request.before_realtime_usec,
+        histogram_target_buckets: HISTOGRAM_SLOTS,
+        fts_terms: request.search.iter().map(SearchTerm::pattern).collect(),
+        fts_patterns: search_texts(false),
+        fts_negative_patterns: search_texts(true),
+        field_mode: ExplorerFieldMode::LastValue,
+        exclude_facet_field_filters: !request.slice,
+        use_source_realtime: true,
+        max_value_length: MAX_VALUE_LENGTH,
+        realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
+        stop_when_rows_full: request.may_stop_at_full_page(),
+        stop_when_rows_full_check_every: FULL_PAGE_CHECK_ROWS,
+        sampling,
+        debug_collect_column_fields_by_row_traversal: false,
+    }
+}
+
+fn file_query(
+    request: &Request,
+    matched_files: usize,
+    file_header: FileHeader,
+    order: &JournalFileOrderInfo,
+) -> ExplorerQuery {
+    let mut query = explorer_query(
+        request,
+        matched_files as u64,
+        Some(file_header),
+        order.journal_vs_realtime_delta_usec,
+    );
+    if request.data_only && request.delta {
+        query.stop_when_rows_full = false;
+    }
+    query
+}
+
+/// The direction for the crate that reads the files.
+fn file_direction(direction: Direction) -> crate::Direction {
+    match direction {
+        Direction::Forward => crate::Direction::Forward,
+        Direction::Backward => crate::Direction::Backward,
+    }
+}
+
+fn check_field_name(name: &[u8]) -> std::result::Result<(), String> {
+    if name.is_empty() || name.contains(&b'=') {
+        let name = String::from_utf8_lossy(name);
+        return Err(format!("'{name}' is not a journal field name"));
+    }
+    Ok(())
+}
+
 fn normalize_filter_value(field: &str, value: &str) -> Vec<u8> {
     if field == "PRIORITY" {
         if let Some(priority) = priority_name_to_number(value) {
@@ -3421,415 +2130,6 @@ fn normalize_filter_value(field: &str, value: &str) -> Vec<u8> {
         }
     }
     value.as_bytes().to_vec()
-}
-
-fn parse_string_array(value: Option<&Value>) -> Option<Vec<String>> {
-    let Value::Array(items) = value? else {
-        return None;
-    };
-    Some(
-        items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToOwned::to_owned)
-            .collect(),
-    )
-}
-
-fn request_direction(object: &Map<String, Value>) -> Direction {
-    match get_str(object, "direction").unwrap_or("backward") {
-        "forward" | "forwards" | "next" => Direction::Forward,
-        _ => Direction::Backward,
-    }
-}
-
-fn request_delta(data_only: bool, object: &Map<String, Value>) -> bool {
-    data_only && get_bool(object, "delta").unwrap_or(false)
-}
-
-fn request_tail(data_only: bool, if_modified_since_usec: u64, object: &Map<String, Value>) -> bool {
-    data_only && if_modified_since_usec != 0 && get_bool(object, "tail").unwrap_or(false)
-}
-
-fn request_anchor_and_direction(
-    object: &Map<String, Value>,
-    tail: bool,
-    direction: Direction,
-    after_realtime_usec: Option<u64>,
-    before_realtime_usec: Option<u64>,
-) -> (Option<u64>, Direction) {
-    let anchor = get_u64(object, "anchor")
-        .filter(|anchor| *anchor != 0)
-        .map(normalize_timestamp_to_usec);
-    let outside_window = anchor.is_some_and(|anchor| {
-        after_realtime_usec.is_some_and(|after| anchor < after)
-            || before_realtime_usec.is_some_and(|before| anchor > before)
-    });
-    if tail && anchor.is_some() {
-        (anchor, Direction::Backward)
-    } else if outside_window {
-        (None, Direction::Backward)
-    } else {
-        (anchor, direction)
-    }
-}
-
-fn request_limit(object: &Map<String, Value>) -> usize {
-    get_u64(object, "last")
-        .filter(|value| *value != 0)
-        .map(|value| value as usize)
-        .unwrap_or(DEFAULT_ITEMS_TO_RETURN)
-}
-
-/// The requested or default facets, and the fields that have a selection.
-fn request_facets(
-    requested_facets: &Option<Vec<String>>,
-    filters: &[ExplorerFilter],
-    config: &NetdataFunctionConfig,
-) -> Vec<Vec<u8>> {
-    let mut seen = HashSet::new();
-    requested_facets
-        .as_ref()
-        .unwrap_or(&config.default_facets)
-        .iter()
-        .map(|facet| facet.as_bytes())
-        .chain(filters.iter().map(|filter| filter.field.as_slice()))
-        .filter(|facet| seen.insert(*facet))
-        .map(<[u8]>::to_vec)
-        .collect()
-}
-
-fn request_histogram(object: &Map<String, Value>) -> Option<String> {
-    get_str(object, "histogram")
-        .filter(|histogram| !histogram.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn request_histogram_or_default(
-    requested_histogram: &Option<String>,
-    config: &NetdataFunctionConfig,
-) -> Option<String> {
-    requested_histogram
-        .clone()
-        .or_else(|| config.default_histogram.clone())
-}
-
-fn request_query(object: &Map<String, Value>) -> Option<String> {
-    get_str(object, "query")
-        .filter(|query| !query.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-/// Checks the members of a request and converts numbers and booleans that came as text. A member of
-/// a wrong type is an error, because ignoring it would answer another question than the one asked.
-fn typed_request_members(
-    object: &Map<String, Value>,
-) -> std::result::Result<Map<String, Value>, String> {
-    let mut members = object.clone();
-    for (key, value) in &mut members {
-        let converted = match key.as_str() {
-            "info" | "delta" | "tail" | "slice" | "data_only" => boolean_member(value),
-            "after" | "before" => integer_member::<i64>(value),
-            "sampling" | "if_modified_since" | "anchor" | "last" => integer_member::<u64>(value),
-            "direction" | "query" | "histogram" => text_member(value),
-            "facets" => {
-                require_strings(value, "member 'facets'", "facets array")?;
-                continue;
-            }
-            "selections" => {
-                let selections = value
-                    .as_object()
-                    .ok_or("member 'selections' is not an object")?;
-                for (field, values) in selections.iter().filter(|(field, _)| *field != "query") {
-                    let name = format!("selection '{field}'");
-                    require_strings(values, &name, &format!("{name} array"))?;
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        *value = converted.ok_or_else(|| format!("invalid value {value} for '{key}'"))?;
-    }
-    Ok(members)
-}
-
-fn require_strings(value: &Value, name: &str, array: &str) -> std::result::Result<(), String> {
-    let items = value
-        .as_array()
-        .ok_or_else(|| format!("{name} is not an array"))?;
-    match items.iter().position(|item| !item.is_string()) {
-        Some(index) => Err(format!("{array} item {index} is not a string")),
-        None => Ok(()),
-    }
-}
-
-fn boolean_member(value: &Value) -> Option<Value> {
-    let value = match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(value) => value.as_f64()? != 0.0,
-        Value::String(value) => match value.to_ascii_lowercase().as_str() {
-            "true" | "yes" | "on" => true,
-            "false" | "no" | "off" => false,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some(Value::from(value))
-}
-
-fn integer_member<T>(value: &Value) -> Option<Value>
-where
-    T: TryFrom<i128> + Into<Value>,
-{
-    let value = match value {
-        Value::Null => 0,
-        Value::Bool(value) => i128::from(*value),
-        Value::Number(value) => match (value.as_i64(), value.as_u64(), value.as_f64()) {
-            (Some(value), _, _) => i128::from(value),
-            (_, Some(value), _) => i128::from(value),
-            (_, _, value) => value? as i128,
-        },
-        Value::String(value) => value.trim_start().parse().ok()?,
-        _ => return None,
-    };
-    T::try_from(value).ok().map(Into::into)
-}
-
-fn text_member(value: &Value) -> Option<Value> {
-    match value {
-        Value::Null => Some(Value::from("")),
-        Value::String(_) => Some(value.clone()),
-        Value::Bool(_) | Value::Number(_) => Some(Value::from(value.to_string())),
-        _ => None,
-    }
-}
-
-fn get_bool(object: &Map<String, Value>, key: &str) -> Option<bool> {
-    object.get(key).and_then(Value::as_bool)
-}
-
-fn get_i64(object: &Map<String, Value>, key: &str) -> Option<i64> {
-    object.get(key).and_then(Value::as_i64)
-}
-
-fn get_u64(object: &Map<String, Value>, key: &str) -> Option<u64> {
-    object.get(key).and_then(Value::as_u64)
-}
-
-fn get_str<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    object.get(key).and_then(Value::as_str)
-}
-
-fn normalize_time_window(
-    now_seconds: i64,
-    after: Option<i64>,
-    before: Option<i64>,
-) -> (Option<u64>, Option<u64>) {
-    let mut after = after.unwrap_or(0);
-    let mut before = before.unwrap_or(0);
-
-    if after == 0 && before == 0 {
-        before = now_seconds;
-        after = before.saturating_sub(DEFAULT_TIME_WINDOW_SECONDS);
-    } else {
-        (after, before) = relative_window_to_absolute(now_seconds, after, before);
-    }
-
-    if after > before {
-        std::mem::swap(&mut after, &mut before);
-    }
-    if after == before {
-        after = before.saturating_sub(DEFAULT_TIME_WINDOW_SECONDS);
-    }
-
-    (
-        Some(normalize_timestamp_to_usec_with_rounding(
-            after.max(0) as u64,
-            false,
-        )),
-        Some(normalize_timestamp_to_usec_with_rounding(
-            before.max(0) as u64,
-            true,
-        )),
-    )
-}
-
-fn relative_window_to_absolute(now_seconds: i64, after: i64, before: i64) -> (i64, i64) {
-    let mut after = after;
-    let mut before = before;
-
-    if before.unsigned_abs() <= API_RELATIVE_TIME_MAX_SECONDS as u64 {
-        if before > 0 {
-            before = -before;
-        }
-        before = now_seconds.saturating_add(before);
-    }
-
-    if after.unsigned_abs() <= API_RELATIVE_TIME_MAX_SECONDS as u64 {
-        if after > 0 {
-            after = -after;
-        }
-        if after == 0 {
-            after = -NETDATA_MISSING_AFTER_RELATIVE_SECONDS;
-        }
-        after = before.saturating_add(after).saturating_add(1);
-    }
-
-    if after > before {
-        std::mem::swap(&mut after, &mut before);
-    }
-
-    if before > now_seconds {
-        let delta = before.saturating_sub(now_seconds);
-        before = before.saturating_sub(delta);
-        after = after.saturating_sub(delta);
-    }
-
-    (after, before)
-}
-
-struct RequestEchoInput<'a> {
-    info: bool,
-    after_realtime_usec: Option<u64>,
-    before_realtime_usec: Option<u64>,
-    if_modified_since_usec: u64,
-    anchor: Option<u64>,
-    direction: Direction,
-    limit: usize,
-    slice: bool,
-    data_only: bool,
-    delta: bool,
-    tail: bool,
-    sampling: u64,
-    source_type: u64,
-    requested_facets: Option<&'a [String]>,
-    selections: Option<&'a Value>,
-    histogram: Option<&'a str>,
-    query: Option<&'a str>,
-}
-
-fn normalized_request_echo(input: &RequestEchoInput<'_>) -> Value {
-    let mut out = json!({
-        "info": input.info,
-        "slice": input.slice,
-        "data_only": input.data_only,
-        "delta": input.delta,
-        "tail": input.tail,
-        "sampling": input.sampling,
-        "source_type": input.source_type,
-        "after": input.after_realtime_usec.unwrap_or(0) / 1_000_000,
-        "before": input.before_realtime_usec.unwrap_or(0) / 1_000_000,
-        "if_modified_since": input.if_modified_since_usec,
-        "anchor": input.anchor.unwrap_or(0),
-        "direction": match input.direction {
-            Direction::Forward => "forward",
-            Direction::Backward => "backward",
-        },
-        "last": input.limit,
-        "query": input.query,
-        "histogram": input.histogram,
-    });
-    if let Some(facets) = input.requested_facets {
-        if let Some(object) = out.as_object_mut() {
-            object.insert(
-                "facets".to_string(),
-                facets
-                    .iter()
-                    .map(|field| Value::String(field.clone()))
-                    .collect(),
-            );
-        }
-    }
-    if let Some(Value::Object(selections)) = input.selections {
-        let mut selections = selections.clone();
-        if let Some(Value::Array(sources)) = selections.get_mut("__logs_sources") {
-            for source in sources {
-                *source = Value::Null;
-            }
-        }
-        if let Some(object) = out.as_object_mut() {
-            object.insert("selections".to_string(), Value::Object(selections));
-        }
-    }
-    out
-}
-
-fn normalize_timestamp_to_usec(value: u64) -> u64 {
-    normalize_timestamp_to_usec_with_rounding(value, false)
-}
-
-fn normalize_timestamp_to_usec_with_rounding(value: u64, end_of_second: bool) -> u64 {
-    if value >= MIN_MICROSECOND_TIMESTAMP as u64 {
-        value
-    } else if end_of_second {
-        value.saturating_mul(1_000_000).saturating_add(999_999)
-    } else {
-        value.saturating_mul(1_000_000)
-    }
-}
-
-fn unix_now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or_default()
-}
-
-fn human_binary_size(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0usize;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{}{}", bytes, UNITS[unit])
-    } else if value.fract() == 0.0 {
-        format!("{value:.0}{}", UNITS[unit])
-    } else {
-        let mut formatted = format!("{value:.2}");
-        while formatted.contains('.') && formatted.ends_with('0') {
-            formatted.pop();
-        }
-        if formatted.ends_with('.') {
-            formatted.pop();
-        }
-        format!("{formatted}{}", UNITS[unit])
-    }
-}
-
-fn human_duration_seconds(seconds: u64) -> String {
-    let years = seconds / (365 * 86_400);
-    let seconds = seconds % (365 * 86_400);
-    let months = seconds / (30 * 86_400);
-    let seconds = seconds % (30 * 86_400);
-    let days = seconds / 86_400;
-    let seconds = seconds % 86_400;
-    let hours = seconds / 3600;
-    let minutes = (seconds % 3600) / 60;
-    let seconds = seconds % 60;
-    let mut parts = Vec::new();
-    if years != 0 {
-        parts.push(format!("{years}y"));
-    }
-    if months != 0 {
-        parts.push(format!("{months}mo"));
-    }
-    if days != 0 {
-        parts.push(format!("{days}d"));
-    }
-    if hours != 0 {
-        parts.push(format!("{hours}h"));
-    }
-    if minutes != 0 {
-        parts.push(format!("{minutes}m"));
-    }
-    if seconds != 0 || parts.is_empty() {
-        parts.push(format!("{seconds}s"));
-    }
-    parts.join(" ")
 }
 
 #[derive(Debug, Default)]
@@ -3988,58 +2288,6 @@ fn compare_journal_file_order(
         Direction::Backward => backward,
         Direction::Forward => backward.reverse(),
     }
-}
-
-fn push_unique_many(target: &mut Vec<String>, values: &[String]) {
-    for value in values {
-        push_unique(target, value);
-    }
-}
-
-fn string_fields(fields: &[Vec<u8>]) -> Vec<String> {
-    fields
-        .iter()
-        .filter_map(|field| String::from_utf8(field.clone()).ok())
-        .collect()
-}
-
-fn push_unique(target: &mut Vec<String>, value: impl AsRef<str>) {
-    let value = value.as_ref();
-    if !target.iter().any(|existing| existing == value) {
-        target.push(value.to_string());
-    }
-}
-
-/// Fields in the order the dashboard lists them: by name, without the leading underscores.
-fn display_order(fields: &[String]) -> BTreeMap<String, usize> {
-    let mut sorted = fields.to_vec();
-    sorted.sort_by_cached_key(|field| netdata_reorder_key(field));
-    sorted
-        .into_iter()
-        .enumerate()
-        .map(|(index, field)| (field, index + 1))
-        .collect()
-}
-
-fn netdata_reorder_key(value: &str) -> String {
-    value
-        .trim_start_matches(|character: char| character.is_ascii_punctuation())
-        .to_ascii_lowercase()
-}
-
-fn histogram_update_every_seconds(histogram: &ExplorerHistogram) -> u64 {
-    histogram
-        .buckets
-        .first()
-        .map(|bucket| {
-            bucket
-                .end_realtime_usec
-                .saturating_sub(bucket.start_realtime_usec)
-                .checked_div(1_000_000)
-                .unwrap_or(1)
-                .max(1)
-        })
-        .unwrap_or(1)
 }
 
 enum TimestampPrecision {
@@ -4815,7 +3063,6 @@ fn message_id_name(raw: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ExplorerHistogramBucket;
     use journal_core::file::{JournalFile, JournalFileOptions, JournalWriter, MmapMut};
     use journal_core::repository::File as RepoFile;
     use std::cell::Cell;
@@ -4838,12 +3085,19 @@ mod tests {
         }
     }
 
-    fn matches_path(request: &NetdataRequest, path: impl AsRef<Path>) -> bool {
+    fn matches_path(request: &Request, path: impl AsRef<Path>) -> bool {
         let path = path.as_ref();
-        request.matches_source(
+        request.sources.includes(
             journal_file_source_type(path),
             journal_file_exact_source_name(path).as_deref(),
         )
+    }
+
+    fn parse_request(
+        request: &Value,
+        config: &NetdataFunctionConfig,
+    ) -> std::result::Result<Request, String> {
+        Request::parse(request, &config.logs_function())
     }
 
     fn test_uuid(seed: u8) -> uuid::Uuid {
@@ -5069,7 +3323,7 @@ mod tests {
             }
         });
 
-        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+        let parsed = parse_request(&request, &NetdataFunctionConfig::systemd_journal())
             .expect("parse request");
         assert_eq!(parsed.after_realtime_usec, Some(200_000_000_000_000));
         assert_eq!(parsed.before_realtime_usec, Some(200_000_100_999_999));
@@ -5090,10 +3344,14 @@ mod tests {
             "last": 1
         });
 
-        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+        let parsed = parse_request(&request, &NetdataFunctionConfig::systemd_journal())
             .expect("parse request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        let query = explorer_query(
+            &parsed,
+            1,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
 
         assert_eq!(parsed.echo.get("last").and_then(Value::as_u64), Some(1));
         assert_eq!(parsed.limit, 2);
@@ -5111,10 +3369,14 @@ mod tests {
             }
         });
 
-        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+        let parsed = parse_request(&request, &NetdataFunctionConfig::systemd_journal())
             .expect("parse request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        let query = explorer_query(
+            &parsed,
+            1,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
 
         assert!(!query.exclude_facet_field_filters);
     }
@@ -5133,50 +3395,33 @@ mod tests {
 
         for slice in [true, false] {
             request["slice"] = Value::from(slice);
-            let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            let parsed = parse_request(&request, &NetdataFunctionConfig::systemd_journal())
                 .expect("parse request");
-            let query =
-                parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+            let query = explorer_query(
+                &parsed,
+                1,
+                None,
+                NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+            );
             assert_eq!(query.exclude_facet_field_filters, !slice);
             assert_eq!(query.sampling.is_some(), slice);
         }
     }
 
     #[test]
-    fn parses_netdata_fts_query_like_simple_pattern() {
-        let (terms, positives, negatives) =
-            parse_fts_query_patterns(r"error|warning|!debug|escaped\|pipe|\!literal| a*B");
-
-        assert_eq!(
-            positives,
-            vec![
-                b"error".to_vec(),
-                b"warning".to_vec(),
-                b"escaped|pipe".to_vec(),
-                b"!literal".to_vec(),
-                b" a*B".to_vec(),
-            ]
-        );
-        assert_eq!(negatives, vec![b"debug".to_vec()]);
-        assert_eq!(terms.len(), 6);
-        assert!(!terms[0].negative);
-        assert!(terms[2].negative);
-        assert_eq!(
-            terms[5],
-            ExplorerFtsPattern {
-                parts: vec![b" a".to_vec(), b"B".to_vec()],
-                negative: false,
-            }
-        );
-
+    fn a_search_is_given_to_the_explorer() {
         let request = json!({
             "query": r"alpha|!debug|needle\|pipe",
             "facets": ["PRIORITY"],
         });
-        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+        let parsed = parse_request(&request, &NetdataFunctionConfig::systemd_journal())
             .expect("parse request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        let query = explorer_query(
+            &parsed,
+            1,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
         assert_eq!(
             query.fts_patterns,
             vec![b"alpha".to_vec(), b"needle|pipe".to_vec()]
@@ -5193,10 +3438,14 @@ mod tests {
             "last": 25
         });
 
-        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+        let parsed = parse_request(&request, &NetdataFunctionConfig::systemd_journal())
             .expect("parse request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        let query = explorer_query(
+            &parsed,
+            1,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
 
         assert!(!query.debug_collect_column_fields_by_row_traversal);
     }
@@ -5636,46 +3885,6 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_missing_time_window_to_last_hour_like_plugin() {
-        assert_eq!(
-            normalize_time_window(1_000_000_000, None, None),
-            (Some(999_996_400_000_000), Some(1_000_000_000_999_999))
-        );
-    }
-
-    #[test]
-    fn normalizes_inverted_time_window_like_plugin() {
-        assert_eq!(
-            normalize_time_window(1_000_000_000, Some(200_000_100), Some(200_000_000)),
-            (Some(200_000_000_000_000), Some(200_000_100_999_999))
-        );
-    }
-
-    #[test]
-    fn normalizes_equal_time_window_like_plugin() {
-        assert_eq!(
-            normalize_time_window(1_000_000_000, Some(200_000_000), Some(200_000_000)),
-            (Some(199_996_400_000_000), Some(200_000_000_999_999))
-        );
-    }
-
-    #[test]
-    fn normalizes_relative_time_window_like_plugin() {
-        assert_eq!(
-            normalize_time_window(1_000_000_000, Some(100), Some(200)),
-            (Some(999_999_701_000_000), Some(999_999_800_999_999))
-        );
-    }
-
-    #[test]
-    fn normalizes_missing_after_with_supplied_before_like_plugin() {
-        assert_eq!(
-            normalize_time_window(1_000_000_000, None, Some(200_000_000)),
-            (Some(199_999_401_000_000), Some(200_000_000_999_999))
-        );
-    }
-
-    #[test]
     fn systemd_profile_transforms_priority_and_facility_for_display() {
         let profile = SystemdJournalProfile;
         let context = DisplayContext::default();
@@ -5715,159 +3924,6 @@ mod tests {
         fields.remove("_PID");
         fields.insert("_EXE".to_string(), vec![b"/usr/bin/app".to_vec()]);
         assert_eq!(dynamic_process_name(&fields), "-");
-    }
-
-    #[test]
-    fn facet_values_are_truncated_and_collapsed_like_plugin() {
-        let prefix = vec![b'a'; NETDATA_FACET_MAX_VALUE_LENGTH];
-        let mut first = prefix.clone();
-        first.extend_from_slice(b"-first");
-        let mut second = prefix.clone();
-        second.extend_from_slice(b"-second");
-
-        let mut values = BTreeMap::new();
-        add_netdata_facet_count(&mut values, &first, 2);
-        add_netdata_facet_count(&mut values, &second, 3);
-
-        assert_eq!(values.len(), 1);
-        assert_eq!(values.get(&prefix), Some(&5));
-    }
-
-    #[test]
-    fn histogram_chart_metadata_includes_empty_dimension_arrays() {
-        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
-        let empty = function.build_histogram(
-            &DisplayContext::default(),
-            ExplorerHistogram {
-                field: b"TRAP_SEVERITY".to_vec(),
-                buckets: vec![ExplorerHistogramBucket {
-                    start_realtime_usec: 1_700_000_000_000_000,
-                    end_realtime_usec: 1_700_000_005_000_000,
-                }],
-                values: HashMap::new(),
-            },
-            None,
-        );
-
-        let empty = serde_json::to_value(&empty).unwrap();
-        assert_eq!(empty["chart"]["view"]["dimensions"]["names"], json!([]));
-        assert_eq!(empty["chart"]["view"]["dimensions"]["ids"], json!([]));
-        assert_eq!(empty["chart"]["db"]["dimensions"]["names"], json!([]));
-
-        let mut values = HashMap::new();
-        values.insert(b"warning".to_vec(), vec![7]);
-        let with_value = function.build_histogram(
-            &DisplayContext::default(),
-            ExplorerHistogram {
-                field: b"TRAP_SEVERITY".to_vec(),
-                buckets: vec![ExplorerHistogramBucket {
-                    start_realtime_usec: 1_700_000_000_000_000,
-                    end_realtime_usec: 1_700_000_005_000_000,
-                }],
-                values,
-            },
-            None,
-        );
-
-        let with_value = serde_json::to_value(&with_value).unwrap();
-        assert_eq!(
-            with_value["chart"]["view"]["dimensions"]["names"],
-            json!(["warning"])
-        );
-        assert_eq!(
-            with_value["chart"]["view"]["dimensions"]["sts"]["min"],
-            json!([7])
-        );
-    }
-
-    #[test]
-    fn histogram_chart_has_the_format_of_the_plugin() {
-        let bucket = |start_realtime_usec| ExplorerHistogramBucket {
-            start_realtime_usec,
-            end_realtime_usec: start_realtime_usec + 5_000_000,
-        };
-        let histogram = ExplorerHistogram {
-            field: b"PRIORITY".to_vec(),
-            buckets: vec![bucket(1_700_000_000_000_000), bucket(1_700_000_005_000_000)],
-            values: HashMap::from([
-                (b"6".to_vec(), vec![1, 2]),
-                (UNSET_VALUE.to_vec(), vec![0, 1]),
-            ]),
-        };
-        // No selected entry has the last one.
-        let known_values = [b"6".as_slice(), b"3", b"", UNSET_VALUE].map(|value| (value.into(), 0));
-        let chart = NetdataJournalFunction::systemd_journal_plugin_compatible().build_histogram(
-            &DisplayContext::default(),
-            histogram,
-            Some(&BTreeMap::from(known_values)),
-        );
-        let mut chart = serde_json::to_value(&chart).unwrap();
-        chart["chart"]["agents"][0]["now"].take();
-
-        let ids = json!(["-", "3", "6"]);
-        let names = json!(["-", "error", "info"]);
-        let units = json!(["events", "events", "events"]);
-        let stats = json!({
-            "min": [0, 0, 1], "max": [1, 0, 2], "avg": [0.5, 0.0, 1.5],
-            "arp": [0, 0, 0], "con": [25.0, 0.0, 75.0],
-        });
-        let all = json!({ "min": 0, "max": 2, "avg": 1.0, "con": 100.0 });
-        let one = json!({ "sl": 1, "qr": 1 });
-        let three = json!({ "sl": 3, "qr": 3 });
-        let dimension = |priority: usize, queried: u64| {
-            json!({
-                "id": ids[priority], "nm": names[priority], "pri": priority,
-                "ds": { "sl": queried, "qr": queried },
-                "sts": {
-                    "min": stats["min"][priority], "max": stats["max"][priority],
-                    "avg": stats["avg"][priority], "con": stats["con"][priority],
-                },
-            })
-        };
-        let expected = json!({
-            "id": "PRIORITY",
-            "name": "PRIORITY",
-            "chart": {
-                "summary": {
-                    "nodes": [{
-                        "mg": "default", "nm": "facets.histogram", "ni": 0,
-                        "st": { "ai": 0, "code": 200, "msg": "" },
-                        "is": one, "ds": three, "sts": all,
-                    }],
-                    "contexts": [{ "id": "facets.histogram", "is": one, "ds": three, "sts": all }],
-                    "instances": [{ "id": "facets.histogram", "ni": 0, "ds": three, "sts": all }],
-                    "dimensions": [dimension(0, 1), dimension(1, 0), dimension(2, 1)],
-                    "labels": [],
-                    "alerts": [],
-                },
-                "totals": { "nodes": one, "contexts": one, "instances": one, "dimensions": three },
-                "result": {
-                    "labels": ["time", "-", "error", "info"],
-                    "point": { "value": 0, "arp": 1, "pa": 2 },
-                    "data": [
-                        [1_700_000_000_000u64, [0, 0, 0], [null, 0, 0], [1, 0, 0]],
-                        [1_700_000_005_000u64, [1, 0, 0], [null, 0, 0], [2, 0, 0]],
-                    ],
-                },
-                "db": {
-                    "tiers": 1, "update_every": 5, "units": "events",
-                    "dimensions": { "ids": ids, "names": names, "units": units, "sts": stats },
-                    "per_tier": [{ "tier": 0, "queries": 1, "points": 4, "update_every": 5 }],
-                },
-                "view": {
-                    "title": "Events Distribution by PRIORITY",
-                    "update_every": 5, "after": 1_700_000_000, "before": 1_700_000_010,
-                    "units": "events", "chart_type": "stackedBar",
-                    "dimensions": {
-                        "grouped_by": ["dimension"], "ids": ids, "names": names,
-                        "colors": [null, null, null], "units": units, "sts": stats,
-                    },
-                    "min": 0, "max": 2,
-                },
-                "agents": [{ "mg": "default", "nm": "facets.histogram", "now": null, "ai": 0 }],
-            },
-        });
-        assert_eq!(chart, expected);
     }
 
     #[test]
@@ -5932,7 +3988,7 @@ mod tests {
     #[test]
     fn backward_realtime_anchor_is_exclusive_for_non_data_only_requests() {
         let config = NetdataFunctionConfig::systemd_journal();
-        let parsed = NetdataRequest::parse(
+        let parsed = parse_request(
             &json!({
                 "after": 1_700_000_000,
                 "before": 1_700_000_010,
@@ -5943,8 +3999,12 @@ mod tests {
             &config,
         )
         .expect("parse non-data-only backward request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        let query = explorer_query(
+            &parsed,
+            1,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
 
         assert_eq!(query.page.older_than_usec, Some(1_700_000_005_000_000));
         assert_eq!(query.page.ignore_rows_outside, parsed.data_only);
@@ -5953,7 +4013,7 @@ mod tests {
     #[test]
     fn backward_realtime_anchor_remains_exclusive_for_data_only_requests() {
         let config = NetdataFunctionConfig::systemd_journal();
-        let parsed = NetdataRequest::parse(
+        let parsed = parse_request(
             &json!({
                 "after": 1_700_000_000,
                 "before": 1_700_000_010,
@@ -5965,8 +4025,12 @@ mod tests {
             &config,
         )
         .expect("parse data-only backward request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        let query = explorer_query(
+            &parsed,
+            1,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
 
         assert_eq!(query.page.older_than_usec, Some(1_700_000_005_000_000));
         assert_eq!(query.page.ignore_rows_outside, parsed.data_only);
@@ -5982,101 +4046,6 @@ mod tests {
         retain_boundary_group(&mut rows, Direction::Backward, 0);
 
         assert!(rows.is_empty());
-    }
-
-    #[test]
-    fn page_window_counts_forward_anchor_like_netdata_facets() {
-        let config = NetdataFunctionConfig::systemd_journal();
-        let request = NetdataRequest::parse(
-            &json!({
-                "after": 1_700_000_000,
-                "before": 1_700_000_010,
-                "anchor": 1_700_000_005_000_000u64,
-                "direction": "forward",
-                "last": 2
-            }),
-            &config,
-        )
-        .expect("parse request");
-        let mut window = NetdataPageWindow::for_request(&request);
-
-        for realtime_usec in [
-            1_700_000_003_000_000,
-            1_700_000_004_000_000,
-            1_700_000_006_000_000,
-            1_700_000_007_000_000,
-            1_700_000_008_000_000,
-        ] {
-            window.observe(realtime_usec);
-        }
-
-        let counters = window.counters();
-        assert_eq!(counters.matched, 3);
-        assert_eq!(counters.before, 1);
-        assert_eq!(counters.after, 2);
-    }
-
-    #[test]
-    fn page_window_counts_backward_anchor_like_netdata_facets() {
-        let config = NetdataFunctionConfig::systemd_journal();
-        let request = NetdataRequest::parse(
-            &json!({
-                "after": 1_700_000_000,
-                "before": 1_700_000_010,
-                "anchor": 1_700_000_008_000_000u64,
-                "direction": "backward",
-                "last": 2
-            }),
-            &config,
-        )
-        .expect("parse request");
-        let mut window = NetdataPageWindow::for_request(&request);
-
-        for realtime_usec in [
-            1_700_000_009_000_000,
-            1_700_000_007_000_000,
-            1_700_000_006_000_000,
-            1_700_000_005_000_000,
-        ] {
-            window.observe(realtime_usec);
-        }
-
-        let counters = window.counters();
-        assert_eq!(counters.matched, 3);
-        assert_eq!(counters.before, 1);
-        assert_eq!(counters.after, 1);
-    }
-
-    #[test]
-    fn page_window_counts_tail_anchor_like_netdata_facets() {
-        let config = NetdataFunctionConfig::systemd_journal();
-        let request = NetdataRequest::parse(
-            &json!({
-                "after": 1_700_000_000,
-                "before": 1_700_000_010,
-                "anchor": 1_700_000_008_000_000u64,
-                "if_modified_since": 1_700_000_008_000_000u64,
-                "data_only": true,
-                "tail": true,
-                "last": 2
-            }),
-            &config,
-        )
-        .expect("parse request");
-        let mut window = NetdataPageWindow::for_request(&request);
-
-        for realtime_usec in [
-            1_700_000_009_000_000,
-            1_700_000_008_000_000,
-            1_700_000_007_000_000,
-        ] {
-            window.observe(realtime_usec);
-        }
-
-        let counters = window.counters();
-        assert_eq!(counters.matched, 1);
-        assert_eq!(counters.before, 0);
-        assert_eq!(counters.after, 2);
     }
 
     #[test]
@@ -6406,7 +4375,7 @@ mod tests {
         };
         let config = NetdataFunctionConfig::systemd_journal();
 
-        let inside_slack = NetdataRequest::parse(
+        let inside_slack = parse_request(
             &json!({
                 "after": file_last_seconds + slack_seconds - 1,
                 "before": file_last_seconds + slack_seconds + 500
@@ -6416,7 +4385,7 @@ mod tests {
         .expect("parse request");
         assert!(file_may_overlap_request(header, &inside_slack));
 
-        let outside_slack = NetdataRequest::parse(
+        let outside_slack = parse_request(
             &json!({
                 "after": file_last_seconds + slack_seconds + 1,
                 "before": file_last_seconds + slack_seconds + 500
@@ -6481,32 +4450,6 @@ mod tests {
         record_boot_first_realtime(&mut boot_first, b"boot-a".to_vec(), 200);
 
         assert_eq!(boot_first.get(b"boot-a".as_slice()), Some(&100));
-    }
-
-    #[test]
-    fn merge_histogram_rejects_inconsistent_bucket_shape() {
-        let mut target = Some(ExplorerHistogram {
-            field: b"PRIORITY".to_vec(),
-            buckets: vec![ExplorerHistogramBucket {
-                start_realtime_usec: 1_000_000,
-                end_realtime_usec: 2_000_000,
-            }],
-            values: HashMap::new(),
-        });
-        let source = ExplorerHistogram {
-            field: b"PRIORITY".to_vec(),
-            buckets: vec![ExplorerHistogramBucket {
-                start_realtime_usec: 1_000_000,
-                end_realtime_usec: 1_500_000,
-            }],
-            values: HashMap::new(),
-        };
-
-        let err = merge_histogram(&mut target, source).expect_err("shape mismatch");
-        assert!(matches!(
-            err,
-            SdkError::Unsupported("inconsistent Netdata histogram bucket shape")
-        ));
     }
 
     #[test]
@@ -6589,7 +4532,7 @@ mod tests {
     }
 
     #[test]
-    fn source_summary_fills_missing_caller_metadata_from_header() {
+    fn source_facts_fill_missing_caller_metadata_from_header() {
         let dir = TempDir::new().expect("tempdir");
         write_named_netdata_test_journal(dir.path(), "system.journal", 2, 1_700_000_000_000_000);
         let path = dir.path().join("system.journal");
@@ -6606,26 +4549,11 @@ mod tests {
             ..NetdataFunctionRunOptions::default()
         };
 
-        let summary = JournalSourceSummary::from_paths(&[path], ReaderOptions::default(), &options);
+        let metadata = file_metadata(&options, &path);
+        let facts = source_facts(&path, ReaderOptions::default(), metadata.as_ref()).unwrap();
 
-        assert_eq!(summary.first_realtime_usec, Some(1_699_999_999_000_000));
-        assert_eq!(summary.last_realtime_usec, Some(1_700_000_000_000_001));
-    }
-
-    #[test]
-    fn source_summary_coverage_is_off_below_one_second() {
-        let first = 1_700_000_000_000_000;
-        let mut summary = JournalSourceSummary {
-            files: 1,
-            total_size: 0,
-            first_realtime_usec: Some(first),
-            last_realtime_usec: Some(first + 999_999),
-        };
-
-        assert!(summary.info().contains("covering off"));
-
-        summary.last_realtime_usec = Some(first + 1_000_000);
-        assert!(summary.info().contains("covering 1s"));
+        assert_eq!(facts.first_usec, Some(1_699_999_999_000_000));
+        assert_eq!(facts.last_usec, Some(1_700_000_000_000_001));
     }
 
     #[test]
@@ -6698,7 +4626,7 @@ mod tests {
     #[test]
     fn source_selection_echoes_and_filters_known_groups() {
         let config = NetdataFunctionConfig::systemd_journal();
-        let request = NetdataRequest::parse(
+        let request = parse_request(
             &json!({
                 "selections": {
                     "__logs_sources": ["all-local-system-logs"]
@@ -6708,7 +4636,7 @@ mod tests {
         )
         .expect("parse source-filtered request");
 
-        assert_eq!(request.source_type, SOURCE_TYPE_LOCAL_SYSTEM);
+        assert_eq!(request.sources.groups, SOURCE_TYPE_LOCAL_SYSTEM);
         assert_eq!(
             request.echo.get("source_type").and_then(Value::as_u64),
             Some(SOURCE_TYPE_LOCAL_SYSTEM)
@@ -6735,7 +4663,7 @@ mod tests {
         write_named_netdata_test_journal(dir.path(), "user-1000.journal", 1, 1_700_000_000_000_000);
         let path = dir.path().join("user-1000.journal");
         let config = NetdataFunctionConfig::systemd_journal();
-        let request = NetdataRequest::parse(
+        let request = parse_request(
             &json!({
                 "after": 1_700_000_000,
                 "before": 1_700_000_001,
@@ -7116,36 +5044,17 @@ mod tests {
     }
 
     #[test]
-    fn facet_options_are_ordered_by_value() {
-        let ordered = |field: &str, options: &[(&str, &str)]| -> Vec<String> {
-            let mut options: Vec<Value> = options
-                .iter()
-                .map(|(id, name)| json!({"id": id, "name": name}))
-                .collect();
-            sort_facet_options(field, &mut options);
-            options
-                .iter()
-                .map(|option| option["id"].as_str().unwrap().to_string())
-                .collect()
-        };
-        // Numbers as numbers, whatever the shown name is.
-        assert_eq!(
-            ordered("_UID", &[("1000", "alice"), ("0", "root"), ("33", "www")]),
-            ["0", "33", "1000"]
+    fn columns_made_for_the_table_are_no_facets() {
+        let directory = TempDir::new().unwrap();
+        write_netdata_test_journal(directory.path(), 1);
+        let response = run_netdata_contract_request(
+            directory.path(),
+            json!({"after": 1_700_000_000, "before": 1_700_000_100}),
         );
-        // Text without case and leading punctuation.
-        assert_eq!(
-            ordered(
-                "_EXE",
-                &[("/usr/b", ""), ("Zed", ""), ("10", ""), ("/bin/a", "")]
-            ),
-            ["10", "/bin/a", "/usr/b", "Zed"]
-        );
-        // Ids that mean nothing to a reader, by the text shown for them.
-        assert_eq!(
-            ordered("MESSAGE_ID", &[("aa", "Unit started"), ("bb", "Boot")]),
-            ["bb", "aa"]
-        );
+        let filter = |field: &str| response["columns"][field]["filter"].clone();
+        assert_eq!(filter("ND_JOURNAL_PROCESS"), "none");
+        assert_eq!(filter("ND_JOURNAL_FILE"), "none");
+        assert_eq!(filter("_HOSTNAME"), "facet");
     }
 
     #[test]
@@ -7291,24 +5200,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_far_from_the_start_of_a_sampled_scan_is_not_skipped() {
-        let request = NetdataRequest::parse(
-            &json!({"anchor": 1_700_000_500_000_000_u64, "last": 2,
-                "after": 1_700_000_000, "before": 1_700_001_000}),
-            &NetdataFunctionConfig::systemd_journal(),
-        )
-        .expect("parse request");
-        let mut window = NetdataPageWindow::for_request(&request);
-        let anchor = request.anchor.expect("anchor");
-        assert!(window.candidate_to_keep(anchor + 1));
-        window.observe(anchor - 10);
-        window.observe(anchor - 20);
-        assert!(window.candidate_to_keep(anchor - 15));
-        assert!(!window.candidate_to_keep(anchor + 1));
-        assert!(!window.candidate_to_keep(anchor - 30));
-    }
-
-    #[test]
     fn selections_on_several_fields_count_only_the_selected_entries() {
         let directory = TempDir::new().unwrap();
         let entries: [(u64, &[&str]); 5] = [
@@ -7410,9 +5301,8 @@ mod tests {
 
     #[test]
     fn repeated_facets_are_one_and_impossible_field_names_are_refused() {
-        let parse = |request: Value| {
-            NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
-        };
+        let parse =
+            |request: Value| parse_request(&request, &NetdataFunctionConfig::systemd_journal());
         let request = parse(json!({"facets": ["A", "B", "A"], "selections": {"B": ["1"]}}));
         assert_eq!(
             request.expect("parse request").facets,
@@ -7861,22 +5751,6 @@ mod tests {
     }
 
     #[test]
-    fn sources_are_selected_by_name_or_wildcard() {
-        for (pattern, name, want) in [
-            ("remote-a", "remote-a", true),
-            ("remote-a", "remote-ab", false),
-            ("remote-*", "remote-ab", true),
-            ("*-ab", "remote-ab", true),
-            ("r*te*b", "remote-ab", true),
-            ("r*x*b", "remote-ab", false),
-            ("*", "", true),
-            ("ab*b", "ab", false),
-        ] {
-            assert_eq!(wildcard_matches(pattern, name), want, "{pattern} {name}");
-        }
-    }
-
-    #[test]
     fn known_file_times_are_used_without_opening_the_file() {
         let missing = Path::new("/nonexistent/system.journal");
         let metadata = NetdataJournalFileMetadata {
@@ -7895,7 +5769,7 @@ mod tests {
     #[test]
     fn request_members_may_be_text_but_not_of_a_wrong_type() {
         let config = NetdataFunctionConfig::systemd_journal();
-        let parse = |request: Value| NetdataRequest::parse(&request, &config);
+        let parse = |request: Value| parse_request(&request, &config);
         let request = parse(json!({
             "after": "-600", "before": null, "last": "7", "slice": "no", "sampling": 5.0,
             "query": 12, "selections": {"query": "ignored", "PRIORITY": ["3"]},
@@ -7959,8 +5833,8 @@ mod tests {
     #[test]
     fn values_are_cut_at_the_length_of_the_plugin() {
         let directory = TempDir::new().unwrap();
-        let fits = "a".repeat(NETDATA_FACET_MAX_VALUE_LENGTH);
-        let inside_a_character = format!("{}é", "b".repeat(NETDATA_FACET_MAX_VALUE_LENGTH - 1));
+        let fits = "a".repeat(MAX_VALUE_LENGTH);
+        let inside_a_character = format!("{}é", "b".repeat(MAX_VALUE_LENGTH - 1));
         let payloads: Vec<[String; 2]> = [&fits, &format!("{fits}needle"), &inside_a_character]
             .iter()
             .map(|value| [format!("MESSAGE={value}"), format!("UNIT={value}")])

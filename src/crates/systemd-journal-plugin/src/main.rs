@@ -1,7 +1,6 @@
 //! `systemd-journal.plugin`: the `systemd-journal` Function, which lets users view, search and
 //! analyze the systemd journals of a host.
 
-mod arguments;
 mod directories_config;
 mod files;
 mod function;

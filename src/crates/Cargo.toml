@@ -53,6 +53,9 @@ members = [
     # systemd journal plugin.
     "systemd-journal-plugin",
 
+    # Tables of logs: the protocol of their Functions, and an engine fed row by row.
+    "logs-query",
+
     # NetFlow plugin.
     "netflow-plugin",
 
@@ -189,6 +192,9 @@ journal-host = { path = "journal/host" }
 journal-index = { path = "journal/index" }
 journal-log-writer = { path = "journal/log-writer" }
 journal-registry = { path = "journal/registry" }
+
+# Internal crates: tables of logs, of the journal and others.
+logs-query = { path = "logs-query" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }

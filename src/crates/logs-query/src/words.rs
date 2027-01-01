@@ -1,22 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Function requests that come as words after the name of the Function, not as a JSON payload:
 //! `systemd-journal after:-3600 PRIORITY:3,4`.
 
 use serde_json::{Map, Value, json};
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Arguments {
+pub enum Words {
     Help,
     /// The same request as a JSON payload.
     Request(Value),
 }
 
-pub(crate) fn parse(args: &[String]) -> Arguments {
+pub fn parse_words(args: &[String]) -> Words {
     let mut request = Map::new();
     let mut selections = Map::new();
     for arg in args {
         let Some((name, value)) = arg.split_once(':') else {
             match arg.as_str() {
-                "help" => return Arguments::Help,
+                "help" => return Words::Help,
                 "info" => {
                     request.insert("info".to_string(), Value::Bool(true));
                 }
@@ -47,7 +48,7 @@ pub(crate) fn parse(args: &[String]) -> Arguments {
     if !selections.is_empty() {
         request.insert("selections".to_string(), Value::Object(selections));
     }
-    Arguments::Request(Value::Object(request))
+    Words::Request(Value::Object(request))
 }
 
 fn list(value: &str) -> Value {
@@ -57,18 +58,27 @@ fn list(value: &str) -> Value {
 /// The number that a text starts with, or zero.
 fn leading_number<T: std::str::FromStr + Default>(text: &str) -> T {
     let sign = usize::from(text.starts_with('-'));
-    let digits = text[sign..]
+    let digits = text
         .bytes()
+        .skip(sign)
         .take_while(|byte| byte.is_ascii_digit())
         .count();
-    text[..sign + digits].parse().unwrap_or_default()
+    text.get(..sign + digits)
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_default()
 }
 
-pub(crate) const HELP: &str = "\
-systemd-journal.plugin / systemd-journal
+/// What the word `help` answers. `slice` is what a slice does, for a Function that has them.
+pub fn help_text(plugin: &str, function: &str, description: &str, slice: Option<&str>) -> String {
+    let slice = slice
+        .map(|text| format!("   slice:true or slice:false\n{text}      The default is: true\n\n"))
+        .unwrap_or_default();
+    format!(
+        "{plugin} / {function}\n\n{description}\n\n{HELP_BEFORE_SLICE}{slice}{HELP_AFTER_SLICE}"
+    )
+}
 
-View, search and analyze systemd journal entries.
-
+const HELP_BEFORE_SLICE: &str = "\
 The following parameters are supported:
 
    help
@@ -92,12 +102,9 @@ The following parameters are supported:
       and up to the anchor, but calculate deltas (if requested) for
       the duration [anchor - before].
 
-   slice:true or slice:false
-      When it is turned on, the plugin uses the indexes of the journal files.
-      When it is off, the plugin reads all entries.
-      The default is: true
+";
 
-   __logs_sources:SOURCE
+const HELP_AFTER_SLICE: &str = "   __logs_sources:SOURCE
       Query only the specified log sources.
       Do an `info` query to find the sources.
 
@@ -160,9 +167,9 @@ mod tests {
 
     fn request(line: &str) -> Value {
         let args: Vec<String> = line.split(' ').map(String::from).collect();
-        match parse(&args) {
-            Arguments::Request(request) => request,
-            Arguments::Help => panic!("unexpected help"),
+        match parse_words(&args) {
+            Words::Request(request) => request,
+            Words::Help => panic!("unexpected help"),
         }
     }
 
@@ -190,6 +197,6 @@ mod tests {
     #[test]
     fn help_wins_over_everything_else() {
         let args = ["info", "help"].map(String::from);
-        assert_eq!(parse(&args), Arguments::Help);
+        assert_eq!(parse_words(&args), Words::Help);
     }
 }

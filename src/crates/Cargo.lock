@@ -2628,6 +2628,7 @@ dependencies = [
  "journal-log-writer",
  "journal-registry",
  "libc",
+ "logs-query",
  "lz4_flex 0.14.0",
  "lzma-rust2",
  "ouroboros",
@@ -2890,6 +2891,15 @@ dependencies = [
  "serde",
  "serde_yaml",
  "tempfile",
+]
+
+[[package]]
+name = "logs-query"
+version = "0.1.3"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6805,6 +6815,7 @@ dependencies = [
  "journal",
  "journal-core",
  "libc",
+ "logs-query",
  "netdata-plugin-protocol",
  "netdata-plugin-rt",
  "nix",
