@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The notification script as a real process of nd-process, with a script of the test.
+// lines and signals of the shell of Unix; `nd-health` runs the scripts of Windows in its `tests/windows.rs`
+#![cfg(unix)]
 
 use nd_alerts::{Processes, Script, Scripts};
 use nd_process::{Spawner, StderrLimits, TracingLog};

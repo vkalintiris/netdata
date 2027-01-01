@@ -12,6 +12,7 @@ pub mod cloud;
 pub mod configuration;
 pub mod definition;
 pub mod engine;
+pub mod exec;
 pub mod expression;
 pub mod files;
 mod json;

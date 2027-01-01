@@ -214,7 +214,7 @@ impl Post for Script<'_> {
         let fitted_name = fit(name);
 
         let command = Command {
-            script: sender.script.as_bytes(),
+            script: &crate::system::script(sender.script.as_bytes()),
             recipient: &fit(&to),
             registry_hostname: sender.registry_hostname.as_bytes(),
             // one incident for the receivers that group by it

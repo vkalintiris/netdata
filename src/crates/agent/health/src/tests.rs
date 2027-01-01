@@ -2,7 +2,6 @@
 //! What the scenarios of [`player`](crate::player) do not reach.
 
 use std::collections::{HashMap, HashSet};
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -26,8 +25,8 @@ use crate::page::{self, Command, Item, ROOT, Request, id_of};
 use crate::player::{Setup, Stage, TestClock};
 use crate::sql::{each, number};
 use crate::{
-    Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Processes, Rounds,
-    STOPPED, Scripts, Sums, ToCloud, Which,
+    Child, Cloud, Counted, Delivery, Health, HistoryQuestion, OtherAlerts, Page, Rounds, STOPPED,
+    Sums, ToCloud, Which,
 };
 use nd_base::lock;
 
@@ -459,12 +458,13 @@ fn silencers_are_kept_in_their_file() {
     assert_eq!(daemon.told().len(), 1);
 }
 
+#[cfg(unix)] // a pipe of Unix
 #[test]
 fn a_pipe_in_place_of_a_file_does_not_block() {
     let directory = directory(RAISED);
     let settings = Daemon::of(directory.path()).stage.health.settings().clone();
-    let silencers = Path::new(std::ffi::OsStr::from_bytes(&settings.silencers_file));
-    for pipe in [silencers, &directory.path().join("health.d/b.conf")] {
+    let silencers = netdata_health_engine::files::as_path(&settings.silencers_file);
+    for pipe in [&*silencers, &directory.path().join("health.d/b.conf")] {
         std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
         let made = std::process::Command::new("mkfifo").arg(pipe).status();
         assert!(made.unwrap().success());
@@ -827,8 +827,11 @@ fn others_write_while_a_log_is_read() {
     assert_eq!(*lock(&is_free), Some(true));
 }
 
+#[cfg(unix)] // a shell and signals of Unix; `tests/windows.rs` has the scripts of Windows
 #[test]
 fn processes_end_with_a_code() {
+    use crate::{Processes, Scripts};
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -2004,4 +2007,13 @@ fn a_transaction_that_the_database_rolls_back_stores_no_event_twice() {
     assert_eq!(daemon.count(twice), 0);
     let ends = "SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2";
     assert_eq!(daemon.count(ends), 1);
+}
+
+#[test]
+fn a_file_as_notepad_of_windows_saves_it_is_read() {
+    let rules = format!("\u{feff}{}", RAISED.replace('\n', "\r\n"));
+    let directory = directory(&rules);
+    let mut daemon = Daemon::of(directory.path());
+    daemon.run(3, 15);
+    assert_eq!(daemon.status(), Some(Status::Warning));
 }

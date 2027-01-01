@@ -66,6 +66,15 @@ mod slow;
 mod store;
 mod transition;
 mod trial;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use cloud::{Change, CloudTables, Held};
 pub use daemon::{Daemon, Options, Sender};

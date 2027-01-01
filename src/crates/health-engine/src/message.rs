@@ -2,6 +2,7 @@
 //! The command that tells people of an alert. It runs `alarm-notify.sh`, or a script of the user: scripts depend on the number
 //! and the order of the arguments, and on how each is written.
 
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::Write;
 
@@ -188,6 +189,8 @@ pub fn as_c_prints(value: f64, decimals: usize) -> String {
 /// The command with which a user edits an alert, from its source: `line=N,file=PATH`, or `N@PATH` of older Agents. Empty when it
 /// is neither, for example for an alert of the dashboard.
 pub fn edit_command(source: &[u8], user_directory: &[u8], registry_hostname: &[u8]) -> Vec<u8> {
+    let source = with_slashes(source);
+    let source = &*source;
     let Some((line, file)) = line_and_file(source) else {
         return Vec::new();
     };
@@ -221,6 +224,21 @@ pub fn edit_line(
     command
 }
 
+/// A path of Windows can start it: a drive or a share.
+fn is_of_windows(path: &[u8]) -> bool {
+    matches!(path, [letter, b':', ..] if letter.is_ascii_alphabetic()) || path.starts_with(br"\\")
+}
+
+/// A source with a path of Windows, in the form in which its parts are looked for.
+fn with_slashes(source: &[u8]) -> Cow<'_, [u8]> {
+    let path = position(source, b"file=").map(|at| &source[at + b"file=".len()..]);
+    if !path.is_some_and(is_of_windows) {
+        return source.into();
+    }
+    let slash = |c: &u8| if *c == b'\\' { b'/' } else { *c };
+    source.iter().map(slash).collect::<Vec<_>>().into()
+}
+
 fn line_and_file(source: &[u8]) -> Option<(&[u8], &[u8])> {
     let last_slash = |text: &[u8]| text.iter().rposition(|byte| *byte == b'/');
     if let Some(at) = position(source, b"@").filter(|_| !source.starts_with(b"line=")) {
@@ -229,7 +247,10 @@ fn line_and_file(source: &[u8]) -> Option<(&[u8], &[u8])> {
         return Some((&source[..at], &source[slash + 1..end]));
     }
     let number = position(source, b"line=")? + b"line=".len();
-    let path = position(source, b"file=/")? + b"file=".len();
+    let path = position(source, b"file=")? + b"file=".len();
+    if !source[path..].starts_with(b"/") && !is_of_windows(&source[path..]) {
+        return None;
+    }
     let slash = path + last_slash(&source[path..])?;
     let Some(length) = position(&source[number..], b",") else {
         return Some((source, &source[slash + 1..]));

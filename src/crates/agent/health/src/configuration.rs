@@ -153,7 +153,15 @@ impl Health {
             tracing::error!("Health configuration cannot read file '{}'.", shown(path));
             return;
         };
-        for item in definition::read_file(&text, path, self.settings.repeat()) {
+        let text = match nd_files::users_text(&text) {
+            Ok(text) => text,
+            Err(error) => {
+                let name = shown(path);
+                tracing::error!("Health configuration cannot read file '{name}': {error}.");
+                return;
+            }
+        };
+        for item in definition::read_file(text, path, self.settings.repeat()) {
             match item {
                 Item::Problem(text) => tracing::error!("{}", shown(&text)),
                 Item::Rule(rule) => {

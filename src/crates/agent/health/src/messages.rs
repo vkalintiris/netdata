@@ -196,7 +196,7 @@ impl Health {
         };
         let transition = Uuid::from_bytes(event.transition).to_string();
         let command = Command {
-            script: &definition.exec,
+            script: &crate::system::script(&definition.exec),
             recipient: &definition.recipient,
             registry_hostname: info.registry_hostname.as_bytes(),
             entry: event.number,

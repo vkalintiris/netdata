@@ -2,12 +2,9 @@
 //! The processes that tell people of alerts.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::process::ExitStatusExt as _;
-use std::process::ExitStatus;
 use std::time::Duration;
 
-use nd_process::{Command, Grace, Signal, Spawner, Stderr, Stdout};
+use nd_process::{Command, Exit, Grace, Spawner, Stderr, Stdout};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -57,16 +54,15 @@ struct Running {
     _stop: oneshot::Sender<()>,
 }
 
-/// As C stores it: a script that ends on SIGTERM or on a closed pipe has not failed.
-fn code_of(status: Option<ExitStatus>) -> i32 {
+/// As C stores it: a script that ends on SIGTERM or on a closed pipe has not failed. Windows has no signals: there one
+/// that somebody stopped on purpose counts as that.
+fn code_of(exit: Exit) -> i32 {
     const NEITHER: i32 = -1;
-    let Some(status) = status else {
-        return STOPPED;
-    };
-    match status.signal() {
-        Some(signal) if [Signal::SIGTERM as i32, Signal::SIGPIPE as i32].contains(&signal) => 0,
-        Some(_) => NEITHER,
-        None => status.code().unwrap_or(NEITHER),
+    match exit {
+        Exit::Code(code) => code,
+        Exit::Stopped => 0,
+        Exit::Killed | Exit::Crashed => NEITHER,
+        Exit::Unknown => STOPPED,
     }
 }
 
@@ -87,7 +83,7 @@ impl Script for Running {
 
 impl Scripts for Processes {
     fn start(&self, line: &[u8]) -> Option<Box<dyn Script>> {
-        let mut command = Command::shell(OsString::from_vec(line.to_vec()));
+        let mut command = Command::shell(crate::system::line(line));
         command
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
             .stdout(Stdout::Null)
@@ -109,7 +105,7 @@ impl Scripts for Processes {
             tokio::select! {
                 ended = child.wait() => {
                     // nobody may wait for it any more
-                    let _ = tell.send(code_of(ended.status));
+                    let _ = tell.send(code_of(ended.exit()));
                 }
                 _ = stopped => {
                     child.stop(Grace { eof: Duration::ZERO, term: TERM_GRACE }).await;

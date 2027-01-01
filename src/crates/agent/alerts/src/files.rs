@@ -252,7 +252,8 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
         let limit = LARGEST >> 20;
         return Err(io::Error::other(format!("larger than {limit} MiB")));
     }
-    Ok(bytes)
+    // without the mark that Notepad of Windows writes
+    Ok(nd_files::users_text(&bytes)?.to_vec())
 }
 
 /// Adds the rule files below `directory`, by their path below `root`.
@@ -376,6 +377,22 @@ mod tests {
         assert_eq!((names(&files), problems.len()), (vec!["c"], 0));
     }
 
+    #[test]
+    fn a_file_may_start_with_the_mark_of_notepad() {
+        let user = Directory::new("marked");
+        let text = rule("a").replace('\n', "\r\n");
+        user.write("a.yaml", &format!("\u{feff}{text}"));
+        let mut files = Files::default();
+        let problems = files.load(&user.0, None, Default::default());
+        assert_eq!(
+            (names(&files), problems.len()),
+            (vec!["a"], 0),
+            "{problems:?}"
+        );
+    }
+
+    // links, pipes and devices of Unix
+    #[cfg(unix)]
     #[test]
     fn only_regular_files_of_a_sensible_size_are_read() {
         let user = Directory::new("special");

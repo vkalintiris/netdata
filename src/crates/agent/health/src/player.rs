@@ -344,9 +344,7 @@ impl Stage {
         let config = Config::new();
         config.load(&directory.join("netdata.conf"), true);
         config.set("health", "enable stock health configuration", "no");
-        if !config.exists("health", "script to execute on alarm") {
-            config.set("health", "script to execute on alarm", "/bin/true");
-        }
+        let is_script_set = config.exists("health", "script to execute on alarm");
         let mut settings = Settings::load(
             &config,
             &Paths {
@@ -357,6 +355,10 @@ impl Stage {
             },
         );
         settings.scripts_at_once = scripts_at_once;
+        if !is_script_set {
+            // as the traces have it: Windows would translate it, read from the configuration
+            settings.script = b"/bin/true".to_vec();
+        }
         let scripts = Arc::new(Written::default());
         let hosts = Hosts::unconnected(nd_model::Settings {
             cleanup_obsolete_charts_after: 1 << 30,

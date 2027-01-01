@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The processes that tell people of alerts: the notification script, run by the shell.
 
-use nd_process::{Command, Grace, Signal, Spawner, Stderr};
-use std::{
-    ffi::OsString,
-    os::unix::{ffi::OsStringExt, process::ExitStatusExt},
-    process::ExitStatus,
-    time::Duration,
-};
+use nd_process::{Command, Exit, Grace, Spawner, Stderr};
+use std::{ffi::OsString, time::Duration};
 use tokio::{runtime::Handle, sync::oneshot};
 
 /// What a script that was stopped, or that nobody could wait for, is stored with.
@@ -53,15 +48,14 @@ struct Running {
 }
 
 /// As for the alerts of `health.d`, and as C stores it: a script that ends on SIGTERM or on a closed pipe has not failed.
-fn code_of(status: Option<ExitStatus>) -> i32 {
+/// Windows has no signals: there one that somebody stopped on purpose counts as that.
+fn code_of(exit: Exit) -> i32 {
     const NEITHER: i32 = -1;
-    let Some(status) = status else {
-        return STOPPED;
-    };
-    match status.signal() {
-        Some(signal) if [Signal::SIGTERM as i32, Signal::SIGPIPE as i32].contains(&signal) => 0,
-        Some(_) => NEITHER,
-        None => status.code().unwrap_or(NEITHER),
+    match exit {
+        Exit::Code(code) => code,
+        Exit::Stopped => 0,
+        Exit::Killed | Exit::Crashed => NEITHER,
+        Exit::Unknown => STOPPED,
     }
 }
 
@@ -78,7 +72,7 @@ impl Script for Running {
 
 impl Scripts for Processes {
     fn start(&self, line: Vec<u8>) -> Option<Box<dyn Script>> {
-        let mut command = Command::shell(OsString::from_vec(line));
+        let mut command = Command::shell(crate::system::line(line));
         command
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
             .stderr(Stderr::Log("alarm-notify".into()))
@@ -97,7 +91,7 @@ impl Scripts for Processes {
         self.runtime.spawn(async move {
             tokio::select! {
                 ended = child.wait() => {
-                    let _ = tell.send(code_of(ended.status));
+                    let _ = tell.send(code_of(ended.exit()));
                 }
                 _ = stopped => {
                     child.stop(Grace { eof: Duration::ZERO, term: TERM_GRACE }).await;

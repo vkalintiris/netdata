@@ -218,3 +218,13 @@ fn a_text_is_cut_so_that_it_fits() {
         }
     }
 }
+
+#[test]
+fn an_alert_of_a_file_of_windows_can_be_edited() {
+    let source = br"line=7,file=C:\Program Files\Netdata\etc\netdata\health.d/sub\cpu.conf";
+    let command = edit_command(source, br"C:\Netdata\etc", b"parent");
+    assert_eq!(
+        String::from_utf8_lossy(&command),
+        r"sudo C:\Netdata\etc/edit-config health.d/sub/cpu.conf=7=parent"
+    );
+}

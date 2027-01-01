@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What users silenced, for the alerts of all hosts, and the file that keeps it over a restart.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use netdata_health_engine::files;
@@ -58,7 +55,7 @@ impl Health {
             return;
         }
         // only a regular file: to open a pipe can block for ever
-        let is_file = Path::new(OsStr::from_bytes(file)).is_file();
+        let is_file = files::as_path(file).is_file();
         let read = is_file.then(|| files::read_short(file, LONGEST_FILE));
         let Some(Ok(Some(text))) = read else {
             tracing::error!(

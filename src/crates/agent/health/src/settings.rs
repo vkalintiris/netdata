@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What `netdata.conf` says about alerts.
 
-use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -60,7 +59,7 @@ pub struct Paths<'a> {
 }
 
 fn bytes(path: PathBuf) -> Vec<u8> {
-    path.into_os_string().into_vec()
+    path.into_os_string().into_encoded_bytes()
 }
 
 fn seconds(config: &Config, name: &str, default: u32) -> u32 {
@@ -164,13 +163,19 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         let config = Config::new();
         assert!(config.load(&file, true));
+        // relative, which no system translates
         let paths = Paths {
-            user_config: Path::new("/etc/n"),
-            stock_config: Path::new("/usr/lib/n/conf.d"),
-            plugins: Path::new("/plugins.d"),
-            lib: Path::new("/var/lib/n"),
+            user_config: Path::new("etc"),
+            stock_config: Path::new("conf.d"),
+            plugins: Path::new("plugins.d"),
+            lib: Path::new("lib"),
         };
         (Settings::load(&config, &paths), config)
+    }
+
+    /// With the separator of the system.
+    fn joined(directory: &str, name: &str) -> Vec<u8> {
+        bytes(Path::new(directory).join(name))
     }
 
     #[test]
@@ -188,13 +193,13 @@ mod tests {
         let (settings, _) = load("[global]\n");
         let expected = Settings {
             is_on: true,
-            user_files: b"/etc/n/health.d".into(),
-            stock_files: Some(b"/usr/lib/n/conf.d/health.d".into()),
+            user_files: joined("etc", "health.d"),
+            stock_files: Some(joined("conf.d", "health.d")),
             enabled_alerts: b"*".into(),
-            script: b"/plugins.d/alarm-notify.sh".into(),
+            script: joined("plugins.d", "alarm-notify.sh"),
             recipient: b"root".into(),
-            user_directory: b"/etc/n".into(),
-            silencers_file: b"/var/lib/n/health.silencers.json".into(),
+            user_directory: b"etc".into(),
+            silencers_file: joined("lib", "health.silencers.json"),
             repeat_warning: 0,
             repeat_critical: 0,
             is_summary_used: true,
