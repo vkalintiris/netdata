@@ -1024,8 +1024,9 @@ fn new_charts(dimensions: u128) -> Vec<Write> {
 fn a_large_batch_lets_others_have_the_database() {
     let daemon = empty();
     let writer = writer(&daemon, 1 << 20);
-    // it has to take much longer than one turn
-    let batch = new_charts(100_000);
+    // it has to take much longer than one turn, also on a fast machine: an M2 stores 100 000 of them in one
+    const DIMENSIONS: u32 = 400_000;
+    let batch = new_charts(DIMENSIONS.into());
     let changes = batch.len() as u64;
     writer.submit(batch, |_| ()).unwrap();
     while writer.made() == 0 {
@@ -1041,7 +1042,8 @@ fn a_large_batch_lets_others_have_the_database() {
     assert!(writer.made() < changes, "it waited for the whole batch");
     let ended = writer.shutdown(Duration::from_secs(60));
     assert!(ended.finished && ended.dropped == 0);
-    assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 100_000);
+    let stored = daemon.count("SELECT count(*) FROM dimension");
+    assert_eq!(stored, DIMENSIONS.into());
     assert_eq!(daemon.count("SELECT count(*) FROM health_log"), 1);
 }
 
