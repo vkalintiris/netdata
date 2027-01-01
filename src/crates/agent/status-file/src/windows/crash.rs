@@ -17,16 +17,14 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 
-use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadNameInformation};
-use windows_sys::Win32::Foundation::UNICODE_STRING;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, EXCEPTION_RECORD, RtlCaptureContext,
     SetUnhandledExceptionFilter,
 };
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThreadId, INFINITE, OpenThread, SetEvent, Sleep,
-    THREAD_QUERY_LIMITED_INFORMATION, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, GetCurrentThreadId, INFINITE, SetEvent, Sleep, WaitForMultipleObjects,
+    WaitForSingleObject,
 };
 
 use super::trace::{Registers, walk_stopped};
@@ -163,51 +161,6 @@ extern "C" fn on_abort(signal: c_int) {
     });
 }
 
-/// Writes the name of a thread to `out`, as much as fits. [`nd_sys::thread_name`] takes memory for it.
-fn name_of_thread(id: u32, out: &mut [u8; 64]) -> &str {
-    // aligned for the structure, which the characters follow
-    let mut buffer = [0u64; 64];
-    // SAFETY: the new handle is nobody else's
-    let thread = unsafe {
-        HandleOrNull::from_raw_handle(OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id))
-    };
-    let Ok(thread) = OwnedHandle::try_from(thread) else {
-        return "";
-    };
-    // SAFETY: the thread is open, and the buffer has the size that is said
-    let status = unsafe {
-        NtQueryInformationThread(
-            thread.as_raw_handle(),
-            ThreadNameInformation,
-            buffer.as_mut_ptr().cast(),
-            size_of_val(&buffer) as u32,
-            ptr::null_mut(),
-        )
-    };
-    if status < 0 {
-        return "";
-    }
-    // SAFETY: the call wrote this structure to the start of the buffer, which is large enough and aligned
-    let name = unsafe { buffer.as_ptr().cast::<UNICODE_STRING>().read() };
-    if name.Buffer.is_null() {
-        return "";
-    }
-    // SAFETY: the characters are in the buffer, behind the structure
-    let units = unsafe { std::slice::from_raw_parts(name.Buffer, usize::from(name.Length) / 2) };
-    let mut length = 0;
-    for character in char::decode_utf16(units.iter().copied()) {
-        let character = character.unwrap_or(char::REPLACEMENT_CHARACTER);
-        let end = length + character.len_utf8();
-        let Some(place) = out.get_mut(length..end) else {
-            break;
-        };
-        character.encode_utf8(place);
-        length = end;
-    }
-    let text = out.get(..length).unwrap_or_default();
-    std::str::from_utf8(text).unwrap_or("")
-}
-
 /// Whether there is memory at an address, be it protected.
 fn is_mapped(address: usize) -> bool {
     let mut found = MEMORY_BASIC_INFORMATION::default();
@@ -256,7 +209,7 @@ fn write_record(
         signal: Some(signal),
         fault_address,
         thread_id: thread.into(),
-        thread_name: name_of_thread(thread, &mut name),
+        thread_name: nd_sys::windows::name_of_thread(thread, &mut name),
         worker_job_id: 0,
         will_capture_stack_trace: true,
     };

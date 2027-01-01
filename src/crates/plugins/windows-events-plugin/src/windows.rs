@@ -8,10 +8,13 @@
 // the names of Windows
 #![allow(non_upper_case_globals)]
 
-use std::{io, ptr, slice, vec};
+use std::{io, ptr, vec};
 
 use logs_query::Direction;
-use nd_sys::windows::{Sid, account_of, enable_security_privilege};
+use nd_sys::windows::{
+    Sid, account_of, enable_security_privilege,
+    text::{units_at, until_zero, wide},
+};
 use windows_sys::{
     Win32::{
         Foundation::{
@@ -66,10 +69,6 @@ impl Drop for Handle {
         // SAFETY: the handle is open, and nobody else has it
         unsafe { EvtClose(self.0) };
     }
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 fn done(result: BOOL) -> io::Result<()> {
@@ -146,7 +145,7 @@ impl Value<'_> {
             // SAFETY: the type says which member is set
             let text = unsafe { self.0.Anonymous.StringVal };
             // SAFETY: it is null or a text in the buffer, which ends in zero
-            let units = unsafe { until_zero(text) };
+            let units = unsafe { units_at(text) };
             let characters = char::decode_utf16(units.iter().copied());
             out.extend(characters.map(|one| one.unwrap_or(char::REPLACEMENT_CHARACTER)));
         }
@@ -185,23 +184,6 @@ impl Value<'_> {
         // SAFETY: the type says which member is set
         let handle = unsafe { self.0.Anonymous.EvtHandleVal };
         Handle::new(|| handle).ok()
-    }
-}
-
-/// # Safety
-///
-/// `text` is null or a text that ends in zero and stays for `'a`.
-unsafe fn until_zero<'a>(text: *const u16) -> &'a [u16] {
-    if text.is_null() {
-        return &[];
-    }
-    let mut length = 0;
-    // SAFETY: the caller vouches for a zero, and nothing behind it is read
-    unsafe {
-        while *text.add(length) != 0 {
-            length += 1;
-        }
-        slice::from_raw_parts(text, length)
     }
 }
 
@@ -254,17 +236,12 @@ fn format(
         .iter()
         .any(|code| is(error, *code))
     };
-    let text = buffer_text(&buffer);
+    let text = until_zero(&buffer);
     match result {
         // the XML of an event is complete also where Windows has no name for its level or task, but it says an error
         Err(error) if !is_usable(&error) && !text.ends_with("</Event>") => Err(error),
         _ => Ok(text),
     }
-}
-
-fn buffer_text(buffer: &[u16]) -> String {
-    let text = buffer.split(|unit| *unit == 0).next().unwrap_or_default();
-    String::from_utf16_lossy(text)
 }
 
 /// The properties that make one of the lists of a publisher.
@@ -365,7 +342,7 @@ impl EventLog for WindowsLog {
                 unsafe { EvtNextChannelPath(all.0, size, buffer, used) }
             });
             match next {
-                Ok(_) => names.push(buffer_text(&buffer)),
+                Ok(_) => names.push(until_zero(&buffer)),
                 Err(error) if is(&error, ERROR_NO_MORE_ITEMS) => return Ok(names),
                 Err(error) => return Err(error),
             }
@@ -373,7 +350,7 @@ impl EventLog for WindowsLog {
     }
 
     fn config(&self, channel: &str) -> io::Result<ChannelConfig> {
-        let channel = wide(channel);
+        let channel = wide(channel)?;
         // SAFETY: the name ends in zero
         let config = Handle::new(|| unsafe { EvtOpenChannelConfig(0, channel.as_ptr(), 0) })?;
         let mut buffer = Vec::new();
@@ -406,7 +383,7 @@ impl EventLog for WindowsLog {
     }
 
     fn size(&self, channel: &str) -> io::Result<Size> {
-        let channel = wide(channel);
+        let channel = wide(channel)?;
         let flags = EvtOpenChannelPath;
         // SAFETY: the name ends in zero
         let log = Handle::new(|| unsafe { EvtOpenLog(0, channel.as_ptr(), flags) })?;
@@ -426,7 +403,7 @@ impl EventLog for WindowsLog {
     }
 
     fn read(&self, channel: &str, xpath: &str, direction: Direction) -> io::Result<WindowsReader> {
-        let (channel, xpath) = (wide(channel), wide(xpath));
+        let (channel, xpath) = (wide(channel)?, wide(xpath)?);
         let direction = match direction {
             Direction::Backward => EvtQueryReverseDirection,
             Direction::Forward => EvtQueryForwardDirection,
@@ -450,7 +427,7 @@ impl EventLog for WindowsLog {
     }
 
     fn publisher(&self, name: &str) -> io::Result<Handle> {
-        let name = wide(name);
+        let name = wide(name)?;
         // SAFETY: the name ends in zero, and null stands for the files of the publisher itself
         Handle::new(|| unsafe { EvtOpenPublisherMetadata(0, name.as_ptr(), ptr::null(), 0, 0) })
     }
@@ -494,7 +471,7 @@ impl EventLog for WindowsLog {
             // SAFETY: the event is open, XML needs no context, and the buffer has the size that is given
             unsafe { EvtRender(0, event.0, flags, size, buffer.cast(), used, &raw mut count) }
         })?;
-        Ok(buffer_text(&buffer))
+        Ok(until_zero(&buffer))
     }
 
     fn message(&self, publisher: &Handle, event: &Handle) -> io::Result<String> {

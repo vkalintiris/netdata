@@ -2,27 +2,17 @@
 //! The questions to the machine.
 
 use std::env;
-use std::fs::File;
-use std::net::Ipv4Addr;
-use std::os::windows::io::AsRawHandle;
-use std::ptr;
+use std::path::Path;
 
 use nd_sys::HardwareValue;
 use nd_sys::windows::registry::{number, text};
+use nd_sys::windows::{DriveKind, drive_kind, network_adapters, volume_length};
 use windows_sys::Win32::Foundation::{
-    ERROR_BUFFER_OVERFLOW, ERROR_HOST_UNREACHABLE, ERROR_NETWORK_UNREACHABLE, ERROR_NO_DATA,
-    ERROR_SUCCESS,
+    ERROR_HOST_UNREACHABLE, ERROR_NETWORK_UNREACHABLE, ERROR_NO_DATA, ERROR_SUCCESS,
 };
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GAA_FLAG_INCLUDE_PREFIX, GetAdaptersAddresses, GetBestRoute, IP_ADAPTER_ADDRESSES_LH,
-    MIB_IPFORWARDROW,
-};
-use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
-use windows_sys::Win32::System::IO::DeviceIoControl;
-use windows_sys::Win32::System::Ioctl::{GET_LENGTH_INFORMATION, IOCTL_DISK_GET_LENGTH_INFO};
+use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestRoute, MIB_IPFORWARDROW};
+use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
-use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_UNKNOWN};
 
 use super::registry::has_key;
 use crate::windows_facts::{Disks, Facts, Firmware, Route, Version};
@@ -119,47 +109,18 @@ fn disks() -> Option<Disks> {
         .enumerate()
         .filter(|(at, _)| letters & (1 << at) != 0);
     for (_, letter) in present {
-        let root = [
-            u16::try_from(u32::from(letter)).unwrap_or(0),
-            b':'.into(),
-            b'\\'.into(),
-            0,
-        ];
-        // SAFETY: the name ends in zero
-        let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-        disks.is_complete &= kind != DRIVE_UNKNOWN;
-        if kind != DRIVE_FIXED {
+        let kind = drive_kind(Path::new(&format!(r"{letter}:\")));
+        let kind = kind.unwrap_or(DriveKind::Unknown);
+        disks.is_complete &= kind != DriveKind::Unknown;
+        if kind != DriveKind::Fixed {
             continue;
         }
         match volume_length(letter) {
-            Some(length) if length > 0 => disks.bytes = disks.bytes.saturating_add(length),
+            Ok(length) if length > 0 => disks.bytes = disks.bytes.saturating_add(length),
             _ => disks.is_complete = false,
         }
     }
     Some(disks)
-}
-
-/// Bytes of a volume. Only who may read the volume is told: SYSTEM and administrators.
-fn volume_length(letter: char) -> Option<u64> {
-    let volume = File::open(format!(r"\\.\{letter}:")).ok()?;
-    let mut length = GET_LENGTH_INFORMATION { Length: 0 };
-    let mut returned = 0;
-    // SAFETY: the handle is open, the call takes no input, and the answer has the room that is said
-    let done = unsafe {
-        DeviceIoControl(
-            volume.as_raw_handle(),
-            IOCTL_DISK_GET_LENGTH_INFO,
-            ptr::null(),
-            0,
-            (&raw mut length).cast(),
-            size_of::<GET_LENGTH_INFORMATION>() as u32,
-            &raw mut returned,
-            ptr::null_mut(),
-        )
-    };
-    (done != 0)
-        .then(|| u64::try_from(length.Length).ok())
-        .flatten()
 }
 
 /// `netdata_win_default_network()`: the adapter of the best route to 0.0.0.0, and its first address of IPv4.
@@ -174,85 +135,24 @@ fn default_route() -> Route {
 }
 
 fn adapter(index: u32) -> Route {
-    // as 64-bit words, for the alignment of the records
-    let mut buffer = vec![0u64; 2048];
-    for _ in 0..4 {
-        let mut size = u32::try_from(size_of_val(buffer.as_slice())).unwrap_or(u32::MAX);
-        let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        // SAFETY: `size` is that of the buffer, which is aligned for the records
-        let result = unsafe {
-            GetAdaptersAddresses(
-                AF_INET.into(),
-                GAA_FLAG_INCLUDE_PREFIX,
-                ptr::null(),
-                first,
-                &raw mut size,
-            )
-        };
-        match result {
-            // SAFETY: the call wrote a list that lies in the buffer
-            ERROR_SUCCESS => return unsafe { find_adapter(first, index) },
-            ERROR_NO_DATA => return Route::Absent,
-            ERROR_BUFFER_OVERFLOW => buffer.resize((size as usize).div_ceil(8), 0),
-            _ => break,
-        }
-    }
-    Route::Unknown
-}
-
-/// # Safety
-///
-/// `next` is the start of a list that `GetAdaptersAddresses()` wrote and that still lives.
-unsafe fn find_adapter(mut next: *const IP_ADAPTER_ADDRESSES_LH, index: u32) -> Route {
-    // SAFETY: the pointers of the list are null or lead to its records, whose texts end in zero
-    unsafe {
-        while let Some(adapter) = next.as_ref() {
-            next = adapter.Next;
-            if adapter.Anonymous1.Anonymous.IfIndex != index {
-                continue;
-            }
-            let mut unicast = adapter.FirstUnicastAddress.as_ref();
-            while let Some(entry) = unicast {
-                unicast = entry.Next.as_ref();
-                let Some(address) = entry.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref() else {
-                    continue;
-                };
-                if address.sin_family != AF_INET {
-                    continue;
-                }
-                let interface = from_pointer(adapter.FriendlyName);
-                if interface.is_empty() {
-                    return Route::Unknown;
-                }
-                let octets = address.sin_addr.S_un.S_addr.to_ne_bytes();
-                return Route::Through {
-                    interface,
-                    address: Ipv4Addr::from(octets).to_string(),
-                };
-            }
-            return Route::Absent;
-        }
-    }
-    // the route went to an adapter that is not there any more
-    Route::Unknown
-}
-
-/// # Safety
-///
-/// The address is null or that of a text that ends in zero.
-unsafe fn from_pointer(text: *const u16) -> String {
-    if text.is_null() {
-        return String::new();
-    }
-    let mut length = 0;
-    // SAFETY: the caller vouches for a zero, and nothing behind it is read
-    let units = unsafe {
-        while *text.add(length) != 0 {
-            length += 1;
-        }
-        std::slice::from_raw_parts(text, length)
+    let Ok(adapters) = network_adapters() else {
+        return Route::Unknown;
     };
-    String::from_utf16_lossy(units)
+    if adapters.is_empty() {
+        return Route::Absent;
+    }
+    // the route can go to an adapter that is not there any more
+    let Some(adapter) = adapters.into_iter().find(|adapter| adapter.index == index) else {
+        return Route::Unknown;
+    };
+    match adapter.addresses.iter().find(|address| address.is_ipv4()) {
+        Some(_) if adapter.friendly_name.is_empty() => Route::Unknown,
+        Some(address) => Route::Through {
+            address: address.to_string(),
+            interface: adapter.friendly_name,
+        },
+        None => Route::Absent,
+    }
 }
 
 #[cfg(test)]

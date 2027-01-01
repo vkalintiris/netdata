@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Texts and paths as the calls of Windows take them: UTF-16 that ends in zero.
+//! Texts and paths as the calls of Windows take and give them: UTF-16 that ends in zero.
 
 use std::ffi::OsStr;
 use std::io;
@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix, absolute};
 
 /// It fails for a text with a zero in it, which would be cut there.
-pub(crate) fn wide(text: impl AsRef<OsStr>) -> io::Result<Vec<u16>> {
+pub fn wide(text: impl AsRef<OsStr>) -> io::Result<Vec<u16>> {
     let mut units: Vec<u16> = text.as_ref().encode_wide().collect();
     if units.contains(&0) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -40,28 +40,37 @@ pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
+/// The characters at an address, up to their zero; empty when there are none.
+///
+/// # Safety
+///
+/// The address is null or that of a text that ends in zero, which stays as it is for `'a`.
+pub unsafe fn units_at<'a>(text: *const u16) -> &'a [u16] {
+    if text.is_null() {
+        return &[];
+    }
+    let mut length = 0;
+    // SAFETY: the caller vouches for a zero, and nothing behind it is read
+    unsafe {
+        while *text.add(length) != 0 {
+            length += 1;
+        }
+        std::slice::from_raw_parts(text, length)
+    }
+}
+
 /// The text at an address, up to its zero; empty when there is none.
 ///
 /// # Safety
 ///
 /// The address is null or that of a text that ends in zero.
 pub(crate) unsafe fn from_pointer(text: *const u16) -> String {
-    if text.is_null() {
-        return String::new();
-    }
-    let mut length = 0;
-    // SAFETY: the caller vouches for a zero, and nothing behind it is read
-    let units = unsafe {
-        while *text.add(length) != 0 {
-            length += 1;
-        }
-        std::slice::from_raw_parts(text, length)
-    };
-    String::from_utf16_lossy(units)
+    // SAFETY: the caller vouches for it, and the characters are copied at once
+    String::from_utf16_lossy(unsafe { units_at(text) })
 }
 
 /// The text up to the first zero.
-pub(crate) fn until_zero(units: &[u16]) -> String {
+pub fn until_zero(units: &[u16]) -> String {
     let text = units.split(|unit| *unit == 0).next().unwrap_or_default();
     String::from_utf16_lossy(text)
 }

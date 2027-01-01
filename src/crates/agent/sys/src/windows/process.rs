@@ -3,15 +3,17 @@
 
 use std::ffi::c_int;
 use std::os::windows::io::{AsRawHandle, HandleOrNull, OwnedHandle};
+use std::ptr;
 
-use windows_sys::Win32::Foundation::{FILETIME, HANDLE, LocalFree};
+use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadNameInformation};
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE, UNICODE_STRING};
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetProcessHandleCount,
-    GetProcessTimes, GetThreadDescription, GetThreadTimes, OpenThread,
-    THREAD_QUERY_LIMITED_INFORMATION, TerminateProcess,
+    GetProcessTimes, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    TerminateProcess,
 };
 
 use super::processes::thread_ids;
@@ -28,30 +30,39 @@ pub fn thread_id() -> u64 {
     unsafe { GetCurrentThreadId() }.into()
 }
 
-/// Shows the characters of the name of a thread to `visit`; there are none when it has no name.
+/// Writes the name of a thread to `out`, as much as fits; empty when it has none, or one of more than 248 characters. It
+/// takes no memory and no lock of the process, so that it works in one that dies.
+///
+/// `GetThreadDescription` is the usual call for it. But Windows Server 2016 has it in another library than later ones, and a
+/// program that is linked to it does not start there.
 ///
 /// # Safety
 ///
 /// `thread` is a handle of a thread that may be asked.
-unsafe fn with_name<T>(thread: HANDLE, visit: impl FnOnce(&[u16]) -> T) -> T {
-    let mut name = std::ptr::null_mut();
-    // SAFETY: the caller vouches for the handle, and there is room for the pointer
-    let result = unsafe { GetThreadDescription(thread, &raw mut name) };
-    if result < 0 || name.is_null() {
-        return visit(&[]);
-    }
-    let mut length = 0;
-    // SAFETY: the text ends in zero, and nobody else has it
-    let units = unsafe {
-        while *name.add(length) != 0 {
-            length += 1;
-        }
-        std::slice::from_raw_parts(name, length)
+unsafe fn name_of(thread: HANDLE, out: &mut [u8]) -> &str {
+    // aligned for the structure, which the characters follow
+    let mut buffer = [0u64; 64];
+    // SAFETY: the caller vouches for the handle, and the buffer has the size that is given
+    let status = unsafe {
+        NtQueryInformationThread(
+            thread,
+            ThreadNameInformation,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            ptr::null_mut(),
+        )
     };
-    let seen = visit(units);
-    // SAFETY: the call above allocated it, and `seen` cannot borrow from it
-    unsafe { LocalFree(name.cast()) };
-    seen
+    if status < 0 {
+        return "";
+    }
+    // SAFETY: the call wrote this structure to the start of the buffer, which is large enough and aligned
+    let name = unsafe { buffer.as_ptr().cast::<UNICODE_STRING>().read() };
+    if name.Buffer.is_null() {
+        return "";
+    }
+    // SAFETY: the characters are in the buffer, behind the structure, and the length is in bytes
+    let units = unsafe { std::slice::from_raw_parts(name.Buffer, usize::from(name.Length) / 2) };
+    fill(out, units)
 }
 
 /// As much of a name as fits, in UTF-8.
@@ -73,7 +84,26 @@ fn fill<'a>(buffer: &'a mut [u8], name: &[u16]) -> &'a str {
 /// The name of the calling thread, written to `buffer`. The first thread has none, unless somebody gave it one.
 pub fn thread_name(buffer: &mut [u8; 32]) -> &str {
     // SAFETY: the handle stands for the calling thread
-    unsafe { with_name(GetCurrentThread(), |name| fill(buffer, name)) }
+    unsafe { name_of(GetCurrentThread(), buffer) }
+}
+
+/// The name of any thread, by the number that the system gives it, as much as fits into `buffer`; empty when it has none or
+/// is gone. A process that dies may call it: it takes no memory and no lock.
+pub fn name_of_thread(id: u32, buffer: &mut [u8]) -> &str {
+    match open_thread(id) {
+        // SAFETY: the handle is open and may ask
+        Some(thread) => unsafe { name_of(thread.as_raw_handle(), buffer) },
+        None => "",
+    }
+}
+
+/// A thread with the right to ask about it. `None` when it is gone.
+fn open_thread(id: u32) -> Option<OwnedHandle> {
+    // SAFETY: the call makes a new handle, which nobody else has
+    let thread = unsafe {
+        HandleOrNull::from_raw_handle(OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id))
+    };
+    OwnedHandle::try_from(thread).ok()
 }
 
 /// Bytes of stack that a new thread gets when nobody says otherwise, as the standard library has it.
@@ -109,25 +139,30 @@ pub fn processor_time() -> Option<(u64, u64)> {
     })
 }
 
+/// The time that the calling thread used, as [`processor_time`]. Windows counts it in steps of its clock, about 16 ms.
+pub fn thread_processor_time() -> Option<(u64, u64)> {
+    times(|[created, ended, kernel, user]| {
+        // SAFETY: the handle stands for the calling thread, and there is room for the four times
+        unsafe { GetThreadTimes(GetCurrentThread(), created, ended, kernel, user) }
+    })
+}
+
 /// Shows each thread of this process to `visit`.
 pub fn threads(mut visit: impl FnMut(Thread<'_>)) {
     for id in thread_ids().unwrap_or_default() {
-        // SAFETY: the call makes a new handle, which nobody else has
-        let thread = unsafe {
-            HandleOrNull::from_raw_handle(OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id))
-        };
+        let mut name = [0; 256];
         // it can be gone
-        let Ok(thread) = OwnedHandle::try_from(thread) else {
+        let Some(thread) = open_thread(id) else {
             continue;
         };
         let Some((user, system)) = thread_times(&thread) else {
             continue;
         };
         // SAFETY: the handle is open and may ask
-        let name = unsafe { with_name(thread.as_raw_handle(), String::from_utf16_lossy) };
+        let name = unsafe { name_of(thread.as_raw_handle(), &mut name) };
         visit(Thread {
             id,
-            name: &name,
+            name,
             user,
             system,
         });
@@ -209,6 +244,25 @@ pub fn at_exit(handler: extern "C" fn()) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_is_known_by_its_name() {
+        let name = |length: usize, room: usize| {
+            let thread = std::thread::Builder::new().name("\u{e9}".repeat(length));
+            let asked = thread.spawn(move || {
+                let mut buffer = vec![0; room];
+                name_of_thread(thread_id() as u32, &mut buffer).to_owned()
+            });
+            asked.unwrap().join().unwrap()
+        };
+        assert_eq!(name(3, 64), "\u{e9}\u{e9}\u{e9}");
+        // no half characters
+        assert_eq!(name(3, 5), "\u{e9}\u{e9}");
+        assert_eq!(name(248, 1000).len(), 496);
+        assert_eq!(name(249, 1000), "");
+        // ids are multiples of four
+        assert_eq!(name_of_thread(u32::MAX - 1, &mut [0; 8]), "");
+    }
 
     #[test]
     fn the_time_of_this_process_grows() {

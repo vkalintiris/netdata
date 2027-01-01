@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the machine is. Windows is asked; the scripts of the other systems do not run here.
 
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use nd_process::Spawner;
 use nd_status_file::{DiskSpace, ExitReason};
 use nd_system_info::{RuntimeDetection, SystemInfo};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
 use crate::environment::Variables;
 use crate::scripts::Scripts;
@@ -43,22 +41,11 @@ pub async fn is_stopping(_: &Spawner, _: ExitReason) -> bool {
 }
 
 pub fn disk_space(dir: &Path) -> Option<DiskSpace> {
-    // a share of the network needs the separator at the end
-    let path: Vec<u16> = dir.join("").as_os_str().encode_wide().chain([0]).collect();
-    let (mut free, mut total) = (0, 0);
-    // SAFETY: the path ends in zero, and there is room for both numbers; the third is not asked for
-    let result = unsafe {
-        GetDiskFreeSpaceExW(
-            path.as_ptr(),
-            &raw mut free,
-            &raw mut total,
-            std::ptr::null_mut(),
-        )
-    };
+    let space = nd_sys::windows::volume_space(dir).ok()?;
     // the number of files has no limit, and a disk that cannot be written has no database
-    (result != 0).then_some(DiskSpace {
-        total,
-        free,
+    Some(DiskSpace {
+        total: space.total,
+        free: space.free,
         inodes_total: 0,
         inodes_free: 0,
         read_only: false,

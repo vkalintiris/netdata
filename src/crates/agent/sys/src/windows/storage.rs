@@ -10,17 +10,13 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
-    WIN32_ERROR,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, GetDiskFreeSpaceExW};
 
 use super::security::Descriptor;
 use super::text::wide_path;
+use super::{check, is};
 use crate::replace::Access;
-
-fn is(error: &io::Error, code: WIN32_ERROR) -> bool {
-    error.raw_os_error() == Some(code.cast_signed())
-}
 
 /// Reads once at `offset`, whatever the position of the file is, and moves it: threads can share a file when all of them
 /// say where. It can be less than asked for; zero is the end of the file.
@@ -188,18 +184,15 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
     let path = wide_path(&path.join(""))?;
     let mut free = 0;
     // SAFETY: the path ends in zero, and there is room for the number; the others are not asked for
-    let result = unsafe {
+    check(unsafe {
         GetDiskFreeSpaceExW(
             path.as_ptr(),
             &raw mut free,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
-    };
-    match result {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(free),
-    }
+    })?;
+    Ok(free)
 }
 
 #[cfg(test)]

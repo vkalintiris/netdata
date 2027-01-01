@@ -15,7 +15,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::PCWSTR;
 
-use super::text::until_zero;
+use super::{is, text::until_zero};
 use crate::sid::Sid;
 
 /// The name of a user, a group or a service.
@@ -155,7 +155,7 @@ fn enable_privilege(name: PCWSTR) -> io::Result<()> {
     };
     // it also succeeds when it did nothing
     let error = io::Error::last_os_error();
-    let refused = error.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED.cast_signed());
+    let refused = is(&error, ERROR_NOT_ALL_ASSIGNED);
     if result == 0 || refused {
         return Err(error);
     }

@@ -16,7 +16,7 @@ use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::core::GUID;
 
-use super::{check, text::until_zero};
+use super::{check, is, text::until_zero};
 
 /// The devices of a class that are plugged in.
 pub(super) struct Devices {
@@ -74,9 +74,7 @@ impl Devices {
         });
         match found {
             Ok(()) => Ok(Some(self.device(&interface))),
-            Err(error) if error.raw_os_error() == Some(ERROR_NO_MORE_ITEMS.cast_signed()) => {
-                Ok(None)
-            }
+            Err(error) if is(&error, ERROR_NO_MORE_ITEMS) => Ok(None),
             Err(error) => Err(error),
         }
     }

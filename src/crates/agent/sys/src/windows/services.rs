@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_START_PENDING, SERVICE_STATE_ALL, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_WIN32,
 };
 
-use super::text::from_pointer;
+use super::{is, text::from_pointer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceState {
@@ -85,7 +85,7 @@ pub fn services() -> io::Result<Vec<Service>> {
             )
         };
         let error = io::Error::last_os_error();
-        let more = result == 0 && error.raw_os_error() == Some(ERROR_MORE_DATA.cast_signed());
+        let more = result == 0 && is(&error, ERROR_MORE_DATA);
         if result == 0 && !(more && count > 0) {
             return Err(error);
         }

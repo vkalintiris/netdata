@@ -39,13 +39,9 @@ pub struct Process {
     pub system: u64,
     /// It starts again from zero after 32 bits.
     pub page_faults: u32,
-    /// Those for which the disk was read. It starts again from zero after 32 bits.
-    pub hard_faults: u32,
     /// Bytes of addresses.
     pub virtual_size: u64,
-    /// Bytes in memory.
-    pub working_set: u64,
-    /// Of these the bytes that only this process has.
+    /// Bytes in memory that only this process has.
     pub private_working_set: u64,
     /// Bytes that Windows has promised to it, in memory or in page files.
     pub committed: u64,
@@ -245,9 +241,7 @@ impl ProcessList {
                 user: record.UserTime,
                 system: record.KernelTime,
                 page_faults: record.PageFaultCount,
-                hard_faults: record.HardFaultCount,
                 virtual_size: record.VirtualSize as u64,
-                working_set: record.WorkingSetSize as u64,
                 private_working_set: record.WorkingSetPrivateSize,
                 committed: record.PagefileUsage as u64,
                 read_operations: record.ReadOperationCount,
@@ -348,8 +342,8 @@ mod tests {
         assert_eq!(other.name.to_lowercase(), "cmd.exe");
         assert!(other.started >= own.started && own.started > 0);
         assert!(own.threads > 0 && own.handles > 0 && own.page_faults > 0);
-        assert!(own.private_working_set > 0 && own.private_working_set <= own.working_set);
-        assert!(own.virtual_size > own.working_set && own.committed > 0);
+        assert!(own.private_working_set > 0 && own.private_working_set < own.virtual_size);
+        assert!(own.committed > 0);
         assert!(own.read_bytes > 0 && own.read_operations > 0);
         assert!(
             all.iter()

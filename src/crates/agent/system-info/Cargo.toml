@@ -30,14 +30,10 @@ windows-sys = { workspace = true, features = [
     "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
-    "Win32_Networking_WinSock",
     "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Ioctl",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Time",
-    "Win32_System_WindowsProgramming",
 ] }
 
 [dev-dependencies]

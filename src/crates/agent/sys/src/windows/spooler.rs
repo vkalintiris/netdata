@@ -13,7 +13,10 @@ use windows_sys::Win32::Graphics::Printing::{
     PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W, PRINTER_INFO_4W,
 };
 
-use super::text::wide;
+use super::{
+    is,
+    text::{units_at, wide},
+};
 
 /// A job that waits or prints.
 #[derive(Clone, Copy, Debug)]
@@ -45,7 +48,7 @@ pub fn printers() -> io::Result<Vec<OsString>> {
     // SAFETY: the names are in the buffer and end in zero
     Ok(entries
         .iter()
-        .map(|e| unsafe { os_text(e.pPrinterName) })
+        .map(|e| OsString::from_wide(unsafe { units_at(e.pPrinterName) }))
         .collect())
 }
 
@@ -64,7 +67,7 @@ impl Printer {
             return Ok(Some(Self(handle)));
         }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_INVALID_PRINTER_NAME.cast_signed()) {
+        if is(&error, ERROR_INVALID_PRINTER_NAME) {
             Ok(None)
         } else {
             Err(error)
@@ -125,7 +128,7 @@ fn fill(
             return Ok((buffer, count));
         }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER.cast_signed()) || needed <= size {
+        if !is(&error, ERROR_INSUFFICIENT_BUFFER) || needed <= size {
             return Err(error);
         }
         buffer.resize((needed as usize).div_ceil(size_of::<u64>()), 0);
@@ -143,24 +146,6 @@ unsafe fn entries<T>(buffer: &[u64], count: u32) -> &[T] {
     let count = (count as usize).min(size_of_val(buffer) / size_of::<T>());
     // SAFETY: the caller vouches for the values, and they are no longer than the buffer
     unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), count) }
-}
-
-/// # Safety
-///
-/// The address is null or that of a text that ends in zero.
-unsafe fn os_text(text: *const u16) -> OsString {
-    if text.is_null() {
-        return OsString::new();
-    }
-    let mut length = 0;
-    // SAFETY: the caller vouches for a zero, and nothing behind it is read
-    let units = unsafe {
-        while *text.add(length) != 0 {
-            length += 1;
-        }
-        std::slice::from_raw_parts(text, length)
-    };
-    OsString::from_wide(units)
 }
 
 #[cfg(test)]

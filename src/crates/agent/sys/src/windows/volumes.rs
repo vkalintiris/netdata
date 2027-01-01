@@ -4,6 +4,7 @@
 //! Every call here may hang, as on a share whose server is gone or on a broken disk: make them on a thread that others do
 //! not wait for. No call lets Windows ask somebody at the screen for a disc.
 
+use std::fs::File;
 use std::path::Path;
 use std::{io, ptr};
 
@@ -16,10 +17,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     QueryDosDeviceW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+use windows_sys::Win32::System::Ioctl::{GET_LENGTH_INFORMATION, IOCTL_DISK_GET_LENGTH_INFO};
 use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
 use super::{
     check,
+    devices::control,
+    is,
     text::{until_zero, wide, wide_path},
 };
 
@@ -80,7 +84,7 @@ impl Iterator for Volumes {
         let found = unsafe { FindNextVolumeW(self.search, name.as_mut_ptr(), name.len() as u32) };
         if let Err(error) = check(found) {
             self.close();
-            let is_end = error.raw_os_error() == Some(ERROR_NO_MORE_FILES.cast_signed());
+            let is_end = is(&error, ERROR_NO_MORE_FILES);
             return (!is_end).then_some(Err(error));
         }
         Some(Ok(until_zero(&name)))
@@ -121,10 +125,7 @@ pub fn paths_of_volume(volume: &str) -> io::Result<Vec<String>> {
         match result {
             Ok(()) => break,
             // somebody may mount it once more in between
-            Err(error)
-                if error.raw_os_error() == Some(ERROR_MORE_DATA.cast_signed())
-                    && needed as usize > paths.len() =>
-            {
+            Err(error) if is(&error, ERROR_MORE_DATA) && needed as usize > paths.len() => {
                 paths.resize(needed as usize, 0);
             }
             Err(error) => return Err(error),
@@ -217,6 +218,16 @@ pub fn volume_space(path: &Path) -> io::Result<Space> {
     Ok(space)
 }
 
+/// The bytes of a volume with a letter, whatever is on it. Only who may read the volume is told: SYSTEM and administrators.
+pub fn volume_length(letter: char) -> io::Result<u64> {
+    let _quiet = NoQuestions::new();
+    let volume = File::open(format!(r"\\.\{letter}:"))?;
+    // SAFETY: the request takes nothing and gives this structure of one number
+    let length: GET_LENGTH_INFORMATION =
+        unsafe { control(&volume, IOCTL_DISK_GET_LENGTH_INFO, &()) }?;
+    u64::try_from(length.Length).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSystem {
     /// As Windows writes it: `NTFS`.
@@ -272,6 +283,8 @@ mod tests {
         assert!(0 < space.free && space.free < space.total);
         let by_device = volume_space(Path::new(&format!(r"\\.\{device}\"))).unwrap();
         assert_eq!(by_device.total, space.total);
+        // what the file system cannot use at the end is left out of its space
+        assert!(volume_length('C').unwrap() >= space.total);
         let files = file_system(root).unwrap();
         assert_eq!((files.name.as_str(), files.is_read_only), ("NTFS", false));
     }
