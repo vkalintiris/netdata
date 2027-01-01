@@ -107,6 +107,42 @@ static CHARTS: [ChartDef<Interface>; 5] = [
     },
 ];
 
+/// The bytes of all interfaces, also of those without charts, since the module started.
+#[derive(Default)]
+struct Total {
+    received_bytes: u64,
+    sent_bytes: u64,
+}
+
+impl Total {
+    /// Adds what an interface counted since `before`, so that the sum does not jump when one comes or goes.
+    fn add(&mut self, before: &Interface, now: &Interface) {
+        self.received_bytes += now.received_bytes.saturating_sub(before.received_bytes);
+        self.sent_bytes += now.sent_bytes.saturating_sub(before.sent_bytes);
+    }
+}
+
+/// C calls it IPv4, but the kernel does not count by protocol.
+static TOTAL: [ChartDef<Total>; 1] = [ChartDef {
+    type_id: "system",
+    id: "ipv4",
+    family: "network",
+    title: "IPv4 Bandwidth",
+    units: "kilobits/s",
+    priority: 500,
+    dims: &[
+        dim("InOctets")
+            .named("received")
+            .scale(8, 1000)
+            .incremental(|t: &Total| t.received_bytes.into()),
+        dim("OutOctets")
+            .named("sent")
+            .scale(-8, 1000)
+            .incremental(|t: &Total| t.sent_bytes.into()),
+    ],
+    ..ChartDef::AREA
+}];
+
 /// The counters count from another start than those of the sample before.
 fn started_again(before: &Interface, now: &Interface) -> bool {
     let counters = |i: &Interface| {
@@ -131,14 +167,15 @@ fn started_again(before: &Interface, now: &Interface) -> bool {
             .any(|(a, b)| *a > b)
 }
 
-struct Charted {
-    charts: Charts<Interface>,
+struct Known {
+    /// None when the options leave it out.
+    charts: Option<Charts<Interface>>,
     last: Option<Interface>,
 }
 
-impl Device for Charted {
+impl Device for Known {
     fn gone(&mut self) {
-        self.charts.obsolete();
+        self.charts.gone();
     }
 }
 
@@ -148,8 +185,9 @@ struct Interfaces {
     read: Read,
     excluded: SimplePattern,
     table: Table<Interface>,
-    /// None is an interface that the options leave out.
-    interfaces: Devices<String, Option<Charted>>,
+    interfaces: Devices<String, Known>,
+    total: Total,
+    total_charts: Charts<Total>,
 }
 
 impl Module for Interfaces {
@@ -159,27 +197,38 @@ impl Module for Interfaces {
             excluded,
             table,
             interfaces,
+            total,
+            total_charts,
         } = self;
         let all = read()?;
         interfaces.scan(|interfaces| {
             for sample in all {
                 let name = sample.name.as_str();
-                let found = interfaces.visit(name, || {
-                    (!excluded.matches(name)).then(|| Charted {
-                        charts: table.charts(Instance::new(name).label("device", name)),
-                        last: None,
-                    })
+                let interface = interfaces.visit(name, || Known {
+                    charts: (!excluded.matches(name))
+                        .then(|| table.charts(Instance::new(name).label("device", name))),
+                    last: None,
                 });
-                let Some(interface) = found else { continue };
-                let last = interface.last.as_ref();
-                if last.is_some_and(|last| started_again(last, &sample)) {
-                    interface.charts.restart_rates();
+                let again = match &interface.last {
+                    Some(last) if started_again(last, &sample) => true,
+                    Some(last) => {
+                        total.add(last, &sample);
+                        false
+                    }
+                    None => false,
+                };
+                if let Some(charts) = &mut interface.charts {
+                    if again {
+                        charts.restart_rates();
+                    }
+                    charts.update(cx, &sample);
                 }
-                interface.charts.update(cx, &sample);
                 interface.last = Some(sample);
             }
-            Ok(())
-        })
+            Ok::<(), Failure>(())
+        })?;
+        total_charts.update(cx, total);
+        Ok(())
     }
 }
 
@@ -200,6 +249,8 @@ fn module(env: &Env, read: Read) -> Result<Box<dyn Module>, Failure> {
         excluded: SimplePattern::words(&excluded),
         table: env.table(&CHARTS),
         interfaces: Devices::default(),
+        total: Total::default(),
+        total_charts: env.table(&TOTAL).charts(Instance::default()),
     }))
 }
 
@@ -244,6 +295,13 @@ mod tests {
         assert_eq!(events.dimensions.len(), 3);
         assert_eq!(events.value("frames"), None);
 
+        // the sum has what the loopback sends, too
+        there.borrow_mut()[0].received_bytes += 30;
+        there.borrow_mut()[1].received_bytes += 12;
+        rig.after(1).unwrap();
+        let received = |rig: &Rig| rig.recorder.charts()["system.ipv4"].value("InOctets");
+        assert_eq!(received(&rig), Some(42));
+
         // it went and came again between two samples
         there.borrow_mut()[1] = interface("en0", 7, 10);
         rig.after(1).unwrap();
@@ -256,6 +314,7 @@ mod tests {
         there.borrow_mut().truncate(1);
         rig.after(1).unwrap();
         assert!(rig.recorder.charts().get("net.en0").unwrap().obsolete);
+        assert_eq!(received(&rig), Some(42));
     }
 
     #[test]
