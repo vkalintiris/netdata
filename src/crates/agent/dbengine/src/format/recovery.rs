@@ -24,6 +24,7 @@ use super::journal_v2::{JournalV2, Rejected};
 use super::validate::{latest_acceptable_time_s, validate};
 use super::{BLOCK_SIZE, MAX_DATAFILES, PageDescriptor, block_ceil, block_floor};
 use crate::Uuid;
+use crate::system;
 
 /// The metric registry recovery fills. [`MetricTable`] is a plain implementation.
 pub trait Registry {
@@ -334,6 +335,9 @@ impl<R: Registry> Recovery<'_, R> {
             if datafiles.len() == MAX_DATAFILES {
                 break;
             }
+            if name.to_str().is_some_and(system::is_known) {
+                continue;
+            }
             match name.to_str().and_then(FileKind::parse) {
                 Some((FileKind::Datafile, fileno)) => {
                     datafiles.insert(fileno);
@@ -445,9 +449,9 @@ impl<R: Registry> Recovery<'_, R> {
         let unreadable = |e: io::Error| PairError::DatafileUnreadable(e.kind());
         let file = self
             .dir
-            .open(&self.dir.file(FileKind::Datafile, fileno), false)
+            .open_to_read(&self.dir.file(FileKind::Datafile, fileno))
             .map_err(unreadable)?;
-        let metadata = file.metadata().map_err(unreadable)?;
+        let metadata = file.file().metadata().map_err(unreadable)?;
         if !metadata.is_file() || metadata.len() < BLOCK_SIZE as u64 {
             return Err(PairError::DatafileInvalid);
         }
@@ -473,12 +477,12 @@ impl<R: Registry> Recovery<'_, R> {
         let loaded = datafile.journal_v2.is_some();
         let unreadable = |e: io::Error| PairError::JournalUnreadable(e.kind());
         let path = self.dir.file(FileKind::Journal, fileno);
-        let file = match self.dir.open(&path, false) {
+        let file = match self.dir.open_to_read(&path) {
             Ok(file) => file,
             Err(_) if loaded => return Ok(false),
             Err(error) => return Err(unreadable(error)),
         };
-        let metadata = file.metadata().map_err(unreadable)?;
+        let metadata = file.file().metadata().map_err(unreadable)?;
         if !metadata.is_file() || metadata.len() < BLOCK_SIZE as u64 {
             return Err(PairError::JournalInvalid);
         }
@@ -573,9 +577,9 @@ impl<R: Registry> Recovery<'_, R> {
         let unreadable = |e: io::Error| PairError::JournalUnreadable(e.kind());
         let file = self
             .dir
-            .open(&self.dir.file(FileKind::Journal, fileno), false)
+            .open_to_read(&self.dir.file(FileKind::Journal, fileno))
             .map_err(unreadable)?;
-        let size = block_floor(file.metadata().map_err(unreadable)?.len());
+        let size = block_floor(file.file().metadata().map_err(unreadable)?.len());
         datafile.journal_position = size;
         if !files::has_superblock(&file, FileKind::Journal).map_err(unreadable)? {
             return Err(PairError::JournalInvalid);

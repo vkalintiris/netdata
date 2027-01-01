@@ -1019,10 +1019,10 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
         let second = tier.dir.file(FileKind::JournalV2, files[1].fileno);
         let kept = temp.path().join("kept");
         fs::rename(&second, &kept).unwrap();
-        // a loop of links is an error of the system, not a missing file
+        // a directory in its place is an error of the system, not a missing file
         match damaged {
             true => fs::write(&second, [0; 9000]).unwrap(),
-            false => std::os::unix::fs::symlink(&second, &second).unwrap(),
+            false => fs::create_dir(&second).unwrap(),
         }
         let lock = nd_sys::DirLock::take(temp.path());
         let mut writer = Writer {
@@ -1031,6 +1031,7 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
             last_fileno: 100,
             next_transaction: 1000,
             unsure: Vec::new(),
+            undeleted: Vec::new(),
             aging: Default::default(),
             settling: None,
             _lock: lock.unwrap().unwrap(),
@@ -1049,7 +1050,7 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
             files.remove(0);
         });
         // later the file can be read
-        fs::remove_file(&second).unwrap();
+        fs::remove_dir(&second).unwrap();
         fs::rename(&kept, &second).unwrap();
         writer.settle_retention();
         assert_eq!((first(1000), first(3)), (None, first_in(&files[1], 3)));
@@ -1077,6 +1078,32 @@ fn a_journal_that_is_read_in_part_is_not_indexed_for_good() {
     let (engine, _, _) = open(temp.path());
     assert_eq!(engine.tiers[0].files()[1].samples(), all);
     assert!(index.exists());
+}
+
+/// Backup programs on Windows hold a file for minutes.
+#[test]
+fn a_pair_that_cannot_be_deleted_is_deleted_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, _, _) = open(temp.path());
+    // a second tier whose writer does not run
+    let dir = open::lock_tier(&engine.shared.config, 1).unwrap().unwrap();
+    let mut writer = open::open_tier(&engine.shared, 1, dir).unwrap();
+    let file = Arc::clone(&writer.tier.files()[0]);
+    let [datafile, journal] =
+        [FileKind::Datafile, FileKind::Journal].map(|kind| writer.tier.dir.file(kind, file.fileno));
+    // no system deletes a directory as a file
+    fs::remove_file(&datafile).unwrap();
+    fs::create_dir(&datafile).unwrap();
+    writer.delete(&file);
+    assert_eq!(writer.undeleted, [file.fileno]);
+    // a start of the daemon now finds a whole pair
+    assert!(journal.exists());
+    writer.delete_again();
+    assert!(journal.exists());
+
+    fs::remove_dir(&datafile).unwrap();
+    writer.delete_again();
+    assert!(!journal.exists() && writer.undeleted.is_empty());
 }
 
 // ---- order
@@ -1159,8 +1186,7 @@ fn a_directory_has_one_engine() {
     // a tier above the first one is no less used
     let dir = temp.path().join("dbengine-tier1");
     fs::create_dir(&dir).unwrap();
-    let held = fs::File::open(&dir).unwrap();
-    held.try_lock().unwrap();
+    let _held = nd_sys::DirLock::take(&dir).unwrap().unwrap();
     let error = Engine::open(config(temp.path(), 3)).err().unwrap();
     assert!(
         matches!(error, OpenError::Locked { tier: 1, .. }),

@@ -15,7 +15,7 @@ pub mod validate;
 
 pub use descriptor::PageDescriptor;
 pub use extent::{Compression, Extent};
-pub use files::{Datafile, FileKind, Journal, TierDir};
+pub use files::{Datafile, Extents, FileKind, Journal, TierDir};
 pub use journal_v2::JournalV2;
 pub use recovery::{MetricTable, Registry, recover};
 

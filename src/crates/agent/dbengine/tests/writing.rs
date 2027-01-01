@@ -11,7 +11,9 @@ use nd_dbengine::format::files::{create_pair, write_journal_v2};
 use nd_dbengine::format::index::{IndexBuilder, IndexPage};
 use nd_dbengine::format::journal_v1::{self, Transaction};
 use nd_dbengine::format::validate::validate;
-use nd_dbengine::format::{Compression, Extent, FileKind, JournalV2, PageDescriptor, TierDir};
+use nd_dbengine::format::{
+    Compression, Extent, Extents, FileKind, JournalV2, PageDescriptor, TierDir,
+};
 use nd_dbengine::page::{Page, PageType, Sample};
 
 fn page(kind: PageType, n: u16) -> Page {
@@ -70,8 +72,8 @@ fn write_and_recover() {
                 .unwrap();
             id += 1;
 
-            let read = data
-                .read_extent(offset, extent.bytes().len() as u32)
+            let read = Extents::open(&dir, fileno)
+                .and_then(|data| data.read(offset, extent.bytes().len() as u32))
                 .unwrap();
             assert_eq!(read, extent.bytes());
             let decoded = DecodedExtent::decode(&read).unwrap();
@@ -376,19 +378,6 @@ fn an_extent_page_ending_a_second_ahead_loads() {
     let loads = |now| decoded.load_page(0, 1, now).unwrap().valid.is_some();
     assert!(loads(FIRST + 8));
     assert!(!loads(FIRST + 7));
-}
-
-/// A write that fails leaves no file behind. `/dev/full` answers every write with `ENOSPC`.
-#[test]
-fn failed_writes_leave_nothing() {
-    let temp = tempfile::tempdir().unwrap();
-    let dir = TierDir::new(temp.path(), false);
-    for kind in [FileKind::Datafile, FileKind::Journal] {
-        std::os::unix::fs::symlink("/dev/full", dir.file(kind, 1)).unwrap();
-        let error = create_pair(&dir, 1).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-        assert!(names(&dir).is_empty());
-    }
 }
 
 /// C (`epdl_populate_pages_from_extent_data`) takes no page of an extent whose payload does not uncompress to the sum

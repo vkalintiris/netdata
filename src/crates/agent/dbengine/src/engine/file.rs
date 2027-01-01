@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -19,7 +19,8 @@ use crate::Uuid;
 use crate::format::extent::{DecodedExtent, ExtentError};
 use crate::format::index::{IndexBuilder, IndexPage};
 use crate::format::journal_v2::{self as v2, Header, MetricEntry};
-use crate::format::{BLOCK_SIZE, Datafile, FileKind, TierDir};
+use crate::format::{BLOCK_SIZE, Extents, FileKind, TierDir};
+use crate::system::SharedFile;
 
 /// The blocks of journals v2 that a thread keeps at hand. A query searches the same few blocks for each of its
 /// metrics: through the cache they would all wait for one lock and one reference count. At most 256 KiB a thread; the
@@ -126,7 +127,7 @@ struct Pages {
 /// The journal v2, open for reading.
 #[derive(Debug)]
 struct IndexFile {
-    file: File,
+    file: SharedFile,
     header: Header,
 }
 
@@ -139,7 +140,7 @@ pub struct DataFile {
     dir: TierDir,
     /// Those of the tier.
     counters: Arc<Counters>,
-    data: Mutex<Option<Arc<Datafile>>>,
+    data: Mutex<Option<Arc<Extents>>>,
     index_file: Mutex<Option<Arc<IndexFile>>>,
     pages: RwLock<Pages>,
     /// The bytes of the datafile.
@@ -319,7 +320,7 @@ impl DataFile {
         let index = self.index_file()?;
         let header = &index.header;
         let mut list = vec![0; header.metric_count as usize * v2::METRIC_BYTES];
-        nd_sys::read_exact_at(&index.file, &mut list, header.metric_offset.into())
+        read_exact(&index.file, &mut list, header.metric_offset.into())
             .map_err(|e| self.not_read(&e))?;
         let base = index.first_time();
         Ok(list
@@ -583,12 +584,14 @@ impl DataFile {
         if let Some(index) = &*place {
             return Ok(Arc::clone(index));
         }
-        let file = File::open(self.dir.file(FileKind::JournalV2, self.fileno))
+        let path = self.dir.file(FileKind::JournalV2, self.fileno);
+        // through the cache of the system: what is read is no whole blocks
+        let file = SharedFile::open(OpenOptions::new().read(true), &path, false)
             .map_err(|e| self.not_opened(&e))?;
         let check = || -> io::Result<Option<IndexFile>> {
             let mut header = [0; v2::HEADER_BYTES];
-            nd_sys::read_exact_at(&file, &mut header, 0)?;
-            let size = file.metadata()?.len();
+            read_exact(&file, &mut header, 0)?;
+            let size = file.file().metadata()?.len();
             Ok(Header::decode(&header)
                 .ok()
                 .filter(|header| {
@@ -610,12 +613,12 @@ impl DataFile {
         Ok(index)
     }
 
-    fn data(&self) -> Result<Arc<Datafile>, ReadError> {
+    fn data(&self) -> Result<Arc<Extents>, ReadError> {
         let mut place = lock(&self.data);
         if let Some(data) = &*place {
             return Ok(Arc::clone(data));
         }
-        let data = Datafile::open(&self.dir, self.fileno, 0).map_err(|e| self.not_opened(&e))?;
+        let data = Extents::open(&self.dir, self.fileno).map_err(|e| self.not_opened(&e))?;
         let data = Arc::new(data);
         *place = Some(Arc::clone(&data));
         Ok(data)
@@ -645,7 +648,7 @@ impl DataFile {
         cache.extent(key, || {
             let bytes = self
                 .data()?
-                .read_extent(offset, size)
+                .read(offset, size)
                 .map_err(|e| self.not_read(&e).at(self.fileno, Some(offset)))?;
             let counters = &self.counters;
             counters.extents_read.fetch_add(1, Ordering::Relaxed);
@@ -709,10 +712,17 @@ impl IndexFile {
     }
 }
 
-fn read_up_to(file: &File, out: &mut [u8], offset: u64) -> io::Result<usize> {
+fn read_exact(file: &SharedFile, out: &mut [u8], offset: u64) -> io::Result<()> {
+    match read_up_to(file, out, offset)? == out.len() {
+        true => Ok(()),
+        false => Err(io::ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+fn read_up_to(file: &SharedFile, out: &mut [u8], offset: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < out.len() {
-        match nd_sys::read_at(file, &mut out[done..], offset + done as u64) {
+        match file.read_at(&mut out[done..], offset + done as u64) {
             Ok(0) => break,
             Ok(n) => done += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

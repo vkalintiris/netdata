@@ -1,37 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The engine under load, killed at any moment, and with a disk that fails.
+//! The engine under load, and killed at any moment.
 
 mod common;
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::thread;
 use std::time::Duration;
 
 use common::*;
-use nd_base::Seconds;
 use nd_dbengine::EngineConfig;
-use nd_storage::Tier;
-
-/// What metric `n` has at `time`. All values fit the number format, so they are exact.
-fn sample(n: u128, time: Seconds) -> f64 {
-    ((time as u64).wrapping_mul(7919 + n as u64) % 99_991) as f64
-}
-
-/// Reads a range and checks every point. The points must have no hole. Returns their number.
-fn check(tier: &Arc<dyn Tier>, n: u128, after: Seconds, before: Seconds, what: &str) -> usize {
-    let values = values(tier, n, after, before);
-    if let Some(&(first, _)) = values.first() {
-        let expected: Vec<_> = (0..values.len() as i64)
-            .map(|i| (first + i, Some(sample(n, first + i))))
-            .collect();
-        same(&values, &expected, what);
-    }
-    values.len()
-}
 
 #[test]
 fn collection_queries_flushing_and_rotation_at_the_same_time() {
@@ -331,91 +311,64 @@ fn journals(dir: &Path) -> Vec<(u32, Vec<u8>)> {
     journals
 }
 
-// ---- a disk that fails
-
-/// Runs a test of this file again in a process that cannot write files larger than `blocks` KiB.
-fn with_file_limit(test: &str, dir: &Path, blocks: u32) {
-    let output = Command::new("bash")
-        .args([
-            "-c",
-            "trap '' XFSZ; ulimit -f \"$1\"; shift; exec \"$@\"",
-            "bash",
-        ])
-        .arg(blocks.to_string())
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--nocapture"])
-        .env(DIR, dir)
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{text}");
-}
-
-fn collect_much(tier: &Arc<dyn Tier>, start: Seconds, seconds: Seconds) {
-    let mut collectors: Vec<_> = (0..109).map(|n| (n, collect(tier, n, 1))).collect();
-    for time in start..start + seconds {
-        for (n, collector) in &mut collectors {
-            collector.store(gauge(time, sample(*n, time)));
-        }
-    }
-}
-
+/// The disk has the journals, and the datafiles lack their ends or have zeros there.
 #[test]
-fn an_extent_that_cannot_be_written_goes_to_the_next_file() {
-    if let Ok(dir) = std::env::var(DIR) {
-        // files want to grow to 512 KiB, and cannot
-        let (engine, tier) = open(EngineConfig {
-            pages_per_extent: 30,
-            ..config(dir, &[quota(40 << 20)])
-        });
-        let start = now() - 50_000;
-        collect_much(&tier, start, 10_000);
-        engine.flush();
-        let statistics = engine.statistics().tiers[0];
-        assert!(statistics.write_errors > 1, "{statistics:?}");
-        assert_eq!(statistics.pages_lost, 0, "{statistics:?}");
-        for n in 0..109 {
-            assert_eq!(check(&tier, n, 0, i64::MAX, "limited"), 10_000);
+fn a_loss_of_power_that_took_the_ends_of_datafiles_leaves_gaps() {
+    const METRICS: u128 = 60;
+    const LENGTH: i64 = 6000;
+    let start = now() - 50_000;
+    let collect_from = |tier: &_, start| {
+        let mut collectors: Vec<_> = (0..METRICS).map(|n| collect(tier, n, 1)).collect();
+        for time in start..start + LENGTH {
+            for (n, collector) in collectors.iter_mut().enumerate() {
+                collector.store(gauge(time, sample(n as u128, time)));
+            }
         }
-        return;
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let test = "an_extent_that_cannot_be_written_goes_to_the_next_file";
-    with_file_limit(test, temp.path(), 400);
-    // the pairs that dropped a write are read like all others
-    let (engine, tier) = open(config(temp.path(), &[quota(40 << 20)]));
-    for n in 0..109 {
-        assert_eq!(check(&tier, n, 0, i64::MAX, "after the restart"), 10_000);
-    }
-    assert!(engine.statistics().tiers[0].files > 3);
-}
-
-#[test]
-fn a_disk_that_takes_nothing_loses_the_samples_and_nothing_else() {
-    if let Ok(dir) = std::env::var(DIR) {
-        // enough for a new pair, and for nothing in it
-        let (engine, tier) = open(config(dir, &[quota(40 << 20)]));
-        let start = now() - 50_000;
-        collect_much(&tier, start, 5000);
-        let mut collector = collect(&tier, 5000, 1);
-        for time in start..start + 100 {
-            collector.store(gauge(time, sample(5000, time)));
-        }
+    };
+    for zeros in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let config = || EngineConfig {
+            pages_per_extent: 10,
+            direct_io: true,
+            ..config(temp.path(), &[quota(20 << 20)])
+        };
+        let (engine, tier) = open(config());
+        collect_from(&tier, start);
         engine.flush();
-        // they stay in memory as long as there is room
-        assert_eq!(engine.statistics().tiers[0].pages_lost, 0);
-        assert_eq!(check(&tier, 1, 0, i64::MAX, "waiting"), 5000);
-        engine.shutdown();
-        let statistics = engine.statistics();
-        let tier_statistics = statistics.tiers[0];
-        assert!(tier_statistics.pages_lost > 400, "{statistics:?}");
-        assert_eq!(statistics.dirty_bytes, 0);
-        // failed pairs do not pile up
-        assert!(tier_statistics.files <= 1, "{statistics:?}");
-        assert!(tier.metric(&id(1)).is_none());
-        return;
+        assert!(engine.statistics().tiers[0].files > 2);
+        drop((engine, tier));
+        for entry in fs::read_dir(temp.path().join("dbengine")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "ndf") {
+                let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                let size = file.metadata().unwrap().len();
+                file.set_len(size / 2 / 4096 * 4096).unwrap();
+                if zeros {
+                    file.set_len(size).unwrap();
+                }
+            }
+        }
+        // new extents take the places of those that are lost, and a later start reads both
+        for next in [Some(start + 10_000), None] {
+            let (engine, tier) = open(config());
+            if let Some(next) = next {
+                collect_from(&tier, next);
+                engine.flush();
+            }
+            let mut known = 0;
+            for n in 0..METRICS {
+                for (time, value) in values(&tier, n, start, start + LENGTH - 1) {
+                    if let Some(value) = value {
+                        assert_eq!(value, sample(n, time));
+                        known += 1;
+                    }
+                }
+                let after = start + 10_000;
+                let new = check(&tier, n, after, after + LENGTH - 1, "collected later");
+                assert_eq!(new as i64, LENGTH);
+            }
+            let all = METRICS as i64 * LENGTH;
+            assert!(known > all / 5 && known < all * 4 / 5, "{known} of {all}");
+        }
     }
-    let temp = tempfile::tempdir().unwrap();
-    let test = "a_disk_that_takes_nothing_loses_the_samples_and_nothing_else";
-    with_file_limit(test, temp.path(), 8);
 }

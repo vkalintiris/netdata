@@ -190,6 +190,7 @@ pub fn open_tier(
         last_fileno,
         next_transaction: next_transaction_id,
         unsure: Vec::new(),
+        undeleted: Vec::new(),
         aging: Aging::default(),
         settling: None,
         _lock: lock,

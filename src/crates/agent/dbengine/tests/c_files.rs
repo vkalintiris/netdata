@@ -7,7 +7,7 @@ use common::*;
 use nd_base::{SnFlags, StorageNumber};
 use nd_dbengine::format::extent::DecodedExtent;
 use nd_dbengine::format::journal_v1::{self, Transaction};
-use nd_dbengine::format::{Compression, Datafile, FileKind, JournalV2};
+use nd_dbengine::format::{Compression, Extents, FileKind, JournalV2};
 use nd_dbengine::page::{Cursor, Page, PageType, Sample};
 
 fn packed(value: f64) -> f64 {
@@ -53,9 +53,9 @@ fn gorilla_extent_of_c() {
     let journal =
         JournalV2::parse(fixture("gorilla-tier0", FileKind::JournalV2), 0, false).unwrap();
     let at = journal.find_pages(&plain(), 0, i64::MAX)[0];
-    let datafile = Datafile::open(&dir, 1, 8192).unwrap();
-    let bytes = datafile
-        .read_extent(at.extent_offset, at.extent_size)
+    let bytes = Extents::open(&dir, 1)
+        .unwrap()
+        .read(at.extent_offset, at.extent_size)
         .unwrap();
     let extent = DecodedExtent::decode(&bytes).unwrap();
     assert_eq!(extent.compression(), Compression::Zstd);
@@ -154,9 +154,9 @@ fn tier1_points_of_c() {
     let journal = JournalV2::parse(fixture("tier1", FileKind::JournalV2), 0, true).unwrap();
     let at = journal.find_pages(&plain(), 0, i64::MAX)[0];
     assert_eq!(at.update_every_s, 4);
-    let bytes = Datafile::open(&dir, 1, 8192)
+    let bytes = Extents::open(&dir, 1)
         .unwrap()
-        .read_extent(at.extent_offset, at.extent_size)
+        .read(at.extent_offset, at.extent_size)
         .unwrap();
     let extent = DecodedExtent::decode(&bytes).unwrap();
     let index = extent
@@ -188,13 +188,7 @@ fn tier1_points_of_c() {
 /// it, `gap` for a slot without a value and `reset` where it restarted. A program made of C's `pgd_decode_number`,
 /// `pgd_decode_tier1`, `storage_counter_fold` and `gorilla.cc` (revision 5e09cda807) printed it from the datafile.
 fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
-    let read = |file: &str| {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name)
-            .join(file);
-        std::fs::read_to_string(path).unwrap()
-    };
+    let read = |file: &str| std::fs::read_to_string(fixture_dir(name).join(file)).unwrap();
     let csv = read("served.csv");
     let counters: std::collections::HashMap<i64, Vec<String>> = read("counters.csv")
         .lines()

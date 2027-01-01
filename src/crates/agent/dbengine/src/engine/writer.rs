@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -46,6 +47,8 @@ pub struct Writer {
     pub(crate) next_transaction: u64,
     /// Metrics whose first sample could not be determined, because a file could not be read, sorted. It is tried again.
     pub(crate) unsure: Vec<Uuid>,
+    /// The numbers of pairs that could not be deleted, because another program holds them. It is tried again.
+    pub(crate) undeleted: Vec<u32>,
     pub(crate) aging: Aging,
     /// Another thread takes pages that were written out of memory.
     pub(crate) settling: Option<Receiver<()>>,
@@ -114,6 +117,8 @@ impl Writer {
                 Work::Check(number) => {
                     // a panic is logged
                     let _ = self.contained(|writer| {
+                        writer.sync();
+                        writer.delete_again();
                         writer.index_closed_files();
                         writer.rotate();
                         writer.settle_retention();
@@ -428,6 +433,8 @@ impl Writer {
             tier = self.tier.number,
             "DBENGINE: created datafile {fileno}"
         );
+        // the pair that is left gets nothing more
+        self.sync();
         self.active = Some(Active {
             file,
             data,
@@ -645,17 +652,46 @@ impl Writer {
         }
     }
 
-    fn delete(&self, file: &DataFile) {
-        // The datafile goes first: what an interrupted deletion leaves are journals, which mean nothing without it.
-        for kind in [FileKind::Datafile, FileKind::Journal, FileKind::JournalV2] {
-            let path = self.tier.dir.file(kind, file.fileno);
-            if let Err(e) = fs::remove_file(&path)
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                error!("DBENGINE: cannot delete {}: {e}", path.display());
-            }
+    pub(crate) fn delete(&mut self, file: &DataFile) {
+        if let Err((path, e)) = self.delete_pair(file.fileno) {
+            error!("DBENGINE: cannot delete {}: {e}", path.display());
+            self.undeleted.push(file.fileno);
         }
         self.tier.counters.files_deleted.fetch_add(1, Relaxed);
+    }
+
+    /// The datafile goes first: what an interrupted deletion leaves are journals, which mean nothing without it. When it
+    /// stays, so do they, and the next start finds a whole pair.
+    fn delete_pair(&self, fileno: u32) -> Result<(), (PathBuf, io::Error)> {
+        for kind in [FileKind::Datafile, FileKind::Journal, FileKind::JournalV2] {
+            let path = self.tier.dir.file(kind, fileno);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err((path, e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Tries again to delete what could not be deleted.
+    pub(crate) fn delete_again(&mut self) {
+        let mut undeleted = std::mem::take(&mut self.undeleted);
+        undeleted.retain(|&fileno| self.delete_pair(fileno).is_err());
+        self.undeleted = undeleted;
+    }
+
+    /// Once a minute, and when a pair is left, as in C: see [`Datafile::sync`]. So a loss of power takes the last minute.
+    fn sync(&mut self) {
+        // the journal after the extents that it names
+        if let Some(active) = &mut self.active
+            && let Err(e) = active.data.sync().and_then(|()| active.journal.sync())
+        {
+            // a disk with a fault refuses the next write too, and then it is counted
+            warn!(
+                tier = self.tier.number,
+                "DBENGINE: datafile {} may not be on the disk yet: {e}", active.file.fileno
+            );
+        }
     }
 }
 

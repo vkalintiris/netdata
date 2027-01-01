@@ -8,7 +8,6 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use nd_dbengine::Uuid;
@@ -27,12 +26,14 @@ pub fn plain() -> Uuid {
     uuid("0310777e215144c1ac2a7318610032db")
 }
 
+/// The directory of a fixture. Cargo says where this crate is; who starts a test program on another machine has to.
+pub fn fixture_dir(name: &str) -> PathBuf {
+    let here = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or(env!("CARGO_MANIFEST_DIR").into());
+    Path::new(&here).join("tests/fixtures").join(name)
+}
+
 pub fn fixture(name: &str, kind: FileKind) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-        .join(kind.file_name(1));
-    fs::read(path).unwrap()
+    fs::read(fixture_dir(name).join(kind.file_name(1))).unwrap()
 }
 
 /// A tier directory holding copies of fixture pairs: `(file number, fixture, with journal v2)`.
@@ -72,6 +73,37 @@ pub fn names(dir: &TierDir) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+pub const DATA: FileKind = FileKind::Datafile;
+pub const V1: FileKind = FileKind::Journal;
+pub const V2: FileKind = FileKind::JournalV2;
+
+/// The index that C wrote.
+pub fn c_index() -> Vec<u8> {
+    fixture("gorilla-tier0", V2)
+}
+
+/// Two fixture pairs: an older indexed one and the newest one.
+pub fn two() -> (tempfile::TempDir, TierDir) {
+    tier(&[(1, "gorilla-tier0", true), (2, "raw-tier0", false)])
+}
+
+pub fn edit(dir: &TierDir, kind: FileKind, fileno: u32, change: impl FnOnce(&mut Vec<u8>)) {
+    let path = dir.file(kind, fileno);
+    let mut bytes = fs::read(&path).unwrap();
+    change(&mut bytes);
+    fs::write(path, bytes).unwrap();
+}
+
+pub fn aside(dir: &TierDir) -> Vec<String> {
+    let mut found = names(dir);
+    found.retain(|n| n.contains(".invalid"));
+    found
+}
+
+pub fn files(dir: &TierDir, fileno: u32) -> [bool; 3] {
+    [DATA, V1, V2].map(|kind| dir.file(kind, fileno).exists())
 }
 
 // ---- the engine
@@ -202,56 +234,19 @@ pub fn same<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T], what: 
     );
 }
 
-/// Runs the test `name` where permissions stop it. Root may ignore them: it runs the test again in a second process
-/// that lost this right, on Linux. True where the case is to be run.
-pub fn without_rights(name: &str) -> bool {
-    let temp = tempfile::tempdir().unwrap();
-    let locked = temp.path().join("locked");
-    std::fs::write(&locked, "").unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::File::open(&locked).is_err() {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    run_again(name);
-    #[cfg(not(target_os = "linux"))]
-    eprintln!("{name}: not run, root cannot give up this right here");
-    false
+/// What metric `n` has at `time`. All values fit the number format, so they are exact.
+pub fn sample(n: u128, time: Seconds) -> f64 {
+    ((time as u64).wrapping_mul(7919 + n as u64) % 99_991) as f64
 }
 
-/// A second process with the test `name`, without the right to ignore permissions.
-#[cfg(target_os = "linux")]
-fn run_again(name: &str) {
-    use std::os::unix::process::CommandExt;
-
-    /// Set for the second process.
-    const AGAIN: &str = "ND_TEST_WITHOUT_RIGHTS";
-    const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
-    const CAP_DAC_READ_SEARCH: libc::c_ulong = 2;
-
-    assert!(
-        std::env::var_os(AGAIN).is_none(),
-        "{name}: the right to ignore permissions is still there"
-    );
-    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-    again.args(["--exact", name, "--nocapture"]).env(AGAIN, "1");
-    // SAFETY: between fork and exec it only makes system calls. What root gets at the exec is limited by this set.
-    unsafe {
-        again.pre_exec(|| {
-            for right in [CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH] {
-                if libc::prctl(libc::PR_CAPBSET_DROP, right, 0, 0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+/// Reads a range and checks every point. The points must have no hole. Returns their number.
+pub fn check(tier: &Arc<dyn Tier>, n: u128, after: Seconds, before: Seconds, what: &str) -> usize {
+    let values = values(tier, n, after, before);
+    if let Some(&(first, _)) = values.first() {
+        let expected: Vec<_> = (0..values.len() as i64)
+            .map(|i| (first + i, Some(sample(n, first + i))))
+            .collect();
+        same(&values, &expected, what);
     }
-    let output = again.output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    // a name that is not that of the test would run none, and pass
-    assert!(
-        output.status.success() && text.contains("1 passed"),
-        "{name} without the rights of root: {text}{errors}"
-    );
+    values.len()
 }

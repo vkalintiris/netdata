@@ -17,11 +17,21 @@
 //!
 //! With `on_rotation` of [`EngineConfig`] the engine tells that it has deleted files: whoever keeps retentions asks again.
 
-#![forbid(unsafe_code)]
+// only the module of Windows, which the standard library does not let read a file in parallel
+#![cfg_attr(not(windows), forbid(unsafe_code))]
 
 pub mod engine;
 pub mod format;
 pub mod page;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use engine::{Engine, EngineConfig, TierConfig};
 

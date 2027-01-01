@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The names and the writers of the files of a tier directory.
 //!
-//! The C daemon never calls fsync on Linux, and neither does this.
+//! On Linux the C daemon never calls fsync, and neither does this. On Windows both do; see [`Datafile::sync`].
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nd_sys::{Access, NewFile};
@@ -13,6 +12,7 @@ use nd_sys::{Access, NewFile};
 use super::extent::{Extent, valid_extent_size};
 use super::journal_v1::Transaction;
 use super::{BLOCK_SIZE, block_ceil, put};
+use crate::system::{self, SharedFile};
 
 const DATAFILE_MAGIC: &[u8] = b"netdata-data-file";
 const JOURNAL_MAGIC: &[u8] = b"netdata-journal-file";
@@ -90,7 +90,7 @@ impl TierDir {
 
     /// Creates the directory unless it exists.
     pub fn create(&self) -> io::Result<()> {
-        match fs::DirBuilder::new().mode(0o775).create(&self.path) {
+        match system::create_directory(&self.path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             result => result,
         }
@@ -115,22 +115,34 @@ impl TierDir {
         Ok(to)
     }
 
-    /// Opens a file, without direct I/O if the filesystem refuses it.
-    pub(crate) fn open(&self, path: &Path, create: bool) -> io::Result<File> {
+    /// Opens a file for its writer.
+    fn open_to_write(&self, path: &Path, create: bool) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options
             .read(true)
             .write(true)
             .create(create)
-            .truncate(create)
-            .mode(0o600);
+            .truncate(create);
+        self.open(|direct| system::open(&options, path, direct))
+    }
+
+    /// Opens a file for [`read_blocks`], and only for that: on Windows a program that reads a file, as backups do, can keep
+    /// all others from writing to it.
+    pub(crate) fn open_to_read(&self, path: &Path) -> io::Result<SharedFile> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        self.open(|direct| SharedFile::open(&options, path, direct))
+    }
+
+    /// Opens a file, without direct I/O if the filesystem refuses it.
+    fn open<T>(&self, open: impl Fn(bool) -> io::Result<T>) -> io::Result<T> {
         if self.direct_io {
-            match options.clone().custom_flags(libc::O_DIRECT).open(path) {
+            match open(true) {
                 Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
                 result => return result,
             }
         }
-        options.open(path)
+        open(false)
     }
 }
 
@@ -160,13 +172,13 @@ impl Aligned {
 }
 
 /// Reads whole blocks at `offset` and returns how many bytes the file had there.
-pub(crate) fn read_blocks(file: &File, offset: u64, out: &mut Aligned) -> io::Result<usize> {
+pub(crate) fn read_blocks(file: &SharedFile, offset: u64, out: &mut Aligned) -> io::Result<usize> {
     #[cfg(test)]
-    faults::on_read(file, offset)?;
+    faults::on_read(file.file(), offset)?;
     let out = out.bytes_mut();
     let mut done = 0;
     while done < out.len() {
-        match nd_sys::read_at(file, &mut out[done..], offset + done as u64) {
+        match file.read_at(&mut out[done..], offset + done as u64) {
             Ok(0) => break,
             Ok(n) => done += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -220,7 +232,7 @@ fn superblock_matches(block: &[u8], magic: &[u8], tier: Option<u8>) -> bool {
 }
 
 /// Whether the file starts with the superblock of its kind.
-pub(crate) fn has_superblock(file: &File, kind: FileKind) -> io::Result<bool> {
+pub(crate) fn has_superblock(file: &SharedFile, kind: FileKind) -> io::Result<bool> {
     let mut block = Aligned::zeroed(BLOCK_SIZE);
     read_blocks(file, 0, &mut block)?;
     Ok(match kind {
@@ -234,11 +246,13 @@ pub(crate) fn has_superblock(file: &File, kind: FileKind) -> io::Result<bool> {
 struct Appender {
     file: File,
     position: u64,
+    /// As far as [`Self::sync`] has come.
+    synced: u64,
 }
 
 impl Appender {
     fn create(dir: &TierDir, path: &Path, superblock: &Aligned) -> io::Result<Self> {
-        let file = dir.open(path, true)?;
+        let file = dir.open_to_write(path, true)?;
         if let Err(error) = write_blocks(&file, 0, superblock.bytes(), &mut || ()) {
             drop(file);
             let _ = fs::remove_file(path);
@@ -247,7 +261,24 @@ impl Appender {
         Ok(Self {
             file,
             position: BLOCK_SIZE as u64,
+            synced: 0,
         })
+    }
+
+    fn open(dir: &TierDir, path: &Path, position: u64) -> io::Result<Self> {
+        Ok(Self {
+            file: dir.open_to_write(path, false)?,
+            position,
+            synced: position,
+        })
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        if self.synced != self.position {
+            system::sync(&self.file)?;
+            self.synced = self.position;
+        }
+        Ok(())
     }
 
     /// Writes all parts at once, each from the start of a block, and returns where they are. The space is taken even when
@@ -273,7 +304,7 @@ impl Appender {
     }
 }
 
-/// A datafile open for appending and reading extents.
+/// A datafile open for appending extents.
 #[derive(Debug)]
 pub struct Datafile(Appender);
 
@@ -285,8 +316,7 @@ impl Datafile {
 
     /// Opens an existing datafile whose next extent goes at `position`.
     pub fn open(dir: &TierDir, fileno: u32, position: u64) -> io::Result<Self> {
-        let file = dir.open(&dir.file(FileKind::Datafile, fileno), false)?;
-        Ok(Self(Appender { file, position }))
+        Appender::open(dir, &dir.file(FileKind::Datafile, fileno), position).map(Self)
     }
 
     /// Where the next extent goes.
@@ -303,9 +333,25 @@ impl Datafile {
         self.0.append(extents, progress)
     }
 
+    /// Returns when a loss of power takes nothing of what was appended, on a system where the C daemon waits for that too.
+    pub(crate) fn sync(&mut self) -> io::Result<()> {
+        self.0.sync()
+    }
+}
+
+/// A datafile open for reading extents, by many threads at the same time.
+#[derive(Debug)]
+pub struct Extents(SharedFile);
+
+impl Extents {
+    pub fn open(dir: &TierDir, fileno: u32) -> io::Result<Self> {
+        dir.open_to_read(&dir.file(FileKind::Datafile, fileno))
+            .map(Self)
+    }
+
     /// The bytes of the extent of `size` bytes at `offset`, for [`super::extent::DecodedExtent::decode`].
     /// The whole padded extent must be in the file.
-    pub fn read_extent(&self, offset: u64, size: u32) -> io::Result<Vec<u8>> {
+    pub fn read(&self, offset: u64, size: u32) -> io::Result<Vec<u8>> {
         if !valid_extent_size(u64::from(size)) || !offset.is_multiple_of(BLOCK_SIZE as u64) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -313,7 +359,7 @@ impl Datafile {
             ));
         }
         let mut block = Aligned::zeroed(block_ceil(u64::from(size)) as usize);
-        if read_blocks(&self.0.file, offset, &mut block)? != block.bytes().len() {
+        if read_blocks(&self.0, offset, &mut block)? != block.bytes().len() {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         Ok(block.bytes()[..size as usize].to_vec())
@@ -332,8 +378,12 @@ impl Journal {
 
     /// Opens an existing journal whose next transaction goes at `position`.
     pub(crate) fn open(dir: &TierDir, fileno: u32, position: u64) -> io::Result<Self> {
-        let file = dir.open(&dir.file(FileKind::Journal, fileno), false)?;
-        Ok(Self(Appender { file, position }))
+        Appender::open(dir, &dir.file(FileKind::Journal, fileno), position).map(Self)
+    }
+
+    /// As [`Datafile::sync`].
+    pub(crate) fn sync(&mut self) -> io::Result<()> {
+        self.0.sync()
     }
 
     /// Where the next transaction goes, which is the size a journal v2 records.
@@ -383,7 +433,8 @@ pub fn write_journal_v2(
     if fs::symlink_metadata(&path).is_ok() {
         dir.set_aside(FileKind::JournalV2, fileno)?;
     }
-    // not synced: see the head of this file
+    // an index that a loss of power has damaged would hide what the journal v1 still knows
+    system::sync(new.file())?;
     new.replace()
 }
 
@@ -413,10 +464,8 @@ pub(crate) mod faults {
     use std::sync::{Condvar, Mutex, PoisonError};
 
     use super::*;
-
-    /// Error numbers of the system.
-    pub const DISK_BROKEN: i32 = libc::EIO;
-    pub const DISK_FULL: i32 = libc::ENOSPC;
+    use crate::system::testing::path_of;
+    pub use crate::system::testing::{DISK_BROKEN, DISK_FULL};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Fault {
@@ -453,7 +502,7 @@ pub(crate) mod faults {
     }
 
     fn wait_while(file: &File, hangs: Fault) -> Option<Fault> {
-        let path = nd_sys::unix::path_of(file)?;
+        let path = path_of(file)?;
         let dir = path.parent()?;
         let mut faults = nd_base::lock(&FAULTS);
         loop {
@@ -473,7 +522,7 @@ pub(crate) mod faults {
                 Ok(())
             }
             Some(Fault::PanicAbove(most)) if bytes > most => {
-                let path = nd_sys::unix::path_of(file).unwrap();
+                let path = path_of(file).unwrap();
                 assert!(
                     path.to_string_lossy().ends_with(UNFINISHED),
                     "a panic for the test"
@@ -482,7 +531,7 @@ pub(crate) mod faults {
             }
             Some(Fault::Write(code)) => Err(io::Error::from_raw_os_error(code)),
             Some(Fault::Panic) => {
-                let path = nd_sys::unix::path_of(file).unwrap();
+                let path = path_of(file).unwrap();
                 set(path.parent().unwrap(), None);
                 panic!("a panic for the test");
             }
