@@ -190,6 +190,19 @@ fn closed_window(seconds: u64) -> Span {
     }
 }
 
+/// The entries of `span` that meet `conditions`, and how many of them have `value` in `field`.
+fn count(log: &SystemLog, span: Span, of: &[Condition], field: usize, value: &[u8]) -> usize {
+    let found = read_all(log, span, Direction::Forward, of).unwrap();
+    let has_value = found.iter().filter(|one| {
+        let mut row = Row::default();
+        row.fill(&described(one));
+        row.values()
+            .iter()
+            .any(|(id, one)| id.0 == field && *one == value)
+    });
+    has_value.count()
+}
+
 /// For each key of the table: the store finds the same entries as we do.
 #[test]
 #[ignore = "reads the log of the system"]
@@ -197,50 +210,40 @@ fn the_store_filters_as_we_do() {
     let log = SystemLog::new();
     let span = closed_window(20);
     let all = read_all(&log, span, Direction::Forward, &[]).unwrap();
-    let rows: Vec<Vec<(usize, Vec<u8>)>> = all
-        .iter()
-        .map(|one| {
-            let mut row = Row::default();
-            row.fill(&described(one));
-            let values = row.values().into_iter();
-            values
-                .map(|(field, value)| (field.0, value.to_vec()))
-                .collect()
-        })
-        .collect();
     println!("{} entries", all.len());
     for (field, column) in crate::columns::FIELDS.iter().enumerate() {
         // the values of this field, the most frequent and the rarest first
-        let mut counts = std::collections::BTreeMap::<&[u8], usize>::new();
-        for (_, value) in rows.iter().flatten().filter(|(id, _)| *id == field) {
-            *counts.entry(value).or_default() += 1;
+        let mut counts = std::collections::BTreeMap::<Vec<u8>, usize>::new();
+        for one in &all {
+            let mut row = Row::default();
+            row.fill(&described(one));
+            for (_, value) in row.values().iter().filter(|(id, _)| id.0 == field) {
+                *counts.entry(value.to_vec()).or_default() += 1;
+            }
         }
         let mut counts: Vec<_> = counts.into_iter().collect();
         counts.sort_by_key(|(_, count)| *count);
         let last = counts.len().saturating_sub(4);
-        for (index, (value, count)) in counts.iter().enumerate() {
+        for (index, (value, first)) in counts.iter().enumerate() {
             if index >= 4 && index < last {
                 continue;
             }
-            let conditions = conditions(&[Filter::new(column.name, [*value])]);
+            let conditions = conditions(&[Filter::new(column.name, [value.as_slice()])]);
             if conditions.is_empty() {
                 continue;
             }
-            let found = read_all(&log, span, Direction::Forward, &conditions).unwrap();
-            let is_right = found.iter().filter(|one| {
-                let mut row = Row::default();
-                row.fill(&described(one));
-                row.values()
-                    .iter()
-                    .any(|(id, one)| id.0 == field && one == value)
-            });
+            let by_store = count(&log, span, &conditions, field, value);
             // only numbers: the log is private
             println!(
-                "{} #{index}: {count} here, {} from the store",
-                column.name,
-                found.len()
+                "{} #{index}: {first} here, {by_store} from the store",
+                column.name
             );
-            assert_eq!(is_right.count(), *count, "{}", column.name);
+            // macOS removes old entries at any time: what the store does not find must be gone for us too
+            assert!(by_store <= *first, "{}", column.name);
+            if by_store < *first {
+                let left = count(&log, span, &[], field, value);
+                assert!(left <= by_store, "{}: {left} are left", column.name);
+            }
         }
     }
 }
