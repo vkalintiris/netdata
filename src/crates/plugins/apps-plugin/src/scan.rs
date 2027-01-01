@@ -79,6 +79,8 @@ pub struct Scanner {
     paths: Paths,
     /// None before the first scan.
     arguments: Option<Arguments>,
+    /// None before the first scan, and where there are no such groups.
+    groups: Option<Aside<u32, Option<Box<str>>>>,
     /// Each answer with its time, since these can take long. None where nobody has to wait for them.
     io: Option<Aside<u32, (io::Result<Io>, u64)>>,
     /// Microseconds since the scan before.
@@ -98,6 +100,7 @@ impl Scanner {
             ids: Vec::new(),
             paths: Paths::default(),
             arguments: None,
+            groups: None,
             io: None,
             interval: 0,
         }
@@ -136,17 +139,38 @@ impl Scanner {
     }
 
     /// Reads the arguments of those that need it, which may give them another name.
-    fn read_arguments(&mut self, system: &impl System, app_groups: &AppGroups) {
+    fn read_arguments<S: System>(&mut self, system: &S, app_groups: &AppGroups) {
         let reader = &mut self.arguments;
         let reader = reader.get_or_insert_with(|| arguments_of(system));
         let here = |process: &Process| process.scan == self.number;
         let wanted = |(_, process): &(usize, &Process)| process.arguments_wanted && here(process);
         let wanted = self.table.iter().enumerate().filter(wanted);
-        let (places, ids): (Vec<_>, _) = wanted.map(|(place, process)| (place, process.id)).unzip();
-        for (place, answer) in places.into_iter().zip(reader.ask(ids)) {
+        let (places, ids): (Vec<_>, Vec<_>) =
+            wanted.map(|(place, process)| (place, process.id)).unzip();
+        let groups = if S::KNOWN.program_groups {
+            let new = || {
+                Aside::new(
+                    "P[appspaths]",
+                    "the programs of processes",
+                    system.group_reader(),
+                )
+            };
+            self.groups.get_or_insert_with(new).ask(ids.clone())
+        } else {
+            vec![None; ids.len()]
+        };
+        for ((place, answer), group) in places.into_iter().zip(reader.ask(ids)).zip(groups) {
             let Some(process) = self.table.at_mut(place) else {
                 continue;
             };
+            // one that ends has no path any more, and stays where it was
+            if let Some(group) = group
+                && (group.is_some() || process.new_command.is_some())
+                && process.group != group
+            {
+                process.group = group;
+                process.renamed = true;
+            }
             process.arguments_wanted = answer.is_none();
             let command_line = answer.and_then(|answer| {
                 let failed = |error: &io::Error| {

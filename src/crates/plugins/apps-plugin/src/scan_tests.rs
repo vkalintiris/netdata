@@ -330,19 +330,20 @@ fn arguments_that_come_late_are_read_again() {
     let held = std::sync::Arc::new(std::sync::Mutex::new(()));
     let guard = held.lock().unwrap();
     rig.system
-        .start(20, 1, "a-server-with-a-name")
+        .start(20, 1, "a-server-with-a-name-of-more-than-31")
         .arguments_held = Some(held.clone());
     rig.system.start(21, 1, "another-with-a-long-name");
     let name = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().name().to_string();
     let start = std::time::Instant::now();
     for _ in 0..50 {
         rig.scan();
-        assert_eq!(name(&rig, 20), "a-server-with-a");
+        let cut = rig.system.at(20).command.clone();
+        assert_eq!(name(&rig, 20), cut);
         assert_eq!(name(&rig, 21), "another-with-a-long-name");
     }
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
     drop(guard);
-    while name(&rig, 20) != "a-server-with-a-name" {
+    while name(&rig, 20) != "a-server-with-a-name-of-more-than-31" {
         rig.scan();
     }
 }

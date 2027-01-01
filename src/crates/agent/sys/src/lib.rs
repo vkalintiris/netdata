@@ -28,9 +28,11 @@ mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 mod replace;
-// these ask nothing of Windows, so their tests run everywhere
+// these ask nothing of their system, so their tests run everywhere
 #[cfg(any(windows, test))]
 mod install;
+#[cfg(any(target_os = "macos", test))]
+mod procargs;
 #[cfg(any(windows, test))]
 mod sid;
 #[cfg(any(windows, test))]

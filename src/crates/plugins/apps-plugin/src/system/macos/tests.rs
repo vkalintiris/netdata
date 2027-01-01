@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the kernel says about this process.
+
+use std::{
+    fs::File,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+use super::*;
+use crate::files::{Descriptors, FileKind, OpenFiles};
+
+fn scanned() -> (MacOs, u32) {
+    let mut system = MacOs::new(Path::new(""), false).unwrap();
+    system.begin_scan().unwrap();
+    (system, std::process::id())
+}
+
+#[test]
+fn this_process_is_described() {
+    let (mut system, own) = scanned();
+    let mut ids = Vec::new();
+    system.processes(&mut ids).unwrap();
+    assert!(ids.contains(&own) && !ids.contains(&0));
+
+    let stat = system.stat(own).unwrap();
+    assert_eq!(stat.parent, std::os::unix::process::parent_id());
+    assert!(!stat.kernel && stat.threads > 1);
+    assert_eq!(stat.state, State::Running);
+    // it started a moment ago
+    assert!(stat.started > 0 && system.uptime() >= stat.started);
+    assert!(system.uptime() - stat.started < 600 * TICKS);
+    let status = system.status(own).unwrap();
+    assert_eq!(status.user, geteuid().as_raw());
+    assert_eq!(status.user_group, nix::unistd::getegid().as_raw());
+    assert!(status.memory.resident > 100_000);
+    assert!(status.memory.resident < system.total_memory());
+
+    let line = system.arguments_reader()(&own).unwrap();
+    let program = std::env::args().next().unwrap();
+    assert!(line.starts_with(program.as_bytes()));
+    assert!(system.stat(u32::MAX).is_err());
+    // no bundle, and not of Apple; the first process keeps its name
+    let group = system.group_reader();
+    assert_eq!((group(&own), group(&1)), (None, None));
+    assert!(system.caller_may_see_arguments(status.user));
+    assert!(getuid().is_root() || !system.caller_may_see_arguments(0));
+}
+
+#[test]
+fn time_is_in_nanoseconds() {
+    let (mut system, own) = scanned();
+    let before = system.stat(own).unwrap();
+    let begin = Instant::now();
+    while begin.elapsed().as_millis() < 300 {
+        black_box(own);
+    }
+    system.begin_scan().unwrap();
+    let after = system.stat(own).unwrap();
+    assert_eq!(after.started, before.started);
+    let grown = after.own.minus(before.own).cpu;
+    // on a busy machine it is less; other tests run beside it
+    assert!((20_000_000..20_000_000_000).contains(&(grown.user + grown.system)));
+}
+
+#[test]
+fn a_zombie_keeps_what_it_did() {
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sh");
+    child.args([
+        "-c",
+        "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; read line",
+    ]);
+    let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
+    let (mut system, _) = scanned();
+    let id = child.id();
+    let until = |system: &mut MacOs, done: &dyn Fn(&Stat) -> bool| {
+        let begin = Instant::now();
+        loop {
+            system.begin_scan().unwrap();
+            let stat = system.stat(id).unwrap();
+            if done(&stat) {
+                return stat;
+            }
+            assert!(begin.elapsed() < Duration::from_secs(20));
+        }
+    };
+    let alive = until(&mut system, &|stat| {
+        stat.state == State::Sleeping && stat.own.cpu.user > 1_000_000
+    });
+    drop(child.stdin.take());
+    let zombie = until(&mut system, &|stat| stat.state == State::Zombie);
+    assert!(zombie.own.cpu.user >= alive.own.cpu.user);
+    assert_eq!((zombie.command, zombie.threads), (alive.command, 0));
+    child.wait().unwrap();
+    system.begin_scan().unwrap();
+    assert!(system.stat(id).is_err());
+}
+
+#[test]
+fn open_files_have_kinds() {
+    let (mut system, own) = scanned();
+    let mut open = OpenFiles::new(60, 1);
+    let mut before = Descriptors::default();
+    system.open_files(own, &mut open.walk(&mut before)).unwrap();
+    let _file = File::open("/etc/hosts").unwrap();
+    let _pipe = std::io::pipe().unwrap();
+    system.begin_scan().unwrap();
+    let mut after = Descriptors::default();
+    system.open_files(own, &mut open.walk(&mut after)).unwrap();
+    // other tests may open some too
+    let grown = |kind| after.counts.of(kind as usize) - before.counts.of(kind as usize);
+    assert!(grown(FileKind::File) >= 1);
+    assert!(grown(FileKind::Pipe) >= 2);
+}

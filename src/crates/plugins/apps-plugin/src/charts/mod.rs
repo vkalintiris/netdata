@@ -121,9 +121,13 @@ static USAGE: [ChartDef<Sample>; 16] = [
             dim("voluntary")
                 .scale(1, EVENT)
                 .absolute(|s| s.when_used(s.usage.rates.switches.voluntary)),
-            dim("involuntary")
-                .scale(1, EVENT)
-                .absolute(|s| s.when_used(s.usage.rates.switches.involuntary)),
+            dim("involuntary").scale(1, EVENT).absolute(|s| {
+                if s.with.known.involuntary_switches {
+                    s.when_used(s.usage.rates.switches.involuntary)
+                } else {
+                    Value::Absent
+                }
+            }),
         ],
         ..ChartDef::STACKED
     },
@@ -347,6 +351,7 @@ static FILES: [ChartDef<Sample>; 2] = [
         title: "{} open file descriptors limit",
         units: "%",
         priority: 20200,
+        when: Some(|s| s.with.known.files_limit),
         dims: &[dim("limit")
             .scale(1, 100)
             .absolute(|s| s.when_used(Value::scaled(s.usage.files_limit_percent, 100.0)))],

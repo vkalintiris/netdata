@@ -6,38 +6,83 @@
 
 use std::{fs::File, io, path::Path};
 
-use rustix::fs::{Access, Mode, OFlags, open as open_file};
+use rustix::fs::{Mode, OFlags, open as open_file};
 
 /// Opens an ordinary file for reading.
 pub fn open(path: &Path) -> io::Result<File> {
-    // this looks at it and does nothing with it: to open a device can have effects, and a pipe would hold us
-    let place = open_file(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
-    let place = File::from(place);
-    if !place.metadata()?.is_file() {
-        return Err(io::Error::other("it is no ordinary file"));
+    system::open(path)
+}
+
+fn ordinary(file: File) -> io::Result<File> {
+    if file.metadata()?.is_file() {
+        return Ok(file);
     }
-    read(&place)
+    Err(io::Error::other("it is no ordinary file"))
 }
 
-/// The very file that was looked at, whatever the path leads to by now.
-#[cfg(target_os = "linux")]
-fn read(place: &File) -> io::Result<File> {
-    use std::os::fd::AsRawFd as _;
+/// Looks at the file first and does nothing with it: to open a device can have effects, and a pipe would hold us. Then the
+/// very file that was looked at is opened, whatever the path leads to by now.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod system {
+    use rustix::fs::Access;
 
-    let same = format!("/proc/self/fd/{}", place.as_raw_fd());
-    rustix::fs::access(&*same, Access::READ_OK)?;
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC;
-    Ok(File::from(open_file(&*same, flags, Mode::empty())?))
+    use super::*;
+
+    pub fn open(path: &Path) -> io::Result<File> {
+        let place = open_file(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+        read(&ordinary(File::from(place))?)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read(place: &File) -> io::Result<File> {
+        use std::os::fd::AsRawFd as _;
+
+        let same = format!("/proc/self/fd/{}", place.as_raw_fd());
+        rustix::fs::access(&*same, Access::READ_OK)?;
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        Ok(File::from(open_file(&*same, flags, Mode::empty())?))
+    }
+
+    /// The same, where no `/proc` leads to it but an empty path does.
+    #[cfg(target_os = "freebsd")]
+    fn read(place: &File) -> io::Result<File> {
+        use rustix::fs::{AtFlags, accessat, openat};
+
+        accessat(place, c"", Access::READ_OK, AtFlags::EMPTY_PATH)?;
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::EMPTY_PATH;
+        Ok(File::from(openat(place, c"", flags, Mode::empty())?))
+    }
 }
 
-/// The same, where no `/proc` leads to it but an empty path does.
-#[cfg(target_os = "freebsd")]
-fn read(place: &File) -> io::Result<File> {
-    use rustix::fs::{AtFlags, accessat, openat};
+/// A file cannot be looked at so here. Instead the program is its caller while it opens the file: what that does to a device,
+/// the caller could do without us. A pipe does not hold us.
+#[cfg(target_os = "macos")]
+mod system {
+    use nix::unistd::{getegid, geteuid, getgid, getuid, setegid, seteuid};
 
-    accessat(place, c"", Access::READ_OK, AtFlags::EMPTY_PATH)?;
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::EMPTY_PATH;
-    Ok(File::from(openat(place, c"", flags, Mode::empty())?))
+    use super::*;
+
+    pub fn open(path: &Path) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+        as_caller(|| ordinary(File::from(open_file(path, flags, Mode::empty())?)))
+    }
+
+    /// Also an error when the rights do not come back: then the program has only those of its caller.
+    fn as_caller<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let (user, group) = (geteuid(), getegid());
+        if (user, group) == (getuid(), getgid()) {
+            return act();
+        }
+        // the group first and last, since it takes root to change it
+        setegid(getgid())?;
+        let result = match seteuid(getuid()) {
+            Ok(()) => act(),
+            Err(error) => Err(error.into()),
+        };
+        seteuid(user)?;
+        setegid(group)?;
+        result
+    }
 }
 
 #[cfg(test)]

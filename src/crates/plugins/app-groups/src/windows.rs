@@ -16,6 +16,14 @@ pub const EXTENSIONS: &[&[u8]] = &[b".exe", b".sh", b".py", b".pl", b".js"];
 /// How a command line is taken apart.
 pub const DELIMITERS: Delimiters = Delimiters::WindowsPaths;
 
+/// Whether a name was surely not cut, so that there is no need to look for the rest.
+pub fn is_whole(_name: &[u8]) -> bool {
+    false
+}
+
+/// Whether a program is in directories with its own name.
+pub const IS_IN_BUNDLE: bool = false;
+
 pub fn read(path: &Path, most: u64) -> io::Result<String> {
     nd_files::read_users_text(path, most)
 }

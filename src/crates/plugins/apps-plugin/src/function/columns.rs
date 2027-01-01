@@ -446,7 +446,7 @@ static COLUMNS: [Column; 72] = [
         "switches/s",
         |r| events(r, |c| c.switches.involuntary),
     )
-    .when(|has| has.known.switches),
+    .when(|has| has.known.involuntary_switches),
     bar("Memory", "Memory Percentage", "%", |r| {
         Cell::Number(r.process.memory.resident as f64 * 100.0 / r.total_memory as f64)
     })
@@ -524,7 +524,7 @@ static COLUMNS: [Column; 72] = [
     bar("CMinFlt", "Children Minor Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.children.faults.minor)
     })
-    .when(|has| has.known.children),
+    .when(|has| has.known.children_minor_faults),
     bar("CMajFlt", "Children Major Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.children.faults.major)
     })
@@ -532,7 +532,7 @@ static COLUMNS: [Column; 72] = [
     bar("TMinFlt", "Total Minor Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.own.faults.minor + c.children.faults.minor)
     })
-    .when(|has| has.known.children),
+    .when(|has| has.known.children_minor_faults),
     bar("TMajFlt", "Total Major Page Faults/s", "pgflts/s", |r| {
         events(r, |c| c.own.faults.major + c.children.faults.major)
     })
@@ -544,7 +544,7 @@ static COLUMNS: [Column; 72] = [
         |r| Cell::Number(r.process.files_limit.percent),
     )
     .summary(FieldSummary::Max)
-    .when(|has| !has.known.handles),
+    .when(|has| has.known.files_limit),
     count("FDs", "All Open File Descriptors", "fds", |r| {
         Cell::Count(r.process.descriptors.counts.sum())
     })

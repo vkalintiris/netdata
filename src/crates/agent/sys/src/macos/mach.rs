@@ -33,6 +33,19 @@ fn this_task() -> mach_port_t {
     unsafe { libc::mach_task_self() }
 }
 
+/// Nanoseconds of a time that the kernel counts in ticks of its clock, whose length depends on the machine.
+pub fn nanoseconds(ticks: u64) -> u64 {
+    static TICK: OnceLock<(u32, u32)> = OnceLock::new();
+    let (numerator, denominator) = *TICK.get_or_init(|| {
+        let mut tick = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: there is a place for the answer
+        unsafe { libc::mach_timebase_info(&raw mut tick) };
+        (tick.numer.max(1), tick.denom.max(1))
+    });
+    let product = u128::from(ticks) * u128::from(numerator);
+    u64::try_from(product / u128::from(denominator)).unwrap_or(u64::MAX)
+}
+
 /// The pages of the machine.
 pub fn vm_statistics() -> Option<libc::vm_statistics64> {
     // SAFETY: plain numbers, for which zero is valid

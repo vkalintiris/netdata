@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The name that a process is shown with.
 //!
-//! The kernel keeps 15 characters of the name of a program, and for a script only the name of its interpreter. The
+//! The kernel keeps 15 characters of the name of a program (macOS 31), and for a script only the name of its interpreter. The
 //! command line has the rest: the whole name, or the path of the script.
 
 use nd_text::sanitize::text_sanitize;
@@ -9,7 +9,7 @@ use nd_text::split::split;
 
 use crate::{
     pattern::Patterns,
-    system::{DELIMITERS, EXTENSIONS, is_path, separates},
+    system::{DELIMITERS, EXTENSIONS, IS_IN_BUNDLE, is_path, is_whole, separates},
 };
 
 /// Programs whose first argument that is a file is the name to show.
@@ -51,6 +51,8 @@ impl Identity {
         };
         if identity.name.is_empty() {
             identity.name = program(command_line);
+        } else if is_whole(command) {
+            identity.name = clean(without_extension(command));
         } else if let Some(name) = whole_name(&identity.name, command_line) {
             identity.name = name;
         }
@@ -65,9 +67,7 @@ impl Identity {
 
     /// Adds what people call the process. One that has nothing to show is none.
     pub fn titled(mut self, title: Option<&str>) -> Self {
-        let title = title.map(|title| clean(title.as_bytes()));
-        let title = title.as_deref().map(fit);
-        self.title = title.filter(|title| !title.is_empty()).map(Into::into);
+        self.title = title.and_then(|title| presentable(title.as_bytes()));
         self
     }
 
@@ -75,6 +75,12 @@ impl Identity {
     pub fn title_or_name(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.name)
     }
+}
+
+/// A name as it can be shown, and be part of the ids of charts. None when nothing is left of it.
+pub fn presentable(name: &[u8]) -> Option<Box<str>> {
+    let name = clean(name);
+    (!name.is_empty()).then(|| fit(&name).into())
 }
 
 /// The part of a name that is shown. Processes that differ only behind it are shown together.
@@ -147,12 +153,16 @@ fn without_extension(name: &[u8]) -> &[u8] {
 
 /// The word of the command line that begins with the name, up to where a path or a title goes on.
 fn whole_name(name: &str, command_line: &[u8]) -> Option<Box<str>> {
-    let start = memchr::memmem::find(command_line, name.as_bytes())?;
-    let from = command_line.get(start..)?;
     let ends = |byte: &u8| byte.is_ascii_whitespace() || b"/\\\"'):\x0b".contains(byte);
-    let rest = from.get(name.len()..)?;
-    let length = name.len() + rest.iter().position(ends).unwrap_or(rest.len());
-    Some(clean(without_extension(from.get(..length)?))).filter(|name| !name.is_empty())
+    let word = memchr::memmem::find_iter(command_line, name.as_bytes()).find_map(|start| {
+        let from = command_line.get(start..)?;
+        let rest = from.get(name.len()..)?;
+        let length = name.len() + rest.iter().position(ends).unwrap_or(rest.len());
+        let is_directory = from.get(length).is_some_and(|byte| separates(*byte));
+        from.get(..length)
+            .filter(|_| !(IS_IN_BUNDLE && is_directory))
+    })?;
+    Some(clean(without_extension(word))).filter(|name| !name.is_empty())
 }
 
 /// The name of the first argument that is an existing file.
@@ -198,6 +208,20 @@ mod tests {
         .into()
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_name_that_the_kernel_cut_is_made_whole() {
+        let path = "/Applications/Maker of Things.app/Contents/MacOS/Maker of Things";
+        assert_eq!(name("Maker of Things", path), "Maker of Things");
+        assert_eq!(name("backup.sh", "/opt/backup.sh"), "backup");
+        // 31 characters
+        let long = "com.example.maker.of.long.names";
+        let path = format!("/opt/{long}.and.more.xpc/Contents/MacOS/{long}.and.more --quick");
+        assert_eq!(name(long, &path), format!("{long}.and.more"));
+        assert_eq!(name(long, "/opt/other"), long);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_name_that_the_kernel_cut_is_made_whole() {
         assert_eq!(
@@ -238,7 +262,7 @@ mod tests {
     #[test]
     fn long_names_are_cut() {
         let long = "x".repeat(1200);
-        assert_eq!(name("xxxxxxxxxxxxxxx", &long), long[..100]);
+        assert_eq!(name(&long[..31], &long), long[..100]);
         // not in the middle of a character
         let text = format!("a{}", "\u{e9}".repeat(100));
         assert_eq!(fit(&text), &text[..99]);

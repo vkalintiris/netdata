@@ -5,9 +5,7 @@
 //! them is used only for what the caller could do without us. The kernel answers that for the real user, whatever
 //! rights the program has.
 
-use std::{fs::File, io, os::fd::AsRawFd as _, path::Path, sync::Arc};
-
-use rustix::fs::{Access, Mode, OFlags, access, open};
+use std::{fs::File, io, path::Path, sync::Arc};
 
 /// A directory that stays the same one, whatever its path leads to later.
 #[derive(Clone, Debug)]
@@ -19,7 +17,12 @@ pub struct Directory {
 
 impl Directory {
     /// Only one where the caller could make a socket.
+    #[cfg(not(target_os = "macos"))]
     pub fn open(path: &Path) -> io::Result<Self> {
+        use std::os::fd::AsRawFd as _;
+
+        use rustix::fs::{Access, Mode, OFlags, access, open};
+
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let open = File::from(open(path, flags, Mode::empty())?);
         let path = format!("/proc/self/fd/{}", open.as_raw_fd());
@@ -28,6 +31,12 @@ impl Directory {
             _open: Arc::new(open),
             path,
         })
+    }
+
+    /// Nothing holds a directory without opening it here, and there are no services that need one.
+    #[cfg(target_os = "macos")]
+    pub fn open(_path: &Path) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

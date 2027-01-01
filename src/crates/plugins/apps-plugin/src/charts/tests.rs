@@ -173,6 +173,40 @@ fn windows_has_handles_and_no_more_than_it_tells() {
     }
 }
 
+/// The charts of C there, and neither a limit that is always zero nor switches that nobody counts.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_has_no_more_than_it_tells() {
+    let mut settings = Settings::DEFAULT;
+    settings.files = Files::Auto;
+    let mut rig = Rig::on(crate::system::Host::KNOWN, settings);
+    rig.system().start(5, 1, "web").files = vec!["/a".into()];
+    rig.tick();
+    let mut of_app: Vec<_> = rig.recorder.charts().into_values().collect();
+    of_app.retain(|chart| chart.context.starts_with("app."));
+    let mut contexts: Vec<_> = of_app.iter().map(|chart| &*chart.context).collect();
+    contexts.sort_unstable();
+    let expected = [
+        "app.cpu_context_switches",
+        "app.cpu_utilization",
+        "app.disk_logical_io",
+        "app.fds_open",
+        "app.mem_page_faults",
+        "app.mem_private_usage",
+        "app.mem_usage",
+        "app.processes",
+        "app.threads",
+        "app.uptime",
+        "app.vmem_usage",
+    ];
+    assert_eq!(contexts, expected);
+    let switches = rig.chart("app.site_cpu_context_switches");
+    assert!(switches.dimension("voluntary").is_some());
+    assert!(switches.dimension("involuntary").is_none());
+    let faults = rig.chart("app.site_mem_page_faults");
+    assert!(faults.dimension("minor").is_some() && faults.dimension("major").is_some());
+}
+
 #[test]
 fn a_target_without_processes_shows_only_that() {
     let mut rig = Rig::new(Settings::DEFAULT);

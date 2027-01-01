@@ -11,7 +11,7 @@ where they cannot be set the program is setuid root. "setuid" programs are owned
 
 | Installed as | Crate | Collects or does | Systems | Rights, and what bounds them | Begin at |
 |---|---|---|---|---|---|
-| `apps.plugin` | `apps-plugin` | processes, users, groups; Function `processes` | Linux, FreeBSD, Windows | caps `dac_read_search`, `sys_ptrace`; setuid on FreeBSD. Keeps its caller to what the caller may read | `src/main.rs` |
+| `apps.plugin` | `apps-plugin` | processes, users, groups; Function `processes` | Linux, FreeBSD, macOS, Windows | caps `dac_read_search`, `sys_ptrace`; setuid on FreeBSD and macOS. Keeps its caller to what the caller may read | `src/main.rs` |
 | `apps-jvm-reader` | `apps-jvm` | reads the counters of one JVM for apps.plugin | Linux | none. A child with no capabilities and a system call filter | `src/lib.rs` |
 | `cgroup-network` | `cgroup-network` | network interfaces of a container | Linux | setuid. Trusts nothing of its caller | `src/main.rs` |
 | `cups.plugin` | `cups-plugin` | printers and jobs, over IPP | Linux, FreeBSD | none | `src/main.rs` |

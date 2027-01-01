@@ -24,8 +24,10 @@ twox-hash = { workspace = true, features = ["xxhash3_64"] }
 user-names = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-ebpf-shm = { workspace = true }
 nix = { workspace = true, features = ["feature", "fs", "time", "user"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ebpf-shm = { workspace = true }
 # reads and lists files of /proc into buffers that are used again, which neither std nor nix can
 rustix = { version = "1.1", features = ["fs"] }
 

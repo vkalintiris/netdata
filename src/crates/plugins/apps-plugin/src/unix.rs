@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What Linux and FreeBSD do alike, and Windows in another way. What differs between all systems is in [`crate::system`].
+//! What Linux, FreeBSD and macOS do alike, and Windows in another way. What differs between all systems is in [`crate::system`].
 
 use std::{
     ffi::OsStr,

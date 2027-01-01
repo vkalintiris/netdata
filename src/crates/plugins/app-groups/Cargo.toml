@@ -18,6 +18,9 @@ rustc-hash = { workspace = true }
 # opens a file by the rights of the caller, which neither std nor nix can check for an open one
 rustix = { version = "1.1", features = ["fs"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { workspace = true, features = ["user"] }
+
 [target.'cfg(windows)'.dependencies]
 nd-files = { workspace = true }
 

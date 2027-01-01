@@ -6,7 +6,7 @@
 //! 1. The group of `apps_groups.conf` whose words name the process.
 //! 2. The target of its parent, since a program often starts helpers. Not so when the parent only starts others: the first
 //!    process of the system, or a manager.
-//! 3. A target with its own name. All threads of the kernel are in one target `kernel`.
+//! 3. A target with the name of the group that its program is in by itself, which macOS has, or with its own name. All threads of the kernel are in one target `kernel`.
 //!
 //! A process keeps its target until it, or an ancestor that it may have it from, becomes another program. So the children
 //! of a program that ends stay with it.
@@ -156,7 +156,7 @@ impl Families {
             let app = configured
                 .or_else(|| inherited(table, process))
                 .unwrap_or_else(|| {
-                    let name = own_name(table, process).to_string();
+                    let name = own_name(table, process, app_groups).to_string();
                     self.apps.find(name, now, |name| name.as_str().into())
                 });
             if let Some(process) = table.at_mut(place) {
@@ -231,16 +231,18 @@ fn inherited(table: &Table, process: &Process) -> Option<TargetId> {
 }
 
 /// A manager that was started by a program has the name of that one: a container runtime starts them.
-fn own_name<'a>(table: &'a Table, process: &'a Process) -> &'a str {
+fn own_name<'a>(table: &'a Table, process: &'a Process, app_groups: &AppGroups) -> &'a str {
     let mut top = process;
     while let Some(parent) = guardian(table, top) {
         top = parent;
     }
     if top.kernel {
-        KERNEL
-    } else {
-        top.identity.title_or_name()
+        return KERNEL;
     }
+    // an interpreter has the name of its script, which says more than the place of the interpreter
+    let is_program = |_: &&str| !app_groups.interpreters.any(&top.identity);
+    let group = top.group.as_deref().filter(is_program);
+    group.unwrap_or_else(|| top.identity.title_or_name())
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ use windows as system;
 
 #[cfg(unix)]
 pub use file::open;
-pub use identity::{Identity, fit, line};
+pub use identity::{Identity, fit, line, presentable};
 pub use pattern::Patterns;
 
 use identity::INTERPRETERS;

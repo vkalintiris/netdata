@@ -123,6 +123,8 @@ pub struct Process {
     pub identity: Arc<Identity>,
     /// What people call it. The identity has the text of it that is shown.
     pub title: Option<Title>,
+    /// See [`System::group_reader`](crate::system::System::group_reader).
+    pub group: Option<Box<str>>,
     /// It only starts others. See `managers` in [`app_groups`].
     pub manager: bool,
     /// Its name or arguments are new since this scan, so that it may belong elsewhere.
@@ -164,7 +166,10 @@ pub struct Process {
     /// See [`crate::counters`] for the units.
     pub rates: Counters,
     /// What the eBPF plugin counted.
-    #[cfg_attr(windows, allow(dead_code, reason = "there is none"))]
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        allow(dead_code, reason = "there is none")
+    )]
     pub ebpf: Seen,
 
     // its open files

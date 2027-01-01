@@ -166,6 +166,7 @@ dependencies = [
  "memchr",
  "nd-files",
  "nd-text",
+ "nix",
  "rustc-hash",
  "rustix",
  "tempfile",

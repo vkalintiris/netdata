@@ -20,6 +20,10 @@ pub use linux::{FILES, GUARDED, Linux as Host, RIGHTS, check_rights};
 mod freebsd;
 #[cfg(target_os = "freebsd")]
 pub use freebsd::{FILES, FreeBsd as Host, GUARDED, RIGHTS, check_rights};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{FILES, GUARDED, MacOs as Host, RIGHTS, check_rights};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -36,6 +40,7 @@ pub enum State {
     #[default]
     Sleeping,
     /// Waits for a disk or the like, and cannot be interrupted.
+    #[cfg_attr(target_os = "macos", allow(dead_code, reason = "it does not tell"))]
     Blocked,
     Zombie,
     Stopped,
@@ -51,7 +56,7 @@ pub struct Command {
 }
 
 impl Command {
-    /// Linux and FreeBSD have no longer ones. On Windows it is the name of a file, which can be longer.
+    /// Linux, FreeBSD and macOS have no longer ones. On Windows it is the name of a file, which can be longer.
     const MAX: usize = if cfg!(windows) { 256 } else { 64 };
 
     /// Cuts what is longer.
@@ -116,6 +121,8 @@ pub struct Known {
     /// The time of virtual machines.
     pub guests: bool,
     pub switches: bool,
+    /// Those that the process did not want, apart from the others. Without this the others are all.
+    pub involuntary_switches: bool,
     pub shared_memory: bool,
     pub swap: bool,
     /// In place of the swap of a process, what it was promised, in memory or in page files, and shares with nobody.
@@ -130,6 +137,8 @@ pub struct Known {
     pub states: bool,
     /// What ended children did is added to their parent.
     pub children: bool,
+    /// Also their page faults for which no disk was read.
+    pub children_minor_faults: bool,
     /// Page faults for which a disk was read.
     pub major_faults: bool,
     /// Users are in groups, and both have numbers that people know.
@@ -138,8 +147,12 @@ pub struct Known {
     pub resident_is_private: bool,
     /// Only the number of all handles, and not which files are open.
     pub handles: bool,
+    /// How many files each process may have open.
+    pub files_limit: bool,
     /// See [`Title`].
     pub titles: bool,
+    /// See [`System::group_reader`].
+    pub program_groups: bool,
 }
 
 impl Known {
@@ -148,6 +161,7 @@ impl Known {
     pub const ALL: Self = Self {
         guests: true,
         switches: true,
+        involuntary_switches: true,
         shared_memory: true,
         swap: true,
         swap_is_committed: false,
@@ -157,11 +171,14 @@ impl Known {
         cgroups: true,
         states: true,
         children: true,
+        children_minor_faults: true,
         major_faults: true,
         user_groups: true,
         resident_is_private: false,
         handles: false,
+        files_limit: true,
         titles: false,
+        program_groups: false,
     };
 
     /// All that Windows tells.
@@ -169,6 +186,7 @@ impl Known {
     pub const WINDOWS: Self = Self {
         guests: false,
         switches: false,
+        involuntary_switches: false,
         shared_memory: false,
         swap: true,
         swap_is_committed: true,
@@ -178,11 +196,14 @@ impl Known {
         cgroups: false,
         states: false,
         children: false,
+        children_minor_faults: false,
         major_faults: false,
         user_groups: false,
         resident_is_private: true,
         handles: true,
+        files_limit: false,
         titles: true,
+        program_groups: false,
     };
 }
 
@@ -217,6 +238,18 @@ pub trait System {
     /// Reads the arguments of a process, each with a zero byte at its end. They are in the memory of the process, which can
     /// be such a file too.
     fn arguments_reader(&self) -> impl Fn(&u32) -> io::Result<Box<[u8]>> + Send + Sync + 'static;
+
+    /// Reads the name of the group of a process that nothing else puts in one, where the place of its program says more than
+    /// its own name. None for one that is shown by its name.
+    fn group_reader(&self) -> impl Fn(&u32) -> Option<Box<str>> + Send + Sync + 'static {
+        |_| None
+    }
+
+    /// Whether who started us could read the arguments of processes of this user himself. Those who call the Function are
+    /// asked for their rights by the daemon.
+    fn caller_may_see_arguments(&self, _user: u32) -> bool {
+        true
+    }
 
     /// The ids of a process from the namespace of the system down to its own. Empty where nobody can tell.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "for Java"))]

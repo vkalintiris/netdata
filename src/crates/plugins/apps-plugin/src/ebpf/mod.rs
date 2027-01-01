@@ -2,7 +2,7 @@
 //! What the eBPF plugin counted for each process: the page cache, the directory cache, and calls that open and close
 //! files. It publishes these in shared memory, for the processes of an interval of its own.
 
-#[cfg_attr(windows, path = "none.rs")]
+#[cfg_attr(any(windows, target_os = "macos"), path = "none.rs")]
 mod reader;
 
 pub use reader::{Ebpf, Seen};

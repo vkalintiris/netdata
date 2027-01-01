@@ -298,3 +298,33 @@ fn a_name_that_nobody_tells_holds_up_no_scan() {
         rig.scan();
     }
 }
+
+#[test]
+fn a_group_of_the_system_comes_before_the_own_name() {
+    let mut rig = Rig::new("sql: mysqld*\n", 100);
+    rig.system.start(10, 1, "helper-of-app").group = Some("Maker".into());
+    rig.system.start(11, 10, "child").group = Some("Other".into());
+    rig.system.start(20, 1, "mysqld").group = Some("system".into());
+    rig.system.start(30, 1, "plain");
+    rig.system.start(40, 1, "kernel").group = Some("system".into());
+    rig.system.at(40).kernel = true;
+    // the script says more than where the interpreter is
+    let script = rig.system.start(50, 1, "python3");
+    script.group = Some("system".into());
+    script.command_line = "python3\0/etc/hosts\0".into();
+    rig.scan();
+    assert_eq!((rig.name(10), rig.name(11)), ("Maker", "Maker"));
+    assert_eq!((rig.name(20), rig.name(30)), ("sql", "plain"));
+    assert_eq!((rig.name(40), rig.name(50)), ("kernel", "hosts"));
+
+    // one that ends has no path any more, and another program has another one
+    rig.system.at(10).group = None;
+    for _ in 0..40 {
+        rig.scan();
+    }
+    assert_eq!(rig.name(10), "Maker");
+    let other = rig.system.at(10);
+    (other.command, other.command_line) = ("other".into(), "other".into());
+    rig.scan();
+    assert_eq!(rig.name(10), "other");
+}

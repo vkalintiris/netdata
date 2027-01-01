@@ -14,7 +14,8 @@ use crate::{
 fn accounting(settings: Settings) -> Accounting<Fake> {
     let mut system = Fake::default();
     system.start(1, 0, "init");
-    system.start(5, 1, "web").status.user = 77;
+    // nobody has such an id
+    system.start(5, 1, "web").status.user = 3_999_999_999;
     system.start(6, 5, "worker").command_line = "worker --secret".into();
     let groups = AppGroups::parse("site: web");
     let names = TargetNames::new(Path::new("/nowhere"));
@@ -82,6 +83,7 @@ fn columns_are_only_of_what_the_system_tells() {
     let less = keys(Known {
         guests: false,
         switches: false,
+        involuntary_switches: false,
         shared_memory: false,
         swap: false,
         physical_io: false,
@@ -135,6 +137,27 @@ fn windows_has_columns_of_its_own() {
     assert!(filter::list(&known).ends_with("process:NAME, pid:NUMBER"));
 }
 
+/// The columns that C has on macOS, without those that are always zero there.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_has_the_columns_that_it_can_fill() {
+    let has = Has {
+        known: crate::system::Host::KNOWN,
+        arguments: true,
+        total_memory: true,
+        proportion: false,
+    };
+    let keys: Vec<_> = columns::shown(&has).iter().map(|one| one.key).collect();
+    #[rustfmt::skip]
+    let expected = [
+        "PID", "Cmd", "CmdLine", "PPID", "Category", "User", "Uid", "Group", "Gid", "CPU", "UserCPU", "SysCPU", "CUserCPU",
+        "CSysCPU", "vCtxSwitch", "Memory", "Resident", "Virtual", "LReads", "LWrites", "MinFlt", "MajFlt", "CMajFlt",
+        "TMajFlt", "FDs", "Files", "Pipes", "Sockets", "iNotiFDs", "EventFDs", "TimerFDs", "SigFDs", "EvPollFDs",
+        "OtherFDs", "Processes", "Threads", "Uptime",
+    ];
+    assert_eq!(keys, expected);
+}
+
 #[test]
 fn rows_show_processes() {
     let table = ask(&mut accounting(Settings::DEFAULT), &[]);
@@ -142,7 +165,7 @@ fn rows_show_processes() {
     assert_eq!(cells(&table, "PPID"), [0, 1, 5]);
     assert_eq!(cells(&table, "Category"), ["init", "site", "site"]);
     assert_eq!(cells(&table, "CmdLine"), ["init", "web", "worker --secret"]);
-    assert_eq!(cells(&table, "User")[1], "77");
+    assert_eq!(cells(&table, "User")[1], "3999999999");
     assert_eq!(cells(&table, "CgroupPath")[0], Value::Null);
     assert_eq!(table["columns"]["PPID"]["pointer_to"], "PID");
     assert_eq!(table["update_every"], 2);
@@ -157,7 +180,7 @@ fn filters_choose_processes() {
     let mut accounting = accounting(Settings::DEFAULT);
     let mut ids = |words: &[&str]| cells(&ask(&mut accounting, words), "PID");
     assert_eq!(ids(&["category:site"]), [5, 6]);
-    assert_eq!(ids(&["category:site", "user:77"]), [5]);
+    assert_eq!(ids(&["category:site", "user:3999999999"]), [5]);
     assert_eq!(ids(&["pid:5"]), [5, 6]);
     assert_eq!(ids(&["process:init"]), [1, 5]);
     assert_eq!(ids(&["uid:0", "something", "after:5"]), [1, 6]);
@@ -168,7 +191,7 @@ fn the_first_of_a_filter_counts() {
     let mut accounting = accounting(Settings::DEFAULT);
     let mut ids = |words: &[&str]| cells(&ask(&mut accounting, words), "PID");
     assert_eq!(ids(&["pid:6", "pid:1", "pid:x"]), [6]);
-    assert_eq!(ids(&["user:77", "user:none"]), [5]);
+    assert_eq!(ids(&["user:3999999999", "user:none"]), [5]);
     assert_eq!(ids(&["process:worker", "process:init"]), [6]);
 }
 
@@ -182,9 +205,9 @@ fn users_without_charts_are_in_the_table() {
         ..Settings::DEFAULT
     });
     let group = {
-        let table = ask(&mut accounting, &["user:77"]);
+        let table = ask(&mut accounting, &["user:3999999999"]);
         assert_eq!(cells(&table, "PID"), [5]);
-        assert_eq!(cells(&table, "User"), ["77"]);
+        assert_eq!(cells(&table, "User"), ["3999999999"]);
         cells(&table, "Group")[0].as_str().unwrap().to_string()
     };
     assert_ne!(group, "-");

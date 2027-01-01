@@ -3,6 +3,7 @@
 //!
 //! Where an answer comes from, by file:
 //! - `mach` and `proc`: the kernel, about memory and processes (`task_info()`, `proc_pidinfo()`); `ffi` has what `libc` lacks;
+//! - `processes` and `descriptors`: all processes, and what they have open;
 //! - `sysctl`, shared with FreeBSD: numbers and texts about the machine;
 //! - `protocols`: the counters of the network stack;
 //! - `sockets`: the sockets of all processes, and what is shown of the process that has one;
@@ -17,6 +18,7 @@
 
 mod acl;
 pub mod cf;
+pub mod descriptors;
 mod ffi;
 mod files;
 mod frames;
@@ -34,6 +36,7 @@ pub mod power;
 mod private;
 mod proc;
 mod process;
+pub mod processes;
 pub mod protocols;
 mod sched;
 mod semaphore;

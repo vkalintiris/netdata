@@ -181,6 +181,7 @@ impl System for FreeBsd {
     const KNOWN: Known = Known {
         guests: false,
         switches: false,
+        involuntary_switches: false,
         shared_memory: false,
         swap: false,
         physical_io: false,

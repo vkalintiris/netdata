@@ -35,6 +35,7 @@ pub struct FakeProcess {
     pub limit: Option<u64>,
     pub proportional: Option<u64>,
     pub title: Option<Title>,
+    pub group: Option<Box<str>>,
 }
 
 #[derive(Default)]
@@ -52,10 +53,13 @@ pub struct Fake {
 }
 
 impl Fake {
+    /// What the kernel keeps of a name.
+    const CUT: usize = if cfg!(target_os = "macos") { 31 } else { 15 };
+
     /// Adds a process whose arguments are only its name.
     pub fn start(&mut self, id: u32, parent: u32, command: &str) -> &mut FakeProcess {
         let process = FakeProcess {
-            command: command.chars().take(15).collect(),
+            command: command.chars().take(Self::CUT).collect(),
             command_line: command.into(),
             parent,
             started: 1,
@@ -77,7 +81,10 @@ impl Fake {
 }
 
 impl System for Fake {
-    const KNOWN: Known = Known::ALL;
+    const KNOWN: Known = Known {
+        program_groups: true,
+        ..Known::ALL
+    };
 
     fn begin_scan(&mut self) -> io::Result<()> {
         *self.seen.lock().unwrap() = self.processes.clone();
@@ -137,6 +144,11 @@ impl System for Fake {
             }
             Ok(process.command_line.into_bytes().into())
         }
+    }
+
+    fn group_reader(&self) -> impl Fn(&u32) -> Option<Box<str>> + Send + Sync + 'static {
+        let seen = self.seen.clone();
+        move |id| seen.lock().unwrap().get(id)?.group.clone()
     }
 
     fn namespace_ids(&mut self, id: u32) -> io::Result<Vec<u32>> {

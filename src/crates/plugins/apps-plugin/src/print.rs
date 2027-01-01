@@ -40,7 +40,11 @@ fn line<S: System>(text: &mut String, accounting: &Accounting<S>, process: &Proc
     let targets = &accounting.families.apps.targets;
     let target = process.member.app.and_then(|id| targets.get(id));
     let target = target.map_or("-", |target| &target.name);
-    let command_line = String::from_utf8_lossy(&process.identity.command_line);
+    let command_line = if accounting.system.caller_may_see_arguments(process.user) {
+        String::from_utf8_lossy(&process.identity.command_line)
+    } else {
+        "(only for its user and root)".into()
+    };
     if S::KNOWN.titles {
         let (name, title) = (process.name(), process.identity.title_or_name());
         let _ = writeln!(
