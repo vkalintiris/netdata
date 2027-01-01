@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! FreeBSD, macOS and Windows have no Functions of their own here, and no files to read.
+//! FreeBSD, macOS and Windows: there are no files to read, and only macOS has a Function of its own.
 
 use std::time::Duration;
 
@@ -12,6 +12,12 @@ impl Functions {
         Self
     }
     pub fn sample(&mut self, _: Duration) {}
+    #[cfg(target_os = "macos")]
+    pub fn tables(&self, setup: &Setup, now: i64) -> Vec<(&'static str, Vec<u8>)> {
+        let sensors = nd_collect::modules::macos::sensors::table(setup, "compare", now);
+        vec![("sensors", sensors)]
+    }
+    #[cfg(not(target_os = "macos"))]
     pub fn tables(&self, _: &Setup, _now: i64) -> Vec<(&'static str, Vec<u8>)> {
         Vec::new()
     }

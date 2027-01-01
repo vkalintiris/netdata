@@ -7,6 +7,8 @@
 //! - `protocols`: the counters of the network stack;
 //! - `iokit` and `cf`: the registry of devices. **No type of a framework of Apple leaves this crate**: a collector gets
 //!   plain values. Frameworks may not be used in a child after a `fork` without `exec`;
+//! - `smc`, `hid`, `ioreport` and `thermal`: sensors and the processor of graphics. Most of it has no documentation: `private`
+//!   looks such functions up;
 //! - `volfs`, `pinned` and `acl`: files as root, without `O_PATH`;
 //! - `signals`, `frames` and `images`: what a crash leaves.
 //!
@@ -18,22 +20,27 @@ mod ffi;
 mod files;
 mod frames;
 mod hardware;
+pub mod hid;
 pub mod images;
 pub mod interfaces;
 pub mod iokit;
+pub mod ioreport;
 mod mach;
 mod machine;
 pub mod nvme;
 mod pinned;
 pub mod power;
+mod private;
 mod proc;
 mod process;
 pub mod protocols;
 mod sched;
 mod semaphore;
 mod signals;
+pub mod smc;
 pub mod statistics;
 mod storage;
+pub mod thermal;
 mod user;
 mod volfs;
 

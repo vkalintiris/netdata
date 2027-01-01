@@ -280,17 +280,3 @@ fn sensors_come_and_go() {
         ]
     );
 }
-
-#[test]
-fn the_bands_end_below_their_names() {
-    for (celsius, expected) in [
-        (-40.0, 0),
-        (39.99, 0),
-        (40.0, 1),
-        (80.0, 5),
-        (99.9, 8),
-        (100.0, 9),
-    ] {
-        assert_eq!(band(celsius), expected, "{celsius}");
-    }
-}

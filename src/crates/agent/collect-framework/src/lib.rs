@@ -76,6 +76,7 @@
 //! - **Rows for a Function.** The module keeps them in what is shared, as [`Reading`]s and not as values, since another
 //!   thread reads them: [`function_table`]. [`ModuleDef::on_end`] says what takes the rows away when
 //!   the module ends.
+//! - **Sensors of hardware** have the same Function and the same histogram on all systems: [`hw_sensors`].
 //! - **Documentation.** A new chart or option goes into the `metadata.yaml` of its plugin, under `src/collectors/`.
 //! - **Tests** use [`Rig`] with files in a temporary directory.
 //!
@@ -100,6 +101,7 @@ mod devices;
 mod env;
 mod file;
 pub mod function_table;
+pub mod hw_sensors;
 mod ini;
 #[cfg(target_os = "linux")]
 pub mod linux;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The charts of a sensor (its reading, its average, its state), and the histogram of temperatures.
+//! The charts of a sensor: its reading, its average, its state.
 
 use hwmon::Kind;
-use nd_plugin::{ChartDef, ChartType, Dim, Value, dim};
+use nd_plugin::{ChartDef, Dim, Value, dim};
 
 use super::judge::{Sample, State};
 
@@ -144,48 +144,3 @@ pub fn of(kind: Kind) -> &'static [ChartDef<Sample>] {
         Kind::Intrusion => &INTRUSION,
     }
 }
-
-/// Temperature sensors by band. A band is named after its exclusive upper bound in degrees Celsius: `40` counts below 40,
-/// `50` from 40 to below 50. All producers of this context use the same bands, so that they can be added up.
-#[derive(Debug, Default)]
-pub struct Histogram([u32; 10]);
-
-const BOUNDS: [f64; 9] = [40.0, 50.0, 60.0, 70.0, 80.0, 85.0, 90.0, 95.0, 100.0];
-
-impl Histogram {
-    pub fn add(&mut self, celsius: f64) {
-        let band = BOUNDS.iter().take_while(|bound| celsius >= **bound).count();
-        if let Some(count) = self.0.get_mut(band) {
-            *count += 1;
-        }
-    }
-    fn band<const N: usize>(&self) -> Value {
-        Value::or_absent(self.0.get(N).copied())
-    }
-}
-
-pub static HISTOGRAM: [ChartDef<Histogram>; 1] = [ChartDef {
-    type_id: "sensors",
-    id: "temperature_histogram",
-    context: "system.hw.sensor.temperature.histogram",
-    family: "Temperature",
-    title: "Temperature Sensors Distribution",
-    units: "sensors",
-    priority: 69990,
-    kind: ChartType::Heatmap,
-    // no chart on hosts without a temperature
-    when: Some(|h| h.0.iter().any(|count| *count > 0)),
-    dims: &[
-        dim("40").absolute(Histogram::band::<0>),
-        dim("50").absolute(Histogram::band::<1>),
-        dim("60").absolute(Histogram::band::<2>),
-        dim("70").absolute(Histogram::band::<3>),
-        dim("80").absolute(Histogram::band::<4>),
-        dim("85").absolute(Histogram::band::<5>),
-        dim("90").absolute(Histogram::band::<6>),
-        dim("95").absolute(Histogram::band::<7>),
-        dim("100").absolute(Histogram::band::<8>),
-        dim("+Inf").absolute(Histogram::band::<9>),
-    ],
-    ..ChartDef::LINE
-}];

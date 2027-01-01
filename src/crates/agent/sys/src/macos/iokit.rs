@@ -56,7 +56,7 @@ impl Drop for Handle {
 /// An entry of the registry: a device, its driver, or a part of it.
 pub struct Entry(Handle);
 
-fn check(result: libc::kern_return_t) -> io::Result<()> {
+pub(super) fn check(result: libc::kern_return_t) -> io::Result<()> {
     match result {
         sys::kIOReturnSuccess => Ok(()),
         error => Err(io::Error::other(format!(

@@ -10,13 +10,12 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hwmon::{Chip, Config, ConfigDirs, Kind};
 use nd_plugin::{
     Charts, Cx, Environment, Every, Failure, Instance, Module, ModuleDef, Start,
-    function_table::Published,
+    hw_sensors::{HISTOGRAM, Histogram, Rows},
 };
 use nd_text::sanitize::fix_chart_name;
 
@@ -25,7 +24,6 @@ mod config;
 pub mod function;
 mod judge;
 
-use charts::Histogram;
 use judge::{Attribute, Judge, Sample};
 
 use crate::Shared;
@@ -37,7 +35,7 @@ pub const MODULE: ModuleDef<Shared> = ModuleDef {
     thread: "SENSORS",
     // the start reads all sensors several times, and some buses take seconds for each
     patience: 600,
-    on_end: Some(|shared| shared.sensors.rows.clear()),
+    on_end: Some(|shared| shared.sensors.shown.rows.clear()),
     ..ModuleDef::new("debugfs", "libsensors", Start::Module(start))
 };
 
@@ -50,18 +48,12 @@ const TRIALS: usize = 5;
 /// Seconds between two looks for a chip that went.
 const SEARCH_EVERY: u32 = 10;
 
-/// The rows are old when no pass ended for so many intervals, and at least for so long.
-const PASSES_MISSED: u32 = 5;
-const LEAST_PATIENCE: Duration = Duration::from_secs(10);
-
 /// What the sensors keep for the Function.
 #[derive(Default)]
 pub struct Store {
     /// `None`: no configuration is read.
     config: Option<ConfigDirs>,
-    rows: Published<function::Row>,
-    /// Until when the rows are those of the sensors now.
-    good_until: Mutex<Option<Instant>>,
+    shown: Rows,
 }
 
 impl Store {
@@ -80,22 +72,6 @@ impl Store {
         self.config
             .as_ref()
             .map_or_else(Default::default, Config::load)
-    }
-
-    /// A pass over all sensors ended now.
-    fn passed(&self, every: u32) {
-        let patience = (Duration::from_secs(every.into()) * PASSES_MISSED).max(LEAST_PATIENCE);
-        *self.lock() = Some(Instant::now() + patience);
-    }
-
-    fn is_old(&self, now: Instant) -> bool {
-        self.lock().is_some_and(|until| now > until)
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.good_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -301,9 +277,9 @@ fn start(env: &Env) -> Result<Box<dyn Module>, Failure> {
         );
     }
 
-    env.shared().sensors.passed(every);
+    env.shared().sensors.shown.passed(every);
     Ok(Box::new(Sensors {
-        histogram: env.table(&charts::HISTOGRAM).charts(Instance::default()),
+        histogram: env.table(&HISTOGRAM).charts(Instance::default()),
         env: env.clone(),
         all,
         every,
@@ -333,11 +309,11 @@ impl Module for Sensors {
             {
                 histogram.add(celsius);
             }
-            let rows = &self.env.shared().sensors.rows;
-            rows.put(&one.id, function::Row::new(one, &sample));
+            let rows = &self.env.shared().sensors.shown.rows;
+            rows.put(&one.id, function::row(one, &sample));
         }
         self.histogram.update(cx, &histogram);
-        self.env.shared().sensors.passed(self.every);
+        self.env.shared().sensors.shown.passed(self.every);
         Ok(())
     }
 }

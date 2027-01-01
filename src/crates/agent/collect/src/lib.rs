@@ -46,7 +46,7 @@ pub use nd_collect_framework::{
     IniOptions, Instance, JobTime, KeptFile, Key, Keys, Label, MemoryOptions, Module, Number,
     Options, Reading, Recorded, RecordedDimension, Recorder, Scan, Section, Separators, Sink, Stop,
     Stored, Switch, Table, Tick, Toggle, Value, Var, Words, Worker, decimal, dim, dyn_dim,
-    function_table, hex, number, read_once, signed, start,
+    function_table, hex, hw_sensors, number, read_once, signed, start,
 };
 #[cfg(unix)]
 pub use nd_collect_framework::{Helper, Line};

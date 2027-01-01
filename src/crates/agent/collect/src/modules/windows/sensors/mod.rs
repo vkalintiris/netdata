@@ -13,6 +13,7 @@ use super::ModuleDef;
 use crate::{
     ChartDef, Charts, Cx, Device, Devices, DynChart, DynTable, Failure, Instance, Module, Section,
     Table, Value, dim, dyn_dim,
+    hw_sensors::{HISTOGRAM, Histogram},
 };
 
 #[cfg(windows)]
@@ -301,41 +302,6 @@ static STATES: [ChartDef<u32>; 1] = [ChartDef {
     ..ChartDef::LINE
 }];
 
-/// The bands of `common-contexts/hw-sensors.h`, which all systems share: each dimension counts the sensors below its name
-/// and not below the name before it.
-const BOUNDS: [f64; 9] = [40.0, 50.0, 60.0, 70.0, 80.0, 85.0, 90.0, 95.0, 100.0];
-type Bands = [u32; BOUNDS.len() + 1];
-
-static HISTOGRAM: [ChartDef<Bands>; 1] = [ChartDef {
-    type_id: "sensors",
-    id: "temperature_histogram",
-    context: "system.hw.sensor.temperature.histogram",
-    family: "Temperature",
-    title: "Temperature Sensors Distribution",
-    units: "sensors",
-    priority: 69990,
-    kind: nd_base::ChartType::Heatmap,
-    // no chart on a machine without temperatures
-    when: Some(|bands: &Bands| bands.iter().any(|count| *count > 0)),
-    dims: &[
-        dim("40").absolute(|b: &Bands| b[0].into()),
-        dim("50").absolute(|b: &Bands| b[1].into()),
-        dim("60").absolute(|b: &Bands| b[2].into()),
-        dim("70").absolute(|b: &Bands| b[3].into()),
-        dim("80").absolute(|b: &Bands| b[4].into()),
-        dim("85").absolute(|b: &Bands| b[5].into()),
-        dim("90").absolute(|b: &Bands| b[6].into()),
-        dim("95").absolute(|b: &Bands| b[7].into()),
-        dim("100").absolute(|b: &Bands| b[8].into()),
-        dim("+Inf").absolute(|b: &Bands| b[9].into()),
-    ],
-    ..ChartDef::LINE
-}];
-
-fn band(celsius: f64) -> usize {
-    BOUNDS.partition_point(|bound| celsius >= *bound)
-}
-
 /// The kind of a sensor and the fields that it shows. None while its report has nothing of use.
 fn detect(report: &impl Report) -> Option<(usize, Vec<Key>)> {
     let has = |key: &Key| report.value(*key).is_some();
@@ -498,7 +464,13 @@ impl Charting {
         })
     }
 
-    fn update(&mut self, cx: &Cx<'_>, known: &mut Known, sensor: &impl Sensor, bands: &mut Bands) {
+    fn update(
+        &mut self,
+        cx: &Cx<'_>,
+        known: &mut Known,
+        sensor: &impl Sensor,
+        histogram: &mut Histogram,
+    ) {
         known.states.update(cx, &sensor.state());
         let report = sensor.report();
         if known.data.is_none()
@@ -512,9 +484,7 @@ impl Charting {
             && let Some(Value::Is(hundredths)) = values.first()
         {
             let celsius = *hundredths as f64 * f64::from(data.multiplier) / 100.0;
-            if let Some(count) = bands.get_mut(band(celsius)) {
-                *count += 1;
-            }
+            histogram.add(celsius);
         }
         let multiplier = data.multiplier;
         let dims = data
@@ -529,7 +499,7 @@ impl Charting {
 struct Sensors<S> {
     source: S,
     charting: Charting,
-    histogram: Charts<Bands>,
+    histogram: Charts<Histogram>,
     /// By identifier. None is a sensor without a name.
     known: Devices<u128, Option<Known>>,
 }
@@ -570,17 +540,17 @@ impl<S: Source> Module for Sensors<S> {
             .iter()
             .filter_map(|(_, known)| Some(known.as_ref()?.name.clone()))
             .collect();
-        let mut bands = Bands::default();
+        let mut counts = Histogram::default();
         known.scan(|known| {
             for (id, sensor) in &sensors {
                 let slot = known.visit(id, || charting.sensor(sensor, &mut taken));
                 if let Some(known) = slot {
-                    charting.update(cx, known, sensor, &mut bands);
+                    charting.update(cx, known, sensor, &mut counts);
                 }
             }
             Ok::<_, Failure>(())
         })?;
-        histogram.update(cx, &bands);
+        histogram.update(cx, &counts);
         Ok(())
     }
 }
