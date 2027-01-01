@@ -1,39 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the daemon tells the plugin: its stdin and its signals.
+//! What the daemon tells the plugin on its stdin.
 
 use std::{
     fs::File,
     io::{self, Read},
-    os::fd::AsFd,
     sync::Arc,
 };
 
 use nd_collect_framework::Stop;
-use nix::sys::signal::{SigSet, Signal};
 
-/// Has a thread of its own wait for the signals to end. Called before any other thread starts: those inherit that the
-/// signals are blocked. Programs that the plugin starts do not, the standard library sees to that.
-pub(crate) fn stop_at_signals(stop: &Arc<Stop>) -> io::Result<()> {
-    let signals = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP]);
-    signals.thread_block()?;
-    let stop = stop.clone();
-    std::thread::Builder::new()
-        .name("SIGNALS".into())
-        .spawn(move || {
-            if let Ok(signal) = signals.wait() {
-                tracing::info!("ending because of {signal}");
-                stop.set();
-            }
-        })?;
-    Ok(())
-}
+use crate::system;
 
 /// Reads stdin on a thread of its own, which is never waited for: the read cannot be interrupted. `take` gets each piece, and
 /// then None. It returns false when it needs no more.
 pub(crate) fn read_stdin(
+    take: impl FnMut(Option<&[u8]>) -> bool + Send + 'static,
+) -> io::Result<()> {
+    read(system::take_stdin()?, take)
+}
+
+fn read(
+    mut stdin: File,
     mut take: impl FnMut(Option<&[u8]>) -> bool + Send + 'static,
 ) -> io::Result<()> {
-    let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     std::thread::Builder::new()
         .name("STDIN".into())
         .spawn(move || {
@@ -56,13 +45,14 @@ pub(crate) fn read_stdin(
     Ok(())
 }
 
-/// Without Functions only `QUIT` matters on stdin. Its end does not: somebody may run the program by hand with nothing to
-/// read.
+/// Without Functions only `QUIT` matters on stdin, and on some systems its end.
 pub(crate) fn stop_at_quit(stop: &Arc<Stop>) -> io::Result<()> {
     let stop = stop.clone();
     let mut line = Vec::new();
-    read_stdin(move |piece| {
-        let quit = piece.is_some_and(|piece| asks_to_quit(&mut line, piece));
+    let stdin = system::take_stdin()?;
+    let end_stops = system::end_of_input_stops(&stdin);
+    read(stdin, move |piece| {
+        let quit = piece.map_or(end_stops, |piece| asks_to_quit(&mut line, piece));
         if quit {
             tracing::info!("the daemon asked the plugin to end");
             stop.set();

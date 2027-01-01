@@ -245,12 +245,15 @@
 //!
 //! # What the start does
 //!
-//! Many plugins have rights of root, and whoever starts them chooses their environment. So [`run`] takes the variables it
+//! On Unix, many plugins have rights of root, and whoever starts them chooses their environment. So [`run`] takes the variables it
 //! knows, removes all of them, and closes what is open besides stdin, stdout and stderr, before anything else runs. Libraries
 //! find no variable (`TZ`, `RUST_LOG`, proxies): give them what they need by their functions. Programs that a module starts
 //! with [`Env::command`] get the variables of the daemon, `PATH` and `LC_ALL=C`. When [`Environment::is_privileged`], `PATH`
 //! is a fixed one, and paths that the caller gives (host
 //! prefix, directories of configuration, socket of the journal) are used only when nobody but root can change them.
+//!
+//! On Windows a caller has no rights that the program lacks. The environment stays, as the system and its libraries need
+//! it, and programs that a module starts inherit it. [`run`] keeps stdin and stdout of the plugin from those programs.
 //!
 //! # The way of a sample
 //!
@@ -265,8 +268,9 @@
 //!
 //! It comes by
 //!
-//! - `QUIT`, a signal, or a closed stdout;
-//! - a closed stdin, in programs with Functions only: the others may be run by hand with nothing to read;
+//! - `QUIT`, a signal (Unix), or a closed stdout;
+//! - a closed stdin, in programs with Functions only: the others may be run by hand with nothing to read. On Windows, which
+//!   has no signals, it ends them all when stdin is a pipe;
 //! - [`About::restart_after`];
 //! - [`Failure::End`] or [`Env::end_program`];
 //! - no module that can work here, in programs without Functions: that disables the plugin, and the log names the reason of
@@ -279,7 +283,7 @@
 //! the process ends, also when something hangs. Which line and status the daemon gets, and what it does then, is at [`End`].
 //!
 //! While the daemon does not read an answer that fills the pipe, a program with Functions does not hear `QUIT`: it ends by
-//! the signal that the daemon sends three seconds later.
+//! what the daemon does three seconds later, a signal, or on Windows the end of its job.
 //!
 //! # Threads
 //!
@@ -326,9 +330,17 @@ mod functions;
 mod input;
 mod output;
 mod plugin;
-mod process;
 mod sink;
+#[cfg(unix)]
+mod unix;
 mod watch;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 
 pub use arguments::Unknown;
 pub use environment::Environment;

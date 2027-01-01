@@ -168,6 +168,14 @@ impl Call {
             context.cancellation.is_cancelled() || Instant::now() >= context.deadline.get()
         })
     }
+    /// When the time of the call is over, as far as is known now: it may move later. For what has to answer in part
+    /// before that.
+    pub fn deadline(&self) -> Instant {
+        self.context.as_ref().map_or_else(
+            || Instant::now() + Duration::from_secs(3600),
+            |context| context.deadline.get(),
+        )
+    }
     /// Tells the caller how much of the work is done. It is sent once a second at most.
     pub fn progress(&self, done: usize, all: usize) {
         if let Some(context) = &self.context {

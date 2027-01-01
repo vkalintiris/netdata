@@ -154,11 +154,9 @@ fn plugin() -> ! {
         };
         match role.as_str() {
             "environment" => {
-                assert_eq!(std::env::vars_os().count(), 0);
                 assert_eq!(plugin.environment.get("SECRET"), None);
                 assert_eq!(plugin.environment.get("NETDATA_X"), Some("1"));
-                let open = std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count);
-                assert!(open < 12, "{open} descriptors");
+                nothing_else_is_left();
                 Ok(())
             }
             "collector" => plugin.collect(&[MODULE], Number::default()),
@@ -197,6 +195,28 @@ fn plugin() -> ! {
     })
 }
 
+#[cfg(unix)]
+fn nothing_else_is_left() {
+    assert_eq!(std::env::vars_os().count(), 0);
+    let open = std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count);
+    assert!(open < 12, "{open} descriptors");
+}
+
+/// A program that is started reads nothing of the daemon, and what it prints does not go there.
+#[cfg(windows)]
+fn nothing_else_is_left() {
+    let sorted = Command::new("sort")
+        .stdin(Stdio::inherit())
+        .output()
+        .unwrap();
+    assert_eq!(sorted.stdout, b"");
+    let status = Command::new("cmd")
+        .args(["/c", "echo noise"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 /// The plugin, as the daemon has it.
 struct Daemon {
     child: Child,
@@ -226,7 +246,10 @@ fn spawn(arguments: &[&str]) -> Daemon {
     let (to, lines) = mpsc::channel();
     let stdout = BufReader::new(child.stdout.take().unwrap());
     std::thread::spawn(move || {
-        for line in stdout.lines().map_while(Result::ok) {
+        // by hand, so that a carriage return that should not be there stays
+        for line in stdout.split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line).into_owned();
+            assert!(!line.ends_with('\r'), "{line:?}");
             if to.send(line).is_err() {
                 return;
             }
@@ -338,6 +361,7 @@ fn charts_may_say_another_plugin() {
     assert_eq!(daemon.end().0, Some(0));
 }
 
+#[cfg(unix)]
 fn it_ends_by_a_signal_and_not_by_a_closed_stdin() {
     let mut daemon = spawn(&["1", "as", "collector"]);
     daemon.stdin = None;
@@ -346,6 +370,30 @@ fn it_ends_by_a_signal_and_not_by_a_closed_stdin() {
     let pid = nix::unistd::Pid::from_raw(i32::try_from(daemon.child.id()).unwrap());
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
     assert_eq!(daemon.end().0, Some(0));
+}
+
+/// There are no signals.
+#[cfg(windows)]
+fn it_ends_by_a_closed_stdin() {
+    let mut daemon = spawn(&["1", "as", "collector"]);
+    daemon.until("END");
+    daemon.stdin = None;
+    let (code, _, errors) = daemon.end();
+    assert_eq!(code, Some(0), "{errors}");
+
+    // by hand, with nothing to read, it goes on
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--plugin", "1", "as", "collector"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let status = child.try_wait().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(status, None);
 }
 
 fn it_ends_without_a_reader() {
@@ -464,7 +512,12 @@ fn functions_that_hang() {
     assert!(errors.contains("the Function stuck is stuck"), "{errors}");
 }
 
+/// Only a signal can be sent to one that does not read; on Windows the daemon ends the job.
+#[cfg(windows)]
+fn it_ends_when_something_hangs() {}
+
 /// Whatever the body or the pipe does, a signal ends it.
+#[cfg(unix)]
 fn it_ends_when_something_hangs() {
     for role in ["wait", "flood"] {
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -541,11 +594,14 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--plugin") {
         plugin();
     }
-    let tests: [(&str, fn()); 14] = [
+    let tests: &[(&str, fn())] = &[
         ("arguments", arguments),
         ("nothing of the caller stays", nothing_of_the_caller_stays),
         ("quit", it_collects_until_it_is_told_to_quit),
+        #[cfg(unix)]
         ("signal", it_ends_by_a_signal_and_not_by_a_closed_stdin),
+        #[cfg(windows)]
+        ("closed stdin", it_ends_by_a_closed_stdin),
         ("another plugin", charts_may_say_another_plugin),
         ("no reader", it_ends_without_a_reader),
         ("ends by itself", it_ends_by_itself),

@@ -5,7 +5,6 @@
 use std::{
     fs::File,
     io,
-    os::{fd::AsFd, unix::fs::MetadataExt},
     path::PathBuf,
     sync::{
         Arc,
@@ -19,7 +18,7 @@ use nd_collect_framework::{
 };
 
 use crate::{
-    Environment, Functions, Output, PluginSink, Unknown, arguments, functions, input, process,
+    Environment, Functions, Output, PluginSink, Unknown, arguments, functions, input, system,
     watch::watch,
 };
 
@@ -157,21 +156,21 @@ pub struct Plugin {
     status: Arc<AtomicU8>,
 }
 
-/// Runs a plugin. It must be the first thing in `main`: it removes the environment, which is not safe when there are other
-/// threads, and refuses to go on when there are.
+/// Runs a plugin. It must be the first thing in `main`: on Unix it removes the environment, which is not safe when there are
+/// other threads, and refuses to go on when there are.
 ///
 /// `body` prepares what the plugin needs and gives control to [`Plugin::collect`]. The status is 0 when it returns `Ok`.
 pub fn run(about: &About, body: impl FnOnce(Plugin) -> Result<(), End>) -> ! {
     let environment = Environment::read(about.variables);
-    if process::leave_nothing_of_the_caller(environment.is_privileged()).is_err() {
+    if system::leave_nothing_of_the_caller(environment.is_privileged()).is_err() {
         // with what a caller may have left, not even a log is opened
         eprintln!("this plugin of Netdata cannot get rid of the environment of its caller");
-        process::end_now(1);
+        nd_sys::exit_now(1);
     }
     let logger = log(about, &environment);
-    let plugin = take_stdout()
+    let plugin = system::take_stdout()
         .map_err(End::failed)
-        .and_then(|(stdout, stop)| prepare(about, environment, stdout, stop, logger));
+        .and_then(|stdout| prepare(about, environment, stdout, logger));
     let code = match plugin {
         Ok(plugin) => {
             let (output, stop) = (plugin.output.clone(), plugin.stop.clone());
@@ -197,14 +196,6 @@ pub fn run(about: &About, body: impl FnOnce(Plugin) -> Result<(), End>) -> ! {
     std::process::exit(code.into())
 }
 
-/// The stdout of the program, and a stop for its loss. From now on the descriptor of stdout is stderr, so that nothing that a
-/// library prints gets between the lines of the protocol.
-fn take_stdout() -> io::Result<(File, Arc<Stop>)> {
-    let stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    nix::unistd::dup2_stdout(io::stderr())?;
-    Ok((stdout, Arc::default()))
-}
-
 fn log(about: &About, environment: &Environment) -> nd_log::Logger {
     let id = nd_log::invocation_id(
         environment.get("NETDATA_INVOCATION_ID"),
@@ -220,30 +211,22 @@ fn log(about: &About, environment: &Environment) -> nd_log::Logger {
 
 fn configure(logger: &nd_log::Logger, environment: &Environment, debug: bool) {
     let variable = |name: &str| environment.for_logs(name).map(str::to_owned);
-    let mut settings = nd_log::Settings::of_plugin(variable, stderr_is_journal(environment));
+    let is_journal = system::stderr_is_journal(environment.get("JOURNAL_STREAM"));
+    let mut settings = nd_log::Settings::of_plugin(variable, is_journal);
     if debug {
         settings.level = "debug".into();
     }
     logger.configure(&settings);
 }
 
-fn stderr_is_journal(environment: &Environment) -> bool {
-    let Some(stream) = environment.get("JOURNAL_STREAM") else {
-        return false;
-    };
-    let stderr = io::stderr().as_fd().try_clone_to_owned();
-    let meta = stderr.and_then(|fd| File::from(fd).metadata());
-    meta.is_ok_and(|meta| stream == format!("{}:{}", meta.dev(), meta.ino()))
-}
-
 fn prepare(
     about: &About,
     environment: Environment,
     stdout: File,
-    stop: Arc<Stop>,
     logger: nd_log::Logger,
 ) -> Result<Plugin, End> {
-    input::stop_at_signals(&stop).map_err(End::failed)?;
+    let stop = Arc::default();
+    system::stop_at_signals(&stop).map_err(End::failed)?;
     let status = Arc::default();
     end_for_sure(&stop, &status).map_err(End::failed)?;
     let host_prefix = environment.host_prefix().map_err(End::Failed)?;
@@ -273,7 +256,7 @@ fn end_for_sure(stop: &Arc<Stop>, status: &Arc<AtomicU8>) -> io::Result<()> {
         .spawn(move || {
             while stop.sleep(Duration::from_secs(3600)) {}
             std::thread::sleep(LAST);
-            process::end_now(status.load(Relaxed).into());
+            nd_sys::exit_now(status.load(Relaxed).into());
         })?;
     Ok(())
 }

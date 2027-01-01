@@ -3792,6 +3792,7 @@ dependencies = [
  "tokio",
  "tracing",
  "twox-hash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

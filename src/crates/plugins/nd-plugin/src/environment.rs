@@ -5,8 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Where a program of the operating system is, for a plugin whose caller must not decide it.
-const SAFE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+use crate::system;
 
 /// Variables without the prefix `NETDATA_` that are kept.
 const OTHERS: [&str; 2] = ["INVOCATION_ID", "JOURNAL_STREAM"];
@@ -34,7 +33,7 @@ impl Environment {
         let wanted = |name: &str| {
             name.starts_with("NETDATA_") || OTHERS.contains(&name) || also.contains(&name)
         };
-        let privileged = nd_sys::unix::has_rights_of_its_file();
+        let privileged = system::is_privileged();
         let variables = std::env::vars_os().filter_map(|(name, value)| {
             let name = name.into_string().ok()?;
             let value = value.into_string().ok()?;
@@ -91,15 +90,13 @@ impl Environment {
 
     /// The caller cannot put something of its own there.
     fn is_trusted(&self, dir: &Path) -> bool {
-        !self.privileged
-            || (nd_sys::unix::open_directory_of_root(dir).is_some()
-                && !dir.ancestors().any(may_have_hidden_rights))
+        !self.privileged || system::only_root_changes(dir)
     }
 
     /// The directory that a variable names. Another caller than root can only choose one that root alone can change, or
-    /// the default.
+    /// the default. On Windows a default that is written as on Unix is below the install directory.
     pub fn directory(&self, name: &str, default: impl Into<PathBuf>) -> PathBuf {
-        let default = default.into();
+        let default = system::build_dir(default.into());
         match self.get(name).map(Path::new) {
             Some(given) if given == default || self.is_trusted(given) => given.into(),
             Some(given) => {
@@ -141,9 +138,7 @@ impl Environment {
             .filter(|(name, _)| *name != "PATH")
             .map(|(name, value)| (name.clone(), value.into()))
             .collect();
-        all.push(("LC_ALL".into(), "C".into()));
-        let path = self.get("PATH").unwrap_or(SAFE_PATH);
-        all.push(("PATH".into(), path.into()));
+        system::add_for_children(&mut all, self.get("PATH"));
         all
     }
 
@@ -169,16 +164,20 @@ impl Environment {
     }
 }
 
-/// Whether others may change a directory although its mode says no. On Linux the mode tells it.
-#[cfg(target_os = "linux")]
-fn may_have_hidden_rights(_: &Path) -> bool {
-    false
-}
-
-/// An NFSv4 access control list, as on ZFS, can say more than the mode.
-#[cfg(target_os = "freebsd")]
-fn may_have_hidden_rights(directory: &Path) -> bool {
-    exec_helpers::sys::has_nfs4_acl(directory).unwrap_or(true)
+/// `path`, written as on Unix, below the install directory of Windows, which `program` tells: it is in `usr\bin` or in
+/// `usr\libexec\netdata\plugins.d` of it. None when it is elsewhere, as in a tree of a build, or the path is one of Windows.
+#[cfg(any(windows, test))]
+pub(crate) fn below_install_directory(program: &str, path: &str) -> Option<String> {
+    let below = path.strip_prefix('/')?;
+    let (directory, _) = program.rsplit_once('\\')?;
+    let root = [r"\usr\libexec\netdata\plugins.d", r"\usr\bin"]
+        .iter()
+        .find_map(|tail| {
+            let at = directory.len().checked_sub(tail.len())?;
+            let (root, end) = directory.split_at_checked(at)?;
+            end.eq_ignore_ascii_case(tail).then_some(root)
+        })?;
+    Some(format!(r"{root}\{}", below.replace('/', "\\")))
 }
 
 #[cfg(test)]
@@ -253,6 +252,27 @@ mod tests {
         let children = Environment::of([("NETDATA_X", "1")]).of_children();
         let get = |name: &str| children.iter().find(|(of, _)| of == name).map(|(_, v)| v);
         assert_eq!(get("NETDATA_X"), Some(&"1".into()));
-        assert_eq!(get("PATH"), Some(&SAFE_PATH.into()));
+        #[cfg(unix)]
+        assert_eq!(get("PATH"), Some(&crate::system::SAFE_PATH.into()));
+        // on Windows they inherit the rest
+        #[cfg(windows)]
+        assert_eq!(get("PATH"), None);
+    }
+
+    #[test]
+    fn the_directories_of_windows_are_found_from_the_program() {
+        let config = |program| below_install_directory(program, "/etc/netdata");
+        let found = Some(r"C:\Program Files\Netdata\etc\netdata".into());
+        for program in [
+            r"C:\Program Files\Netdata\usr\libexec\netdata\plugins.d\x.plugin.exe",
+            r"C:\Program Files\Netdata\USR\bin\x.exe",
+        ] {
+            assert_eq!(config(program), found);
+        }
+        assert_eq!(config(r"C:\build\target\debug\x.plugin.exe"), None);
+        assert_eq!(
+            below_install_directory(r"C:\n\usr\bin\x.exe", r"D:\etc"),
+            None
+        );
     }
 }
