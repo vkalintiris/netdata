@@ -354,6 +354,25 @@ fn the_memory_of_collected_pages_is_exact() {
 
 // ---- disks
 
+/// Stores one sample of each collector. Only a sample that starts a page waits for the writer, for 100 ms at most, so
+/// beyond these waits the round has `slack`, which is what a loaded machine needs to wake a thread. The clock is read
+/// around the round: where reading it is slow, reading it around each sample takes longer than all the samples.
+fn store_round(
+    engine: &Engine,
+    collectors: &mut [Box<dyn Collector>],
+    slack: Duration,
+    sample: impl Fn(usize) -> Sample,
+) {
+    let waits = || engine.tiers[0].counters.collection_waits.load(Relaxed);
+    let (waits_before, began) = (waits(), Instant::now());
+    for (n, collector) in collectors.iter_mut().enumerate() {
+        collector.store(sample(n));
+    }
+    let (took, waited) = (began.elapsed(), waits() - waits_before);
+    let allowed = slack + Duration::from_millis(100) * waited as u32;
+    assert!(took < allowed, "{took:?} with {waited} waits");
+}
+
 /// Collects far more than fits into memory while the disk has a fault, then lets the disk work again.
 fn collection_goes_on(fault: Fault, state: WriterState) {
     let temp = tempfile::tempdir().unwrap();
@@ -364,20 +383,15 @@ fn collection_goes_on(fault: Fault, state: WriterState) {
 
     let broken = Broken::new(&dir, fault);
     let mut collectors: Vec<_> = (0..METRICS).map(|n| collect(&tier, n)).collect();
-    let began = Instant::now();
-    let mut longest = Duration::ZERO;
     for time in start + 10..start + 20_010 {
-        for collector in &mut collectors {
-            let before = Instant::now();
-            collector.store(sample(time, 2.0));
-            longest = longest.max(before.elapsed());
-        }
+        let slack = Duration::from_millis(600);
+        store_round(&engine, &mut collectors, slack, |_| sample(time, 2.0));
     }
-    let took = began.elapsed();
-    // 100 ms, and what a loaded machine needs to wake a thread
-    assert!(longest < Duration::from_millis(600), "{longest:?}");
-    assert!(took < Duration::from_secs(20), "{took:?}");
     let statistics = of_tier(&engine);
+    // A broken disk is waited for only until it is known to be broken, which takes a second at most. Waiting at each
+    // page would be two thousand waits.
+    let waits = statistics.collection_waits;
+    assert!(waits <= 20, "{waits}");
     assert_eq!(statistics.writer, state);
     assert!(statistics.pages_lost > 1000, "{statistics:?}");
     let all = engine.statistics();
@@ -522,17 +536,13 @@ fn the_memory_has_a_limit_after_many_metrics_ended() {
         // more than fits, by metrics that take little at a time
         let mut collectors: Vec<_> = (0..METRICS).map(|n| collect(&tier, n)).collect();
         let mut largest = 0;
-        let mut longest = Duration::ZERO;
         for time in start..start + 30_000 {
-            for (n, collector) in collectors.iter_mut().enumerate() {
-                let before = Instant::now();
-                collector.store(sample(time, noise(time, n)));
-                longest = longest.max(before.elapsed());
-            }
+            let slack = Duration::from_secs(2);
+            store_round(&engine, &mut collectors, slack, |n| {
+                sample(time, noise(time, n))
+            });
             largest = largest.max(engine.shared.unsaved());
         }
-        // 100 ms, and what a loaded machine needs to wake a thread
-        assert!(longest < Duration::from_secs(2), "{longest:?}");
         // what was collected, once more for the disk, a quarter of it, and pages of the last second
         let limit = peak * 9 / 4 + (1 << 20);
         assert!(largest < limit, "{largest} of {limit}");
@@ -904,9 +914,11 @@ fn a_callback_may_panic_or_never_return() {
     });
     let tier = engine.tier(0).unwrap();
     in_time("the callback hangs", move || {
-        for _ in 0..2 {
+        let first = now_s() - 900_000;
+        for round in 0..2 {
             rotate(&tier, &AtomicUsize::new(1));
-            let start = now_s() - 900_000;
+            // later than the round before, or its samples are refused
+            let start = first + round * 30_000;
             let mut collectors: Vec<_> = (0..METRICS).map(|n| collect(&tier, n)).collect();
             for time in start..start + 30_000 {
                 for (n, collector) in collectors.iter_mut().enumerate() {
@@ -915,9 +927,12 @@ fn a_callback_may_panic_or_never_return() {
                 }
             }
         }
+        let newest = values(&tier, 7).last().map(|(time, _)| *time);
+        assert_eq!(newest, Some(first + 59_999));
+        // files are deleted behind collection, which can be far ahead
+        wait_until("files are deleted", || of_tier(&engine).files_deleted > 2);
         let statistics = of_tier(&engine);
         assert_eq!((statistics.writer_panics, statistics.pages_lost), (0, 0));
-        assert!(statistics.files_deleted > 2);
         drop(engine);
     });
     assert_eq!(calls.load(Relaxed), 2);

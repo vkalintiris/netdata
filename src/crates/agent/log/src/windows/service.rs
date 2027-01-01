@@ -132,14 +132,30 @@ impl Connection {
         record: &Record,
         deadline: Instant,
     ) -> bool {
-        let refused = match &self.publisher {
-            Some(publisher) => match publisher.write(&Event::new(source, record)) {
-                Ok(()) => return true,
-                Err(e) => Some(e),
-            },
-            None => None,
-        };
-        self.write_to_file(source, refused.as_ref(), record, deadline)
+        match self.publish(source, record) {
+            Ok(()) => true,
+            Err(refused) => self.write_to_file(source, refused.as_ref(), &line(record), deadline),
+        }
+    }
+
+    /// For a finished line of a plugin. It is the message of the event that `record` makes of it: a service has no stderr
+    /// that somebody could read. A file takes the line as it came.
+    pub(crate) fn write_line(
+        &self,
+        record: impl FnOnce() -> Record,
+        line: &[u8],
+        deadline: Instant,
+    ) -> bool {
+        match self.publish(Source::Collector, &record()) {
+            Ok(()) => true,
+            Err(refused) => self.write_to_file(Source::Collector, refused.as_ref(), line, deadline),
+        }
+    }
+
+    /// The error is what Windows said, if there is a publisher to ask.
+    fn publish(&self, source: Source, record: &Record) -> Result<(), Option<io::Error>> {
+        let publisher = self.publisher.as_ref().ok_or(None)?;
+        publisher.write(&Event::new(source, record)).map_err(Some)
     }
 
     /// A new file starts with the reason, if Windows `refused` a line: nobody else says it.
@@ -147,7 +163,7 @@ impl Connection {
         &self,
         source: Source,
         refused: Option<&io::Error>,
-        record: &Record,
+        text: &[u8],
         deadline: Instant,
     ) -> bool {
         let (Some(directory), Some(file)) = (&self.directory, self.files.get(source as usize))
@@ -170,8 +186,7 @@ impl Connection {
             }
             *file = Some(new);
         }
-        file.as_ref()
-            .is_some_and(|file| file.write(&line(record), deadline))
+        file.as_ref().is_some_and(|file| file.write(text, deadline))
     }
 
     fn reason(&self, source: Source, refused: &io::Error) -> Vec<u8> {

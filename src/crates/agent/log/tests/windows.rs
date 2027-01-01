@@ -15,6 +15,8 @@ use nd_log::Settings;
 const CASE: &str = "ND_LOG_TEST_WINDOWS";
 const DIR: &str = "ND_LOG_TEST_DIR";
 const LINES: usize = 3000;
+/// About all that the queue of the logger has room for.
+const BURST: u64 = 5000;
 const CHANNELS: [(&str, &str); 5] = [
     ("daemon", "Daemon"),
     ("collector", "Collectors"),
@@ -35,11 +37,21 @@ fn child() {
         return;
     };
     let logger = logger();
-    let mut s = settings(Path::new(&dir), "");
+    let mut s = match case.as_str() {
+        "burst" => Settings::defaults(&dir, false, None),
+        _ => settings(Path::new(&dir), ""),
+    };
     s.flood_logs = 0;
     logger.configure(&s);
     logger.start_writers().unwrap();
     logger.install().unwrap();
+    if case == "burst" {
+        for n in 0..BURST {
+            tracing::info!(source = "aclk", "burst n{n}");
+        }
+        assert!(nd_log::flush());
+        return;
+    }
     for n in 0..LINES {
         tracing::info!("n{n}");
     }
@@ -106,6 +118,9 @@ fn without_the_event_log_the_lines_are_in_files() {
         let why = log.iter().any(|line| line.contains("is not registered"));
         assert_eq!(why, source == "daemon", "{log:?}");
     }
+    // the line of a plugin is there as it came, not as the message of another line
+    let log = lines(dir.path().join("collector.log"));
+    assert_eq!(log.last().unwrap(), "level=info msg=plugin", "{log:?}");
     // plugins write to the daemon, and do not look for the event log themselves
     let env = logger.child_env();
     assert!(env.contains(&("NETDATA_LOG_METHOD", "stderr".to_owned())));
@@ -129,10 +144,13 @@ fn without_the_event_log_the_lines_are_in_files() {
 fn events(channel: &str) -> String {
     let out = Command::new("wevtutil")
         .args(["qe", &format!("Netdata/{channel}"), "/rd:true", "/c:20"])
-        .arg("/f:RenderedXml")
+        // in the code page of a console, which is the default, letters beyond it are lost
+        .args(["/f:RenderedXml", "/uni:true"])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    let units = out.stdout.as_chunks().0.iter();
+    let units: Vec<_> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
+    String::from_utf16_lossy(&units)
 }
 
 #[test]
@@ -188,4 +206,46 @@ fn each_channel_has_its_events() {
     let log = lines(dir.path().join("access.log"));
     assert_eq!(log.len(), 2, "{log:?}");
     assert!(log[0].contains("did not take"), "{}", log[0]);
+}
+
+/// The number that the event log has given to the newest event of a channel, and its XML.
+fn newest(channel: &str) -> (u64, String) {
+    let out = Command::new("wevtutil")
+        .args(["qe", &format!("Netdata/{channel}"), "/rd:true", "/c:1"])
+        .arg("/f:xml")
+        .output()
+        .unwrap();
+    let event = String::from_utf8_lossy(&out.stdout).into_owned();
+    let number = event
+        .split_once("<EventRecordID>")
+        .and_then(|(_, rest)| rest.split_once('<'))
+        .map_or(0, |(number, _)| number.parse().unwrap());
+    (number, event)
+}
+
+/// A channel keeps only some hundreds of events, but numbers all that it has taken: so the numbers count them. Only a
+/// daemon that is claimed logs to the channel of the Cloud connection, so nothing else writes there meanwhile.
+#[test]
+fn a_burst_loses_no_event() {
+    if !is_registered() {
+        println!("not tested: the publisher is not registered");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (before, _) = newest("Aclk");
+    let out = run("burst", dir.path());
+    assert!(out.status.success(), "{out:?}");
+    let start = Instant::now();
+    let (after, last) = loop {
+        let (number, event) = newest("Aclk");
+        if number >= before + BURST || start.elapsed() > Duration::from_secs(60) {
+            break (number, event);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    println!("{} events of {BURST} lines", after - before);
+    assert_eq!(after - before, BURST);
+    assert!(last.contains(&format!("burst n{}", BURST - 1)), "{last}");
+    // neither a line that the event log did not take, nor one that found no room in the queue
+    assert!(dir.path().read_dir().unwrap().next().is_none());
 }

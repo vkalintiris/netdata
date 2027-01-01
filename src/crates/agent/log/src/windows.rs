@@ -22,6 +22,3 @@ pub(crate) const DEFAULT_OUTPUT: Option<&str> = Some("etw");
 
 /// What the numbers of errors are called in logfmt and JSON, and in the journal.
 pub(crate) const ERROR_NAMES: (&str, &str) = ("winerror", "WINERROR");
-
-/// Whether a service takes the finished lines of plugins. A service of Windows has no stderr that somebody could read.
-pub(crate) const SERVICE_TAKES_LINES: bool = true;

@@ -110,6 +110,17 @@ impl Connection {
         }
     }
 
+    /// For a finished line of a plugin, of which `record` makes a record. No service takes one here: it goes to stderr,
+    /// which is the journal or a log already.
+    pub(crate) fn write_line(
+        &self,
+        _record: impl FnOnce() -> Record,
+        _line: &[u8],
+        _deadline: Instant,
+    ) -> bool {
+        false
+    }
+
     /// The variable that leads plugins to the same place.
     pub(crate) fn variable(&self) -> Option<(&'static str, String)> {
         match self {

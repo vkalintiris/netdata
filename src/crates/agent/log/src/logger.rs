@@ -275,7 +275,8 @@ impl Logger {
     }
 
     /// Adds a finished line, newline included, to the collector log, or to stderr when that is no file: for plugins
-    /// that format their own lines. The event log of Windows takes it as the message of an event.
+    /// that format their own lines. The event log of Windows takes it as the message of an event; without it, a file takes
+    /// the line as it came.
     pub fn collector_line(&self, line: Vec<u8>) {
         let state = self.state();
         match self.0.queues.get() {
@@ -551,7 +552,7 @@ impl Logger {
     }
 
     /// A finished line of a plugin as the message of a record, which has the level that the line says.
-    fn record_of(&self, line: &[u8]) -> (Priority, Record) {
+    fn record_of(&self, line: &[u8]) -> Record {
         let line = String::from_utf8_lossy(line.trim_ascii_end());
         let priority = line
             .split(' ')
@@ -562,16 +563,17 @@ impl Logger {
         record.number(Field::Level, priority.number().into());
         record.text(Field::InvocationId, self.0.invocation_id.as_str());
         record.text(Field::Msg, line);
-        (priority, record)
+        record
     }
 
     fn write_raw(&self, state: &State, line: &[u8]) -> bool {
         let deadline = Instant::now() + STALL;
         match state.sink(Source::Collector) {
             Sink::File(file) => file.write(line, deadline),
-            Sink::Service(_) if system::SERVICE_TAKES_LINES => {
-                let (priority, record) = self.record_of(line);
-                self.write(state, Source::Collector, priority, &record, deadline)
+            Sink::Service(connection)
+                if connection.write_line(|| self.record_of(line), line, deadline) =>
+            {
+                true
             }
             _ => system::write_stderr(&self.0.stderr, line, deadline),
         }

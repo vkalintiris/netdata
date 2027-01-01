@@ -17,9 +17,6 @@ pub(crate) const DEFAULT_OUTPUT: Option<&str> = None;
 /// What the numbers of errors are called in logfmt and JSON, and in the journal.
 pub(crate) const ERROR_NAMES: (&str, &str) = ("errno", "ERRNO");
 
-/// Whether a service takes the finished lines of plugins. Here they go to stderr, which is the journal or a log already.
-pub(crate) const SERVICE_TAKES_LINES: bool = false;
-
 /// Where everything goes before netdata.conf is read.
 pub(crate) fn early_service() -> Option<Service> {
     None
