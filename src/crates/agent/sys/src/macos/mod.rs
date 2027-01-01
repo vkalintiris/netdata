@@ -39,6 +39,7 @@ mod volfs;
 pub use crate::unix::bsd::{
     files::{allow_all_to_connect, reopen_terminal},
     machine::{check_host_prefix, is_null_device},
+    mounts,
     process::{has_rights_of_its_file, oom_score, set_oom_score},
     sysctl,
 };

@@ -6,6 +6,7 @@
 mod interfaces;
 mod load;
 mod memory;
+mod mounts;
 mod power;
 mod processor;
 mod protocols;
@@ -31,6 +32,7 @@ pub const ALL: &[ModuleDef] = &[
     // power sources
     power::MODULE,
     // mounts, disks and their hardware
+    mounts::MODULE,
     // interfaces
     interfaces::MODULE,
     // graphics and sensors

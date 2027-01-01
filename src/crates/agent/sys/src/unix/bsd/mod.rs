@@ -4,5 +4,6 @@
 pub(crate) mod files;
 pub(crate) mod load;
 pub(crate) mod machine;
+pub mod mounts;
 pub(crate) mod process;
 pub mod sysctl;
