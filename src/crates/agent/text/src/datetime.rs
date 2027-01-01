@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dates: RFC 3339, ISO 8601, the HTTP form of RFC 7231, and the fixed forms of the data exports.
 //!
-//! Local time follows `TZ` and the system zone database, as in the C daemon.
+//! Local time follows `TZ` and the system zone database, on Windows the zone of the computer, as in the C daemon.
 
 use crate::cstr::{at, skip_spaces, until_nul};
 use crate::localtime::{Tm, days_from_civil, local, utc};

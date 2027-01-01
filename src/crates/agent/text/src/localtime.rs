@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Broken-down time. UTC is computed here; local time comes from `chrono`, which reads `TZ` and the zone database as
-//! libc does.
+//! libc does, and on Windows takes the zone of the computer.
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 
@@ -58,8 +58,8 @@ pub(crate) fn utc(t: i64) -> Option<Tm> {
     })
 }
 
-/// Local time in the zone of `TZ`, or of `/etc/localtime` when it is not set; UTC when neither can be read. `None`
-/// for a time beyond the years of the calendar.
+/// Local time. Unix: in the zone of `TZ`, or of `/etc/localtime` when it is not set; UTC when neither can be read.
+/// `None` for a time beyond the years of the calendar.
 pub(crate) fn local(t: i64) -> Option<Tm> {
     let time = DateTime::from_timestamp(t, 0)?.with_timezone(&Local);
 

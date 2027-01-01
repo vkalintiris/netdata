@@ -65,6 +65,7 @@ fn parsing_skips_spaces_before_numbers() {
 
 /// Expected values from `rfc3339_datetime_ut()` of the C build. `TZ` holds for a whole
 /// process, so the test runs itself again for each POSIX zone string, which needs no zone database.
+#[cfg(unix)] // Windows takes the zone of the computer, whatever `TZ` says
 #[test]
 fn local_time() {
     const CHILD: &str = "ND_TEXT_TZ_TEST";
