@@ -15,7 +15,10 @@
 #                  configure for the prefix /usr/local/netdata, `DESTDIR=stage cmake --install build`,
 #                  `tar -C stage --no-xattrs --no-mac-metadata -cf TREE.tar usr/local/netdata` (with no
 #                  directory above it: its rights would go to the one of the system). Ends with a running agent.
-#   after-reboot   After a restart of the machine that followed `run` or `build`.
+#   switch C.tar RUST.tar
+#                  From the C agent to the Rust one, an update with netdata-updater.sh, and back to C, with archives made in
+#                  the same way instead of builds. Ends with a running C agent.
+#   after-reboot   After a restart of the machine that followed `run`, `switch` or `build`.
 #   remove         The uninstaller.
 #
 # On a machine with the tools of packaging/installer/methods/macos.md, Go and Rust:
@@ -422,6 +425,8 @@ install_tree() {
     printf '#!/bin/sh\n[ "$1" != --version ] || echo "cmake version 0 (none, a built tree is installed)"\n' > "$tools/cmake"
     printf '#!/bin/sh\ncase "$*" in --version) echo 0 ;; *install) exec tar --no-same-owner -xpf "$NETDATA_TEST_TREE" -C / ;; esac\n' > "$tools/ninja"
     printf '#!/bin/sh\nexit 1\n' > "$tools/pkg-config"
+    # The updater installs the Rust agent only where it can build it.
+    printf '#!/bin/sh\necho "${0##*/} 1.99.0 (none, a built tree is installed)"\n' | tee "$tools/cargo" > "$tools/rustc"
     }
     chmod 0755 "$tools"/*
     (cd "$SOURCE" && run env PATH="$tools:$PATH" TMPDIR="$STATE/tmp" NETDATA_BUILD_DIR="$STATE/no-build/" \
@@ -452,6 +457,13 @@ make_release() {
 
 update() {
     run env MAKEOPTS="-j${JOBS:-2}" CARGO_BUILD_JOBS="${JOBS:-2}" NETDATA_RUST_LTO=Off \
+        "$PREFIX/usr/libexec/netdata/netdata-updater.sh" --not-running-from-cron --non-interactive --offline-install-source "$STATE/release"
+}
+
+# The updater, with the same programs in place of a build.
+update_tree() {
+    make_release || return 1
+    run env PATH="$STATE/tools:$PATH" NETDATA_TEST_TREE="$tree" NETDATA_BUILD_DIR="$STATE/no-build/" \
         "$PREFIX/usr/libexec/netdata/netdata-updater.sh" --not-running-from-cron --non-interactive --offline-install-source "$STATE/release"
 }
 
@@ -517,6 +529,48 @@ phase_after_reboot() {
     nothing "no crash reports" "$(new_reports)"
 }
 
+# change_to C|Rust STAGE COMMAND...: installs over the running agent, and sees that all is kept and runs.
+change_to() {
+    local kind=$1
+    stage=$2
+    shift 2
+    "$@"
+    check "the installer ends well" "exit code $?" [ $? -eq 0 ]
+    same "the agent" "$kind" "$(agent_kind)"
+    check_files
+    check_service
+    check_kept
+    remember
+    check_remembered
+}
+
+phase_switch() {
+    local before c=$1 rust=$2
+    stage='C installed'
+    nothing "no Netdata before" "$(ls -d "$PREFIX" "$PLIST" 2> /dev/null)"
+    write_configuration
+    reports_seen
+    tree=$c
+    install_tree
+    check "the installer ends well" "exit code $?" [ $? -eq 0 ]
+    same "the agent" C "$(agent_kind)"
+    check_files
+    check_service
+    remember
+    check_remembered
+
+    tree=$rust
+    change_to Rust 'C to Rust' install_tree
+    check_metrics
+    before=$(inode "$PREFIX/usr/sbin/netdata")
+    change_to Rust 'update of Rust' update_tree
+    check "the program is new" "the same inode" [ "$before" != "$(inode "$PREFIX/usr/sbin/netdata")" ]
+    tree=$c
+    change_to C 'Rust to C' install_tree
+    nothing "no crash reports" "$(new_reports)"
+    before_reboot
+}
+
 phase_remove() {
     stage=remove
     check_removed
@@ -580,17 +634,26 @@ phase_build() {
 [ -x "$SOURCE/netdata-installer.sh" ] || die "no source tree around this script"
 umask 022
 
+# The full path of an archive, if it is one of a built tree.
+archive() {
+    { [ -n "$1" ] && [ -f "$1" ]; } || die "needs the archive of a built tree"
+    [ "$(tar -tf "$1" 2> /dev/null | head -n 1)" = usr/local/netdata/ ] || die "$1 must hold usr/local/netdata and nothing above it"
+    printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"
+}
+
 tree=
 case "${2:-}" in
     run)
-        { [ -n "${3:-}" ] && [ -f "$3" ]; } || die "run needs the archive of a built tree"
-        [ "$(tar -tf "$3" 2> /dev/null | head -n 1)" = usr/local/netdata/ ] || die "$3 must hold usr/local/netdata and nothing above it"
-        tree=$(cd "$(dirname "$3")" && pwd -P)/$(basename "$3")
+        tree=$(archive "${3:-}") || exit 2
         phase_run
+        ;;
+    switch)
+        c=$(archive "${3:-}") && rust=$(archive "${4:-}") || exit 2
+        phase_switch "$c" "$rust"
         ;;
     after-reboot) phase_after_reboot ;;
     remove) phase_remove ;;
     build) phase_build ;;
-    *) die "phases: run TREE.tar, after-reboot, remove, build" ;;
+    *) die "phases: run TREE.tar, switch C.tar RUST.tar, after-reboot, remove, build" ;;
 esac
 finish
