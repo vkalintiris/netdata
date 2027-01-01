@@ -46,7 +46,7 @@ pub(crate) struct StreamInfo {
     pub ingest_status: IngestStatus,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProbeError {
     Connect(ConnectError),
     /// It answered, but does not know the host or this request. It may still take the host.

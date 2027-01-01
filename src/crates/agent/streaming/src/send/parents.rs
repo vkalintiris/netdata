@@ -537,7 +537,7 @@ impl Parent {
             ConnectError::Resolve => (HandshakeReason::CANT_RESOLVE_HOSTNAME, 30, 60, 30),
             ConnectError::NoHost => (HandshakeReason::NO_HOST_IN_DESTINATION, 30, 60, 30),
             ConnectError::Timeout => (HandshakeReason::CONNECT_TIMEOUT, 300, timeout_max, 300),
-            ConnectError::Certificate => (HandshakeReason::INVALID_CERTIFICATE, 300, 600, 300),
+            ConnectError::Certificate(_) => (HandshakeReason::INVALID_CERTIFICATE, 300, 600, 300),
             ConnectError::Tls => (HandshakeReason::SSL_ERROR, 60, 180, 60),
             ConnectError::Other => (HandshakeReason::INTERNAL_ERROR, 30, 60, 0),
         };
@@ -648,8 +648,8 @@ mod tests {
         };
         let place = place(false, false);
         for _ in 0..50 {
-            assert!(parents.answered(0, Err(silent), &place, &known));
-            assert!(parents.answered(1, Err(no_info), &place, &known));
+            assert!(parents.answered(0, Err(silent.clone()), &place, &known));
+            assert!(parents.answered(1, Err(no_info.clone()), &place, &known));
             assert!(parents.answered(2, Ok(info(1000)), &place, &known));
             assert_eq!(parents.rank(), [2, 1, 0]);
         }
@@ -755,7 +755,7 @@ mod tests {
             }
         }
         assert!(wait(&a) > 15.0, "{}", wait(&a));
-        a.connect_failed(0, ConnectError::Certificate, &known);
+        a.connect_failed(0, ConnectError::Certificate("old".into()), &known);
         assert!((299.0..=600.0).contains(&wait(&a)));
         // after some minutes it is away like any other
         a.list[0].restarting = Some((Instant::now(), 15));

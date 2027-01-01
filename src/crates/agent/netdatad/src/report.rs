@@ -64,14 +64,13 @@ fn post(url: &str, body: Vec<u8>) -> bool {
     else {
         return false;
     };
+    let Ok(tls) = nd_cloud::tls_to_system() else {
+        return false;
+    };
     let request = async {
-        let mut client = reqwest::Client::builder();
-        // as every other TLS client: a static build trusts the directory of its OpenSSL too (decision 27)
-        let certificates = nd_cloud::system_certificates();
-        if !certificates.is_empty() {
-            client = client.tls_certs_only(certificates);
-        }
-        let response = client
+        let response = reqwest::Client::builder()
+            // as every other TLS client: a static build trusts the directory of its OpenSSL too (decision 27)
+            .tls_backend_preconfigured(tls)
             .build()?
             .post(url)
             .header("Content-Type", "application/json")

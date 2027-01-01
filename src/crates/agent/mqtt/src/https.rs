@@ -113,7 +113,7 @@ pub async fn request(request: &Request<'_>, ipv4_only: &mut bool) -> Result<Resp
     {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
-            return Err(match tls::certificate_error(&error) {
+            return Err(match nd_tls::why_refused(&error) {
                 Some(reason) => {
                     tracing::error!(
                         "ACLK: TLS certificate verification failed for host '{}': {reason}",

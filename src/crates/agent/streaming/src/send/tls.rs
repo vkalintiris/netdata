@@ -5,10 +5,7 @@
 use std::{path::Path, sync::Arc};
 
 use nd_tls::{Chain, Rule, Shown};
-use rustls::{
-    CertificateError, ClientConfig,
-    pki_types::{CertificateDer, pem::PemObject},
-};
+use rustls::{CertificateError, ClientConfig, pki_types::CertificateDer};
 
 /// `[stream]` of `stream.conf`.
 #[derive(Clone, Debug, Default)]
@@ -35,7 +32,7 @@ pub(crate) fn load(trust: &Trust) -> Result<Arc<ClientConfig>, rustls::Error> {
     };
     let rule = Believed {
         verify: trust.verify,
-        chain: Chain::to(&trusted),
+        chain: Chain::to_system(&trusted),
         trusted,
     };
     let mut config = nd_tls::client(rule)?.with_no_client_auth();
@@ -44,55 +41,98 @@ pub(crate) fn load(trust: &Trust) -> Result<Arc<ClientConfig>, rustls::Error> {
 }
 
 fn trusted(trust: &Trust) -> Vec<CertificateDer<'static>> {
+    let file = trust.ca_file.as_deref().map(|path| {
+        let found = nd_tls::certificates_of(Path::new(path));
+        ("CAfile", path, found)
+    });
+    let directory = trust.ca_path.as_deref().map(|path| {
+        let found = nd_tls::certificates_in(Path::new(path));
+        ("CApath", path, found)
+    });
     let mut all = nd_tls::system_roots();
-    if let Some(file) = &trust.ca_file {
-        add_file(&mut all, Path::new(file));
-    }
-    if let Some(path) = &trust.ca_path {
-        match std::fs::read_dir(path) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    if entry.path().is_file() {
-                        add_file(&mut all, &entry.path());
-                    }
-                }
+    for (option, path, found) in file.into_iter().chain(directory) {
+        match found {
+            Ok(found) if found.is_empty() => {
+                tracing::error!("there is no certificate in the {option} '{path}'");
             }
-            Err(error) => tracing::error!("cannot read the CApath '{path}': {error}"),
+            Ok(found) => all.extend(found),
+            Err(error) => tracing::error!("cannot read the {option} '{path}': {error}"),
         }
     }
     all
 }
 
-fn add_file(all: &mut Vec<CertificateDer<'static>>, path: &Path) {
-    match CertificateDer::pem_file_iter(path) {
-        Ok(certificates) => all.extend(certificates.flatten()),
-        Err(error) => tracing::error!("cannot read certificates of '{}': {error}", path.display()),
-    }
-}
-
 impl Rule for Believed {
     fn check(&self, shown: &Shown<'_>) -> Result<(), rustls::Error> {
-        // OpenSSL accepts a trusted certificate that signed itself as that of the server. Here it must be asked for,
-        // because webpki refuses it when it may also sign others.
-        if !self.verify || self.trusted.iter().any(|known| known == shown.certificate) {
+        if !self.verify {
             return Ok(());
         }
-        let Some(chain) = &self.chain else {
-            return Err(CertificateError::UnknownIssuer.into());
+        let Err(error) = self.chain.check(shown) else {
+            return Ok(());
         };
-        match chain.check(shown) {
+        match &error {
             // the name is checked last, so everything else is good
-            Err(rustls::Error::InvalidCertificate(
+            rustls::Error::InvalidCertificate(
                 CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
-            )) => Ok(()),
-            verdict => verdict,
+            ) => Ok(()),
+            rustls::Error::InvalidCertificate(
+                CertificateError::Expired
+                | CertificateError::ExpiredContext { .. }
+                | CertificateError::NotValidYet
+                | CertificateError::NotValidYetContext { .. },
+            ) => Err(error),
+            // OpenSSL accepts a trusted certificate that signed itself as that of the server. Here it must be asked for,
+            // because webpki refuses it when it may also sign others.
+            _ if self.trusted.iter().any(|known| known == shown.certificate) => Ok(()),
+            _ => Err(error),
         }
     }
 }
 
-pub(crate) fn is_certificate_error(error: &std::io::Error) -> bool {
-    error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, date_time_ymd};
+    use rustls::pki_types::{ServerName, UnixTime};
+
+    use super::*;
+
+    /// What a parent that shows this certificate hears from a child that trusts it.
+    fn verdict(years: (i32, i32), is_ca: bool) -> Result<(), rustls::Error> {
+        let mut params = CertificateParams::new(["parent.test".to_string()]).unwrap();
+        params.not_before = date_time_ymd(years.0, 1, 1);
+        params.not_after = date_time_ymd(years.1, 1, 1);
+        if is_ca {
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        }
+        let key = KeyPair::generate().unwrap();
+        let certificate = params.self_signed(&key).unwrap();
+        let trusted = vec![certificate.der().clone()];
+        let rule = Believed {
+            verify: true,
+            chain: Chain::to(&trusted),
+            trusted,
+        };
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        rule.check(&Shown {
+            certificate: certificate.der(),
+            intermediates: &[],
+            name: &ServerName::try_from("192.0.2.1").unwrap(),
+            ocsp_response: &[],
+            now: UnixTime::since_unix_epoch(since.unwrap()),
+        })
+    }
+
+    #[test]
+    fn a_trusted_certificate_that_signed_itself_is_good_until_it_expires() {
+        for is_ca in [false, true] {
+            assert_eq!(verdict((2020, 2100), is_ca), Ok(()));
+            for years in [(2020, 2021), (2100, 2101)] {
+                let error = std::io::Error::other(verdict(years, is_ca).unwrap_err());
+                let reason = nd_tls::why_refused(&error).unwrap();
+                assert!(reason.contains(" days"), "{reason}");
+            }
+        }
+    }
 }

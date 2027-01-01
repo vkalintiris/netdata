@@ -225,12 +225,14 @@ async fn claim_conf_then_the_environment_then_the_token_file() {
     let mut fake = FakeCloud::start().await;
     let url = fake.url();
 
-    // claim.conf
+    // claim.conf, here as Notepad of Windows writes it
     let by_file = daemon(&fake, |_| {});
     put(
         &by_file,
         "etc/claim.conf",
-        &format!("[global]\n url = {url}\n token = from-file\n rooms = r1\n proxy = none\n"),
+        &format!(
+            "\u{feff}[global]\r\n url = {url}\r\n token = from-file\r\n rooms = r1\r\n proxy = none\r\n"
+        ),
     );
     assert!(by_file.cloud.load_claiming_state().await);
     let (_, body) = claim_request(&mut fake).await;
@@ -262,7 +264,7 @@ async fn claim_conf_then_the_environment_then_the_token_file() {
         "lib/cloud.d/cloud.conf",
         &format!("[global]\n cloud base url = {url}\n proxy = none\n"),
     );
-    put(&by_token, "lib/cloud.d/token", "from-token\n");
+    put(&by_token, "lib/cloud.d/token", "\u{feff}from-token\r\n");
     put(&by_token, "lib/cloud.d/rooms", "r2,r3\n");
     let by_token = Daemon {
         cloud: Cloud::new(
@@ -278,9 +280,10 @@ async fn claim_conf_then_the_environment_then_the_token_file() {
         ..by_token
     };
     assert!(by_token.cloud.load_claiming_state().await);
+    let (_, body) = claim_request(&mut fake).await;
     assert_eq!(
-        claim_request(&mut fake).await.1["rooms"],
-        json!(["r2", "r3"])
+        (&body["token"], &body["rooms"]),
+        (&json!("from-token"), &json!(["r2", "r3"]))
     );
     assert_eq!(read(&by_token, "token"), "");
     assert_eq!(read(&by_token, "rooms"), "");

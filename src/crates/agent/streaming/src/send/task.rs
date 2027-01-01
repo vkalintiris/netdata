@@ -59,8 +59,10 @@ pub(crate) fn spawn(stream: Arc<HostStream>, run: Arc<Run>) {
         .host
         .upgrade()
         .map(|host| host.info().hostname.clone());
-    // as a span, so that every line of the task has the id the journal is searched by
+    // as a span, so that every line of the task has the id the journal is searched by. Not inside that of the collector whose
+    // chart may have started this
     let span = tracing::info_span!(
+        parent: None,
         "stream",
         msg_id = msgid::STREAMING_TO_PARENT,
         node = node.as_deref().unwrap_or_default()

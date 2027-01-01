@@ -206,7 +206,9 @@ mod tests {
     #[tokio::test]
     async fn unresolvable_host() {
         let mut ipv4_only = false;
-        let error = connect("", 1, Duration::from_secs(1), &mut ipv4_only).await;
+        // too long for a name, so nobody is asked; an empty one is this computer on Windows
+        let name = "a".repeat(300);
+        let error = connect(&name, 1, Duration::from_secs(5), &mut ipv4_only).await;
         assert_eq!(error.err(), Some(SocketError::CannotResolveHostname));
     }
 }

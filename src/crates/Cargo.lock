@@ -4051,7 +4051,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4102,10 +4101,12 @@ dependencies = [
 name = "nd-tls"
 version = "0.1.3"
 dependencies = [
+ "nd-sys",
  "openssl-probe",
  "rcgen",
  "rustls",
  "rustls-native-certs",
+ "rustls-platform-verifier",
  "tempfile",
  "tracing",
 ]

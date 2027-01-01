@@ -113,9 +113,10 @@ the certificate must be in PEM or DER format with a `.crt` extension.
 
 :::note
 
-With the [Rust daemon and plugins](/packaging/windows/WINDOWS_INSTALLER.md#the-rust-daemon-and-plugins), the daemon's own
-connections (Netdata Cloud, claiming, streaming) also trust the Windows certificate store. A certificate in `Local Computer` >
-`Trusted Root Certification Authorities` is enough for them: add it and restart the Agent. The steps below work too.
+With the [Rust daemon and plugins](/packaging/windows/WINDOWS_INSTALLER.md#the-rust-daemon-and-plugins), the steps below are
+not necessary, and there is no MSYS2 environment to run them in. The daemon trusts what Windows trusts: add the certificate to
+`Local Computer` > `Trusted Root Certification Authorities` and restart the Agent. Certificates that you already put into
+`C:\Program Files\Netdata\etc\pki\ca-trust\source\anchors` stay there and are trusted too.
 
 :::
 

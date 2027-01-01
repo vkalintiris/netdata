@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use rustls::{
-    ClientConfig, ConfigBuilder, DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
+    CertificateError, ClientConfig, ConfigBuilder, DigitallySignedStruct, Error, RootCertStore,
+    SignatureScheme,
     client::{
         WantsClientCert, WebPkiServerVerifier,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -26,7 +27,7 @@ mod windows;
 #[cfg(windows)]
 use windows as system;
 
-pub use roots::system_roots;
+pub use roots::{certificates_in, certificates_of, system_roots};
 
 /// The cryptography of every TLS connection of the agent, of clients and servers.
 // rustls calls it deprecated for lack of post-quantum algorithms
@@ -61,7 +62,11 @@ impl Rule for Anyone {
 
 /// The usual rule: a chain to a trusted certificate, valid now, for the name of the server. The name is checked last.
 #[derive(Debug)]
-pub struct Chain(Arc<WebPkiServerVerifier>);
+pub struct Chain {
+    roots: Arc<WebPkiServerVerifier>,
+    /// Windows trusts authorities that are not in its store yet.
+    asks_system: bool,
+}
 
 impl Chain {
     /// None without any usable certificate.
@@ -71,21 +76,45 @@ impl Chain {
         WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
             .build()
             .ok()
-            .map(Self)
+            .map(|roots| Self {
+                roots,
+                asks_system: false,
+            })
+    }
+
+    /// The same for [`system_roots`], to which others may have been added, and for what else the system trusts.
+    pub fn to_system(trusted: &[CertificateDer<'static>]) -> Option<Self> {
+        Self::to(trusted).map(|chain| Self {
+            asks_system: true,
+            ..chain
+        })
     }
 }
 
 impl Rule for Chain {
     fn check(&self, shown: &Shown<'_>) -> Result<(), Error> {
-        self.0
-            .verify_server_cert(
-                shown.certificate,
-                shown.intermediates,
-                shown.name,
-                shown.ocsp_response,
-                shown.now,
-            )
-            .map(drop)
+        let verdict = self.roots.verify_server_cert(
+            shown.certificate,
+            shown.intermediates,
+            shown.name,
+            shown.ocsp_response,
+            shown.now,
+        );
+        match verdict {
+            Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)) if self.asks_system => {
+                system::ask(shown)
+            }
+            verdict => verdict.map(drop),
+        }
+    }
+}
+
+/// Without any usable certificate nobody is believed.
+impl Rule for Option<Chain> {
+    fn check(&self, shown: &Shown<'_>) -> Result<(), Error> {
+        self.as_ref()
+            .ok_or_else(|| CertificateError::UnknownIssuer.into())
+            .and_then(|chain| chain.check(shown))
     }
 }
 
@@ -100,6 +129,29 @@ pub fn client(rule: impl Rule) -> Result<ConfigBuilder<ClientConfig, WantsClient
         .with_safe_default_protocol_versions()?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier)))
+}
+
+/// Why a client did not accept the certificate of a server, in words for users. None when the handshake failed for another
+/// reason.
+pub fn why_refused(handshake: &std::io::Error) -> Option<String> {
+    let error = handshake.get_ref()?.downcast_ref::<Error>()?;
+    let Error::InvalidCertificate(reason) = error else {
+        return None;
+    };
+    let days = |from: UnixTime, to: UnixTime| to.as_secs().saturating_sub(from.as_secs()) / 86_400;
+    Some(match reason {
+        CertificateError::UnknownIssuer => {
+            "it is not from an authority that this computer trusts".into()
+        }
+        CertificateError::ExpiredContext { time, not_after } => {
+            format!("it expired {} days ago", days(*not_after, *time))
+        }
+        CertificateError::NotValidYetContext { time, not_before } => format!(
+            "it becomes valid in {} days, if the clock of this computer is right",
+            days(*time, *not_before)
+        ),
+        other => other.to_string(),
+    })
 }
 
 #[derive(Debug)]

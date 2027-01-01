@@ -41,15 +41,18 @@ pub struct Config(pub(crate) Arc<ClientConfig>);
 
 impl Config {
     pub fn new(verification: Verification, roots: Roots) -> Result<Self, ConfigError> {
-        let trusted = match roots {
-            Roots::System => system_roots(),
-            Roots::Custom(certs) => certs,
+        // without a usable root, only the exceptions below can accept a certificate
+        let (chain, trusted) = match roots {
+            Roots::System => {
+                let trusted = system_roots();
+                (Chain::to_system(&trusted), trusted)
+            }
+            Roots::Custom(certs) => (Chain::to(&certs), certs),
         };
 
         let rule = Believed {
             verification,
-            // no usable root: only the exceptions below can accept a certificate
-            chain: Chain::to(&trusted),
+            chain,
             trusted,
         };
         let config = nd_tls::client(rule)?.with_no_client_auth();
@@ -77,11 +80,7 @@ fn self_signed_and_current(cert: &CertificateDer<'_>, now: UnixTime) -> Option<(
 
 impl Rule for Believed {
     fn check(&self, shown: &Shown<'_>) -> Result<(), rustls::Error> {
-        let result = match &self.chain {
-            Some(chain) => chain.check(shown),
-            None => Err(CertificateError::UnknownIssuer.into()),
-        };
-        let Err(error) = result else {
+        let Err(error) = self.chain.check(shown) else {
             return Ok(());
         };
 
@@ -115,13 +114,5 @@ impl Rule for Believed {
         }
 
         Err(error)
-    }
-}
-
-/// The certificate verification failure inside a handshake error, if that is what failed.
-pub(crate) fn certificate_error(error: &std::io::Error) -> Option<String> {
-    match error.get_ref()?.downcast_ref::<rustls::Error>()? {
-        rustls::Error::InvalidCertificate(reason) => Some(format!("{reason:?}")),
-        _ => None,
     }
 }

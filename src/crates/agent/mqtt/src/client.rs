@@ -285,7 +285,7 @@ impl Client {
                 .connect(name, socket)
                 .await
                 .map_err(|error| {
-                    let reason = tls::certificate_error(&error)
+                    let reason = nd_tls::why_refused(&error)
                         .map(|r| format!("TLS certificate verification failed: {r}"))
                         .unwrap_or_else(|| error.to_string());
                     SessionError::Dropped(reason)

@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where Unix keeps the certificates that it trusts; `windows.rs` has the same names.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use rustls::pki_types::CertificateDer;
+use rustls::{CertificateError, Error, pki_types::CertificateDer};
 
-use crate::roots::{load_roots, openssl_dir_locations, system_locations};
+use crate::{Shown, roots::each_once};
 
 /// The `openssldir` of the OpenSSL that C links into its static build, set when a static package is compiled. It is
 /// then the only default: the installer links it to the store of the system, or to the one in the package.
 const OPENSSL_DIR: Option<&str> = option_env!("NETDATA_BUILD_SSL_DIR");
 
-/// [`rustls_native_certs::load_native_certs`] is not it: there, either variable replaces both places.
+/// `SSL_CTX_set_default_verify_paths()`. [`rustls_native_certs::load_native_certs`] is not it: there, either variable
+/// replaces both places.
 pub(crate) fn system_roots() -> Vec<CertificateDer<'static>> {
     let (default_file, default_dirs) = default_locations(OPENSSL_DIR.map(Path::new));
     let (file, dirs) = system_locations(
@@ -37,9 +39,105 @@ fn default_locations(openssl_dir: Option<&Path>) -> (Option<PathBuf>, Vec<PathBu
     }
 }
 
+/// Unix trusts nothing beyond [`system_roots`].
+pub(crate) fn ask(_: &Shown<'_>) -> Result<(), Error> {
+    Err(CertificateError::UnknownIssuer.into())
+}
+
+/// The places of an `openssldir`.
+fn openssl_dir_locations(dir: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+    // OpenSSL says nothing about a place that is not there
+    (
+        Some(dir.join("cert.pem")).filter(|file| file.exists()),
+        Some(dir.join("certs"))
+            .into_iter()
+            .filter(|certs| certs.is_dir())
+            .collect(),
+    )
+}
+
+fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'static>> {
+    let file = file
+        .iter()
+        .map(|f| rustls_native_certs::load_certs_from_paths(Some(f), None));
+    let dirs = dirs
+        .iter()
+        .map(|d| rustls_native_certs::load_certs_from_paths(None, Some(d)));
+    let mut certs = Vec::new();
+    for loaded in file.chain(dirs) {
+        for error in &loaded.errors {
+            tracing::warn!("cannot load a system certificate: {error}");
+        }
+        certs.extend(loaded.certs);
+    }
+    each_once(certs)
+}
+
+/// The certificate file and directories to load: each variable, when set, stands in for its own
+/// default only.
+fn system_locations(
+    file_variable: Option<OsString>,
+    dir_variable: Option<OsString>,
+    default_file: Option<PathBuf>,
+    default_dirs: Vec<PathBuf>,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let file = match file_variable {
+        Some(value) => Some(PathBuf::from(value)).filter(|p| !p.as_os_str().is_empty()),
+        None => default_file,
+    };
+    let dirs = match dir_variable {
+        Some(value) => std::env::split_paths(&value)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect(),
+        None => default_dirs,
+    };
+    (file, dirs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The behaviour of OpenSSL's `X509_STORE_set_default_paths()`.
+    #[test]
+    fn each_variable_replaces_only_its_own_default() {
+        let locations = |file: Option<&str>, dir: Option<&str>| {
+            system_locations(
+                file.map(OsString::from),
+                dir.map(OsString::from),
+                Some("/default.pem".into()),
+                vec!["/default".into()],
+            )
+        };
+        // `:` on Unix, `;` on Windows
+        let joined = std::env::join_paths(["/a", "", "/b"])
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let paths = |dirs: &[&str]| dirs.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let default_file = Some(PathBuf::from("/default.pem"));
+        let own = Some(PathBuf::from("/own.pem"));
+
+        assert_eq!(
+            locations(None, None),
+            (default_file.clone(), paths(&["/default"]))
+        );
+        assert_eq!(
+            locations(Some("/own.pem"), None),
+            (own.clone(), paths(&["/default"]))
+        );
+        assert_eq!(
+            locations(None, Some(&joined)),
+            (default_file.clone(), paths(&["/a", "/b"]))
+        );
+        assert_eq!(
+            locations(Some("/own.pem"), Some("/a")),
+            (own, paths(&["/a"]))
+        );
+        // set but empty: nothing from that place, the other one stays
+        assert_eq!(locations(None, Some("")), (default_file, paths(&[])));
+        assert_eq!(locations(Some(""), None), (None, paths(&["/default"])));
+    }
 
     #[test]
     fn a_static_build_looks_in_its_openssl_directory() -> Result<(), Box<dyn std::error::Error>> {

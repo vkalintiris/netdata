@@ -44,7 +44,7 @@ pub struct Ends {
     pub peer: SocketAddr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ConnectError {
     #[error("the destination has no host, or its port is not valid")]
     NoHost,
@@ -54,8 +54,9 @@ pub(crate) enum ConnectError {
     Refused,
     #[error("timeout")]
     Timeout,
-    #[error("the certificate is not valid")]
-    Certificate,
+    /// With the reason.
+    #[error("the certificate of the parent is not accepted: {0}")]
+    Certificate(String),
     #[error("the TLS handshake failed")]
     Tls,
     #[error("the connection failed")]
@@ -148,10 +149,9 @@ impl Connector {
         let name = ServerName::try_from(host.to_string()).map_err(|_| ConnectError::NoHost)?;
         let stream = connector.connect(name, stream).await.map_err(|error| {
             tracing::debug!("TLS with '{host}': {error}");
-            if tls::is_certificate_error(&error) {
-                ConnectError::Certificate
-            } else {
-                ConnectError::Tls
+            match nd_tls::why_refused(&error) {
+                Some(reason) => ConnectError::Certificate(reason),
+                None => ConnectError::Tls,
             }
         })?;
         Ok(Connection {
@@ -262,7 +262,6 @@ async fn first_to_answer(addresses: Vec<SocketAddr>) -> Result<TcpStream, Connec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::interface_of;
 
     #[test]
     fn families_alternate() {
@@ -282,7 +281,7 @@ mod tests {
 
     #[test]
     fn loopback_has_an_interface() {
-        assert!(interface_of("127.0.0.1".parse().unwrap()).is_some());
-        assert_eq!(interface_of("192.0.2.77".parse().unwrap()), None);
+        assert!(system::interface_of("127.0.0.1".parse().unwrap()).is_some());
+        assert_eq!(system::interface_of("192.0.2.77".parse().unwrap()), None);
     }
 }

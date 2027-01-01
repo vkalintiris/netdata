@@ -1,45 +1,110 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Where an agent of Windows finds the certificates that it trusts; `unix.rs` has the same names.
+//! What an agent of Windows trusts; `unix.rs` has the same names.
 //!
 //! - The store of Windows, with the authorities that a company hands out to its machines.
-//! - What the agent of C trusts: the OpenSSL directory of an installation, `usr\ssl`. It also has the public
-//!   authorities, which a new Windows adds to its store only when one of its own programs first meets them.
-//! - The directories `anchors` of an installation, where an administrator puts private authorities.
+//! - The directories `anchors` of an installation, where the agent of C had the private authorities of its users.
+//! - What Windows trusts when it is asked. The store of a new computer has few public authorities, and not that of Netdata
+//!   Cloud: Windows fetches one when it has to check a certificate of it.
 
-use rustls::pki_types::CertificateDer;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use crate::roots::{
-    anchors, each_once, install_root, load_roots, openssl_dir_locations, system_locations,
+use rustls::client::danger::ServerCertVerifier;
+use rustls::{CertificateError, Error, pki_types::CertificateDer};
+use rustls_platform_verifier::Verifier;
+
+use crate::{
+    Chain, Rule, Shown,
+    roots::{certificates_in, each_once},
 };
 
 const ANCHORS: [&str; 2] = [
     r"etc\pki\ca-trust\source\anchors",
     r"usr\share\pki\ca-trust-source\anchors",
 ];
+/// With one of them set, what it names stands in for the store.
+const VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
+/// Windows is not asked again so soon about what it refused: without a network the answer takes ten seconds, which a
+/// thread waits for, and every node that is sent to a parent asks.
+const REFUSED_FOR: Duration = Duration::from_secs(900);
 
-/// The variables `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the places that they name.
+static REFUSED: Mutex<Vec<(CertificateDer<'static>, Instant)>> = Mutex::new(Vec::new());
+
 pub(crate) fn system_roots() -> Vec<CertificateDer<'static>> {
-    let program = std::env::current_exe().ok();
-    let root = program.as_deref().and_then(install_root);
-    let (default_file, default_dirs) = root.map_or((None, Vec::new()), |root| {
-        openssl_dir_locations(&root.join(r"usr\ssl"))
-    });
-    let (file, dirs) = system_locations(
-        std::env::var_os("SSL_CERT_FILE"),
-        std::env::var_os("SSL_CERT_DIR"),
-        default_file,
-        default_dirs,
-    );
-    let mut certs = load_roots(file.as_deref(), &dirs);
-
-    // with one of the variables set, this gives what they name, and not the store
+    // it knows the variables
     let store = rustls_native_certs::load_native_certs();
     for error in &store.errors {
         tracing::warn!("cannot load a certificate of the store of Windows: {error}");
     }
-    certs.extend(store.certs);
-    for dir in ANCHORS {
-        certs.extend(root.map_or(Vec::new(), |root| anchors(&root.join(dir))));
+    let mut certs = store.certs;
+    if let Some(root) = nd_sys::windows::install_root().map(Path::new) {
+        for anchors in ANCHORS {
+            // an installation does not need to have it
+            certs.extend(certificates_in(&root.join(anchors)).unwrap_or_default());
+        }
     }
     each_once(certs)
+}
+
+/// What Windows says of a server whose authority [`system_roots`] did not have. It may use the network for the answer.
+pub(crate) fn ask(shown: &Shown<'_>) -> Result<(), Error> {
+    let unknown = Err(CertificateError::UnknownIssuer.into());
+    if VARIABLES
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return unknown;
+    }
+    // locked until the answer, so that others with the same question wait for it
+    let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    refused.retain(|(_, at)| at.elapsed() < REFUSED_FOR);
+    if refused.iter().any(|(known, _)| known == shown.certificate) {
+        return unknown;
+    }
+    let verdict = Verifier::new(crate::provider()).and_then(|windows| {
+        windows.verify_server_cert(
+            shown.certificate,
+            shown.intermediates,
+            shown.name,
+            shown.ocsp_response,
+            shown.now,
+        )
+    });
+    let Err(error) = verdict else {
+        return Ok(());
+    };
+    // An authority that it fetched is in the store now. So this also tells whether only the name is wrong, which some
+    // clients accept.
+    let verdict = Chain::to(&system_roots()).check(shown);
+    if verdict == unknown {
+        tracing::debug!("Windows does not trust the certificate of the server: {error}");
+        refused.push((shown.certificate.clone().into_owned(), Instant::now()));
+    }
+    verdict
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::pki_types::{ServerName, UnixTime};
+
+    use super::*;
+
+    #[test]
+    fn windows_refuses_a_certificate_of_nobody() -> Result<(), Box<dyn std::error::Error>> {
+        let nobody = rcgen::generate_simple_self_signed(["nobody.test".to_string()])?.cert;
+        let shown = Shown {
+            certificate: nobody.der(),
+            intermediates: &[],
+            name: &ServerName::try_from("nobody.test")?,
+            ocsp_response: &[],
+            now: UnixTime::now(),
+        };
+        assert!(ask(&shown).is_err());
+        let begin = Instant::now();
+        assert!(ask(&shown).is_err());
+        // remembered
+        assert!(begin.elapsed() < Duration::from_millis(100));
+        Ok(())
+    }
 }

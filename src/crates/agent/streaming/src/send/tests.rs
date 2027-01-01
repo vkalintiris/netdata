@@ -117,6 +117,27 @@ fn history_then_live() {
     assert!(counters.replication_points_generated >= 3000);
 }
 
+/// We pass on the samples of a child whose clock is ahead of ours.
+#[test]
+fn points_ahead_of_our_clock_are_in_the_history() {
+    let parent = Parent::new();
+    let child = Child::new(conf(&parent.text()));
+    let chart = chart(&child.local, "a", 2);
+    let ahead = wall() + 30;
+    for at in ahead - 200..=ahead {
+        assert!(point(&chart, at));
+    }
+    let state = || child.sender.status(&child.local).map(|status| status.state);
+    eventually("the host is connected", || state() == Some(State::Waiting));
+    // the first point after that defines the chart
+    assert!(point(&chart, ahead + 1));
+    eventually("the chart is live", || state() == Some(State::Running));
+    for at in 2..=4 {
+        assert!(point(&chart, ahead + at));
+    }
+    assert_same(&parent, &[chart]);
+}
+
 /// Several threads collect, charts and dimensions come and go, and the connection is cut again and again.
 /// The parent asks for the history of an obsolete chart too, and its answer may come after the chart is back.
 #[test]

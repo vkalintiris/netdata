@@ -11,7 +11,7 @@ use std::sync::{
 };
 
 use nd_base::{Seconds, StoragePoint};
-use nd_model::{Chart, ChartCollection, Lane};
+use nd_model::{Chart, ChartCollection, Lane, collect::was_set_back};
 use nd_plugin_proto::parent::HistoryRequest;
 use nd_plugin_proto::write::{ReplayEndLine, ReplayFormat, ReplayWriter, SetValue};
 use nd_storage::{Cursor, Priority};
@@ -72,7 +72,7 @@ pub(crate) fn send(
         send_unknown(&chart.id, host, session);
         return;
     };
-    let wall_clock = nd_base::now_s();
+    let wall_clock = clock(chart);
     let mut range = match prepare(chart, asked, wall_clock) {
         HistoryRequest::Range {
             after,
@@ -143,7 +143,8 @@ pub(crate) fn send(
     let collection = chart.lock_collection();
     let mut has_gap = false;
     if has_range {
-        range.before = range.before.max(chart.last_updated().min(nd_base::now_s()));
+        rows.wall_clock = clock(chart);
+        range.before = range.before.max(chart.last_updated().min(rows.wall_clock));
         let mut dimensions = dimensions(chart, session, rows.now - 1, range.before);
         match rows.write(&mut writer, &mut dimensions, range.before) {
             End::Full(before) => {
@@ -172,6 +173,17 @@ pub(crate) fn send(
     }
     drop(known);
     drop(collection);
+}
+
+/// Now, for the answers about this chart. The clock of a child whose samples we pass on may be a little ahead of ours: what
+/// it sent last would be in no answer, and not be sent live either.
+fn clock(chart: &Chart) -> Seconds {
+    let (now, last) = (nd_base::now_s(), chart.last_updated());
+    if was_set_back(last, now, now) {
+        now
+    } else {
+        now.max(last)
+    }
 }
 
 /// Turns what the parent asked for into what we have.
@@ -436,7 +448,7 @@ fn finish(
     mut out: ReplayWriter,
     range: Range,
 ) -> bool {
-    let now = nd_base::now_s();
+    let now = clock(chart);
     let retention = chart.retention(Some(0), now);
     out.end(&ReplayEndLine {
         update_every: Seconds::from(chart.update_every()),

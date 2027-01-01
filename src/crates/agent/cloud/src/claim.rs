@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nd_base::lock;
+use nd_tls::Chain;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -350,14 +351,12 @@ impl Claimer {
             let certificates =
                 reqwest::Certificate::from_pem_bundle(pem).map_err(|e| configure(&e))?;
             client = client.tls_certs_only(certificates);
-        } else {
-            let certificates = tokio::task::spawn_blocking(system_certificates)
+        } else if !request.insecure {
+            let config = tokio::task::spawn_blocking(tls_to_system)
                 .await
+                .map_err(|e| configure(&e))?
                 .map_err(|e| configure(&e))?;
-            // without any, the client is left to say so, and a claim over http still goes
-            if !certificates.is_empty() {
-                client = client.tls_certs_only(certificates);
-            }
+            client = client.tls_backend_preconfigured(config);
         }
         if request.insecure {
             client = client.tls_danger_accept_invalid_certs(true);
@@ -463,7 +462,12 @@ impl Claimer {
         let token_path = self.cloud_dir.join("token");
         let rooms_path = self.cloud_dir.join("rooms");
         let read = |path: &PathBuf| {
-            nd_files::read_text(path, FILE_LIMIT)
+            nd_files::read_users_text(path, FILE_LIMIT)
+                .inspect_err(|e| {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        tracing::error!("CLAIM: cannot read '{}': {e}", path.display());
+                    }
+                })
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -516,14 +520,10 @@ impl Claimer {
     }
 }
 
-/// The roots of every other TLS client of the daemon, without those that would make the whole client fail.
-pub fn system_certificates() -> Vec<reqwest::Certificate> {
-    let mut usable = rustls::RootCertStore::empty();
-    nd_tls::system_roots()
-        .into_iter()
-        .filter(|der| usable.add(der.clone()).is_ok())
-        .filter_map(|der| reqwest::Certificate::from_der(&der).ok())
-        .collect()
+/// The TLS of a `reqwest` client that trusts what every other TLS client of the daemon does.
+pub fn tls_to_system() -> Result<rustls::ClientConfig, rustls::Error> {
+    let trusted = Chain::to_system(&nd_tls::system_roots());
+    Ok(nd_tls::client(trusted)?.with_no_client_auth())
 }
 
 /// The proxy the environment names for `url` as libcurl picks it (`HTTP_PROXY` is also taken), and
