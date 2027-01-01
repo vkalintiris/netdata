@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the Unix systems share, and the types in which each of them answers.
+//! What the Unix systems share.
 //!
 //! Public here, and not at the top of the crate, is what only Unix has: descriptors, signals, semaphores, policies of the
 //! scheduler, users and namespaces. A caller names it as `nd_sys::unix::...`, so one sees that this code is for Unix only,

@@ -3,15 +3,7 @@
 
 use std::io;
 
-/// What the kernel says about the clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClockState {
-    pub synchronized: bool,
-    /// The `STA_*` bits.
-    pub status: i32,
-    /// In microseconds, or nanoseconds with `STA_NANO`.
-    pub offset: i64,
-}
+use crate::ClockState;
 
 /// Reads the state of the clock, without changing it.
 pub fn clock_state() -> io::Result<ClockState> {

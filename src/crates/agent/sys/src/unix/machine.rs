@@ -1,36 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The types of what is asked about the machine.
+//! What the Unix systems are asked about the machine in the same way.
 
 use std::path::Path;
-
-/// In bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Memory {
-    pub total: u64,
-    /// What programs can get without swapping.
-    pub available: u64,
-}
-
-/// A value that the firmware tells about the machine (SMBIOS).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HardwareValue {
-    SystemVendor,
-    SystemUuid,
-    ProductName,
-    ProductVersion,
-    ProductSku,
-    ProductFamily,
-    BoardName,
-    BoardVersion,
-    BoardVendor,
-    ChassisType,
-    ChassisVendor,
-    ChassisVersion,
-    BiosDate,
-    BiosRelease,
-    BiosVersion,
-    BiosVendor,
-}
 
 /// The index of a network interface.
 pub fn interface_index(name: &str) -> Option<u32> {

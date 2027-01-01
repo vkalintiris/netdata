@@ -2,7 +2,7 @@
 //! Files on disks: reading and writing at a place, who may read them, locks, free space.
 
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -57,17 +57,9 @@ pub fn private_file(path: &Path) -> io::Result<File> {
     create_with_mode(path, 0o600)
 }
 
-/// Makes a [`private_file`] with this content, in the place of what has the name, even a link. So nobody can have it open
-/// from before. It is not there for a moment, and nothing is left of one that cannot be written.
-pub fn write_private_file(path: &Path, content: &[u8]) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    private_file(path)?.write_all(content).inspect_err(|_| {
-        // the error of the write is the one to report
-        let _ = fs::remove_file(path);
-    })
+/// Gives a file the name of another, which is gone then.
+pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
 }
 
 /// Returns when the disk knows the names in the directory of `path`.
@@ -154,13 +146,13 @@ mod tests {
             let error = private_file(&at(name)).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         }
-        write_private_file(&at("link"), b"secret").unwrap();
+        crate::write_private_file(&at("link"), b"secret").unwrap();
         assert!(!at("nowhere").exists());
         assert_eq!(fs::read(at("link")).unwrap(), b"secret");
         assert_eq!(mode(File::open(at("link")).unwrap()), 0o600);
 
         fs::create_dir(at("directory")).unwrap();
-        assert!(write_private_file(&at("directory"), b"").is_err());
+        assert!(crate::write_private_file(&at("directory"), b"").is_err());
     }
 
     #[test]

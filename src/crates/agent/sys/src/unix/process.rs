@@ -1,30 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! How a process ends, how a parent learns of it, and the types of what is asked about this one.
+//! How a process ends, and how a parent learns of it.
 
 use std::io;
-
-/// Bytes of this process in memory, and its threads. `None` for what the system does not tell.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProcessMemory {
-    pub resident: Option<u64>,
-    pub anonymous: Option<u64>,
-    pub file: Option<u64>,
-    pub shared: Option<u64>,
-    pub swap: Option<u64>,
-    pub threads: Option<u64>,
-}
-
-/// A thread of this process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Thread<'a> {
-    pub id: u32,
-    /// As much as the kernel keeps of it.
-    pub name: &'a str,
-    /// Microseconds of processor since its start, in user mode.
-    pub user: u64,
-    /// The same for the kernel.
-    pub system: u64,
-}
 
 /// Ends the process at once: no exit handlers, which could wait for what a dying process holds, or for threads that
 /// still run. Async-signal-safe.

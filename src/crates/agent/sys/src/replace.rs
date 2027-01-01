@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Files that get their name only when they are complete: who opens the name finds the old file or the new one, never a
-//! part of either.
+//! Files that take the place of others. Mostly they get their name only when they are complete: who opens the name finds the
+//! old file or the new one, never a part of either.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::unix::storage::{create_new, sync_directory_of};
+use crate::family::storage::{create_new, private_file, rename_over, sync_directory_of};
 
-/// Who may use a file that is made. It has these rights before anything is in it.
+/// Who may use a file that is made. It has these rights before anything is in it. On Windows [`Access::GroupReads`] is as
+/// [`private_file`], and [`Access::EverybodyReads`] as [`Access::Usual`], which there is what the directory says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// What the umask leaves, as for any file.
@@ -58,7 +59,7 @@ impl NewFile {
     /// Gives it its name. The disk may learn of the name before it has the content: after a loss of power the file can be
     /// empty.
     pub fn replace(mut self) -> io::Result<()> {
-        fs::rename(&self.temporary, &self.target)?;
+        rename_over(&self.temporary, &self.target)?;
         self.replaced = true;
         Ok(())
     }
@@ -100,17 +101,24 @@ pub fn replace_file(path: &Path, content: &[u8], access: Access) -> io::Result<(
     new.replace_synced()
 }
 
+/// Makes a [`private_file`] with this content, in the place of what has the name, even a link. So nobody can have it open
+/// from before. It is not there for a moment, and nothing is left of one that cannot be written.
+pub fn write_private_file(path: &Path, content: &[u8]) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    private_file(path)?.write_all(content).inspect_err(|_| {
+        // the error of the write is the one to report
+        let _ = fs::remove_file(path);
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-
     use super::*;
 
-    fn mode(path: &Path) -> u32 {
-        fs::metadata(path).unwrap().mode() & 0o777
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
+    pub(super) fn names(dir: &Path) -> Vec<String> {
         let entries = fs::read_dir(dir).unwrap();
         let mut names: Vec<_> = entries
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -150,6 +158,18 @@ mod tests {
         fs::create_dir(at("directory")).unwrap();
         assert!(replace_file(&at("directory"), b"new", Access::Usual).is_err());
         assert_eq!(names(dir.path()), ["directory", "file"]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    use super::tests::names;
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().mode() & 0o777
     }
 
     #[test]

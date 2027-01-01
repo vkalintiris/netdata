@@ -4,6 +4,8 @@
 #[cfg(target_env = "gnu")]
 use std::ffi::c_int;
 
+use crate::Allocator;
+
 /// Sets the most arenas, the free bytes at the top of one from which they are given back, and the size from which a
 /// buffer is mapped on its own. Zero keeps the default of glibc.
 pub fn tune_malloc(arenas: usize, trim_threshold: usize, mmap_threshold: usize) {
@@ -22,18 +24,6 @@ pub fn tune_malloc(arenas: usize, trim_threshold: usize, mmap_threshold: usize) 
     }
     #[cfg(not(target_env = "gnu"))]
     let _ = (arenas, trim_threshold, mmap_threshold);
-}
-
-/// Bytes that the allocator holds.
-pub struct Allocator {
-    /// In arenas, used or free.
-    pub arenas: usize,
-    /// Free in arenas.
-    pub free: usize,
-    /// Free at the top, so that it could be given back.
-    pub releasable: usize,
-    /// Mapped for large buffers.
-    pub mapped: usize,
 }
 
 /// `None` with another allocator than that of glibc, or when it does not tell.
