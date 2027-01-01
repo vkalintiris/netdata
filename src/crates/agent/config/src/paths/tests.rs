@@ -121,18 +121,6 @@ fn log_outputs() {
 }
 
 #[test]
-fn the_install_directory_comes_from_the_program() {
-    for (program, root) in [
-        (r"C:\Program Files\Netdata\usr\bin\netdata.exe", ROOT),
-        (r"D:\Usr\Bin\netdata.exe", r"D:\"),
-        (r"D:\build\debug\netdata.exe", r"D:\build\debug"),
-    ] {
-        assert_eq!(install_prefix(program).as_deref(), Some(root));
-    }
-    assert_eq!(install_prefix("netdata.exe"), None);
-}
-
-#[test]
 fn the_directories_of_the_build_are_those_of_c() {
     let unix = |path: &str| PathBuf::from(path);
     let build = crate::BuildPaths {

@@ -1,29 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Files that are made with an access list, so that they have it before anything is in them.
+//! Who may use files and directories. What is made with an access list has it before anything is in it. Modes do nothing
+//! here, and under `Program Files` every user can read what has no list of its own.
 
 use std::ffi::c_void;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::windows::io::{HandleOrInvalid, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_WRITE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetFileSecurityW, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-use super::text::{wide, wide_path};
+use super::text::{from_pointer, wide, wide_path};
 
 /// Full access for SYSTEM, the administrators and the owner, and nothing that the directory would add.
 const PRIVATE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
+/// [`PRIVATE`] for a directory: what is in it inherits the same.
+const PRIVATE_DIRECTORY: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
 
 /// Who may do what with a file, in the form in which Windows keeps it.
 pub(crate) struct Descriptor(Memory);
@@ -37,7 +43,11 @@ enum Memory {
 impl Descriptor {
     /// Only for SYSTEM, the administrators and the owner.
     pub fn private() -> io::Result<Self> {
-        let text = wide(PRIVATE)?;
+        Self::from_text(PRIVATE)
+    }
+
+    fn from_text(text: &str) -> io::Result<Self> {
+        let text = wide(text)?;
         let mut descriptor = ptr::null_mut();
         // SAFETY: the text ends in zero, and there is room for the pointer
         let result = unsafe {
@@ -89,14 +99,63 @@ impl Descriptor {
         }
     }
 
-    /// Makes a file with it and opens it for writing. It fails with `AlreadyExists` if there is something of this name.
-    pub fn create_file(&self, path: &Path) -> io::Result<File> {
-        let path = wide_path(path)?;
-        let attributes = SECURITY_ATTRIBUTES {
+    /// For a call that makes something, valid while `self` is borrowed.
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.as_ptr(),
             bInheritHandle: 0,
+        }
+    }
+
+    /// Its access list, valid while `self` is borrowed.
+    fn list(&self) -> io::Result<*const ACL> {
+        let (mut present, mut list, mut by_default) = (0, ptr::null_mut(), 0);
+        // SAFETY: the descriptor is valid while `self` is borrowed, and there is room for all that comes back
+        let result = unsafe {
+            GetSecurityDescriptorDacl(
+                self.as_ptr(),
+                &raw mut present,
+                &raw mut list,
+                &raw mut by_default,
+            )
         };
+        match result {
+            0 => Err(io::Error::last_os_error()),
+            // without a list everybody would be let in
+            _ if present == 0 || list.is_null() => Err(io::ErrorKind::InvalidData.into()),
+            _ => Ok(list),
+        }
+    }
+
+    /// Its access list in the form of [`PRIVATE`].
+    fn to_text(&self) -> io::Result<String> {
+        let mut text = ptr::null_mut();
+        // SAFETY: the descriptor is valid while `self` is borrowed, and there is room for the pointer
+        let result = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                self.as_ptr(),
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &raw mut text,
+                ptr::null_mut(),
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the text ends in zero, was allocated for us, and nobody has it after this
+        unsafe {
+            let access = from_pointer(text);
+            LocalFree(text.cast());
+            Ok(access)
+        }
+    }
+
+    /// Makes a file with it and opens it for writing. It fails with `AlreadyExists` if there is something of this name.
+    pub fn create_file(&self, path: &Path) -> io::Result<File> {
+        let path = wide_path(path)?;
+        let attributes = self.attributes();
         // SAFETY: the path ends in zero, the descriptor is valid while `self` is borrowed, and the new handle is nobody else's
         let handle = unsafe {
             HandleOrInvalid::from_raw_handle(CreateFileW(
@@ -119,12 +178,67 @@ impl Descriptor {
 /// such as a named pipe. They are gone after the call.
 pub fn with_private_access<T>(make: impl FnOnce(*mut c_void) -> io::Result<T>) -> io::Result<T> {
     let descriptor = Descriptor::private()?;
-    let mut attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.as_ptr(),
-        bInheritHandle: 0,
-    };
+    let mut attributes = descriptor.attributes();
     make((&raw mut attributes).cast())
+}
+
+/// Makes a directory that only SYSTEM, the administrators and its owner can use, also what is put into it later. It fails
+/// with `AlreadyExists` if there is something of this name.
+pub fn create_private_directory(path: &Path) -> io::Result<()> {
+    let descriptor = Descriptor::from_text(PRIVATE_DIRECTORY)?;
+    let path = wide_path(path)?;
+    let attributes = descriptor.attributes();
+    // SAFETY: the path ends in zero, and the descriptor is valid until the end of the function
+    match unsafe { CreateDirectoryW(path.as_ptr(), &raw const attributes) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Takes from a file, or from a directory and what is in it, what the directory above lets others do. For what an agent
+/// of C or an installer left. When nobody else has access already, nothing is done: Windows would go through all that is in
+/// the directory.
+pub fn make_private(path: &Path) -> io::Result<()> {
+    // where an administrator moved it to, if this is a link
+    let path = fs::canonicalize(path)?;
+    if is_private(&Descriptor::of(&path)?.to_text()?) {
+        return Ok(());
+    }
+    let access = if path.is_dir() {
+        PRIVATE_DIRECTORY
+    } else {
+        PRIVATE
+    };
+    let descriptor = Descriptor::from_text(access)?;
+    let name = wide_path(&path)?;
+    // SAFETY: the name ends in zero, and the list lives as long as the descriptor; owner, group and audit are not set
+    let result = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            descriptor.list()?,
+            ptr::null(),
+        )
+    };
+    match result {
+        ERROR_SUCCESS => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error.cast_signed())),
+    }
+}
+
+/// Whether an access list in the form of [`PRIVATE`] inherits nothing, and allows something only to those of that one.
+fn is_private(access: &str) -> bool {
+    let Some((flags, entries)) = access.strip_prefix("D:").and_then(|a| a.split_once('(')) else {
+        return false;
+    };
+    flags.contains('P')
+        && entries
+            .split_terminator(')')
+            .filter_map(|entry| entry.rsplit_once(';'))
+            .all(|(_, who)| ["SY", "BA", "OW"].contains(&who))
 }
 
 impl Drop for Descriptor {
@@ -139,33 +253,19 @@ impl Drop for Descriptor {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-
-    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+    use std::process::Command;
 
     use super::*;
-    use crate::windows::text::from_pointer;
     use crate::{Access, private_file, replace_file, write_private_file};
 
     fn access(path: &Path) -> String {
-        let descriptor = Descriptor::of(path).unwrap();
-        let mut text = ptr::null_mut();
-        // SAFETY: the descriptor is valid, and there is room for the pointer
-        let result = unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.as_ptr(),
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &raw mut text,
-                ptr::null_mut(),
-            )
-        };
-        assert_ne!(result, 0);
-        // SAFETY: the text ends in zero, and only this has it
-        unsafe {
-            let access = from_pointer(text);
-            LocalFree(text.cast());
-            access
-        }
+        Descriptor::of(path).unwrap().to_text().unwrap()
+    }
+
+    /// Whether only SYSTEM, the administrators and the owner can use it, also when it inherits that.
+    fn is_closed(path: &Path) -> bool {
+        let access = access(path);
+        is_private(&access.replacen("D:", "D:P", 1))
     }
 
     #[test]
@@ -200,6 +300,79 @@ mod tests {
         ] {
             replace_file(&path, b"new", asked).unwrap();
             assert_eq!(access(&path), expected, "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_private_directory_is_private_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private");
+        create_private_directory(&path).unwrap();
+        assert_eq!(access(&path), PRIVATE_DIRECTORY);
+        std::fs::write(path.join("token"), "t").unwrap();
+        std::fs::create_dir(path.join("below")).unwrap();
+        std::fs::write(path.join("below").join("token"), "t").unwrap();
+        for name in ["token", "below", r"below\token"] {
+            assert!(is_closed(&path.join(name)), "{name}");
+        }
+        let error = create_private_directory(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn what_is_made_private_inherits_nothing_and_passes_that_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        for name in ["key", "replaced"] {
+            std::fs::write(old.join(name), "secret").unwrap();
+        }
+        replace_file(&old.join("replaced"), b"secret", Access::Kept).unwrap();
+        assert!(!is_closed(&old.join("key")));
+        make_private(&old).unwrap();
+        for path in [&old, &old.join("key"), &old.join("replaced")] {
+            assert!(is_closed(path), "{}", access(path));
+        }
+        assert_eq!(std::fs::read(old.join("key")).unwrap(), b"secret");
+        assert!(is_private(&access(&old)));
+        // it inherits what nobody else may use, but still inherits
+        assert!(!is_private(&access(&old.join("key"))));
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        make_private(&file).unwrap();
+        assert_eq!(access(&file), PRIVATE);
+        let missing = make_private(&dir.path().join("missing")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_directory_that_was_moved_behind_a_junction_is_made_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let (moved, link) = (dir.path().join("moved"), dir.path().join("link"));
+        std::fs::create_dir(&moved).unwrap();
+        std::fs::write(moved.join("key"), "secret").unwrap();
+        // a junction needs no right, unlike a symbolic link
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &moved])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        make_private(&link).unwrap();
+        assert!(is_private(&access(&moved)) && is_closed(&moved.join("key")));
+    }
+
+    #[test]
+    fn a_list_is_private_when_it_names_nobody_else() {
+        assert!(is_private(PRIVATE) && is_private("D:PAI(A;OICI;FA;;;SY)"));
+        for open in [
+            "D:NO_ACCESS_CONTROL",
+            "D:P(A;;FA;;;SY)(A;;FR;;;BU)",
+            "D:AI(A;ID;FA;;;SY)",
+            "D:P(A;;FA;;;S-1-5-21-1-2-3-1000)",
+        ] {
+            assert!(!is_private(open), "{open}");
         }
     }
 }

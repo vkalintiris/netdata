@@ -2,48 +2,20 @@
 //! This process, its threads, and how it ends.
 
 use std::ffi::c_int;
-use std::io;
-use std::os::windows::io::{AsRawHandle, HandleOrInvalid, HandleOrNull, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, HandleOrNull, OwnedHandle};
 
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE, LocalFree};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId,
-    GetProcessHandleCount, GetThreadDescription, GetThreadTimes, OpenThread,
+    GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetProcessHandleCount,
+    GetProcessTimes, GetThreadDescription, GetThreadTimes, OpenThread,
     THREAD_QUERY_LIMITED_INFORMATION, TerminateProcess,
 };
 
+use super::processes::thread_ids;
 use crate::{ProcessMemory, Thread};
-
-/// The ids of the threads of this process. Windows lists those of all processes, so it is some work.
-fn thread_ids() -> io::Result<Vec<u32>> {
-    // SAFETY: the call makes a new handle, which nobody else has
-    let list =
-        unsafe { HandleOrInvalid::from_raw_handle(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) };
-    let list = OwnedHandle::try_from(list).map_err(|_| io::Error::last_os_error())?;
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: always safe to call
-    let own = unsafe { GetCurrentProcessId() };
-    let mut ids = Vec::new();
-    // SAFETY: the list is open, and the entry is ours and tells its size
-    let mut more = unsafe { Thread32First(list.as_raw_handle(), &raw mut entry) };
-    while more != 0 {
-        if entry.th32OwnerProcessID == own {
-            ids.push(entry.th32ThreadID);
-        }
-        // SAFETY: as above
-        more = unsafe { Thread32Next(list.as_raw_handle(), &raw mut entry) };
-    }
-    Ok(ids)
-}
 
 /// `false` also when it cannot be known. Windows itself starts threads in a process.
 pub fn is_single_threaded() -> bool {
@@ -109,17 +81,32 @@ pub fn thread_stack_size() -> u64 {
     2 << 20
 }
 
-/// User and kernel time in microseconds.
-fn thread_times(thread: &OwnedHandle) -> Option<(u64, u64)> {
+/// User and kernel time in microseconds, from a call that fills in when something was created, when it ended, and both of
+/// these. It gives zero when it fails.
+fn times(ask: impl FnOnce(&mut [FILETIME; 4]) -> i32) -> Option<(u64, u64)> {
     let mut times = [FILETIME::default(); 4];
-    let [created, ended, kernel, user] = &mut times;
-    // SAFETY: the thread is open, and there is room for the four times
-    let result = unsafe { GetThreadTimes(thread.as_raw_handle(), created, ended, kernel, user) };
+    let result = ask(&mut times);
+    let [_, _, kernel, user] = times;
     // in steps of 100 ns
-    let microseconds = |time: &FILETIME| {
+    let microseconds = |time: FILETIME| {
         (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) / 10
     };
     (result != 0).then(|| (microseconds(user), microseconds(kernel)))
+}
+
+fn thread_times(thread: &OwnedHandle) -> Option<(u64, u64)> {
+    times(|[created, ended, kernel, user]| {
+        // SAFETY: the thread is open, and there is room for the four times
+        unsafe { GetThreadTimes(thread.as_raw_handle(), created, ended, kernel, user) }
+    })
+}
+
+/// The time that this process used, in user mode and in the kernel, in microseconds.
+pub fn processor_time() -> Option<(u64, u64)> {
+    times(|[created, ended, kernel, user]| {
+        // SAFETY: the handle of this process is always valid, and there is room for the four times
+        unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) }
+    })
 }
 
 /// Shows each thread of this process to `visit`.
@@ -217,4 +204,19 @@ pub fn at_exit(handler: extern "C" fn()) -> bool {
     }
     // SAFETY: a function of this program stays valid until the end, and `extern "C"` lets no panic out of it.
     unsafe { atexit(handler) == 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_of_this_process_grows() {
+        let (user, kernel) = processor_time().unwrap();
+        let start = std::time::Instant::now();
+        while processor_time().unwrap().0 == user {
+            assert!(start.elapsed().as_secs() < 30);
+        }
+        assert!(processor_time().unwrap().1 >= kernel);
+    }
 }

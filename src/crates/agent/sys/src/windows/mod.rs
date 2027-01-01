@@ -38,14 +38,14 @@ pub use machine::{
 pub use pdh::{PdhCounters, PdhRows};
 pub use performance::{perf_data, perf_names};
 pub use process::{
-    anonymous_memory, is_single_threaded, memory_of_process, open_files, peak_memory, thread_id,
-    thread_name, thread_stack_size, threads,
+    anonymous_memory, is_single_threaded, memory_of_process, open_files, peak_memory,
+    processor_time, thread_id, thread_name, thread_stack_size, threads,
 };
 
 pub use crate::sid::Sid;
 pub use processes::{Process, command_line, process_user, processes};
 pub use programs::{file_description, process_path};
-pub use security::with_private_access;
+pub use security::{create_private_directory, make_private, with_private_access};
 pub use services::{Service, ServiceState, services};
 pub use topology::{NumaNode, ProcessorTopology, processor_topology};
 

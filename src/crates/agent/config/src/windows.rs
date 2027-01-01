@@ -1,30 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The part of the crate for Windows; `unix.rs` has the same names.
 
-use std::sync::OnceLock;
-
 use nd_sys::windows::registry;
 use nd_text::split::Delimiters;
 
 use crate::{BuildPaths, Facts, paths};
 
-/// What `/` of a path in the configuration stands for: the install directory, from the place of the program.
+/// What `/` of a path in the configuration stands for: the install directory. Without it paths stay as written.
 pub fn install_prefix() -> Option<&'static str> {
-    static PREFIX: OnceLock<Option<String>> = OnceLock::new();
-    PREFIX
-        .get_or_init(|| {
-            let prefix = std::env::current_exe()
-                .ok()
-                .and_then(|program| program.into_os_string().into_string().ok())
-                .and_then(|program| paths::install_prefix(&program));
-            if prefix.is_none() {
-                tracing::error!(
-                    "CONFIG: cannot tell the install directory from the place of the program, paths stay as written"
-                );
-            }
-            prefix
-        })
-        .as_deref()
+    nd_sys::windows::install_root()
 }
 
 /// The event log of Windows, as C has it.

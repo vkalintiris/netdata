@@ -153,18 +153,6 @@ pub(crate) fn log_output(value: &str, prefix: &str) -> String {
     }
 }
 
-/// The install directory of a program: `ROOT` of `ROOT\usr\bin\netdata.exe`, else the directory of the program, as in
-/// a tree of a build.
-#[cfg(any(windows, test))]
-pub(crate) fn install_prefix(program: &str) -> Option<String> {
-    let (directory, _) = program.rsplit_once('\\')?;
-    let root = directory.rsplit_once('\\').and_then(|(usr, bin)| {
-        let (root, usr) = usr.rsplit_once('\\')?;
-        (bin.eq_ignore_ascii_case("bin") && usr.eq_ignore_ascii_case("usr")).then_some(root)
-    });
-    Some(below(root.unwrap_or(directory), std::iter::empty()))
-}
-
 /// The directories of the build, which are written as on Unix, in the tree below `prefix`.
 #[cfg(any(windows, test))]
 pub(crate) fn build_paths(build: &crate::BuildPaths, prefix: &str) -> crate::BuildPaths {

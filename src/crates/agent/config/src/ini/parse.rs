@@ -33,16 +33,6 @@ fn is_connector(name: &str) -> bool {
         .any(|(k, protocols)| *k == kind && protocol.is_none_or(|p| protocols.contains(&p)))
 }
 
-/// The text of a file without the byte order mark that editors of Windows write, which would hide the first line. None
-/// for UTF-16, as PowerShell 5 writes it with `>`.
-fn utf8(data: &[u8]) -> Option<&[u8]> {
-    match data {
-        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => None,
-        [0xef, 0xbb, 0xbf, text @ ..] => Some(text),
-        text => Some(text),
-    }
-}
-
 /// The state of one file being read.
 struct Parser<'a> {
     inner: &'a mut Inner,
@@ -180,12 +170,12 @@ impl Config {
             }
         };
 
-        let Some(data) = utf8(&data) else {
-            tracing::error!(
-                "CONFIG: file '{}' is UTF-16, which is not read. Save it as UTF-8.",
-                file.display()
-            );
-            return false;
+        let data = match nd_files::users_text(&data) {
+            Ok(data) => data,
+            Err(error) => {
+                tracing::error!("CONFIG: cannot read file '{}': {error}.", file.display());
+                return false;
+            }
         };
 
         let mut inner = self.lock();

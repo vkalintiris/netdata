@@ -97,6 +97,25 @@ struct Record {
     OtherTransferCount: u64,
 }
 
+/// `SYSTEM_THREAD_INFORMATION`, of which one for each thread lies behind the record of its process.
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(non_snake_case)]
+struct ThreadRecord {
+    KernelTime: u64,
+    UserTime: u64,
+    CreateTime: u64,
+    WaitTime: u32,
+    StartAddress: usize,
+    UniqueProcess: usize,
+    UniqueThread: usize,
+    Priority: i32,
+    BasePriority: i32,
+    ContextSwitches: u32,
+    ThreadState: u32,
+    WaitReason: u32,
+}
+
 /// A buffer for a call that fills it with a structure and the texts to which that points.
 struct Answer {
     /// Aligned for every structure.
@@ -172,16 +191,27 @@ impl Answer {
     }
 }
 
-/// All processes, the idle process (0) and the kernel (4) too.
-pub fn processes() -> io::Result<Vec<Process>> {
+/// Shows each process to `visit` with what Windows told and its place there, until that returns `true`.
+fn find(mut visit: impl FnMut(&Answer, usize, &Record) -> bool) -> io::Result<()> {
     let answer = Answer::of(512 << 10, |buffer, size, needed| {
         // SAFETY: the buffer has the size that is given
         unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer, size, needed) }
     })?;
-    let mut processes = Vec::new();
     let mut offset = 0;
     // SAFETY: the structure has only numbers and pointers
     while let Some(record) = unsafe { answer.read::<Record>(offset) } {
+        if visit(&answer, offset, &record) || record.NextEntryOffset == 0 {
+            break;
+        }
+        offset += record.NextEntryOffset as usize;
+    }
+    Ok(())
+}
+
+/// All processes, the idle process (0) and the kernel (4) too.
+pub fn processes() -> io::Result<Vec<Process>> {
+    let mut processes = Vec::new();
+    find(|answer, _, record| {
         processes.push(Process {
             // these are numbers in the size of a pointer
             id: record.UniqueProcessId as u32,
@@ -203,12 +233,29 @@ pub fn processes() -> io::Result<Vec<Process>> {
             read_bytes: record.ReadTransferCount,
             written_bytes: record.WriteTransferCount,
         });
-        if record.NextEntryOffset == 0 {
-            break;
-        }
-        offset += record.NextEntryOffset as usize;
-    }
+        false
+    })?;
     Ok(processes)
+}
+
+/// The ids of the threads of this process. Windows lists those of all processes, so it is some work, but the list that it
+/// has for threads alone takes several times as long.
+pub(super) fn thread_ids() -> io::Result<Vec<u32>> {
+    let own = std::process::id() as usize;
+    let mut ids = Vec::new();
+    find(|answer, offset, record| {
+        if record.UniqueProcessId != own {
+            return false;
+        }
+        let first = offset + size_of::<Record>();
+        ids.extend((0..record.NumberOfThreads as usize).map_while(|at| {
+            // SAFETY: the structure has only numbers
+            unsafe { answer.read::<ThreadRecord>(first + at * size_of::<ThreadRecord>()) }
+                .map(|thread| thread.UniqueThread as u32)
+        }));
+        true
+    })?;
+    Ok(ids)
 }
 
 /// A process with the right to ask about it.
@@ -249,11 +296,12 @@ pub fn process_user(process: u32) -> io::Result<Sid> {
 }
 
 // what is not for this size of pointers would need another structure
-const _: () = assert!(size_of::<Record>() == 256);
+const _: () = assert!(size_of::<Record>() == 256 && size_of::<ThreadRecord>() == 80);
 
 #[cfg(test)]
 mod tests {
     use std::process::{Command, Stdio};
+    use std::sync::mpsc;
 
     use super::*;
 
@@ -278,6 +326,12 @@ mod tests {
             all.iter()
                 .any(|process| process.id == 4 && process.name == "System")
         );
+
+        let (id, (stop, wait)) = (|| super::super::thread_id() as u32, mpsc::channel::<()>());
+        let thread = std::thread::spawn(move || (id(), wait.recv()).0);
+        let ids = thread_ids().unwrap();
+        drop(stop);
+        assert!(ids.contains(&id()) && ids.contains(&thread.join().unwrap()));
 
         assert!(command_line(other.id).unwrap().ends_with("rem marked\""));
         let user = process_user(other.id).unwrap();
