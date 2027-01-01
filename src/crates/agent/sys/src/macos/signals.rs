@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What differs between systems about signals.
+//! What differs between systems about signals: which ones end a process for nothing, their names, and what a handler reads
+//! from the registers of the interrupted thread, for the record of a crash.
 
 use std::ffi::{c_int, c_void};
 

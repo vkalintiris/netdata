@@ -68,6 +68,7 @@ impl Kind {
             Self::Voltage => [0xff08, 3],
         }
     }
+
     /// The type of its events.
     fn event(self) -> i32 {
         match self {

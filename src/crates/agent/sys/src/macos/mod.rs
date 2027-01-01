@@ -7,6 +7,8 @@
 //! - `sysctl`, shared with FreeBSD: numbers and texts about the machine;
 //! - `protocols`: the counters of the network stack;
 //! - `sockets`: the sockets of a process;
+//! - `machine`, `hardware`, `statistics`, `interfaces`: memory, identity, the counters of processors and of the network;
+//! - `nvme` and `power`: the health of drives, batteries and UPS;
 //! - `iokit` and `cf`: the registry of devices. **No type of a framework of Apple leaves this crate**: a collector gets
 //!   plain values. Frameworks may not be used in a child after a `fork` without `exec`;
 //! - `smc`, `hid`, `ioreport` and `thermal`: sensors and the processor of graphics. Most of it has no documentation: `private`

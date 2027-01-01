@@ -139,11 +139,6 @@ impl Entry {
         Handle::new(parent).map(Entry)
     }
 
-    /// The nearest entry above this one that is of a class.
-    pub fn ancestor(&self, class: &CStr) -> Option<Entry> {
-        std::iter::successors(self.parent(), Entry::parent).find(|entry| entry.is_a(class))
-    }
-
     /// Whether it is of a class, or of one that is made from it.
     pub fn is_a(&self, class: &CStr) -> bool {
         let mut class = fixed::<NAME_SIZE>(class.to_bytes());
@@ -214,9 +209,7 @@ mod tests {
 
         let child = &platform.children().unwrap()[0];
         assert_eq!(child.parent().unwrap().id(), platform.id());
-        assert_eq!(child.ancestor(PLATFORM).unwrap().id(), platform.id());
         assert_ne!(child.id(), platform.id());
-        assert!(child.ancestor(c"IOMedia").is_none());
 
         let all = platform.properties().unwrap();
         assert_eq!(all.text("manufacturer"), Some("Apple Inc."));

@@ -34,7 +34,7 @@ pub struct Pinned {
 /// How to open something for no more than to hold it. `None` for what must not be opened.
 fn flags_for(stat: &FileStat) -> Option<OFlag> {
     let how = match stat.st_mode & libc::S_IFMT {
-        // with `O_SYMLINK` this one would take a link, too
+        // not `O_SYMLINK`, with which this would take a link, too
         libc::S_IFDIR => libc::O_SEARCH | libc::O_NOFOLLOW,
         libc::S_IFREG | libc::S_IFLNK => libc::O_EVTONLY | libc::O_SYMLINK,
         _ => return None,

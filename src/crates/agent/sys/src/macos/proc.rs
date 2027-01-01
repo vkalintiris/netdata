@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `proc_pidinfo()`: what the kernel tells about a process. Of this process everything, of others to root only.
+//! `proc_pidinfo()` and its relatives: what the kernel tells about a process. Of processes of other users it takes root for
+//! all but the path.
 
 use std::ffi::c_int;
 use std::{io, ptr};
+
+use nix::errno::Errno;
 
 use super::sysctl::{KernelStructure, kernel_structures};
 
@@ -78,7 +81,7 @@ pub fn path(pid: c_int, buffer: &mut [u8]) -> io::Result<usize> {
     filled(unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), size) })
 }
 
-/// These calls say nothing with zero, and then there is an error too.
+/// Zero is an error of these calls. Only for a list it can also say that there is nothing, see [`list`].
 fn filled(result: c_int) -> io::Result<usize> {
     match result {
         1.. => Ok(result.unsigned_abs() as usize),
@@ -88,11 +91,19 @@ fn filled(result: c_int) -> io::Result<usize> {
 
 /// An answer that is a list.
 pub fn list<T: KernelStructure>(pid: c_int, flavour: c_int, argument: u64) -> io::Result<Vec<T>> {
-    let mut size = ask(pid, flavour, argument, &mut [])?;
+    // of a process that has none the kernel gives nothing and sets no error: an old one must not be taken for it
+    let ask = |buffer: &mut [u8]| {
+        Errno::clear();
+        match ask(pid, flavour, argument, buffer) {
+            Err(error) if error.raw_os_error() == Some(0) => Ok(0),
+            answer => answer,
+        }
+    };
+    let mut size = ask(&mut [])?;
     for _ in 0..TRIES {
         size += 16 * size_of::<T>();
         let mut buffer = vec![0; size];
-        let filled = ask(pid, flavour, argument, &mut buffer)?;
+        let filled = ask(&mut buffer)?;
         // a full buffer may have cut the list
         if filled < size {
             buffer.truncate(filled);
@@ -114,5 +125,30 @@ mod tests {
         // another structure than the flavour has
         assert!(super::info::<libc::proc_taskinfo>(this(), libc::PROC_PIDTBSDINFO, 0).is_err());
         assert!(super::info::<libc::proc_bsdinfo>(-1, libc::PROC_PIDTBSDINFO, 0).is_err());
+    }
+
+    #[test]
+    fn a_process_without_open_files_has_an_empty_list() {
+        let script = "use POSIX; POSIX::close($_) for 0..255; sleep 1000";
+        let mut child = std::process::Command::new("/usr/bin/perl")
+            .args(["-e", script])
+            .spawn()
+            .unwrap();
+        let pid = child.id().cast_signed();
+        let begin = std::time::Instant::now();
+        let open = loop {
+            Errno::EPERM.set();
+            let open = list::<libc::proc_fdinfo>(pid, libc::PROC_PIDLISTFDS, 0);
+            // it has some until the script runs
+            let ready = !matches!(&open, Ok(open) if !open.is_empty());
+            if ready || begin.elapsed().as_secs() > 60 {
+                break open;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(open.unwrap().is_empty());
+        assert!(list::<libc::proc_fdinfo>(-1, libc::PROC_PIDLISTFDS, 0).is_err());
     }
 }

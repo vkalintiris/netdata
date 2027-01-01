@@ -8,7 +8,7 @@ use crate::HardwareValue;
 const PRODUCT: &str = "IODeviceTree:/product";
 const CHOSEN: &str = "IODeviceTree:/chosen";
 
-/// "Apple Inc." in the registry. Reports of crashes are grouped by this name, which the agent in C has made up.
+/// "Apple Inc." in the registry. The agent in C shortens it to this, and reports of crashes are grouped by the name.
 const MAKER: &str = "Apple";
 
 /// The hardware of the machine. Its values are read from IOKit, so not in a child after a `fork`.

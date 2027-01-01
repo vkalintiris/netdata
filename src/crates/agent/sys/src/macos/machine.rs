@@ -120,10 +120,15 @@ mod tests {
         assert!(since_boot().as_secs().abs_diff(by_the_wall) <= 5);
         assert!(uptime_awake() <= since_boot());
 
-        let (instant, awake) = (std::time::Instant::now(), uptime_awake());
+        // the time of an `Instant` lies between those of two pairs of readings, however long the test waits for a processor
+        let before = uptime_awake();
+        let instant = std::time::Instant::now();
+        let begun = uptime_awake();
         std::thread::sleep(Duration::from_millis(20));
-        let (instant, awake) = (instant.elapsed(), uptime_awake() - awake);
-        assert!(instant.abs_diff(awake) < Duration::from_millis(10));
+        let done = uptime_awake();
+        let elapsed = instant.elapsed();
+        let after = uptime_awake();
+        assert!(done - begun <= elapsed && elapsed <= after - before);
     }
 
     #[test]

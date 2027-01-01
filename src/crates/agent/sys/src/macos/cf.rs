@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use objc2_core_foundation::{CFArray, CFBoolean, CFData, CFDictionary, CFNumber, CFString, CFType};
 
-/// The most tables in tables. The registry has a handful.
+/// The most lists and tables inside one another. The registry has a handful.
 const DEPTH_MAX: usize = 32;
 
 /// A value of a property.

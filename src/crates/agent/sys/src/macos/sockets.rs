@@ -7,11 +7,9 @@ use std::io;
 
 use nix::errno::Errno;
 
-use super::proc;
+use super::{ffi, proc};
 use crate::xnu;
 pub use crate::xnu::{OpenSocket, Transport};
-
-const PROC_PIDFDSOCKETINFO: c_int = 3;
 
 /// The sockets of one process.
 #[derive(Debug, Default)]
@@ -23,8 +21,6 @@ pub struct Sockets {
 
 /// The sockets of a process. For one of another user it takes root: `PermissionDenied` without.
 pub fn of_process(pid: i32) -> io::Result<Sockets> {
-    // of a process without open files the kernel gives nothing and no error
-    Errno::clear();
     let files: Vec<libc::proc_fdinfo> = proc::list(pid, libc::PROC_PIDLISTFDS, 0)?;
     let mut sockets = Sockets::default();
     for file in files {
@@ -37,7 +33,7 @@ pub fn of_process(pid: i32) -> io::Result<Sockets> {
             libc::proc_pidfdinfo(
                 pid,
                 file.proc_fd,
-                PROC_PIDFDSOCKETINFO,
+                ffi::PROC_PIDFDSOCKETINFO,
                 answer.as_mut_ptr().cast(),
                 xnu::SOCKET_SIZE as c_int,
             )

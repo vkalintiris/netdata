@@ -123,8 +123,8 @@ pub(crate) fn most_open_files() -> u64 {
     sysctl::number(c"kern.maxfilesperproc").unwrap_or(u64::MAX)
 }
 
-/// The parent of a process, and whether it is a zombie that nobody has reaped. `None` when there is no such process. It works
-/// for the processes of others too.
+/// The parent of a process, and whether it is a zombie that nobody has reaped. `None` when there is no such process, and for
+/// a process of another user unless this one is root's.
 pub fn parent_and_is_zombie(pid: i32) -> Option<(u32, bool)> {
     // with 1 as argument zombies are found too
     let found: libc::proc_bsdinfo = proc::info(pid, libc::PROC_PIDTBSDINFO, 1).ok()?;
