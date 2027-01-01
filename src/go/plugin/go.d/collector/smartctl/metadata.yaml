@@ -84,6 +84,8 @@ modules:
               - Linux, BSD, and macOS: the `ndsudo` helper searches `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also `/opt/homebrew/bin` and `/opt/homebrew/sbin`.
               - Windows: `PATH`, then `%ProgramFiles%\smartmontools\bin`.
 
+              **macOS with the Rust plugins:** `ndsudo` refuses the `smartctl` of Homebrew, because its files belong to your user and not to root. Install it from a package whose files belong to root. See [macOS](/packaging/installer/RUST-DIFFERENCES.md#macos).
+
               Check the installed version with `smartctl --version`.
 
               On macOS, internal Apple NVMe storage may not expose detailed SMART data through smartmontools. `macos.plugin` provides native NVMe health metrics when IOKit exposes readable SMART-capable NVMe services.
@@ -225,6 +227,10 @@ modules:
             when: On Linux, BSD, or macOS.
             cause: "`smartctl` is not installed, or it is installed in a directory that `ndsudo` does not search."
             fix: Install smartmontools 7.0 or later in one of the directories listed in Prerequisites, then restart the Netdata Agent.
+          - error: "failed to scan devices: '`ndsudo` smartctl-json-scan' execution failed: RunNDSudo: `ndsudo` smartctl-json-scan: exit status 4 (stderr: smartctl : not available in PATH. '`path`' is there, but it is not run as root: `reason`)"
+            when: On macOS with the Rust plugins.
+            cause: "`ndsudo` runs a program as root only when the program, and every folder and link on the way to it, belong to root, no other user can write to them, and they have no access control list. Programs of Homebrew belong to your user."
+            fix: Install smartmontools from a package whose files belong to root, then restart Netdata. A link to the Homebrew program does not help.
           - error: "smartctl exec initialization: smartctl: executable not found in PATH (smartctl) or default locations"
             when: On Windows.
             cause: "Netdata cannot find `smartctl.exe` in `PATH` or in `%ProgramFiles%\\smartmontools\\bin`."

@@ -61,6 +61,9 @@ modules:
     setup:
       prerequisites:
         list:
+          - title: Packet counts on macOS
+            description: |
+              **macOS with the Rust plugins:** `ndsudo` refuses the `chronyc` of Homebrew, because its files belong to your user and not to root. Install it from a package whose files belong to root. See [macOS](/packaging/installer/RUST-DIFFERENCES.md#macos). Without it, the job works, but has no NTP packets and Command packets charts.
           - title: Allow Netdata to query chronyd on another host
             description: |
               Needed only when Netdata runs on another host than chronyd. By default, chronyd answers command requests only on its loopback addresses.
@@ -201,8 +204,12 @@ modules:
             fix: Set `timeout` to a positive value, such as `1`.
           - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 4 (stderr: chronyc : not available in PATH.) (disabling serverstats)"
             when: The job's address is `localhost` or a loopback address.
-            cause: "`chronyc` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. If Netdata runs in a container, `chronyc` is missing in the container. This is a warning: the job runs without the NTP packets and Command packets charts."
+            cause: "`chronyc` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, `chronyc` is missing in the container. This is a warning: the job runs without the NTP packets and Command packets charts."
             fix: Install the `chrony` package, which includes `chronyc`, or add it to the Netdata container as described in Prerequisites. Then restart Netdata, or recreate the container with the new option.
+          - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 4 (stderr: chronyc : not available in PATH. '`path`' is there, but it is not run as root: `reason`) (disabling serverstats)"
+            when: On macOS with the Rust plugins.
+            cause: "`ndsudo` runs a program as root only when the program, and every folder and link on the way to it, belong to root, no other user can write to them, and they have no access control list. Programs of Homebrew belong to your user."
+            fix: Install chrony from a package whose files belong to root, then restart Netdata. A link to the Homebrew program does not help.
           - error: "collect server stats: RunNDSudo: `ndsudo` chronyc-serverstats: exit status 1 (stderr: ) (disabling serverstats)"
             when: The job's address is `localhost` or a loopback address.
             cause: "`chronyc` cannot use the Unix socket of chronyd in `/run/chrony`, so chronyd refuses the request. If Netdata runs in a container, the directory of the host is not mounted, is mounted read-only, or was replaced when chronyd was stopped and started again. This is a warning: the job runs without the NTP packets and Command packets charts."

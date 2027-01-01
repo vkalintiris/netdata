@@ -62,6 +62,9 @@ modules:
     setup:
       prerequisites:
         list:
+          - title: Use an NSD that belongs to root (macOS)
+            description: |
+              **macOS with the Rust plugins:** `ndsudo` refuses the `nsd-control` of Homebrew, because its files belong to your user and not to root. Install it from a package whose files belong to root. See [macOS](/packaging/installer/RUST-DIFFERENCES.md#macos).
           - title: Enable remote control in NSD
             description: |
               The collector needs the remote control interface of NSD, which `nsd-control` connects to. NSD has it disabled by default, but some packages, such as the Debian one, enable it. To check, run this command on the Netdata host:
@@ -134,6 +137,10 @@ modules:
           - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 4 (stderr: nsd-control : not available in PATH.)"
             cause: "`nsd-control` is not installed, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. If Netdata runs in a container, `nsd-control` is missing in the container."
             fix: Run Netdata on the host that runs NSD, and install the NSD package there, which includes `nsd-control`. Then restart Netdata.
+          - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 4 (stderr: nsd-control : not available in PATH. '`path`' is there, but it is not run as root: `reason`)"
+            when: On macOS with the Rust plugins.
+            cause: "`ndsudo` runs a program as root only when the program, and every folder and link on the way to it, belong to root, no other user can write to them, and they have no access control list. Programs of Homebrew belong to your user."
+            fix: Install NSD from a package whose files belong to root, then restart Netdata. A link to the Homebrew program does not help.
           - error: "run nsd-control: RunNDSudo: `ndsudo` nsd-control-stats: exit status 1 (stderr: error: connect (`address`@`port`): Connection refused)"
             cause: "NSD is not running, or its remote control is disabled. When it is disabled in `nsd.conf`, the message also has `warning: control-enable is 'no' in the config file.`"
             fix: Start NSD, for example with `sudo systemctl start nsd`. If it is running, enable remote control as described in Prerequisites.

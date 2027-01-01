@@ -54,7 +54,10 @@ modules:
           description: ""
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Use an Exim that belongs to root (macOS)
+            description: |
+              **macOS with the Rust plugins:** `ndsudo` refuses the `exim` of Homebrew, because its files belong to your user and not to root. Install it from a package whose files belong to root. See [macOS](/packaging/installer/RUST-DIFFERENCES.md#macos).
       configuration:
         file:
           name: go.d/exim.conf
@@ -107,6 +110,10 @@ modules:
               ```bash
               sudo ln -s /usr/exim/bin/exim /usr/local/sbin/exim
               ```
+          - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: exit status 4 (stderr: exim : not available in PATH. '`path`' is there, but it is not run as root: `reason`)"
+            when: On macOS with the Rust plugins.
+            cause: "`ndsudo` runs a program as root only when the program, and every folder and link on the way to it, belong to root, no other user can write to them, and they have no access control list. Programs of Homebrew belong to your user."
+            fix: Install Exim from a package whose files belong to root, then restart Netdata. A link to the Homebrew program does not help.
           - error: "run exim: RunNDSudo: `ndsudo` exim-bpc: exit status 1 (stderr: `time` Exim configuration error in line `number` of `file`: `message`)"
             cause: The Exim configuration file has an error, so no `exim` command works.
             fix: Fix the line in the message, and run `sudo exim -bpc` until it prints a number.

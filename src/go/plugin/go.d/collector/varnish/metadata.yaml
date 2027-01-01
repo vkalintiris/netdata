@@ -35,7 +35,7 @@ modules:
         method_description: |
           At every collection, the collector runs [`varnishstat -1`](https://varnish-cache.org/docs/trunk/reference/varnishstat.html), which prints all Varnish counters once.
 
-          - **Varnish on the host**: Netdata runs `varnishstat` as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed.
+          - **Varnish on the host**: Netdata runs `varnishstat` as root through `ndsudo`, a Netdata helper that runs a fixed set of privileged commands, so no `sudo` setup is needed. **macOS with the Rust plugins:** `ndsudo` refuses the `varnishstat` of Homebrew, because its files belong to your user and not to root. Install it from a package whose files belong to root. See [macOS](/packaging/installer/RUST-DIFFERENCES.md#macos).
           - **Varnish in a Docker container**: Netdata runs `varnishstat` inside the container through the Docker API, as `docker exec` does.
 
           The collector only reads counters. It never changes Varnish or its configuration.
@@ -147,7 +147,7 @@ modules:
             fix: |
               Restart Netdata. To avoid this in the future, set `autodetection_retry`, for example to `60`. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
           - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: exit status 4 (stderr: varnishstat : not available in PATH.)"
-            cause: "`varnishstat` is not installed on the host, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`. The Netdata container image does not include `varnishstat`."
+            cause: "`varnishstat` is not installed on the host, or is in a directory where Netdata does not look. It looks in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, and `/usr/local/sbin`, and on macOS also in `/opt/homebrew/bin` and `/opt/homebrew/sbin`. With the Rust plugins on macOS, the message also names a program that `ndsudo` found but refused, such as one of Homebrew. The Netdata container image does not include `varnishstat`."
             fix: For Varnish on the host, install the Varnish package, which includes `varnishstat`, and restart Netdata. For Varnish in a Docker container, set `docker_container` to the name of the container.
           - error: "run varnishstat: RunNDSudo: `ndsudo` varnishstat-stats --instanceName `name`: context deadline exceeded (stderr: ..)"
             when: The job collects from Varnish on the host. The number of dots grows with `timeout`.

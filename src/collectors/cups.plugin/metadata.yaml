@@ -24,6 +24,9 @@ modules:
 
           It chooses the server as CUPS clients do: from `client.conf` or the `CUPS_SERVER` variable, else the local
           socket, else `localhost`.
+
+          On macOS, the local socket is `/private/var/run/cupsd`, and `client.conf` cannot name the server: only the
+          `CUPS_SERVER` variable can.
       supported_platforms:
         include: []
         exclude: []
@@ -51,7 +54,8 @@ modules:
               To build the C version from source, install the CUPS development package (for example `libcups2-dev` or
               `cups-devel`). The version in Rust needs no CUPS package on the host of the Agent.
 
-              To monitor a server on another host, set `ServerName` in `/etc/cups/client.conf`.
+              To monitor a server on another host, set `ServerName` in `/etc/cups/client.conf`. This does not work on
+              macOS. CUPS is part of macOS, so you do not have to install it there.
       configuration:
         file:
           name: "netdata.conf"

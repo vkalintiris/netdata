@@ -17,6 +17,7 @@ platform:
 - For our Docker images, [see the instructions for using custom certificates with our Docker containers](#using-custom-certificates-with-our-docker-images)
 - For local builds of Netdata on Linux, [install the certificate in the system certificate store](#installing-certificates-in-the-system-certificate-store-on-linux)
 - For Windows, [see the instructions for installing custom certificates for Netdata](#using-custom-certificates-on-windows)
+- For macOS with the Rust daemon, [see which certificates it trusts](#using-custom-certificates-on-macos)
 
 ## Installing certificates in the system certificate store on Linux
 
@@ -108,6 +109,22 @@ RUN update-ca-certificates
 
 The `COPY` line should be updated to reflect the actual name of the certificate file to be included. Note that
 the certificate must be in PEM or DER format with a `.crt` extension.
+
+## Using custom certificates on macOS
+
+The [Rust daemon](/packaging/installer/RUST-DIFFERENCES.md#macos) trusts the certificate authorities in
+`/etc/ssl/cert.pem` and `/etc/ssl/certs`. It does not read the Keychain, so an authority that you added in Keychain Access
+is not trusted.
+
+- For streaming, set `CAfile` or `CApath` in the `[stream]` section of `stream.conf` to the certificate of your authority.
+- For all connections of the daemon, for example to Netdata Cloud through a proxy with its own authority, copy the certificate
+  in PEM format into `/etc/ssl/certs`, and restart the Agent:
+
+  ```bash
+  sudo install -m 0644 ca.pem /etc/ssl/certs/
+  ```
+
+- `go.d` collectors use the Keychain of the system. To use another authority for a job, set `tls_ca`.
 
 ## Using custom certificates on Windows
 

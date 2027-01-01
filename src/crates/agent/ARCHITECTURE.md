@@ -69,8 +69,10 @@ The names of the frames need the PDB files of the build.
 
 ### macOS
 
-It is a Unix, and uses the modules `unix`. What is different:
+It is a Unix, and uses the modules `unix`. Apple Silicon only, macOS 14 or newer. What is different:
 
+- **Calls of macOS** are in `sys/src/macos` (`nd-sys`), or, for what only one crate asks, in the `macos` module of that crate.
+- **Collectors** are modules of the daemon in `collect/src/modules/macos`.
 - **No copies of the process.** The frameworks of Apple do not work after a `fork()` without an `exec()`. A start without `-D`
   starts the program again, and that process is the daemon from the beginning (`netdatad/src/unix/background.rs`).
 - **Some calls start threads**, such as the one for the groups of a user. They come after the last step that needs a process with

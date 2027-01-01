@@ -155,6 +155,8 @@ We don't recommend installing Netdata from source on macOS, as it can be difficu
    sudo ./netdata-installer.sh --install-prefix /usr/local
    ```
 
+   To build the Rust daemon and plugins instead (Apple silicon, macOS 14 or newer), see [The Rust daemon and plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
+
 :::info
 
 - Your Netdata configuration directory will be at `/usr/local/netdata/`.

@@ -41,6 +41,9 @@ modules:
           macOS run can omit protected processes; the plugin logs a warning when
           permission-denied socket data or truncated process/socket list reads make
           results incomplete.
+          macOS shows a socket only through a process that has it, so sockets without a process, such as those in
+          `TIME_WAIT`, are not listed. The Rust plugin also leaves out UDP sockets without a port and closed TCP
+          sockets.
           On Windows it consumes the IP Helper API (`GetExtendedTcpTable` /
           `GetExtendedUdpTable`) and a Toolhelp process snapshot to attribute
           sockets to processes; SID account names come from the process tokens.
@@ -63,7 +66,10 @@ modules:
           logs a warning when permission-denied socket data or truncated process/socket
           list reads make results incomplete.
           Grant the Netdata plugin its normal privileged permissions and Full Disk Access
-          when local policy requires it.
+          when local policy requires it. On macOS, the installer makes the plugin setuid root.
+
+          Members of the group `netdata` can start the setuid plugins directly, and can see the command lines of all
+          processes. Do not add a user to this group who must not see them.
       default_behavior:
         auto_detection:
           description: |
@@ -73,9 +79,10 @@ modules:
         performance_impact:
           description: |
             On macOS, the current established TCP count for `network-protocols` comes
-            from a cached live socket inventory because macOS does not expose a cheap
+            from a live socket inventory because macOS does not expose a cheap
             per-state TCP counter equivalent to FreeBSD's `net.inet.tcp.states`.
-            The cache is held for the Function response update window. Busy hosts
+            The C plugin keeps the inventory for the Function response update window. The Rust plugin makes it for each
+            request. Busy hosts
             with many processes and file descriptors can make that path heavier than
             the FreeBSD and Linux implementations.
     setup:
@@ -87,7 +94,7 @@ modules:
           section_name: "[plugin:network-viewer]"
           description: "The netdata main configuration file."
         options:
-          description: "Optional APPS_LOOKUP cache-warming controls for topology and aggregated network-connection Functions."
+          description: "Optional APPS_LOOKUP cache-warming controls for topology and aggregated network-connection Functions. With the Rust plugin on macOS and FreeBSD, this option has no effect and the plugin has no APPS_LOOKUP charts."
           folding:
             title: "Config options"
             enabled: true
@@ -203,10 +210,12 @@ modules:
             Non-privileged macOS runs may omit protected processes and log a warning when
             permission-denied socket data or truncated process/socket list reads make results
             incomplete.
+            macOS does not measure round-trip times or retransmissions, so the Rust plugin keeps these columns
+            hidden and empty.
           parameters: []
           returns:
             description: |
-              The detailed Linux view shows these TCP queues for each socket. A blank cell means
+              The detailed Linux view (and, with the Rust plugin, that of macOS) shows these TCP queues for each socket. A blank cell means
               the value is unavailable or does not apply to that socket. Zero is a measured value.
 
               A queue can fill and drain between refreshes. Check the TCP Accept Queue Issues chart
@@ -246,8 +255,9 @@ modules:
             `net.inet.tcp.states` on FreeBSD and from cached live socket inventory on macOS.
             Busy macOS hosts with many processes and file descriptors can make that inventory
             path heavier than the FreeBSD counter path.
-            The first call after the plugin starts returns zeros for delta counters because
-            there is no previous sample to diff against.
+            With the C plugin, the first call after the plugin starts returns zeros for delta counters because
+            there is no previous sample to diff against. The Rust plugin reads a first sample when it starts.
+            macOS shows TCP counters only to root. A plugin without root rights has no TCP row.
           parameters: []
           returns:
             description: ""

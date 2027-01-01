@@ -30,6 +30,21 @@ their full text, and break down log frequency per field value over time.
 - Access to the local unified log store. Apple's OSLog API requires elevated privileges for local system logs, so the installed `macos-logs.plugin` runs with the same root-owned setuid permission model used by Netdata's other privileged Function plugins.
 - A Netdata Cloud account to access sensitive Netdata Functions.
 
+Reading the log needs root or the group `admin`. Members of the group `netdata` can start the setuid plugin
+directly, and can read the logs of the Mac. Do not add a user to this group who must not see them.
+
+## With the Rust plugins
+
+With `ENABLE_RUST_PLUGINS`, `macos-logs.plugin` is the Rust program. It has the same Function, fields and source. These
+points differ from the text below:
+
+- With `slice` on, the system applies filters on `SUBSYSTEM`, `CATEGORY`, `PROCESS`, `SENDER`, `SIGNPOST_NAME`, `PID` and
+  `LEVEL`. The plugin applies all other filters. A filter with more than 100 values is also applied by the plugin.
+- A time window in the past is read in steps, from its newest or its oldest end, as the query asks. It answers much faster
+  than with the C plugin. A partial answer contains the entries nearest to that end.
+- When macOS has no more threads for the plugin, the plugin stops between two queries and Netdata starts it again.
+  A query in this time gets status 503.
+
 ## Log source
 
 The plugin exposes one source named `macOS unified log`. It represents the local macOS unified log store available through

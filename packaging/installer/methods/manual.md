@@ -187,7 +187,8 @@ env NETDATA_CMAKE_OPTIONS="-DENABLE_RUST_DAEMON=On -DENABLE_RUST_PLUGINS=On" ./n
 ```
 
 On macOS, install the [dependencies](/packaging/installer/methods/macos.md#install-netdata-from-source), Rust and Go 1.27
-or newer. The installer does not install Go on macOS. Then give the build your `PATH`, because `sudo` does not keep it:
+or newer. The installer does not install Go on macOS: without it, the agent has no `go.d.plugin` and no other Go plugin. Then
+give the build your `PATH`, because `sudo` does not keep it:
 
 ```sh
 sudo env PATH="$PATH" RUSTUP_HOME="$HOME/.rustup" \
@@ -195,10 +196,13 @@ sudo env PATH="$PATH" RUSTUP_HOME="$HOME/.rustup" \
   ./netdata-installer.sh --install-no-prefix /usr/local/netdata
 ```
 
-`RUSTUP_HOME` is necessary only with a Rust toolchain from rustup. Automatic updates run as `root` without this variable.
-Thus, for automatic updates, install Rust with Homebrew. An update that finds no Rust toolchain stops, and the installed
-agent stays. To go back to the C agent on macOS, run the installer
-without these options. Configuration, metrics, alerts and the identity of the node stay.
+`RUSTUP_HOME` is necessary only with a Rust toolchain from rustup. The installer does not turn on automatic updates. If you
+turn them on, they run as `root` without this variable, so install Rust with Homebrew. An update that finds no Rust toolchain
+stops, and the installed agent stays.
+
+To go back to the C agent on macOS, run the installer without these options. Configuration, metrics, alerts and the identity of
+the node stay. An agent that you installed with `brew install netdata` uses other directories: this installer does not change
+it, and does not take over its data. Stop it first with `brew services stop netdata`.
 
 The build of the Rust programs uses link time optimization, which takes long. `NETDATA_RUST_LTO=Off` in the environment
 builds the Rust programs without it.

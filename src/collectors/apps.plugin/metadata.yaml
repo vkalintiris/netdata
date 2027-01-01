@@ -29,12 +29,22 @@ modules:
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          On macOS, only root can read the processes of other users. So the installer makes `apps.plugin` setuid root
+          (owner `root:netdata`, mode 4750). Without these rights, the plugin sees only the processes of the `netdata`
+          user.
+
+          Members of the group `netdata` can start the setuid plugins directly, and can see the command lines of all
+          processes. Do not add a user to this group who must not see them.
       default_behavior:
         auto_detection:
           description: ""
         limits:
           description: |
+            - **macOS with the Rust plugins:** open files are not counted unless you add `with-files` to
+              `command options`. macOS does not give swap use, physical disk I/O, I/O calls, guest time, a limit of open
+              files or containers, so these are not shown. `--pss` has no effect. Context switches have one dimension,
+              `voluntary`.
             - **Idle process groups disappear after 1 hour:** the charts of a process group with no processes for `retire-targets-after` seconds (default 3600) are removed. Groups defined in `apps_groups.conf` are never removed and do not count against the limit.
             - **At most 500 process groups:** up to `max-targets` (default 500) process groups get their own charts. Beyond that, new ones are aggregated into `app.other_*`, and an info message is logged once.
             - Both are set in `netdata.conf`, for example `[plugin:apps]` `command options = retire-targets-after 7200 max-targets 1000` (seconds, and targets per family).

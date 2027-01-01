@@ -3,7 +3,7 @@
 This page is for those who switch to the [Rust daemon or plugins](/packaging/installer/methods/manual.md#the-rust-daemon-and-plugins).
 The files, protocols, metrics and API answers are meant to be those of the C agent. These are the differences that you can
 notice.
-Windows has [its own part](#windows) at the end.
+[macOS](#macos) and [Windows](#windows) have their own parts at the end.
 
 ## Your stored data
 
@@ -130,6 +130,92 @@ static build.
 ## systemd-units.plugin
 
 - When systemd does not answer, the Function says so with status 503. Without systemd, there is no Function.
+
+## macOS
+
+The Rust agent for macOS runs on Apple Silicon with macOS 14 or newer. Intel Macs keep the C agent: the build refuses the two
+Rust options there. The sections above apply as far as they are not about Linux.
+
+### Know this first
+
+- **`ndsudo` refuses programs of Homebrew.** `ndsudo` runs a program as root only when the program, and every folder and link
+  on the way to it, belong to root, no other user can write to them, and they have no access control list. Homebrew files
+  belong to your user, so any program of yours could become root. Install the program with
+  [MacPorts](https://www.macports.org), whose files belong to root, or from a package that puts root-owned files in
+  `/usr/local/bin` or `/usr/local/sbin`. Do not copy the program of Homebrew or change its owner: it can still load libraries
+  that your user can change. Until then, collectors such as `smartctl` have no charts, and `chrony` has no packet charts.
+- **The daemon does not read the Keychain.** For streaming, Netdata Cloud and exporting, it trusts the certificate
+  authorities of `/etc/ssl/cert.pem` and `/etc/ssl/certs`. A C agent that you built with Homebrew uses the authorities of the OpenSSL of Homebrew. See
+  [custom CA certificates](/docs/netdata-agent/configuration/using-custom-ca-certificates-with-netdata.md#using-custom-certificates-on-macos).
+- **Some application groups have new names.** A group that was `Name.app` is now `Name`. Check your own entries in
+  `apps_groups.conf`, and your alerts.
+- **Guard the group `netdata`.** Its members can start the setuid plugins directly, and can see the command lines of all
+  processes and the logs of the Mac. `go.d.plugin` and `ndsudo` also run as root. The C agent and Linux are the same. Do not add a user to this group who must not see
+  them.
+
+### The agent
+
+- After a crash, launchd starts the agent again. A stop can take up to 150 seconds, because the agent saves its metrics. The
+  installer gives the C agent the same service.
+- To go back to the C agent, run the installer without the two Rust options. An update keeps the Rust agent.
+- The time zone label is the name of the zone, for example `Europe/Athens`, not its abbreviation.
+- A start without `-D` starts the program again in the background. With `-c <(...)` it asks you to add `-D`.
+- After the Mac wakes, alerts wait 60 seconds.
+- **Alert notifications need Bash 4 or newer.** macOS has 3.2. Install one, for example with `brew install bash`, and restart
+  the agent. It finds a Bash of Homebrew or MacPorts by itself, and uses it for `alarm-notify.sh`. If it finds none, it writes
+  one warning to its log and sends no notifications. Other notification scripts run with the shell of their first line.
+- The agent reports and uses the real limit of open files of macOS, also for the number of web clients.
+- macOS allows 16 groups. The agent gives the first 16 groups of the user `netdata` to itself and its plugins.
+- `systemd-cat-native` sends a large entry to a local journal socket as a file. With `-N`, its syslog output uses the format
+  of `NETDATA_LOG_FORMAT`, as on Linux.
+
+### System charts
+
+- macOS shows the TCP counters only to root. The agent runs as `netdata`, so it has no TCP charts and writes one line to the
+  log. The C agent draws seven charts that are always zero.
+- `net.net` and `system.ipv4` are correct above 4 GiB. `net.drops` also has `outbound`.
+- `disk i/o = no` turns off all disk charts, not only `system.io`.
+- A chart of a disk, volume or network interface ends when the item is gone. A network share that does not answer stops only
+  its own chart.
+- A MacBook has real battery current, and charts of voltage and cycle count.
+- Thermal pressure comes from macOS without root, not from `powermetrics`. These options of
+  `[plugin:macos:powermetrics]` now have no effect: `sample window`, `command timeout`, `use ndsudo`, `command path`,
+  `GPU power` and the `SMC ...` options. `thermal pressure` and `sample every` still work.
+- Sensor values differ. Check your own alerts:
+  - Power summaries do not add totals and limits to their parts, so they are lower.
+  - A sensor that two sources report counts one time.
+  - Empty sensor places are left out. Temperatures below 0 are shown.
+  - The GPU temperature is that of the GPU, not of the battery. It is a gap while the GPU is off.
+  - Voltages and currents from IOHID are in volts and amperes.
+
+### Applications (apps.plugin)
+
+- The CPU time of processes that ended is counted, so groups can show more CPU, for example during builds.
+- `system.processes_state` counts running and sleeping processes. Processes that ended and wait for their parent are listed.
+- Context switches are a rate. macOS gives one number, which is shown as `voluntary`.
+- Open files are counted when you add `with-files` to `command options` in `[plugin:apps]` of `netdata.conf`. With the C agent they stay 0.
+- There is no chart of the limit of open files.
+- The `processes` Function has new columns: `CUserCPU`, `CSysCPU`, `CMajFlt` and `TMajFlt`.
+- The plugin uses about 10 MB of memory. The C plugin uses about 4 MB.
+- Command lines show the arguments only. With the C agent they can contain environment variables with secrets.
+- `apps.plugin print`, run by a user who is not root, shows command lines of that user's own processes only.
+
+### Network viewer
+
+- The columns for round trip time and retransmissions are hidden and empty. The queue columns are there.
+- A listener for IPv4 and IPv6 is one `tcp46` row with the address `*`, as on Linux.
+- UDP sockets without a port and closed TCP sockets are not listed.
+- A socket that several processes share is listed once.
+- Link-local IPv6 addresses do not contain the number of the interface.
+- `network-protocols` counts only real UDP errors.
+
+### Logs (macos-logs)
+
+- A time window in the past answers much faster. A long window on a busy Mac can still reach the time limit. Then the
+  answer is marked as partial.
+- The plugin uses much less memory when you query it again and again.
+- With `slice` on, a filter on `LEVEL` counts only the selected levels.
+- Process, thread, activity and signpost ids, and row colors, are correct.
 
 ## Windows
 

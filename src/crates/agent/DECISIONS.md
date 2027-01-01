@@ -121,6 +121,14 @@ registry gives wrong values, as for SMB shares.
 **50. A role that is installed later is found without a restart**, and charts of what is gone end. Code:
 `collect-framework/src/perf`, `collect/src/modules/windows`.
 
+## macOS
+
+**51. Paths, prefix, service label, account and program names are those of the C agent**, so that each installs over the
+other. Apple Silicon only, macOS 14 or newer.
+
+**52. TLS reads `/etc/ssl/cert.pem`, not the Keychain**, as the OpenSSL of the C package does. Authorities of a company go
+where the configuration names them. Code: `tls/src/unix.rs`.
+
 ## Alerts
 
 **18. An alert that is still raised is notified again after a restart.** As C, and also when its last message was delivered: twice

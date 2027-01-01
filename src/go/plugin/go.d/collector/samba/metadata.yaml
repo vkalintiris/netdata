@@ -63,6 +63,9 @@ modules:
     setup:
       prerequisites:
         list:
+          - title: Use a Samba that belongs to root (macOS)
+            description: |
+              **macOS with the Rust plugins:** `ndsudo` refuses the `smbstatus` of Homebrew, because its files belong to your user and not to root. Install it from a package whose files belong to root. See [macOS](/packaging/installer/RUST-DIFFERENCES.md#macos).
           - title: Check that Samba supports profiling
             description: |
               Samba has profiling only if it was built with it. To check, run this command on the Netdata host:
@@ -154,6 +157,10 @@ modules:
               ```bash
               sudo ln -s /usr/local/samba/bin/smbstatus /usr/local/bin/smbstatus
               ```
+          - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 4 (stderr: smbstatus : not available in PATH. '`path`' is there, but it is not run as root: `reason`)"
+            when: On macOS with the Rust plugins.
+            cause: "`ndsudo` runs a program as root only when the program, and every folder and link on the way to it, belong to root, no other user can write to them, and they have no access control list. Programs of Homebrew belong to your user."
+            fix: Install Samba from a package whose files belong to root, then restart Netdata. A link to the Homebrew program does not help.
           - error: "run smbstatus: RunNDSudo: `ndsudo` smbstatus-profile: exit status 1 (stderr: Failed to initialise profile memory)"
             cause: "`smbstatus` cannot open the file where Samba keeps the counters, usually because `smbd` has never run on this host."
             fix: Start Samba, then restart Netdata.
