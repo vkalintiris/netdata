@@ -177,4 +177,3 @@ jobs:
         if: needs.file-check.outputs.netflow == 'true'
         working-directory: src/crates
         run: cargo test --locked -p netflow-plugin
-
