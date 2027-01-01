@@ -29,14 +29,28 @@ pub(crate) fn system_roots() -> Vec<CertificateDer<'static>> {
 fn default_locations(openssl_dir: Option<&Path>) -> (Option<PathBuf>, Vec<PathBuf>) {
     match openssl_dir {
         Some(dir) => openssl_dir_locations(dir),
-        // the probe answers with the variable when it is set, which is not used then
-        None => (
-            openssl_probe::probe().cert_file,
-            openssl_probe::candidate_cert_dirs()
-                .map(PathBuf::from)
-                .collect(),
-        ),
+        None => known_locations(),
     }
+}
+
+/// The places the system is known to use.
+#[cfg(not(target_os = "macos"))]
+fn known_locations() -> (Option<PathBuf>, Vec<PathBuf>) {
+    // the probe answers with the variable when it is set, which is not used then
+    (
+        openssl_probe::probe().cert_file,
+        openssl_probe::candidate_cert_dirs()
+            .map(PathBuf::from)
+            .collect(),
+    )
+}
+
+/// The places of the OpenSSL of the system and of the packages of C; the Keychain is not read.
+#[cfg(target_os = "macos")]
+fn known_locations() -> (Option<PathBuf>, Vec<PathBuf>) {
+    let (_, dirs) = openssl_dir_locations(Path::new("/etc/ssl"));
+    // named even when it is not there, so that the log says what is missing
+    (Some("/etc/ssl/cert.pem".into()), dirs)
 }
 
 /// Unix trusts nothing beyond [`system_roots`].
@@ -57,6 +71,20 @@ fn openssl_dir_locations(dir: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
 }
 
 fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'static>> {
+    let (certs, problems) = read_roots(file, dirs);
+    for problem in problems {
+        tracing::warn!("{problem}");
+    }
+    certs
+}
+
+/// [`load_roots`], with what to say in the log.
+fn read_roots(
+    file: Option<&Path>,
+    dirs: &[PathBuf],
+) -> (Vec<CertificateDer<'static>>, Vec<String>) {
+    #[cfg(target_os = "macos")]
+    let named = file;
     let file = file
         .iter()
         .map(|f| rustls_native_certs::load_certs_from_paths(Some(f), None));
@@ -64,13 +92,22 @@ fn load_roots(file: Option<&Path>, dirs: &[PathBuf]) -> Vec<CertificateDer<'stat
         .iter()
         .map(|d| rustls_native_certs::load_certs_from_paths(None, Some(d)));
     let mut certs = Vec::new();
+    let mut problems = Vec::new();
     for loaded in file.chain(dirs) {
         for error in &loaded.errors {
-            tracing::warn!("cannot load a system certificate: {error}");
+            problems.push(format!("cannot load a system certificate: {error}"));
         }
         certs.extend(loaded.certs);
     }
-    each_once(certs)
+    // a file of other text gives no error of its own, and an error of its content does not name it
+    #[cfg(target_os = "macos")]
+    if let Some(file) = named.filter(|_| certs.is_empty()) {
+        problems.push(format!(
+            "no certificate of an authority in '{}' or beside it: no server will be believed",
+            file.display()
+        ));
+    }
+    (each_once(certs), problems)
 }
 
 /// The certificate file and directories to load: each variable, when set, stands in for its own
@@ -137,6 +174,34 @@ mod tests {
         // set but empty: nothing from that place, the other one stays
         assert_eq!(locations(None, Some("")), (default_file, paths(&[])));
         assert_eq!(locations(Some(""), None), (None, paths(&["/default"])));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_authorities() {
+        let (file, dirs) = default_locations(None);
+        assert!(!load_roots(file.as_deref(), &dirs).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_or_damaged_file_is_named_in_the_log() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("missing.pem");
+        let other = dir.path().join("other.pem");
+        let cut = dir.path().join("cut.pem");
+        std::fs::write(&other, "no certificate here")?;
+        std::fs::write(&cut, "-----BEGIN CERTIFICATE-----\nMIIB")?;
+        for file in [missing, other, cut] {
+            let (certs, problems) = read_roots(Some(&file), &[]);
+            assert!(certs.is_empty());
+            let name = file.display().to_string();
+            assert!(
+                problems.iter().any(|problem| problem.contains(&name)),
+                "{problems:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
