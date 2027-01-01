@@ -74,11 +74,17 @@ pub fn perf_data(objects: &[u32], buffer: &mut Vec<u8>) -> io::Result<()> {
 /// It also lets Windows load the providers again. Without that a role installed since the first [`perf_data`] has names
 /// but no counters.
 pub fn perf_names() -> io::Result<Vec<u8>> {
-    {
-        let _alone = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: nobody reads from the key now, and the next one who does opens it again
-        unsafe { RegCloseKey(HKEY_PERFORMANCE_DATA) };
-    }
+    let names = read_names();
+    // After the names, also when they failed: reading them loads the providers too, but does not count as an opening of the
+    // key. Closed before, the key would be open with a count of zero, and then Windows ignores each later close and keeps
+    // the providers for up to half an hour.
+    let _alone = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: nobody reads from the key now, and the next one who does opens it again
+    unsafe { RegCloseKey(HKEY_PERFORMANCE_DATA) };
+    names
+}
+
+fn read_names() -> io::Result<Vec<u8>> {
     let _english = EnglishThread::start();
     let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Perflib\009")?;
     // `CounterDefinition`, which C reads, is another name for it that is in no list of the values
