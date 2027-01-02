@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The answers of the C daemon over the samples of `common::fixture`. Each entry of `fixtures/c_answers.json` is a
-//! request to `/api/v2/weights`, or to the v1 `weights` or `metric_correlations` of one host, with the parts of the
-//! answer that the engine decides, numbers to 9 digits.
+//! What the C daemon answered about the samples of `fixture`. Each entry of `fixtures/c_answers.json` is a request to
+//! `/api/v2/weights`, or to the v1 `weights` or `metric_correlations` of one host, with the parts of the answer that the
+//! engine decides, numbers to 9 digits.
 //!
-//! The entries are turned into the same shapes here, which is also an example of what a writer does with the result.
+//! Our results are turned into the same shapes here, which is also an example of what a writer does with them.
 
-mod common;
-
-use common::fixture;
+use nd_model_test::{Cases, close, differences};
 use nd_query::{Aggregation, Control, GroupBy, MetricInput, Options, Stats, TimeGrouping};
 use nd_weights::{Aggregate, Method, Request, Weight, Weights, Windows, run};
 use serde_json::{Map, Value, json};
 
-/// The clock of the C daemon when it was asked.
-const NOW: i64 = 1_798_571_000;
+use crate::{NOW, fixture::fixture};
 
 fn options(names: &str) -> Options {
     names.split('|').fold(Options::empty(), |all, name| {
@@ -48,6 +45,8 @@ fn request(case: &Value) -> Request {
     }
     request.grouping_options = text("time_group_options").to_string();
     request.tier = params["tier"].as_u64().map(|t| t as usize);
+    // C answers these from one query of all metrics
+    request.as_one_query = !text("scope_contexts").is_empty();
     request.limit = int("cardinality_limit").max(int("limit")) as usize;
     request
 }
@@ -262,55 +261,27 @@ fn v1(case: &Value, request: &Request, weights: &Weights, metrics: &[MetricInput
     Value::Object(out)
 }
 
-fn compare(path: &str, c: &Value, ours: &Value, failures: &mut Vec<String>) {
-    match (c, ours) {
-        (Value::Number(a), Value::Number(b)) => {
-            let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
-            // C prints 7 decimals
-            if (a - b).abs() > 2e-6 + 2e-8 * a.abs().max(b.abs()) {
-                failures.push(format!("{path}: C {a}, ours {b}"));
-            }
-        }
-        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
-            for (i, (a, b)) in a.iter().zip(b).enumerate() {
-                let name = a
-                    .get(0)
-                    .and_then(Value::as_str)
-                    .map_or_else(|| i.to_string(), String::from);
-                compare(&format!("{path}[{name}]"), a, b, failures);
-            }
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            for key in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
-                let missing = Value::String("missing".into());
-                compare(
-                    &format!("{path}.{key}"),
-                    a.get(key).unwrap_or(&missing),
-                    b.get(key).unwrap_or(&missing),
-                    failures,
-                );
-            }
-        }
-        _ if c == ours => {}
-        _ => failures.push(format!("{path}: C {c}, ours {ours}")),
-    }
+/// C prints seven decimals.
+fn is_close(_: &str, c: &Value, ours: &Value) -> bool {
+    c.as_f64()
+        .zip(ours.as_f64())
+        .is_some_and(|(c, ours)| close(c, ours, 2e-6, 2e-8))
 }
 
 #[test]
-fn answers_of_c() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/c_answers.json")).unwrap();
+fn answers_are_those_of_c() {
+    let recorded: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/c_answers.json")).unwrap();
     let all = fixture();
-    let mut failed = Vec::new();
-    for case in &cases {
+    let mut cases = Cases::default();
+    for case in &recorded {
         let name = case["name"].as_str().unwrap();
         let request = request(case);
         // the windows are checked first, as the APIs do before they select
         if let Err(error) = Windows::new(&request) {
-            assert_eq!(
-                (case["status"].as_i64(), case["answer"]["error"].as_str()),
-                (Some(400), Some(error.to_string().as_str())),
-                "{name}"
-            );
+            let ours = json!([400, {"error": error.to_string()}]);
+            let c = json!([case["status"], case["answer"]]);
+            cases.add(name, differences(&c, &ours, is_close));
             continue;
         }
         let node = case["node"].as_str();
@@ -320,37 +291,18 @@ fn answers_of_c() {
             .cloned()
             .collect();
         let weights = run(&request, &metrics, &Control::default(), None).unwrap();
-        let mut ours = if case["api"] == 1 {
+        let ours = if case["api"] == 1 {
             v1(case, &request, &weights, &metrics)
         } else {
             v2(case, &request, &weights, &metrics)
         };
-        let mut c = case["answer"].clone();
-        // C answers these from one query of all metrics. It counts the work differently, and gives the chart that is
-        // collected every 5 seconds the rows of the 1 second ones, so that a tier adds a bucket before the window.
-        // C answers the same requests without a contexts filter as we do (the `value*` and `anomalyrate*` cases).
-        if case["params"]["stats"] == "no" {
-            for answer in [&mut c, &mut ours] {
-                answer.as_object_mut().unwrap().remove("stats");
-                answer["rows"].as_array_mut().unwrap().retain(|row| {
-                    let key = row[0].as_str().unwrap();
-                    !key.contains("cw.slow") && key != "3 node0 - - -"
-                });
-            }
-        }
-        let mut failures = Vec::new();
-        compare("", &c, &ours, &mut failures);
-        if !failures.is_empty() {
-            let count = failures.len();
-            failures.truncate(6);
-            failed.push(format!("{name} ({count}):\n  {}", failures.join("\n  ")));
-        }
+        let is_known = |path: &str, c: &Value, ours: &Value| {
+            // C does not count the points of each tier when one query serves all metrics
+            let is_uncounted =
+                request.as_one_query && path.starts_with("/stats/db_points_per_tier/") && *c == 0;
+            is_uncounted || is_close(path, c, ours)
+        };
+        cases.add(name, differences(&case["answer"], &ours, is_known));
     }
-    assert!(
-        failed.is_empty(),
-        "{} of {} cases:\n{}",
-        failed.len(),
-        cases.len(),
-        failed.join("\n")
-    );
+    cases.end();
 }

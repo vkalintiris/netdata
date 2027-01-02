@@ -19,9 +19,9 @@
 mod engine;
 mod group;
 mod ks2;
-mod ksdist;
 #[cfg(test)]
-mod reference;
+mod ks_against_c;
+mod ksdist;
 mod request;
 mod result;
 

@@ -3,12 +3,13 @@
 //! `KolmogorovSmirnovDist.c` and the two-sample function of `weights.c` (branch sjr-health, 5e09cda807): sizes
 //! of 1 to 9000 with distances on both sides of every branch, and random samples with ties and unequal lengths.
 
+use nd_model_test::close;
 use serde_json::Value;
 
 use crate::{ks2::sorted_probability, ksdist};
 
-fn close(a: f64, b: f64) -> bool {
-    a == b || (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-300)
+fn is_same(a: f64, b: f64) -> bool {
+    close(a, b, 0.0, 1e-12)
 }
 
 fn fixture() -> Value {
@@ -25,7 +26,7 @@ fn distribution_as_c() {
         .filter_map(|c| {
             let (n, x) = (c[0].as_u64().unwrap() as usize, c[1].as_f64().unwrap());
             let (theirs, ours) = (c[2].as_f64().unwrap(), ksdist::complement(n, x));
-            (!close(theirs, ours)).then(|| format!("n {n} x {x}: C {theirs}, ours {ours}"))
+            (!is_same(theirs, ours)).then(|| format!("n {n} x {x}: C {theirs}, ours {ours}"))
         })
         .collect();
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
@@ -34,7 +35,9 @@ fn distribution_as_c() {
 #[test]
 fn two_samples_as_c() {
     let fixture = fixture();
-    for case in fixture["two_samples"].as_array().unwrap() {
+    let cases = fixture["two_samples"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
         let numbers = |key: &str| {
             let mut v: Vec<i64> = case[key]
                 .as_array()
@@ -47,12 +50,10 @@ fn two_samples_as_c() {
         };
         let shifts = case["shifts"].as_u64().unwrap() as u32;
         let ours = sorted_probability(&numbers("baseline"), &numbers("highlight"), shifts);
-        match case["probability"].as_f64() {
-            Some(c) => assert!(
-                ours.is_some_and(|o| close(c.clamp(0.0, 1.0), o)),
-                "C {c}, ours {ours:?}: {case}"
-            ),
-            None => assert_eq!(ours, None, "{case}"),
-        }
+        let c = case["probability"].as_f64().unwrap();
+        assert!(
+            ours.is_some_and(|o| is_same(c.clamp(0.0, 1.0), o)),
+            "C {c}, ours {ours:?}: {case}"
+        );
     }
 }

@@ -868,20 +868,19 @@ mod tests {
         let consume = |i: usize, samples: &Samples, _| {
             assert_eq!(i, consumed);
             assert_eq!(samples.values.last(), Some(&(i as f64)));
-            // let the threads run as far ahead as they can
             if i == 0 {
-                let mut seen = 0;
-                while seen != opened.load(Ordering::SeqCst) {
-                    seen = opened.load(Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(200));
-                }
+                // one thread alone never has as many
+                nd_test::wait_until("threads that run ahead", || {
+                    opened.load(Ordering::SeqCst) > LOOKAHEAD + 1
+                });
+                // Nothing tells when they stop. If that takes longer than this, the test sees less, and passes.
+                std::thread::sleep(Duration::from_millis(200));
             }
             most = most.max(opened.load(Ordering::SeqCst) - consumed);
             consumed += 1;
         };
         run_all(settings, &aggregator, &candidates, &control, consume).unwrap();
         assert_eq!(consumed, METRICS);
-        assert!(most > LOOKAHEAD + 1, "it ran on the calling thread");
         // and the cursors opened ahead, which hold no rows yet
         let limit = IN_FLIGHT / ROWS + THREADS * LOOKAHEAD;
         assert!(most <= limit, "{most} metrics in flight, at most {limit}");

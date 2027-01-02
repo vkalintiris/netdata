@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Times and peak memory for many metrics, over an in-memory engine. Run it in release, one size at a time, with
-//! `WEIGHTS_METRICS=100000 cargo test --release -p nd-weights --test measure -- --ignored --nocapture`.
+//! Times and peak memory for many metrics, over an in-memory engine. One size at a time:
+//! `WEIGHTS_METRICS=100000 cargo bench -p nd-weights`. Only Linux tells the memory.
 
-mod common;
+#[path = "../tests/it/fixture.rs"]
+mod fixture;
 
 use std::sync::Arc;
 
-use common::{BASE, fixture};
+use fixture::{BASE, fixture};
 use nd_query::{Control, Instance, MetricInput};
 use nd_weights::{Method, Request, run};
 
@@ -44,9 +45,7 @@ fn peak() -> u64 {
         .map_or(0, |kb| kb / 1024)
 }
 
-#[test]
-#[ignore = "a measurement, not a test"]
-fn measure() {
+fn main() {
     let count = std::env::var("WEIGHTS_METRICS")
         .ok()
         .and_then(|v| v.parse().ok())

@@ -1,22 +1,21 @@
-//! The answers of the C daemon (branch sjr-health, 5e09cda807) over the samples of `common::fixture`, pushed to
-//! it by a streaming child, with dbengine, 3 tiers, tier 1 every 10 points and tier 2 every 6 of tier 1. Each entry
-//! of `fixtures/c_answers.json` is a request to `/api/v1/data` or `/api/v2/data` and the parts of the answer that
-//! depend on the engine.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the C daemon answered about the samples of `fixture`. Each entry of `fixtures/c_answers.json` is a request to
+//! `/api/v1/data` or `/api/v2/data` and the parts of the answer that depend on the engine.
 
-mod common;
-
-use common::fixture;
+use nd_model_test::{Cases, close};
 use nd_query::{
     Aggregation, Control, Counts, Dimension, Evaluator, GroupBy, Lookup, MetricInput, Options,
     Pass, Request, Role, Stats, Table, TimeGrouping, Timeframe, execute,
 };
 use serde_json::{Value, json};
 
-const NOW: i64 = 1_800_000_000;
+use crate::{
+    NOW,
+    fixture::{BASE, fixture},
+};
 
-fn close(a: f64, b: f64) -> bool {
-    // C prints 7 decimals
-    (a - b).abs() <= 1e-6 + 1e-9 * a.abs().max(b.abs())
+fn is_same(a: f64, b: f64) -> bool {
+    close(a, b, 1e-6, 1e-9)
 }
 
 fn options(names: &str) -> Options {
@@ -123,29 +122,27 @@ fn select(case: &Value, request: &Request, all: &[MetricInput]) -> Vec<MetricInp
                     .first()
                     .and_then(Option::as_ref)
                     .map_or(1, |t| t.update_every);
-                timeframe.matches(common::BASE + i64::from(ue), NOW, i64::from(ue))
+                timeframe.matches(BASE + i64::from(ue), NOW, i64::from(ue))
             }
         })
         .collect()
 }
 
-struct Check {
-    case: String,
-    failures: Vec<String>,
-}
+/// What is wrong in one case.
+#[derive(Default)]
+struct Check(Vec<String>);
 
 impl Check {
     fn that(&mut self, ok: bool, what: impl Fn() -> String) {
         if !ok {
-            self.failures.push(format!("{}: {}", self.case, what()));
+            self.0.push(what());
         }
     }
 
     fn number(&mut self, what: &str, c: &Value, ours: f64) {
-        match c.as_f64() {
-            Some(c) => self.that(close(c, ours), || format!("{what}: C {c}, ours {ours}")),
-            None => self.that(ours.is_nan(), || format!("{what}: C {c}, ours {ours}")),
-        }
+        // C writes null for what is no number
+        let same = is_same(c.as_f64().unwrap_or(f64::NAN), ours);
+        self.that(same, || format!("{what}: C {c}, ours {ours}"));
     }
 
     fn numbers(&mut self, what: &str, c: &Value, ours: &[f64]) {
@@ -251,6 +248,9 @@ fn data_v1(check: &mut Check, c: &Value, table: &Table) {
         .map(|t| t.points as f64)
         .collect();
     let c_points = c["db_points_per_tier"].as_array().unwrap();
+    check.that(c_points.len() == points.len(), || {
+        format!("tiers: C {}, ours {}", c_points.len(), points.len())
+    });
     // a cursor may read a point or two more or less at the ends, which changes nothing a user sees
     for (tier, (c, ours)) in c_points.iter().zip(&points).enumerate() {
         let c = c.as_f64().unwrap();
@@ -426,7 +426,10 @@ fn summary(check: &mut Check, c: &Value, table: &Table) {
             .contexts
             .iter()
             .find(|o| c["id"] == o.context.id.as_str());
-        let Some(ours) = ours else { continue };
+        let Some(ours) = ours else {
+            check.that(false, || format!("context {} is not there", c["id"]));
+            continue;
+        };
         check.counts("context instances", &c["is"], ours.instances);
         check.counts("context metrics", &c["ds"], ours.metrics);
         check.statistics("context", &c["sts"], &ours.stats, raw);
@@ -467,7 +470,11 @@ fn summary(check: &mut Check, c: &Value, table: &Table) {
     for (c, ours) in labels.iter().zip(&table.summary.labels) {
         check.counts("label metrics", &c["ds"], ours.metrics);
         check.statistics("label", &c["sts"], &ours.stats, raw);
-        for (c, ours) in c["vl"].as_array().unwrap().iter().zip(&ours.values) {
+        let values = c["vl"].as_array().unwrap();
+        check.that(values.len() == ours.values.len(), || {
+            format!("values of {}: C {}", ours.key, values.len())
+        });
+        for (c, ours) in values.iter().zip(&ours.values) {
             check.that(c["id"] == ours.value.as_str(), || "label value".to_string());
             check.counts("label value metrics", &c["ds"], ours.metrics);
             check.statistics("label value", &c["sts"], &ours.stats, raw);
@@ -537,45 +544,55 @@ fn newest_row_of_a_finer_tier(case: &str, answer: &mut Value) {
     }
 }
 
+/// Whether a difference of the case "tiers" is one of totals over all points that were read: these are of other points when a
+/// row comes from another tier.
+fn is_total_of_points(difference: &str) -> bool {
+    let what = difference.split(": ").next().unwrap_or_default();
+    !what.starts_with("view")
+        && [" avg", " arp", " queries"]
+            .iter()
+            .any(|end| what.ends_with(end))
+}
+
 #[test]
-fn answers_as_c() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/c_answers.json")).unwrap();
+fn answers_are_those_of_c() {
+    let recorded: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/c_answers.json")).unwrap();
     let all = fixture();
-    let mut failures = Vec::new();
-    for case in &cases {
+    let mut cases = Cases::default();
+    let mut lookups = 0;
+    for case in &recorded {
+        let name = case["name"].as_str().unwrap();
         let request = request(case);
         let metrics = select(case, &request, &all);
         let table = execute(&request, &metrics, &Control::default()).unwrap();
-        let mut check = Check {
-            case: case["name"].as_str().unwrap().to_string(),
-            failures: Vec::new(),
-        };
+        let mut check = Check::default();
         let mut answer = case["answer"].clone();
         // C drops the first stored point of a window that begins before the data; it belongs to this row
-        if check.case == "before the start" {
+        if name == "before the start" {
             answer["data"][3] = json!([1_700_000_415, 8.0, -10.2, 107.25]);
         }
-        newest_row_of_a_finer_tier(&check.case, &mut answer);
-        let answer = &answer;
-        if let Some(share) = whole_group(&check.case) {
+        newest_row_of_a_finer_tier(name, &mut answer);
+        if let Some(share) = whole_group(name) {
             for column in table.exposed() {
                 for row in 0..table.rows {
                     let value = table.value(row, column);
-                    check.that(close(value, share), || format!("share {value}"));
+                    check.that(is_same(value, share), || format!("share {value}"));
                 }
             }
         } else if case["api"] == 1 {
-            data_v1(&mut check, answer, &table);
+            data_v1(&mut check, &answer, &table);
             if let Some(ssv) = answer["ssv"].as_str() {
                 let value = table
                     .reduce(table.rows.saturating_sub(1), table.options)
                     .value;
-                let c = ssv.parse().unwrap_or(f64::NAN);
-                check.number("one value", &Value::from(c), value);
+                let c = Value::from(ssv.parse().unwrap_or(f64::NAN));
+                check.number("one value", &c, value);
                 // the same value from the evaluator of alerts
                 if request.tier == Some(0) && request.resampling == 0 {
+                    lookups += 1;
                     let answer = one_value(&request, &metrics);
-                    check.number("evaluator", &Value::from(c), answer.value);
+                    check.number("evaluator", &c, answer.value);
                     check.that(
                         answer.after == table.window.after && answer.before == table.window.before,
                         || format!("evaluator window {answer:?} {:?}", table.window),
@@ -583,27 +600,15 @@ fn answers_as_c() {
                 }
             }
         } else {
-            data_v2(&mut check, answer, &table);
-            summary(&mut check, answer, &table);
+            data_v2(&mut check, &answer, &table);
+            summary(&mut check, &answer, &table);
         }
-        if check.case == "tiers" {
-            // totals of all points that were read: with another tier for a row they are of other points
-            let of_points = |failure: &String| {
-                let what = failure.split(": ").nth(1).unwrap_or_default();
-                !what.starts_with("view")
-                    && [" avg", " arp", " queries"]
-                        .iter()
-                        .any(|end| what.ends_with(end))
-            };
-            check.failures.retain(|failure| !of_points(failure));
+        let Check(mut wrong) = check;
+        if name == "tiers" {
+            wrong.retain(|difference| !is_total_of_points(difference));
         }
-        check.failures.truncate(6);
-        failures.extend(check.failures);
+        cases.add(name, wrong);
     }
-    assert!(
-        failures.is_empty(),
-        "{} differences\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+    cases.end();
+    assert!(lookups > 0, "no case went through the evaluator");
 }

@@ -18,29 +18,24 @@ use crate::window::{self, Database, Window, WindowRequest};
 /// A multiple of a day.
 const BASE: Seconds = 1_699_920_000;
 
-/// SplitMix64.
-struct Random(u64);
+struct Random(nd_test::Random);
 
 impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+    fn new(seed: u64) -> Self {
+        Self(nd_test::Random::new(seed))
     }
 
     /// Both ends included.
     fn between(&mut self, low: i64, high: i64) -> i64 {
-        low + (self.next() % (high - low + 1) as u64) as i64
+        low + self.0.of(0..(high - low + 1) as u64) as i64
     }
 
     fn one_in(&mut self, n: u64) -> bool {
-        self.next().is_multiple_of(n)
+        self.0.once_in(n)
     }
 
     fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.next() as usize % from.len()]
+        from[self.0.of(0..from.len() as u64) as usize]
     }
 }
 
@@ -348,7 +343,7 @@ fn rows_are_as_the_words_say() {
     let (mut samples, mut buffers) = (Samples::default(), Buffers::default());
     let (mut compared, mut joined, mut rows) = (0, 0, 0);
     for seed in seed..seed + cases {
-        let Some(case) = Case::new(&mut Random(seed)).filter(is_plain) else {
+        let Some(case) = Case::new(&mut Random::new(seed)).filter(is_plain) else {
             continue;
         };
         case.run(&mut samples, &mut buffers);
@@ -392,9 +387,9 @@ fn rows_are_as_the_words_say() {
 fn switches_of_tiers_keep_every_second() {
     let (seed, cases) = first_cases();
     let (mut samples, mut buffers) = (Samples::default(), Buffers::default());
-    let mut switched = 0;
+    let mut switched: u64 = 0;
     for seed in seed..seed + cases {
-        let random = &mut Random(seed);
+        let random = &mut Random::new(seed);
         // as the database has them: each tier a whole number of points of the one below
         let middle = random.between(2, 20);
         let widths = [1, middle, middle * random.pick(&[2, 6, 60])];
@@ -430,7 +425,7 @@ fn switches_of_tiers_keep_every_second() {
             last_value: None,
         };
         case.run(&mut samples, &mut buffers);
-        switched += usize::from(samples.plan.entries().len() > 1);
+        switched += u64::from(samples.plan.entries().len() > 1);
         let expected = match grouping {
             TimeGrouping::Sum => width as f64,
             _ if grouping.is_condition() => 100.0,
@@ -446,4 +441,5 @@ fn switches_of_tiers_keep_every_second() {
         }
     }
     println!("{switched} of {cases} cases with a switch");
+    assert!(switched > cases / 5);
 }

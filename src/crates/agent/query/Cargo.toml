@@ -17,4 +17,10 @@ bitflags = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 serde_json = { workspace = true }
+
+[[bench]]
+name = "queries"
+harness = false

@@ -14,6 +14,10 @@ nd-base = { workspace = true }
 nd-query = { workspace = true }
 
 [dev-dependencies]
-nd-storage = { workspace = true }
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 serde_json = { workspace = true }
-uuid = { workspace = true }
+
+[[bench]]
+name = "weights"
+harness = false

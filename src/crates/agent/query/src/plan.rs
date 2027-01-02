@@ -329,49 +329,39 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nd_storage::{Collector, Cursor, MetricGroup, Priority};
+    use nd_model_test::{point, stored};
     use std::sync::Arc;
 
-    struct Kept(Seconds, Seconds);
+    /// The first and last second that a tier has, and its interval.
+    type Kept = (Seconds, Seconds, u32);
 
-    impl Metric for Kept {
-        fn id(&self) -> uuid::Uuid {
-            uuid::Uuid::nil()
-        }
-        fn retention(&self) -> Option<Retention> {
-            Some(Retention {
-                first: self.0,
-                last: self.1,
+    fn metrics(kept: &[Kept]) -> Vec<Arc<dyn Metric>> {
+        kept.iter()
+            .map(|&(first, last, interval)| {
+                let ends = [first, last].map(|end| point(end - 1, end, None));
+                stored(interval, ends.into())
             })
+            .collect()
+    }
+
+    fn tiers(metrics: &[Arc<dyn Metric>]) -> Tiers<'_> {
+        let mut tiers: Tiers = [None; STORAGE_TIERS];
+        for (slot, metric) in tiers.iter_mut().zip(metrics) {
+            *slot = Some(TierData::new(&**metric, metric.update_every()));
         }
-        fn update_every(&self) -> u32 {
-            1
-        }
-        fn collect(&self, _: u32, _: &Arc<dyn MetricGroup>) -> Box<dyn Collector> {
-            unimplemented!("not collected")
-        }
-        fn query(&self, _: Seconds, _: Seconds, _: Priority) -> Box<dyn Cursor> {
-            unimplemented!("not read")
-        }
-        fn page_time_to_close(&self) -> Option<Seconds> {
-            None
-        }
+        tiers
     }
 
     // The cases of C's query_plan_unittest(): three tiers, their retention and intervals.
     fn plan_of(
-        kept: &[(Seconds, Seconds, u32)],
+        kept: &[Kept],
         forced: Option<usize>,
         after: Seconds,
         before: Seconds,
         points: usize,
     ) -> Option<Vec<(usize, Seconds, Seconds)>> {
-        let metrics: Vec<Kept> = kept.iter().map(|k| Kept(k.0, k.1)).collect();
-        let mut tiers: Tiers = [None; STORAGE_TIERS];
-        for (slot, (metric, k)) in tiers.iter_mut().zip(metrics.iter().zip(kept)) {
-            *slot = Some(TierData::new(metric, k.2));
-        }
-        let plan = build(&tiers, forced, after, before, points)?;
+        let metrics = metrics(kept);
+        let plan = build(&tiers(&metrics), forced, after, before, points)?;
         Some(
             plan.entries()
                 .iter()
@@ -381,9 +371,8 @@ mod tests {
     }
 
     #[test]
-    fn tier_selection() {
+    fn many_rows_need_the_finest_tier_and_few_take_a_coarser_one() {
         let all = [(100, 10_000, 1), (100, 10_000, 60), (100, 10_000, 3600)];
-        // many rows need the finest tier, few take a coarser one
         assert_eq!(plan_of(&all, None, 100, 10_000, 9000).unwrap()[0].0, 0);
         assert_eq!(plan_of(&all, None, 100, 10_000, 100).unwrap()[0].0, 1);
         assert_eq!(plan_of(&all, None, 100, 10_000, 1).unwrap()[0].0, 1);
@@ -392,12 +381,9 @@ mod tests {
 
     #[test]
     fn a_row_goes_to_the_tier_that_has_most_of_it_if_that_is_cheap() {
-        let cut = |kept: [(Seconds, Seconds, u32); 3], width, points| {
-            let metrics = kept.map(|k| Kept(k.0, k.1));
-            let mut tiers: Tiers = [None; STORAGE_TIERS];
-            for (slot, (metric, k)) in tiers.iter_mut().zip(metrics.iter().zip(kept)) {
-                *slot = Some(TierData::new(metric, k.2));
-            }
+        let cut = |kept: [Kept; 3], width, points| {
+            let metrics = metrics(&kept);
+            let tiers = tiers(&metrics);
             let window = Window {
                 after: 360_001,
                 before: 360_000 + width * points as Seconds,

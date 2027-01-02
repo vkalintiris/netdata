@@ -3960,7 +3960,9 @@ version = "0.1.3"
 dependencies = [
  "bitflags 2.13.2",
  "nd-base",
+ "nd-model-test",
  "nd-storage",
+ "nd-test",
  "nd-timegroup",
  "serde_json",
  "uuid",
@@ -4184,10 +4186,10 @@ name = "nd-weights"
 version = "0.1.3"
 dependencies = [
  "nd-base",
+ "nd-model-test",
  "nd-query",
- "nd-storage",
+ "nd-test",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
