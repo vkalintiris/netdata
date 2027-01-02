@@ -2,9 +2,10 @@
 //! Helpers for tests, for every crate. This crate needs none of ours, so unit tests can use it too.
 //!
 //! - [`wait_until`], [`wait_for`]: for what another thread, task or process does. Never a fixed `sleep`.
-//! - [`in_time`]: for work that could hang.
+//! - [`in_time`], [`in_time_async`], [`end_of`]: for work that could hang, and for a thread that could.
+//! - [`SetAtEnd`]: tells other threads that a test is over, also when it fails.
 //! - [`alone!`], [`this_test!`], [`the_test!`]: a process for one test.
-//! - [`Running`]: a child that does not outlive the test.
+//! - [`Running`]: a child that does not outlive the test, its end and its output.
 //! - [`write_files`]: a tree of files, such as a pretended `/proc`.
 //! - [`write_program`]: a script that the test runs.
 //! - [`HttpRequest`]: for a pretended server.
@@ -31,7 +32,10 @@ pub use log::{Log, on_each_line};
 pub use processor::processor_time;
 pub use random::Random;
 pub use running::Running;
-pub use wait::{LIMIT, in_time, wait_for, wait_for_async, wait_until, wait_until_async};
+pub use wait::{
+    LIMIT, SetAtEnd, end_of, in_time, in_time_async, wait_for, wait_for_async, wait_until,
+    wait_until_async,
+};
 
 /// Writes files below `directory`, with the directories that they need.
 pub fn write_files(directory: &Path, files: &[(&str, &str)]) {

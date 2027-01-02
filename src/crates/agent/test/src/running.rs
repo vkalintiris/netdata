@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
+    io::Read,
     ops::{Deref, DerefMut},
-    process::{Child, Command, ExitStatus},
+    process::{Child, Command, ExitStatus, Output},
 };
 
 /// A child that is killed when the test ends, also when it fails.
@@ -24,6 +25,30 @@ impl Running {
             self.0.try_wait().expect("a child of this process")
         })
     }
+
+    /// Closes the stdin of the program, and waits for its end and for that of its pipes, as [`Child::wait_with_output`].
+    #[track_caller]
+    pub fn output(&mut self) -> Output {
+        drop(self.0.stdin.take());
+        let (stdout, stderr) = (self.0.stdout.take(), self.0.stderr.take());
+        let [stdout, stderr] = [
+            std::thread::spawn(|| read(stdout)),
+            std::thread::spawn(|| read(stderr)),
+        ];
+        Output {
+            status: self.end(),
+            stdout: crate::end_of("the end of stdout", stdout),
+            stderr: crate::end_of("the end of stderr", stderr),
+        }
+    }
+}
+
+fn read(pipe: Option<impl Read>) -> Vec<u8> {
+    let mut all = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut all).expect("a pipe of a child");
+    }
+    all
 }
 
 impl Deref for Running {

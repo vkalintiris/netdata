@@ -12,7 +12,7 @@ use std::{
 use nd_base::Seconds;
 use nd_model::Chart;
 use nd_stream_proto::Capabilities;
-use nd_test::wait_until;
+use nd_test::{SetAtEnd, wait_until};
 
 use super::assert_same;
 use crate::send::State;
@@ -31,6 +31,7 @@ fn storm(capabilities: Capabilities, collect: fn(&Arc<Chart>, Seconds) -> bool) 
     let is_done = AtomicBool::new(false);
     let mut charts = Vec::new();
     std::thread::scope(|scope| {
+        let _end = SetAtEnd(&is_done);
         let workers: Vec<_> = (0..THREADS)
             .map(|worker| {
                 let host = &child.local;
@@ -83,7 +84,6 @@ fn storm(capabilities: Capabilities, collect: fn(&Arc<Chart>, Seconds) -> bool) 
         for worker in workers {
             charts.extend(worker.join().unwrap());
         }
-        is_done.store(true, Ordering::Relaxed);
     });
     let connections = child.sender.status(&child.local).unwrap().connections;
     assert!(connections > 5, "only {connections} connections");

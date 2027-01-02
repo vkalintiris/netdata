@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
-use nd_test::HttpRequest;
+use nd_test::{HttpRequest, end_of};
 
 use super::*;
 use crate::server::Encryption;
@@ -141,7 +141,7 @@ fn answers_a_challenge_and_replaces_a_connection_that_the_server_closed() {
     let mut client = client(&path);
     assert_eq!(client.printers().ok(), Some(Vec::new()));
     assert_eq!(client.jobs().map(|j| j.len()).ok(), Some(5));
-    let requests = server.join().expect("server");
+    let requests = end_of("the server", server);
     let with_credentials: Vec<bool> = requests
         .iter()
         .map(|r| r.contains("Authorization: PeerCred netdata\r\n"))
@@ -163,7 +163,7 @@ fn a_password_is_not_asked_for() {
     });
 
     assert!(matches!(client(&path).jobs(), Err(Error::Http(401))));
-    server.join().expect("server");
+    end_of("the server", server);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn a_server_that_never_finishes_its_answer_is_given_up() {
     let mut client = client(&path);
     client.timeout = Duration::from_millis(300);
     assert!(matches!(client.jobs(), Err(Error::Io(_))));
-    server.join().expect("server");
+    end_of("the server", server);
 }
 
 /// Answers each request of one TCP connection with the next reply, and returns their headers.
@@ -234,7 +234,7 @@ fn no_token_over_tcp_also_on_loopback() {
     });
 
     assert!(matches!(client.jobs(), Err(Error::Http(401))));
-    let requests = server.join().expect("server");
+    let requests = end_of("the server", server);
     assert!(!requests.iter().any(|r| r.contains("Authorization")));
 }
 
@@ -250,7 +250,7 @@ fn a_demand_for_encryption_is_followed_also_when_never_is_set() {
     });
 
     assert!(client.jobs().is_err());
-    let asked = server.join().expect("server");
+    let asked = end_of("the server", server);
     assert!(
         asked.iter().all(|r| r.starts_with("OPTIONS * HTTP/1.1")),
         "{asked:?}"

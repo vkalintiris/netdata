@@ -4,6 +4,8 @@
 use std::{
     future::Future,
     panic::Location,
+    sync::atomic::{AtomicBool, Ordering},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -34,11 +36,38 @@ pub fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 /// Does `work` on a thread of its own, so that a test that hangs fails.
 #[track_caller]
 pub fn in_time<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
-    let thread = std::thread::spawn(work);
+    end_of(what, std::thread::spawn(work))
+}
+
+/// What a thread returns. The test fails if the thread hangs or panicked.
+#[track_caller]
+pub fn end_of<T>(what: &str, thread: JoinHandle<T>) -> T {
     wait_until(what, || thread.is_finished());
     thread
         .join()
         .unwrap_or_else(|failure| std::panic::resume_unwind(failure))
+}
+
+/// Sets a flag when it is dropped: for threads of a scope that go on until the others are done. A flag that the last line of
+/// the test sets stays unset when a line before it panics, and then the scope waits for ever.
+#[derive(Debug)]
+pub struct SetAtEnd<'a>(pub &'a AtomicBool);
+
+impl Drop for SetAtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// [`in_time`] for a task.
+#[track_caller]
+pub fn in_time_async<T>(what: &str, work: impl Future<Output = T>) -> impl Future<Output = T> {
+    let caller = Location::caller();
+    async move {
+        tokio::time::timeout(LIMIT, work)
+            .await
+            .unwrap_or_else(|_| panic!("{caller}: waited {LIMIT:?} for {what}"))
+    }
 }
 
 /// [`wait_until`] for a task.

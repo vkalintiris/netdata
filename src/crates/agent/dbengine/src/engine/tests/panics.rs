@@ -60,8 +60,7 @@ fn a_panic_in_a_write_of_several_extents_costs_only_what_has_caused_it() {
     in_time("a flush", move || {
         let temp = tempfile::tempdir().unwrap();
         let (engine, tier, dir) = open(temp.path());
-        // the pages of a round fit
-        engine.shared.least_room.store(queue::LEAST_ROOM, Relaxed);
+        lose_nothing(&engine);
         let start = now_s() - 1_000_000;
         let mut batches = 0;
         // until the builders were fast enough for a write of several

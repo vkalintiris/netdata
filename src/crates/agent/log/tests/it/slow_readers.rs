@@ -15,25 +15,27 @@ fn a_reader_that_stops_reading_does_not_hold_the_daemon() {
     s.flood_logs = 0;
     logger.configure(&s);
     let line = "y".repeat(10_000);
-    tracing::subscriber::with_default(logger.subscriber(), || {
-        let start = Instant::now();
-        for _ in 0..100 {
-            tracing::info!("{line}");
-        }
-        // one wait of a second: with one for every line it would be more than 90
-        let took = start.elapsed();
-        assert!(took < Duration::from_secs(30), "{took:?}");
+    nd_test::in_time("the lines to be logged", move || {
+        tracing::subscriber::with_default(logger.subscriber(), || {
+            let start = Instant::now();
+            for _ in 0..100 {
+                tracing::info!("{line}");
+            }
+            // one wait of a second: with one for every line it would be more than 90
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(30), "{took:?}");
 
-        // once it reads again, whole lines come through
-        let mut buf = vec![0; 1 << 20];
-        while reader.read(&mut buf).is_ok_and(|n| n > 0) {}
-        tracing::info!("back");
-        let n = reader.read(&mut buf).unwrap();
-        let text = String::from_utf8_lossy(&buf[..n]);
-        assert!(
-            text.starts_with('\n') && text.ends_with("msg=back\n"),
-            "{text}"
-        );
+            // once it reads again, whole lines come through
+            let mut buf = vec![0; 1 << 20];
+            while reader.read(&mut buf).is_ok_and(|n| n > 0) {}
+            tracing::info!("back");
+            let n = reader.read(&mut buf).unwrap();
+            let text = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                text.starts_with('\n') && text.ends_with("msg=back\n"),
+                "{text}"
+            );
+        });
     });
 }
 
@@ -84,6 +86,7 @@ fn a_slow_reader_does_not_add_up_the_waits() {
 
     let stop = std::sync::atomic::AtomicBool::new(false);
     let longest = std::thread::scope(|scope| {
+        let _end = nd_test::SetAtEnd(&stop);
         scope.spawn(|| {
             let mut buf = [0; 4096];
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -102,9 +105,7 @@ fn a_slow_reader_does_not_add_up_the_waits() {
                 })
             })
             .collect();
-        let longest = calls.into_iter().map(|c| c.join().unwrap()).max().unwrap();
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        longest
+        calls.into_iter().map(|c| c.join().unwrap()).max().unwrap()
     });
     // a second for each, side by side. One after the other, each line needs two reads
     let added_up = Duration::from_millis(600) * CALLS;

@@ -113,7 +113,9 @@ async fn a_script_may_leave_a_sender_in_the_background() {
     let dir = tempfile::tempdir().unwrap();
     let (go, sent) = (dir.path().join("go"), dir.path().join("sent"));
     let script = format!(
-        "(while [ ! -e {} ]; do sleep 0.05; done; echo yes >{}) & echo started",
+        // not for ever, should the test end before it says "go"
+        "(while [ -d {} ] && [ ! -e {} ]; do sleep 0.05; done; echo yes >{}) & echo started",
+        dir.path().display(),
         go.display(),
         sent.display()
     );
@@ -135,7 +137,7 @@ async fn a_script_may_leave_a_sender_in_the_background() {
 
 #[tokio::test]
 async fn at_the_deadline_the_background_goes_with_the_script() {
-    let sender = told_before_the_deadline("sleep 60 & echo $! >F; sleep 60", |command| {
+    let sender = told_before_the_deadline("sleep 180 & echo $! >F; sleep 180", |command| {
         command.keep_background();
     })
     .await;

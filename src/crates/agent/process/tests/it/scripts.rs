@@ -62,7 +62,7 @@ fn a_script_that_is_dropped_is_stopped() {
     let processes = processes(&runtime);
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("pid");
-    let line = format!("echo $$ >{}; exec sleep 60", file.display());
+    let line = format!("echo $$ >{}; exec sleep 180", file.display());
     let script = processes.start(line.as_bytes()).expect("a script");
     let pid = wait_for("the script", || {
         fs::read_to_string(&file).ok()?.trim().parse().ok()

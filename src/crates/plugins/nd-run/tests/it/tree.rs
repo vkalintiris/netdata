@@ -5,7 +5,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+
+use nd_test::Running;
 
 use crate::ND_RUN;
 
@@ -13,8 +15,11 @@ use crate::ND_RUN;
 const WITH_ORPHAN: &str =
     "trap '' TERM HUP; (setsid sleep 1000 & echo $! >>pids); echo $$ >>pids; echo >ready;";
 
+/// Goes on as long as its directory is there, so that nothing stays for ever when the supervisor fails.
+const UNTIL_THE_END: &str = "while [ -e ready ]; do sleep 1; done";
+
 struct Tree {
-    supervisor: Child,
+    supervisor: Running,
     directory: tempfile::TempDir,
 }
 
@@ -33,14 +38,14 @@ impl Tree {
         let launch = format!(
             "exec \"$0\" --supervise-tree 3 4 {options} -- /bin/sh -c \"$1\" 3<&0 4>&1 {extra} </dev/null >out"
         );
-        let supervisor = Command::new("sh")
-            .args(["-c", &launch, ND_RUN, script])
-            .current_dir(directory.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("sh runs");
+        let supervisor = Running::start(
+            Command::new("sh")
+                .args(["-c", &launch, ND_RUN, script])
+                .current_dir(directory.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
         Self {
             supervisor,
             directory,
@@ -58,15 +63,12 @@ impl Tree {
     /// Reads the status to its end, and checks that the processes which the script named are gone.
     #[track_caller]
     fn check(mut self, status: &str, code: i32) -> tempfile::TempDir {
-        let mut text = String::new();
-        let mut pipe = self.supervisor.stdout.take().expect("the status pipe");
-        pipe.read_to_string(&mut text).expect("the status");
-        let exit = self.supervisor.wait().expect("the exit");
-        let mut errors = String::new();
-        let mut stderr = self.supervisor.stderr.take().expect("stderr");
-        stderr.read_to_string(&mut errors).expect("text");
-        assert_eq!(text, status, "{errors}");
-        assert_eq!(exit.code(), Some(code), "{errors}");
+        // Kept open: its end would ask the supervisor to stop.
+        let _control = self.supervisor.stdin.take();
+        let output = self.supervisor.output();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), status, "{errors}");
+        assert_eq!(output.status.code(), Some(code), "{errors}");
         self.check_that_all_are_gone();
         self.directory
     }
@@ -90,7 +92,7 @@ fn the_end_of_the_command_ends_its_orphans() {
 
 #[test]
 fn the_caller_stops_the_command() {
-    let forever = format!("{WITH_ORPHAN} while :; do sleep 1; done");
+    let forever = format!("{WITH_ORPHAN} {UNTIL_THE_END}");
 
     let mut closed = Tree::start(&forever, "", "");
     closed.wait_until_ready();
@@ -112,10 +114,7 @@ fn the_caller_stops_the_command() {
     let mut unread = Tree::start(&forever, "", "");
     unread.wait_until_ready();
     drop(unread.supervisor.stdout.take());
-    assert_eq!(
-        unread.supervisor.wait().expect("the exit").code(),
-        Some(126)
-    );
+    assert_eq!(unread.supervisor.end().code(), Some(126));
     unread.check_that_all_are_gone();
 }
 
@@ -144,8 +143,8 @@ fn the_supervisor_keeps_no_other_descriptor_and_is_private() {
         .expect("the reading end");
 
     // Others of the user can read this file of the command, but not that of the supervisor.
-    let script = "cat /proc/$$/environ >environ; echo >ready; while :; do sleep 1; done";
-    let mut tree = Tree::start_in(directory, script, "7>fifo 9</etc/passwd", "");
+    let script = format!("cat /proc/$$/environ >environ; echo >ready; {UNTIL_THE_END}");
+    let mut tree = Tree::start_in(directory, &script, "7>fifo 9</etc/passwd", "");
     tree.wait_until_ready();
     assert!(fs::metadata(tree.path("environ")).is_ok_and(|file| file.len() > 0));
     // The end of the file says that nobody has the writing end any more.
@@ -169,19 +168,19 @@ fn pipes_that_others_hold_are_refused() {
 
 #[test]
 fn a_missing_program_is_an_end_like_others() {
-    let mut child = Command::new("sh")
-        .args([
-            "-c",
-            "exec \"$0\" --supervise-tree 3 4 -- /no/such 3<&0 4>&1 </dev/null >/dev/null",
-        ])
-        .arg(ND_RUN)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("sh runs");
+    let mut child = Running::start(
+        Command::new("sh")
+            .args([
+                "-c",
+                "exec \"$0\" --supervise-tree 3 4 -- /no/such 3<&0 4>&1 </dev/null >/dev/null",
+            ])
+            .arg(ND_RUN)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
     // Kept open: its end would ask the supervisor to stop.
     let _control = child.stdin.take();
-    let output = child.wait_with_output().expect("the status");
+    let output = child.output();
     assert_eq!(output.stdout, b"NDTREE1 32512\n");
     assert_eq!(output.status.code(), Some(127));
 }

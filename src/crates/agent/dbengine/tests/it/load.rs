@@ -4,7 +4,7 @@ use std::thread;
 
 use nd_base::now_s;
 use nd_dbengine::{Engine, EngineConfig};
-use nd_test::{Random, wait_until};
+use nd_test::{Random, SetAtEnd, wait_until};
 
 use crate::support::*;
 
@@ -35,6 +35,7 @@ fn queries_while_files_are_written_and_deleted(page_cache_bytes: u64) {
     let largest_cache = AtomicU64::new(0);
     let read = AtomicU64::new(0);
     thread::scope(|scope| {
+        let _end = SetAtEnd(&done);
         let collecting: Vec<_> = progress
             .iter()
             .zip(0u128..)
@@ -83,7 +84,6 @@ fn queries_while_files_are_written_and_deleted(page_cache_bytes: u64) {
         for collecting in collecting {
             collecting.join().unwrap();
         }
-        done.store(true, Relaxed);
     });
     engine.flush();
     let statistics = engine.statistics();

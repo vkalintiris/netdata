@@ -4,7 +4,7 @@
 use std::os::unix::process::ExitStatusExt as _;
 
 use nd_process::{Command, Grace, RunError, Sent, Signal, Stdout};
-use nd_test::{LIMIT, wait_until_async};
+use nd_test::{LIMIT, in_time_async, wait_until_async};
 use tokio::io::AsyncReadExt as _;
 
 use crate::support::{alive, exists, impatient, limits, output, pids, spawner};
@@ -50,11 +50,8 @@ async fn end_of_stdin_is_enough_for_a_polite_child() {
         .await
         .unwrap();
     let mut first = [0; 6];
-    child
-        .stdout
-        .as_mut()
-        .unwrap()
-        .read_exact(&mut first)
+    let stdout = child.stdout.as_mut().unwrap();
+    in_time_async("the first line", stdout.read_exact(&mut first))
         .await
         .unwrap();
     assert_eq!(&first, b"hello\n");
@@ -93,13 +90,13 @@ async fn sigterm_then_sigkill_and_the_whole_group() {
     };
     for (script, grace, signal, sent) in [
         (
-            "sleep 60 & echo $$ $! >F; wait",
+            "sleep 180 & echo $$ $! >F; wait",
             patient,
             Signal::SIGTERM,
             Sent::Term,
         ),
         (
-            "trap '' TERM; sleep 60 & echo $$ $! >F; while :; do sleep 1; done",
+            "trap '' TERM; sleep 180 & echo $$ $! >F; wait",
             impatient(),
             Signal::SIGKILL,
             Sent::Kill,
@@ -120,16 +117,13 @@ async fn sigterm_then_sigkill_and_the_whole_group() {
 #[tokio::test]
 async fn closed_output_does_not_mean_ended() {
     let spawner = spawner();
-    let mut c = Command::shell("exec >&- 2>&-; trap '' TERM; while :; do sleep 1; done");
+    let mut c = Command::shell("exec >&- 2>&-; trap '' TERM; sleep 180");
     c.stdin_pipe().stdout(Stdout::Pipe);
     let mut child = spawner.spawn(&c).unwrap();
     let pid = child.id() as i32;
     let mut all = Vec::new();
-    child
-        .stdout
-        .as_mut()
-        .unwrap()
-        .read_to_end(&mut all)
+    let stdout = child.stdout.as_mut().unwrap();
+    in_time_async("the end of stdout", stdout.read_to_end(&mut all))
         .await
         .unwrap();
     assert!(alive(pid));
@@ -145,13 +139,13 @@ async fn what_a_child_leaves_behind_dies_with_it_and_dropping_kills() {
     let file = dir.path().join("p");
     let path = file.to_str().unwrap();
     // the grandchild holds stdout, which would keep the run from ending
-    let c = Command::shell(format!("sleep 60 & echo $! >{path}; echo done"));
+    let c = Command::shell(format!("sleep 180 & echo $! >{path}; echo done"));
     assert_eq!(output(&spawner, c).await, "done\n");
     let left = pids(&file, 1).await;
     wait_until_async("the grandchild", || !alive(left[0])).await;
 
     std::fs::remove_file(&file).unwrap();
-    let c = Command::shell(format!("sleep 60 & echo $$ $! >{path}; wait"));
+    let c = Command::shell(format!("sleep 180 & echo $$ $! >{path}; wait"));
     let child = spawner.spawn(&c).unwrap();
     let group = pids(&file, 2).await;
     drop(child);

@@ -6,7 +6,7 @@ use std::io::{BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 
-use nd_test::HttpRequest;
+use nd_test::{HttpRequest, Running, end_of};
 
 const PRINTERS: &[u8] = include_bytes!("fixtures/printers.ipp");
 const JOBS: &[u8] = include_bytes!("fixtures/jobs.ipp");
@@ -48,10 +48,8 @@ fn collects_then_fails_without_disabling_when_the_server_goes() {
         // the listener and the connection end here, as a server that stops
     });
 
-    let output = program(path.to_str().expect("path"))
-        .output()
-        .expect("the program runs");
-    server.join().expect("server");
+    let output = Running::start(&mut program(path.to_str().expect("path"))).output();
+    end_of("the server", server);
 
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1));
@@ -67,9 +65,7 @@ fn collects_then_fails_without_disabling_when_the_server_goes() {
 
 #[test]
 fn without_a_server_it_ends_with_status_one() {
-    let output = program("/nonexistent/cups.sock")
-        .output()
-        .expect("the program runs");
+    let output = Running::start(&mut program("/nonexistent/cups.sock")).output();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
 }
@@ -90,10 +86,8 @@ fn refused_jobs_leave_the_printers() {
         drop(listener.accept());
     });
 
-    let output = program(path.to_str().expect("path"))
-        .output()
-        .expect("the program runs");
-    server.join().expect("server");
+    let output = Running::start(&mut program(path.to_str().expect("path"))).output();
+    end_of("the server", server);
 
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("BEGIN \"cups.dest_state\""), "{text}");

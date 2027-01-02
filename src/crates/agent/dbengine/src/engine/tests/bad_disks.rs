@@ -92,6 +92,7 @@ fn collection_goes_on(fault: Fault, state: WriterState) {
             engine.flush();
             of_tier(&engine).writer == WriterState::Working
         });
+        lose_nothing(&engine);
         let lost = of_tier(&engine).pages_lost;
         for time in start + 20_010..start + 23_000 {
             for collector in &mut collectors {
@@ -189,7 +190,12 @@ fn a_tier_that_hangs_does_not_slow_the_others() {
                 good.store(sample(time, 1.0));
                 bad.store(sample(time, 1.0));
             }
+            // the good disk may be busy: only what the other does to this tier counts
+            if time % 500 == 0 {
+                engine.tiers[0].flush();
+            }
         }
+        engine.tiers[0].flush();
         let tiers = engine.statistics().tiers;
         assert_eq!(
             (tiers[0].pages_lost, tiers[0].writer),
@@ -207,7 +213,8 @@ fn a_counter_does_not_wait_for_a_disk_that_hangs() {
         let temp = tempfile::tempdir().unwrap();
         let start = now_s() - 10_000;
         {
-            let (_engine, tier, _) = open(temp.path());
+            let (engine, tier, _) = open(temp.path());
+            lose_nothing(&engine);
             for metric in 0..COUNTERS {
                 let mut collector = collect(&tier, metric);
                 for time in start..start + 10 {
@@ -216,6 +223,7 @@ fn a_counter_does_not_wait_for_a_disk_that_hangs() {
             }
         }
         let (engine, tier, dir) = open(temp.path());
+        lose_nothing(&engine);
         let broken = Broken::new(&dir, Fault::HangRead);
         let mut collectors: Vec<_> = (0..COUNTERS).map(|n| collect(&tier, n)).collect();
         for time in start + 10..start + 20 {

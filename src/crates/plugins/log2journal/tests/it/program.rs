@@ -7,19 +7,21 @@ use crate::{run, source, start};
 
 #[test]
 fn each_entry_is_sent_before_the_next_line_is_read() {
-    let mut child = start(&["(?<m>.*)"]);
-    let mut stdin = child.stdin.take().expect("a pipe");
-    let mut stdout = BufReader::new(child.stdout.take().expect("a pipe"));
-    for line in ["one", "two"] {
-        writeln!(stdin, "{line}").expect("written");
-        let mut entry = String::new();
-        for _ in 0..2 {
-            stdout.read_line(&mut entry).expect("read");
+    nd_test::in_time("the entries", || {
+        let mut child = start(&["(?<m>.*)"]);
+        let mut stdin = child.stdin.take().expect("a pipe");
+        let mut stdout = BufReader::new(child.stdout.take().expect("a pipe"));
+        for line in ["one", "two"] {
+            writeln!(stdin, "{line}").expect("written");
+            let mut entry = String::new();
+            for _ in 0..2 {
+                stdout.read_line(&mut entry).expect("read");
+            }
+            assert_eq!(entry, format!("M={line}\n\n"));
         }
-        assert_eq!(entry, format!("M={line}\n\n"));
-    }
-    drop(stdin);
-    assert!(child.wait().expect("ends").success());
+        drop(stdin);
+        assert!(child.wait().expect("ends").success());
+    });
 }
 
 #[test]

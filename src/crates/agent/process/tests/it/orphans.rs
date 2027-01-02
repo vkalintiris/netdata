@@ -14,9 +14,10 @@ use crate::support::{alive, pids, spawner};
 async fn play_the_daemon(file: &Path) {
     let spawner = spawner();
     let mut keep = Vec::new();
+    // they end by themselves some time, should nobody else end them: see `pids`
     for script in [
-        "sleep 60 & echo $$ $! >>F; wait",
-        "trap '' TERM HUP; sleep 60 & echo $$ $! >>F; while :; do sleep 1; done",
+        "sleep 180 & echo $$ $! >>F; wait",
+        "trap '' TERM HUP; sleep 180 & echo $$ $! >>F; wait",
     ] {
         let script = script.replace('F', file.to_str().unwrap());
         keep.push(spawner.spawn(&Command::shell(script)).unwrap());
@@ -30,7 +31,9 @@ async fn play_the_daemon(file: &Path) {
         .append(true)
         .open(file)
         .unwrap();
-    writeln!(file, "{}", std::process::id()).unwrap();
+    // in one write, or a line of a script could come between the number and the end of its line
+    let line = format!("{}\n", std::process::id());
+    file.write_all(line.as_bytes()).unwrap();
     tokio::time::sleep(LIMIT).await;
 }
 

@@ -16,7 +16,7 @@ use nd_stream_proto::{
     Capabilities,
     handshake::{HandshakeReason, accept_reply},
 };
-use nd_test::{HttpRequest, LIMIT, wait_until};
+use nd_test::{HttpRequest, LIMIT, SetAtEnd, wait_until};
 
 use super::{child::*, parent::Parent};
 use crate::send::{State, Status, host::HostStream};
@@ -234,9 +234,9 @@ fn stop_and_start_do_not_mix() {
         let (both, is_stopped) = (Barrier::new(2), AtomicBool::new(false));
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                let _end = SetAtEnd(&is_stopped);
                 both.wait();
                 child.sender.stop(&pin, HandshakeReason::RECEIVER_LEFT);
-                is_stopped.store(true, Ordering::Release);
             });
             both.wait();
             while !is_stopped.load(Ordering::Acquire) {

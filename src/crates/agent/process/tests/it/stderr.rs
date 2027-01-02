@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use nd_process::{Command, Grace, Sent, StderrKind, StderrLimits};
-use nd_test::{LIMIT, wait_until_async};
+use nd_test::{LIMIT, in_time_async, wait_until_async};
 
 use crate::support::spawner_with;
 
@@ -19,7 +19,7 @@ async fn lines_are_cut_cleaned_and_logged_with_the_name_of_the_child() {
         Command::shell(r#"printf 'one\n\n   \nbin\000\001ary\n12345678\n123456789\nlast' >&2"#);
     c.stderr(nd_process::Stderr::Log("x.plugin".into()));
     let mut child = spawner.spawn(&c).unwrap();
-    assert!(child.wait().await.success());
+    assert!(in_time_async("the child", child.wait()).await.success());
     let lines = log.0.lock().unwrap();
     let texts: Vec<&str> = lines.iter().map(|l| l.1.as_str()).collect();
     assert_eq!(
@@ -46,7 +46,7 @@ async fn a_flood_on_stderr_is_slowed_down_and_kept() {
     c.stderr(nd_process::Stderr::Log("flood".into()));
     let started = Instant::now();
     let mut child = spawner.spawn(&c).unwrap();
-    assert!(child.wait().await.success());
+    assert!(in_time_async("the child", child.wait()).await.success());
     let took = started.elapsed();
     let lines = log.0.lock().unwrap();
     assert_eq!(lines.len(), 20_000);
@@ -74,7 +74,7 @@ async fn empty_lines_and_binary_output_are_slowed_down_too() {
         c.stderr(nd_process::Stderr::Log("blank".into()));
         let started = Instant::now();
         let mut child = spawner.spawn(&c).unwrap();
-        assert!(child.wait().await.success());
+        assert!(in_time_async("the child", child.wait()).await.success());
         let took = started.elapsed();
         assert!(took >= Duration::from_millis(500), "{script}: {took:?}");
         assert!(log.0.lock().unwrap().is_empty());

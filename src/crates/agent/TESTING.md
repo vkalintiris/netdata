@@ -117,6 +117,11 @@ No `sleep` to give something time: it is too short on a busy machine, and too lo
 see, with `wait_until` or `wait_for` of `nd-test`, in a task with `wait_until_async` or `wait_for_async`. The text says in the
 failure what did not come. The limit is a minute and only ends a test that hangs, so it needs no other value.
 
+A fault must make the test fail, not hang. So every wait has this limit: `in_time` and `in_time_async` for work that could hang,
+`end_of` for a thread, `Running::end` and `Running::output` for a program. If threads go on until the test is done, `SetAtEnd`
+tells them so also when the test panics. A script that only sleeps until the test ends it must sleep longer than the test waits,
+or it ends by itself and the test passes without us.
+
 - **"Nothing happens"** cannot be waited for. Cause something that comes later, wait for that, and look then.
 - A short fixed wait is allowed only if it can miss a fault but never fail without one. A comment says so.
 - Do not assert that something was fast. If work must not grow, count calls, bytes or allocations. Only where nothing can be counted,

@@ -191,7 +191,9 @@ fn readers_never_see_a_torn_ring() {
             });
         }
         reading.wait();
-        store(full + 1..=LAST);
+        // the readers end also when it panics
+        let stored = scope.spawn(|| store(full + 1..=LAST)).join();
         done.store(true, Ordering::Relaxed);
+        stored.unwrap();
     });
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Requests and streams that no child sends. Whatever comes, the parent stays usable and gives everything back.
 
-use nd_test::{Random, wait_until};
+use nd_test::{Random, SetAtEnd, wait_until};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -99,11 +99,12 @@ fn session() -> Vec<u8> {
 #[test]
 fn spoiled_streams() {
     let parent = Parent::new(Options::default());
-    let is_reading = AtomicBool::new(true);
+    let is_done = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let _end = SetAtEnd(&is_done);
         // others look at the hosts meanwhile
         scope.spawn(|| {
-            while is_reading.load(Ordering::Relaxed) {
+            while !is_done.load(Ordering::Relaxed) {
                 for host in parent.hosts.all() {
                     let _ = parent.receivers.status(&host);
                     parent.receivers.tell_child(&host, crate::News::Path);
@@ -136,7 +137,6 @@ fn spoiled_streams() {
         for worker in workers {
             worker.join().unwrap();
         }
-        is_reading.store(false, Ordering::Relaxed);
     });
     still_works(&parent);
 }

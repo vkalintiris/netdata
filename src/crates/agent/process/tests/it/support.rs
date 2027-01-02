@@ -84,7 +84,8 @@ pub fn alive(pid: i32) -> bool {
     state_and_parent(pid).is_some_and(|(state, _)| !state.starts_with('Z'))
 }
 
-/// The pids that a script wrote into a file, once there are `count`.
+/// The pids that a script wrote into a file, once there are `count`. What is to be ended by us sleeps for 180 seconds: if it
+/// ended by itself within the two times that a test waits, for this and for its end, the test would pass without us.
 pub async fn pids(path: &std::path::Path, count: usize) -> Vec<i32> {
     let read = || -> Vec<i32> {
         std::fs::read_to_string(path)

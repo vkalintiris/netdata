@@ -188,9 +188,17 @@ fn a_save_that_races_a_crash_does_not_replace_its_record() {
         session.update(Some(DaemonStatus::Running), &at(NOW));
         let writer = session.crash_writer();
         std::thread::scope(|scope| {
-            scope.spawn(|| while session.update(None, &at(NOW)) {});
-            std::thread::sleep(Duration::from_micros(round * 97 % 5000));
-            drop(saved_record(&writer, &crash("A")));
+            let crashing = scope.spawn(|| {
+                std::thread::sleep(Duration::from_micros(round * 97 % 5000));
+                drop(saved_record(&writer, &crash("A")));
+            });
+            loop {
+                let has_crashed = crashing.is_finished();
+                if !session.update(None, &at(NOW)) {
+                    break;
+                }
+                assert!(!has_crashed, "round {round}: saved after the crash");
+            }
         });
         assert_eq!(
             saved(root).agent.exit_reason,

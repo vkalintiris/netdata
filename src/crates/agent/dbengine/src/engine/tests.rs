@@ -15,7 +15,7 @@ use std::path::Path;
 
 use nd_base::{SnFlags, StoragePoint};
 use nd_storage::{Collector, Sample};
-use nd_test::{Random, in_time, wait_until};
+use nd_test::{Random, SetAtEnd, in_time, wait_until};
 
 use super::*;
 
@@ -33,13 +33,19 @@ fn config(dir: &Path, tiers: usize) -> EngineConfig {
     }
 }
 
-/// An engine with one tier, and its directory.
+/// An engine with one tier, and its directory. Few pages may wait for its disk: of those that are more, some are dropped when
+/// the disk needs over 100 ms. See [`lose_nothing`].
 fn open(dir: &Path) -> (Engine, Arc<dyn Tier>, PathBuf) {
     let engine = Engine::open(config(dir, 1)).unwrap();
     // reached sooner
     engine.shared.least_room.store(0, Relaxed);
     let tier = engine.tier(0).unwrap();
     (engine, tier, dir.join("dbengine"))
+}
+
+/// For a test that closes many pages and wants them all, however busy the disk is.
+fn lose_nothing(engine: &Engine) {
+    engine.shared.least_room.store(queue::LEAST_ROOM, Relaxed);
 }
 
 fn id(n: u128) -> uuid::Uuid {

@@ -194,7 +194,7 @@ async fn the_end_of_the_supervisor_asks_the_plugins_to_quit_and_ends_their_group
     let dir = tempfile::tempdir().unwrap();
     let (pid_file, told) = (dir.path().join("pids"), dir.path().join("told"));
     let script = format!(
-        "echo END; echo $$ >{pids}; sleep 60 & echo $! >>{pids}; while read l; do echo $l >>{told}; done; echo eof >>{told}",
+        "echo END; echo $$ >{pids}; sleep 180 & echo $! >>{pids}; while read l; do echo $l >>{told}; done; echo eof >>{told}",
         pids = pid_file.display(),
         told = told.display()
     );
@@ -216,7 +216,7 @@ async fn dropping_the_supervisor_kills_the_plugins() {
     plugin(
         dir.path(),
         "x.plugin",
-        &format!("echo $$ >{}; exec sleep 60", file.display()),
+        &format!("echo $$ >{}; exec sleep 180", file.display()),
     );
     let supervisor = supervise(
         &[dir.path()],
