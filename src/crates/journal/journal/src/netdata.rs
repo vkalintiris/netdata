@@ -4300,6 +4300,13 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const GROUP_0: &str = if cfg!(any(target_os = "macos", target_os = "freebsd")) {
+        "wheel"
+    } else {
+        "root"
+    };
+
+    #[cfg(unix)]
     #[test]
     fn plugin_compatible_profile_resolves_user_group_ids_explicitly() {
         let context = DisplayContext::default();
@@ -4310,7 +4317,7 @@ mod tests {
         );
         assert_eq!(
             profile.field_display_value(&context, DisplayScope::Facet, "_GID", b"0"),
-            json!("root")
+            json!(GROUP_0)
         );
     }
 
@@ -4330,11 +4337,11 @@ mod tests {
         );
         assert_eq!(
             profile.field_display_value(&context, DisplayScope::Facet, "_GID", b"0"),
-            json!("root")
+            json!(GROUP_0)
         );
         assert_eq!(
             profile.field_display_value(&context, DisplayScope::Data, "_GID", b"0"),
-            json!("root")
+            json!(GROUP_0)
         );
 
         assert_eq!(context.uid_display_cache.borrow().len(), 1);
@@ -4785,8 +4792,8 @@ mod tests {
     }
 
     /// File names are bytes on Unix, so non-UTF-8 names must be listed and
-    /// classified too.
-    #[cfg(unix)]
+    /// classified too. APFS refuses to create them.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn non_utf8_journal_names_are_listed_and_classified() {
         use std::os::unix::ffi::OsStrExt;
@@ -4803,7 +4810,12 @@ mod tests {
             journal_file_source_type(&collection.files[0]),
             SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_SYSTEM
         );
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_remote_journal_names_are_sources() {
+        use std::os::unix::ffi::OsStrExt;
         let remote = Path::new("/var/log/journal/remote")
             .join(std::ffi::OsStr::from_bytes(b"remote-h\xffst@x.journal"));
         assert_eq!(

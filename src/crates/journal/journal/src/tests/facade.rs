@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-#[cfg(unix)]
+// APFS refuses to create names that are not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn facade_native_paths_preserve_unix_names_and_options() {
     use std::os::unix::ffi::OsStringExt;

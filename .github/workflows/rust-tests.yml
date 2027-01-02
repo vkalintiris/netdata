@@ -122,9 +122,8 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       DISABLE_TELEMETRY: 1
       # Left out: crates for other systems. netipc: as on Linux. netflow-plugin: a step of its own.
-      # journal: its tests need file names that are not UTF-8 and gid 0 named root; only Linux's journal plugin uses it.
       NOT_ON_MACOS: >-
-        apps-jvm cgroup-network debugfs-plugin ebpf-plugin ebpf-shm freeipmi-plugin hwmon journal local-listeners
+        apps-jvm cgroup-network debugfs-plugin ebpf-plugin ebpf-shm freeipmi-plugin hwmon local-listeners
         netdata-claim netlink nfacct-plugin perf-plugin slabinfo-plugin systemd-journal-plugin systemd-units-plugin
         windows-events-plugin xenstat-plugin netipc netflow-plugin
     steps:
