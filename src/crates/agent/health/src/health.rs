@@ -76,7 +76,7 @@ pub struct Health {
     /// The number of the last round over all hosts.
     pub(crate) round: AtomicU64,
     #[cfg(test)]
-    pub(crate) probe: crate::player::Probe,
+    pub(crate) probe: crate::tests::harness::Probe,
     has_ended: AtomicBool,
     end: (Mutex<()>, Condvar),
 }
@@ -123,7 +123,7 @@ impl Health {
             next_chart: AtomicU64::new(1),
             round: AtomicU64::new(0),
             #[cfg(test)]
-            probe: crate::player::Probe::default(),
+            probe: crate::tests::harness::Probe::default(),
             has_ended: AtomicBool::new(false),
             end: (Mutex::new(()), Condvar::new()),
         }

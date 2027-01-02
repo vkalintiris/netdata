@@ -297,26 +297,21 @@ mod tests {
         }
     }
 
-    struct Directory(PathBuf);
+    struct Directory(tempfile::TempDir);
 
     impl Directory {
-        fn new(name: &str) -> Self {
-            let name = format!("netdata-alerts-{}-{name}", std::process::id());
-            let path = std::env::temp_dir().join(name);
-            fs::create_dir_all(&path).expect("a directory");
-            Self(path)
+        fn new() -> Self {
+            Self(tempfile::tempdir().expect("a directory"))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write(&self, name: &str, text: &str) {
-            let path = self.0.join(name);
+            let path = self.path().join(name);
             fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
             fs::write(path, text).expect("a file");
-        }
-    }
-
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -330,17 +325,17 @@ mod tests {
 
     #[test]
     fn a_file_of_the_user_hides_that_of_the_package() {
-        let (user, stock) = (Directory::new("user"), Directory::new("stock"));
+        let (user, stock) = (Directory::new(), Directory::new());
         stock.write("a.yaml", &rule("stock_a"));
         stock.write("sub/b.yml", &rule("stock_b"));
         stock.write("notes.txt", "none");
         user.write("sub/b.yml", &rule("user_b"));
         user.write("0.yaml", &rule("first"));
         let mut files = Files::default();
-        let problems = files.load(&user.0, Some(&stock.0), Default::default());
+        let problems = files.load(user.path(), Some(stock.path()), Default::default());
         assert_eq!(problems, [""; 0]);
         assert_eq!(names(&files), ["first", "stock_a", "user_b"]);
-        files.load(&user.0, None, Default::default());
+        files.load(user.path(), None, Default::default());
         assert_eq!(names(&files), ["first", "user_b"]);
         let kept = files.rules(&["first".into()].into(), &["user_b".into()].into());
         assert_eq!(kept[0].1.groups[0].rules.len(), 0);
@@ -349,18 +344,18 @@ mod tests {
 
     #[test]
     fn a_broken_file_stays_as_it_was() {
-        let user = Directory::new("broken");
+        let user = Directory::new();
         user.write("a.yaml", &rule("a"));
         user.write("b.yaml", &rule("b"));
         let mut files = Files::default();
-        files.load(&user.0, None, Default::default());
+        files.load(user.path(), None, Default::default());
         user.write(
             "a.yaml",
             "groups: [{name: g, rules: [{alert: a, expr: 'up +'}]}]",
         );
         user.write("b.yaml", &rule("c"));
         user.write("new.yaml", "groups: 1");
-        let problems = files.load(&user.0, None, Default::default());
+        let problems = files.load(user.path(), None, Default::default());
         assert_eq!(names(&files), ["a", "c"]);
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(problems[0].contains("a.yaml:1:"), "{problems:?}");
@@ -368,22 +363,22 @@ mod tests {
         // After a restart too.
         let texts = files.texts().map(|(name, text)| (name.into(), text.into()));
         let mut files = Files::restore(texts.collect(), Default::default());
-        assert_eq!(files.load(&user.0, None, Default::default()).len(), 3);
+        assert_eq!(files.load(user.path(), None, Default::default()).len(), 3);
         assert_eq!(names(&files), ["a", "c"]);
         // One that is deleted is no error.
-        fs::remove_file(user.0.join("a.yaml")).expect("a file");
-        fs::remove_file(user.0.join("new.yaml")).expect("a file");
-        let problems = files.load(&user.0, None, Default::default());
+        fs::remove_file(user.path().join("a.yaml")).expect("a file");
+        fs::remove_file(user.path().join("new.yaml")).expect("a file");
+        let problems = files.load(user.path(), None, Default::default());
         assert_eq!((names(&files), problems.len()), (vec!["c"], 0));
     }
 
     #[test]
     fn a_file_may_start_with_the_mark_of_notepad() {
-        let user = Directory::new("marked");
+        let user = Directory::new();
         let text = rule("a").replace('\n', "\r\n");
         user.write("a.yaml", &format!("\u{feff}{text}"));
         let mut files = Files::default();
-        let problems = files.load(&user.0, None, Default::default());
+        let problems = files.load(user.path(), None, Default::default());
         assert_eq!(
             (names(&files), problems.len()),
             (vec!["a"], 0),
@@ -394,10 +389,10 @@ mod tests {
     /// The name goes into the command to edit it, and the path into the source that people and programs get.
     #[test]
     fn a_file_has_slashes_on_every_system() {
-        let user = Directory::new("below");
+        let user = Directory::new();
         user.write("a/b/c.yaml", &rule("a"));
         let mut files = Files::default();
-        files.load(&user.0, None, Default::default());
+        files.load(user.path(), None, Default::default());
         let path = files.path("a/b/c.yaml").expect("the file");
         assert!(!path.to_string_lossy().contains('\\'), "{path:?}");
     }
@@ -406,20 +401,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_regular_files_of_a_sensible_size_are_read() {
-        let user = Directory::new("special");
+        let user = Directory::new();
         user.write("a.yaml", &rule("a"));
         user.write("b.text", &rule("b"));
-        std::os::unix::fs::symlink("b.text", user.0.join("b.yaml")).expect("a link");
-        std::os::unix::fs::symlink("/dev/zero", user.0.join("endless.yaml")).expect("a link");
+        std::os::unix::fs::symlink("b.text", user.path().join("b.yaml")).expect("a link");
+        std::os::unix::fs::symlink("/dev/zero", user.path().join("endless.yaml")).expect("a link");
         // to open it blocks until somebody writes
         let made = std::process::Command::new("mkfifo")
-            .arg(user.0.join("pipe.yaml"))
+            .arg(user.path().join("pipe.yaml"))
             .status();
         assert!(made.expect("mkfifo").success());
-        let large = fs::File::create(user.0.join("large.yaml")).expect("a file");
+        let large = fs::File::create(user.path().join("large.yaml")).expect("a file");
         large.set_len(LARGEST + 1).expect("a hole");
         let mut files = Files::default();
-        let problems = files.load(&user.0, None, Default::default());
+        let problems = files.load(user.path(), None, Default::default());
         assert_eq!(names(&files), ["a", "b"]);
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(problems[0].contains("endless.yaml:not a regular file"));
@@ -436,37 +431,37 @@ mod tests {
 
     #[test]
     fn a_directory_that_cannot_be_read_deletes_nothing() {
-        let user = Directory::new("unreadable");
+        let user = Directory::new();
         user.write("a.yaml", &rule("a"));
         let mut files = Files::default();
-        files.load(&user.0, None, Default::default());
-        fs::remove_file(user.0.join("a.yaml")).expect("a file");
+        files.load(user.path(), None, Default::default());
+        fs::remove_file(user.path().join("a.yaml")).expect("a file");
         user.write("1/2/3/4/5.yaml", &rule("deep"));
-        let problems = files.load(&user.0, None, Default::default());
+        let problems = files.load(user.path(), None, Default::default());
         assert_eq!((names(&files), problems.len()), (vec!["a"], 1));
     }
 
     #[test]
     fn a_file_of_the_package_does_not_replace_one_that_cannot_be_seen() {
-        let (user, stock) = (Directory::new("unseen"), Directory::new("unseen-stock"));
+        let (user, stock) = (Directory::new(), Directory::new());
         user.write("sub/a.yaml", &rule("user_a"));
         stock.write("sub/a.yaml", &rule("stock_a"));
         stock.write("b.yaml", &rule("stock_b"));
         let mut files = Files::default();
-        files.load(&user.0, Some(&stock.0), Default::default());
+        files.load(user.path(), Some(stock.path()), Default::default());
         assert_eq!(names(&files), ["stock_b", "user_a"]);
         // A file in place of the directory: an error that also root gets.
-        fs::remove_dir_all(&user.0).expect("a directory");
-        fs::write(&user.0, "").expect("a file");
+        fs::remove_dir_all(user.path()).expect("a directory");
+        fs::write(user.path(), "").expect("a file");
         stock.write("b.yaml", &rule("stock_new"));
         let texts = files.texts().map(|(name, text)| (name.into(), text.into()));
         let mut restored = Files::restore(texts.collect(), Default::default());
         for (files, b) in [(&mut files, "stock_new"), (&mut restored, "stock_b")] {
-            let problems = files.load(&user.0, Some(&stock.0), Default::default());
+            let problems = files.load(user.path(), Some(stock.path()), Default::default());
             assert_eq!((names(files), problems.len()), (vec![b, "user_a"], 1));
         }
-        fs::remove_file(&user.0).expect("a file");
-        files.load(&user.0, Some(&stock.0), Default::default());
+        fs::remove_file(user.path()).expect("a file");
+        files.load(user.path(), Some(stock.path()), Default::default());
         assert_eq!(names(&files), ["stock_new", "stock_a"]);
     }
 }

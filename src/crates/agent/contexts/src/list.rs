@@ -418,11 +418,8 @@ mod tests {
                 && snapshot.iter().zip(plain).all(|(a, b)| Arc::ptr_eq(a, b))
                 && list.len() == plain.len()
         };
-        let mut seed = 1u64;
-        let mut random = |below: usize| {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            (seed >> 33) as usize % below
-        };
+        let mut numbers = nd_test::Random::new(1);
+        let mut random = |below: usize| numbers.of(0..below as u64) as usize;
         // It grows, and then goes down to nothing.
         for (round, share) in [(0..4000, 80), (4000..10_000, 45), (10_000..16_000, 5)] {
             for n in round {

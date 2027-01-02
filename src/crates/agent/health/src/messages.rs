@@ -676,3 +676,27 @@ impl Queue {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::EngineTime;
+
+    #[test]
+    fn messages_have_the_time_of_day() {
+        let time = EngineTime::default();
+        let list = |time| in_time_of_day(b"one=1000,two=2000", time).into_owned();
+        assert_eq!(list(&time), b"one=1000,two=2000");
+        time.follow(-30, 3000);
+        assert_eq!(list(&time), b"one=970,two=1970");
+        time.follow(20, 3020);
+        assert_eq!(list(&time), b"one=990,two=1990");
+        time.follow(60, 3080);
+        assert_eq!(list(&time), b"one=1000,two=2000");
+        // the clock was wrong for a while after 3040: what was before has its time again
+        time.follow(-50, 3040);
+        assert_eq!((time.ahead(), time.time_of_day(3041)), (50, 2991));
+        assert_eq!(list(&time), b"one=1000,two=2000");
+        assert_eq!(in_time_of_day(b"", &time), &b""[..]);
+    }
+}

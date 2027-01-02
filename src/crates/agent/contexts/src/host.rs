@@ -685,7 +685,7 @@ impl<L: LiveChart> Host<L> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::OnceLock, sync::mpsc, time::Duration};
+    use std::{sync::OnceLock, sync::mpsc};
 
     use nd_base::{Algorithm, ChartType};
     use nd_model::Labels;
@@ -824,7 +824,7 @@ mod tests {
                 done.send(()).unwrap();
             });
             // It ends at once, or never. The locks go first, so that a failure does not hang.
-            let result = wait.recv_timeout(Duration::from_secs(20));
+            let result = wait.recv_timeout(nd_test::LIMIT);
             drop(locks);
             assert!(result.is_ok(), "a hook waits for a lock");
         });

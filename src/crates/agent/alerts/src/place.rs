@@ -607,8 +607,10 @@ mod tests {
         assert!(ask(&rows, &nodes(&["n2"]), 100, None));
     }
 
-    /// Places `count` alerts over as many series, and asks of each whether it was removed.
-    fn time_of(count: usize) -> std::time::Duration {
+    /// The processor time, in microseconds, to place `count` alerts over as many series and to ask of each whether it was
+    /// removed.
+    #[cfg(unix)]
+    fn time_of(count: usize) -> u64 {
         let mounts: Vec<String> = (0..count).map(|number| format!("/{number}")).collect();
         let row = |mount: &String| {
             let chart = format!("disk.{mount}");
@@ -623,7 +625,11 @@ mod tests {
                 last_ms: 0,
             })
         };
-        let start = std::time::Instant::now();
+        let used = || {
+            let (user, system) = nd_sys::thread_processor_time().unwrap();
+            user + system
+        };
+        let start = used();
         let mut numbers = Numbers::new();
         for mount in &mounts {
             let own = labels(&[(HOST_ID, "n1"), ("mount_point", mount)]);
@@ -631,14 +637,16 @@ mod tests {
             assert_eq!(place.chart, format!("disk.{mount}"));
             assert!(!is_removed(&rule, &own, &found, &nodes, MINUTE * 10, alive));
         }
-        start.elapsed()
+        used() - start
     }
 
+    /// In processor time, which a busy machine does not stretch. Windows counts it in steps that are too long.
+    #[cfg(unix)]
     #[test]
     fn the_time_grows_with_the_alerts_not_with_their_square() {
         let (small, large) = (time_of(2000), time_of(16_000));
         // 8 times as many: about 8 times as long, and 64 times when it grows with the square
-        assert!(large < 24 * small, "{small:?} -> {large:?}");
+        assert!(large < 24 * small, "{small} us -> {large} us");
     }
 
     #[test]

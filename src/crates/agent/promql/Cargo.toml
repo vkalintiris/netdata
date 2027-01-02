@@ -28,6 +28,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 netdata-promql-engine = { workspace = true, features = ["fixtures"] }
 serde_json = { workspace = true }
 

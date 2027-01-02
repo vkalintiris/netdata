@@ -21,6 +21,8 @@ nd-sys = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 nd-promql = { workspace = true, features = ["fake"] }
 netdata-promql-engine = { workspace = true }
 serde_json = { workspace = true }

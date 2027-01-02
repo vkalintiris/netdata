@@ -36,8 +36,6 @@ mod messages;
 mod node;
 mod others;
 pub mod page;
-#[cfg(test)]
-mod player;
 mod round;
 mod rules;
 mod settings;

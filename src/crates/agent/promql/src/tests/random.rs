@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From netdata-promql/src/tests/random.rs at 5e09cda807.
-//! Numbers that look random and are the same in each run.
+//! [`nd_test::Random`] with the shapes that the tests of this crate draw.
 
-pub(crate) struct Random(u64);
+pub(crate) struct Random(nd_test::Random);
 
 impl Random {
     pub(crate) fn new(seed: u64) -> Self {
-        Self(seed)
+        Self(nd_test::Random::new(seed))
     }
 
     /// Less than `end`.
     pub(crate) fn below(&mut self, end: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((mixed ^ (mixed >> 31)) % end as u64) as usize
+        self.0.of(0..end as u64) as usize
+    }
+
+    /// From `first` to `last`, both too.
+    pub(crate) fn within(&mut self, first: i64, last: i64) -> i64 {
+        first + self.below((last - first + 1) as usize) as i64
+    }
+
+    pub(crate) fn one_in(&mut self, n: u64) -> bool {
+        self.0.once_in(n)
     }
 
     pub(crate) fn pick<T: Copy>(&mut self, from: &[T]) -> T {

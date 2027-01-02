@@ -343,6 +343,7 @@ mod tests {
         thread::scope(|scope| {
             let threads =
                 [(); 2].map(|()| scope.spawn(|| queries.answer_next(|_, _| (row(1.0), 0))));
+            // mostly they wait by then; the test holds either way
             thread::sleep(QUICK);
             queries.stop();
             for thread in threads {

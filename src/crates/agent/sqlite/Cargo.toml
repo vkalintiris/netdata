@@ -23,4 +23,5 @@ uuid = { workspace = true, features = ["v4"] }
 cc = "1.2"
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

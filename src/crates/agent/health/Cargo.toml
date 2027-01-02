@@ -29,10 +29,11 @@ uuid = { workspace = true }
 [dev-dependencies]
 netdata-health-engine = { workspace = true, features = ["fixtures"] }
 nd-memdb = { workspace = true }
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 
-[[test]]
-name = "windows"
-harness = false
+[[example]]
+name = "health-notify"

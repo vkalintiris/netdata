@@ -2,7 +2,7 @@
 // From netdata-promql/src/tests/data.rs at 5e09cda807.
 //! The data of the daemon as another crate uses it.
 use super::{
-    http::get,
+    endpoints::get,
     query::StoredMetric,
     request::{request, text},
 };
