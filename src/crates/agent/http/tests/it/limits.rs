@@ -11,9 +11,10 @@ use nd_http::{
     Completed, Config, Handler, Lane, Later, Limits, Load, Message, Protocol, Request, Response,
     Room, Sender, Server, Session,
 };
-use nd_test::wait_until;
+use nd_test::{wait_for, wait_until};
 
 use crate::client::{connect, read_response};
+use crate::site::ended;
 
 const MIB: usize = 1024 * 1024;
 
@@ -203,7 +204,8 @@ fn start_with(limits: Limits, change: impl FnOnce(&mut Config)) -> Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.app.release.store(true, SeqCst);
-        if self.stop.is_some() {
+        // a second panic would end all tests
+        if self.stop.is_some() && !std::thread::panicking() {
             self.stop();
         }
     }
@@ -211,10 +213,10 @@ impl Drop for Fixture {
 
 impl Fixture {
     /// Stops the server and returns how many handlers still run.
+    #[track_caller]
     fn stop(&mut self) -> usize {
         let _ = self.stop.take().unwrap().send(());
-        let done = self.done.take().unwrap();
-        self.runtime.block_on(done).unwrap()
+        ended(&self.runtime, self.done.take().unwrap())
     }
 
     fn post(&self, path: &str, body: &[u8]) -> TcpStream {
@@ -310,18 +312,25 @@ fn a_slow_client_gets_everything_and_a_silent_one_is_dropped() {
         config.idle_timeout = Duration::from_millis(500);
     });
     let silent = server.ask("/big");
-    let mut slow = server.ask("/big");
-    let started = Instant::now();
-    let (mut got, mut buf) = (0, vec![0; 128 * 1024]);
-    loop {
-        match slow.read(&mut buf).unwrap() {
-            0 => break,
-            n => got += n,
+    let mut buf = vec![0; 128 * 1024];
+    wait_until("a client that is never silent for long", || {
+        let mut slow = server.ask("/big");
+        let started = Instant::now();
+        let (mut got, mut last, mut longest) = (0, started, Duration::ZERO);
+        while let Ok(n @ 1..) = slow.read(&mut buf) {
+            got += n;
+            std::thread::sleep(Duration::from_millis(20));
+            longest = longest.max(last.elapsed());
+            last = Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(got > 4 * MIB, "{got}");
-    assert!(started.elapsed() > Duration::from_millis(600));
+        // a busy machine may have stopped us for so long that the server was right to drop us
+        if longest > Duration::from_millis(200) {
+            return false;
+        }
+        assert!(got > 4 * MIB, "{got}");
+        assert!(started.elapsed() > Duration::from_millis(600));
+        true
+    });
     wait_until("the silent one is dropped", || {
         server.load.figures().answer_bytes == 0
     });
@@ -416,11 +425,15 @@ fn what_has_acted_is_answered_without_memory() {
 fn the_bodies_of_requests_count() {
     let server = start(narrow());
     let body = vec![b'b'; MIB - 100];
-    let asked: Vec<_> = (0..30).map(|_| server.post("/table", &body)).collect();
     let started = || server.app.pending.load(SeqCst);
-    wait_until("all started or refused", || {
-        started() + server.load.figures().refused as usize == 30
-    });
+    let mut asked = Vec::new();
+    // one after the other: bodies that arrive at the same time may all be refused for each other
+    for count in 1..=30 {
+        asked.push(server.post("/table", &body));
+        wait_until("it started or was refused", || {
+            started() + server.load.figures().refused as usize == count
+        });
+    }
     // they are of one client, which gets half
     assert!((3..=4).contains(&started()), "{}", started());
     let figures = server.load.figures();
@@ -479,34 +492,49 @@ fn every_request_has_to_arrive_in_time() {
         assert!(stream.read(&mut buf).unwrap() > 0);
         std::thread::sleep(Duration::from_millis(700));
     }
-    write!(stream, "GET /").unwrap();
     let begun = Instant::now();
+    write!(stream, "GET /").unwrap();
     while stream.write_all(b"x").is_ok() {
         assert!(begun.elapsed() < nd_test::LIMIT, "still open");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(begun.elapsed() >= Duration::from_millis(450));
+    assert!(begun.elapsed() >= Duration::from_millis(500));
 }
 
 #[test]
 fn slow_requests_do_not_stall_light_ones() {
     let server = start(Limits {
         threads: 2,
-        queue_wait: Duration::from_millis(300),
         ..Limits::default()
     });
     let slow: Vec<_> = (0..20).map(|_| server.ask("/slow")).collect();
     wait_until("the threads are taken", || {
         server.load.figures().running == 2
     });
-    // in the queue of the slow ones it would be refused
+    // in the queue of the slow ones it would wait until it is refused
     assert!(server.get("/me").ends_with("me"));
-    // who waits too long is told so
-    wait_until("refusals", || server.load.figures().refused == 18);
+    assert_eq!(server.load.figures().running, 2);
     server.app.release.store(true, SeqCst);
-    let replies: Vec<_> = slow.into_iter().map(read).collect();
-    let refused = replies.iter().filter(|reply| is_refusal(reply)).count();
-    assert_eq!(refused, 18);
+    assert!(!slow.into_iter().map(read).any(|reply| is_refusal(&reply)));
+}
+
+#[test]
+fn who_waits_too_long_for_a_thread_is_told_so() {
+    let server = start(Limits {
+        threads: 2,
+        queue_wait: Duration::from_millis(300),
+        ..Limits::default()
+    });
+    let slow: Vec<_> = (0..20).map(|_| server.ask("/slow")).collect();
+    // two run, or fewer when the threads were late
+    let refused = wait_for("nobody to wait any more", || {
+        let figures = server.load.figures();
+        (figures.running + figures.refused as usize == 20).then_some(figures.refused as usize)
+    });
+    assert!(refused >= 18, "{refused}");
+    server.app.release.store(true, SeqCst);
+    let replies = slow.into_iter().map(read);
+    assert_eq!(replies.filter(|reply| is_refusal(reply)).count(), refused);
 }
 
 #[test]

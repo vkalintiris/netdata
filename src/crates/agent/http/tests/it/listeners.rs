@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nd_http::{AccessPattern, Config, Request, Response, Server, TlsConfig};
-use nd_test::Running;
+use nd_test::{Running, in_time};
 
 use crate::client::{connect, exchange, get, read_response, split, status};
 use crate::site::{start, tls_client};
@@ -67,10 +67,13 @@ fn a_daemon_gets_its_port_back_after_a_restart_under_load() {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = Running::start(&mut command);
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let address = lines.find_map(|line| {
-            let line = line.unwrap();
-            let address = line.strip_prefix("listening ")?;
-            Some(address.parse::<SocketAddr>().unwrap())
+        let (address, lines) = in_time("the daemon to listen", move || {
+            let address = lines.find_map(|line| {
+                let line = line.unwrap();
+                let address = line.strip_prefix("listening ")?;
+                Some(address.parse::<SocketAddr>().unwrap())
+            });
+            (address, lines)
         });
         (child, address.expect("the daemon did not start"), lines)
     };
@@ -114,7 +117,7 @@ fn a_daemon_gets_its_port_back_after_a_restart_under_load() {
             drop(child.stdin.take());
         }
         // what it still says must be read for it to end
-        lines.by_ref().for_each(drop);
+        in_time("the end of its output", move || lines.for_each(drop));
         child.end();
         (child, _, lines) = start_daemon(&address.to_string());
     }

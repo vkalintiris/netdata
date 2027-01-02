@@ -11,7 +11,9 @@ use nd_http::{
     Bearer, Completed, Config, Connection, Handler, Lane, Later, Message, Protocol, Request,
     Response, Sender, Server, Session, StaticFiles, StreamReply, TlsConfig,
 };
+use nd_test::in_time_async;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{runtime::Runtime, task::JoinHandle};
 
 use crate::client::connect;
 
@@ -169,7 +171,7 @@ impl Handler for App {
 }
 
 pub(crate) struct Fixture {
-    runtime: tokio::runtime::Runtime,
+    runtime: Runtime,
     _dir: tempfile::TempDir,
     pub(crate) tcp: SocketAddr,
     pub(crate) forced: SocketAddr,
@@ -179,7 +181,7 @@ pub(crate) struct Fixture {
     pub(crate) records: Arc<Mutex<Vec<Record>>>,
     certificate: Vec<u8>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    done: Option<tokio::task::JoinHandle<usize>>,
+    done: Option<JoinHandle<usize>>,
 }
 
 pub(crate) fn start(change: impl FnOnce(&mut Config)) -> Fixture {
@@ -226,7 +228,7 @@ pub(crate) fn start_app(protected: bool, change: impl FnOnce(&mut Config)) -> Fi
         log: log.clone(),
         records: records.clone(),
     };
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = Runtime::new().unwrap();
     let _guard = runtime.enter();
     let server = Server::bind(config, Arc::new(app)).unwrap();
     let address = |i: usize| server.listeners()[i].address.unwrap();
@@ -254,9 +256,18 @@ pub(crate) fn start_app(protected: bool, change: impl FnOnce(&mut Config)) -> Fi
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.stop.take().unwrap().send(());
-        let done = self.done.take().unwrap();
-        self.runtime.block_on(done).unwrap();
+        // a second panic would end all tests
+        if !std::thread::panicking() {
+            ended(&self.runtime, self.done.take().unwrap());
+        }
     }
+}
+
+/// What a server returns that was told to stop.
+#[track_caller]
+pub(crate) fn ended(runtime: &Runtime, server: JoinHandle<usize>) -> usize {
+    let end = in_time_async("the end of the server", server);
+    runtime.block_on(end).unwrap()
 }
 
 pub(crate) fn tls_client(

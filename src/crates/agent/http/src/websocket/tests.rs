@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nd_test::wait_until_async;
+use nd_test::{LIMIT, wait_until_async};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -373,6 +373,16 @@ fn serve_session(session: impl Session + 'static, limits: Limits, memory: &Arc<M
     }
 }
 
+/// Longer than the server waits for an idle client. Only for tests whose clock stands still: there it is over at once when nothing
+/// else can happen.
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// What a client does with its connection. It ends, or the test would wait for ever.
+async fn within<T>(limit: Duration, work: impl Future<Output = std::io::Result<T>>) -> T {
+    let done = tokio::time::timeout(limit, work).await;
+    done.expect("the server to go on").unwrap()
+}
+
 /// More than any test takes.
 fn roomy() -> Arc<Memory> {
     Memory::new(1 << 30)
@@ -393,14 +403,14 @@ async fn a_slow_reader_is_neither_dropped_nor_deaf() {
         ..
     } = serve_session(recorder, MIB_LIMITS, &roomy());
     let big = vec![7; 60_000];
-    client.write_all(&frame(0x82, &big)).await.unwrap();
+    within(HOUR, client.write_all(&frame(0x82, &big))).await;
     // the echo cannot be written yet, and this is read all the same
-    client.write_all(&frame(0x81, b"more")).await.unwrap();
+    within(HOUR, client.write_all(&frame(0x81, b"more"))).await;
     wait_until_async("both messages", || entries(&log).len() == 2).await;
     // far longer than any write could be allowed to take
     tokio::time::sleep(Duration::from_secs(600)).await;
     let mut got = vec![0; 4 + big.len()];
-    client.read_exact(&mut got).await.unwrap();
+    within(HOUR, client.read_exact(&mut got)).await;
     assert_eq!(got[4..], big);
 }
 
@@ -413,11 +423,11 @@ async fn a_client_that_closes_gets_the_pending_answers() {
         ..
     } = serve_session(recorder, MIB_LIMITS, &roomy());
     let big = vec![7; 60_000];
-    client.write_all(&frame(0x82, &big)).await.unwrap();
+    within(LIMIT, client.write_all(&frame(0x82, &big))).await;
     let close = frame(0x88, &1000u16.to_be_bytes());
-    client.write_all(&close).await.unwrap();
+    within(LIMIT, client.write_all(&close)).await;
     let mut got = Vec::new();
-    client.read_to_end(&mut got).await.unwrap();
+    within(LIMIT, client.read_to_end(&mut got)).await;
     assert_eq!(got.len(), 4 + big.len() + 4);
     assert_eq!(got[got.len() - 4..], close_frame(1000, ""));
 }
@@ -434,11 +444,11 @@ async fn idle_clients_are_pinged_and_closed() {
     } = serve_session(recorder, MIB_LIMITS, &roomy());
     let start = tokio::time::Instant::now();
     let mut ping = [0; 2];
-    client.read_exact(&mut ping).await.unwrap();
+    within(HOUR, client.read_exact(&mut ping)).await;
     // checked every 30 s, pinged after more than 60 s of silence
     assert_eq!((ping, start.elapsed().as_secs()), ([0x89, 0], 90));
     let mut rest = Vec::new();
-    client.read_to_end(&mut rest).await.unwrap();
+    within(HOUR, client.read_to_end(&mut rest)).await;
     let close = close_frame(1001, "Timeout - no activity");
     assert!(rest.ends_with(&close));
     // closed after more than 30 min, and dropped at the next check for not answering
@@ -487,7 +497,7 @@ async fn a_full_session_gets_nothing_until_it_wakes() {
     client.write_all(&bytes).await.unwrap();
     // more than the pipe holds, so somebody has to read
     let writing = tokio::spawn(async move {
-        client.write_all(&frame(0x81, &[b'c'; 3000])).await.unwrap();
+        within(LIMIT, client.write_all(&frame(0x81, &[b'c'; 3000]))).await;
         client
     });
     for n in 1..=3 {
@@ -502,7 +512,7 @@ async fn a_full_session_gets_nothing_until_it_wakes() {
     }
     let mut client = writing.await.unwrap();
     let mut got = [0; 9];
-    client.read_exact(&mut got).await.unwrap();
+    within(LIMIT, client.read_exact(&mut got)).await;
     assert_eq!(&got, b"\x81\x01x\x81\x01x\x81\x01x");
 }
 
@@ -543,7 +553,7 @@ async fn a_client_that_does_not_read_gives_way() {
     // as long as nobody needs the memory it stays
     assert!(memory.used() > 140_000 && !served.is_finished());
     assert!(memory.share(&"b".into()).grow(100_000));
-    let served = tokio::time::timeout(nd_test::LIMIT, served).await;
+    let served = tokio::time::timeout(LIMIT, served).await;
     served.expect("the client has to give way").unwrap();
     assert_eq!(memory.used(), 0);
     drop(client);
@@ -599,12 +609,12 @@ async fn a_client_that_ends_its_sending_while_behind_gets_all_its_answers() {
         ..
     } = serve_session(large, MIB_LIMITS, &roomy());
     for _ in 0..10 {
-        client.write_all(&frame(0x81, b"more")).await.unwrap();
+        within(HOUR, client.write_all(&frame(0x81, b"more"))).await;
     }
     client.shutdown().await.unwrap();
 
     let mut got = Vec::new();
-    client.read_to_end(&mut got).await.unwrap();
+    within(HOUR, client.read_to_end(&mut got)).await;
     // ten binary frames of 256 KiB, each with a header of 10 bytes, and the close frame
     assert!(got.len() > 10 * (256 * 1024 + 10), "{}", got.len());
     assert_eq!(worked.load(Ordering::Relaxed), 10);
