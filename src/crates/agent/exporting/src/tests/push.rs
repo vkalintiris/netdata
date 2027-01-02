@@ -412,8 +412,9 @@ async fn run_exports_at_each_interval() {
     let mock = Arc::new(source(|_| (7.0, 1_000_000_000, 7.0)));
     let engine = tokio::spawn(run(vec![graphite], mock, environment));
 
-    let (mut stream, _) = listener.accept().await.expect("connection");
-    let report = reports.recv().await.expect("report");
+    let accepted = nd_test::in_time_async("a connection", listener.accept()).await;
+    let (mut stream, _) = accepted.expect("connection");
+    let report = reported(&mut reports).await;
     let mut sent = vec![0; report.stats.sent_bytes as usize];
     stream.read_exact(&mut sent).await.expect("batch");
     let sent = String::from_utf8(sent).expect("text");

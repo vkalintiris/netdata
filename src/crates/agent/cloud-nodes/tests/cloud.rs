@@ -344,9 +344,8 @@ impl World {
         self.cloud.stop();
         self.has_ended.store(true, SeqCst);
         for thread in self.threads.drain(..) {
-            tokio::task::spawn_blocking(|| thread.join().unwrap())
-                .await
-                .unwrap();
+            wait_until_async("the end of a thread", || thread.is_finished()).await;
+            thread.join().unwrap();
         }
     }
 }

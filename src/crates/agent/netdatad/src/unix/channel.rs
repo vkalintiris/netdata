@@ -98,7 +98,7 @@ mod tests {
 
         let _silent = UnixStream::connect(&path).await.unwrap();
         stopping.cancel();
-        serving.await.unwrap();
+        nd_test::in_time_async("the end", serving).await.unwrap();
         assert!(!path.exists());
     }
 }

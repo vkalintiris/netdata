@@ -115,7 +115,8 @@ async fn the_dashboard_does_not_wait_for_another_claim() {
     daemon.put("etc/claim.conf", &conf);
     let cloud = daemon.cloud.clone();
     let claiming = tokio::spawn(async move { cloud.load_claiming_state().await });
-    silent.accept().await.unwrap();
+    let asked = nd_test::in_time_async("the claim", silent.accept());
+    asked.await.unwrap();
 
     let key = key(&daemon);
     let fake_url = fake.url();

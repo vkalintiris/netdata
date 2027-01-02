@@ -114,7 +114,7 @@ mod tests {
 
     use crate::config::Config;
     use crate::encode::Batch;
-    use crate::tests::section;
+    use crate::tests::{reported, section};
 
     #[tokio::test]
     async fn what_is_not_inserted_is_lost() {
@@ -153,8 +153,7 @@ mod tests {
         }
         let task = tokio::spawn(sender(queue, environment));
         // each batch of a backlog is reported
-        let (first, second) = (reports.recv().await, reports.recv().await);
-        let (first, second) = (first.expect("report"), second.expect("report"));
+        let (first, second) = (reported(&mut reports).await, reported(&mut reports).await);
         assert_eq!((first.buffered_metrics, second.buffered_metrics), (6, 0));
         for stats in [first, second] {
             assert_eq!((stats.failures, stats.discards), (1, 1));

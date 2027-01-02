@@ -3,7 +3,7 @@
 
 use std::{io::Read, process::Command};
 
-use nd_test::{LIMIT, in_time, wait_until};
+use nd_test::{LIMIT, Running, in_time, wait_until};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -17,7 +17,7 @@ struct Background<'a>(&'a Agent);
 impl<'a> Background<'a> {
     fn start(agent: &'a Agent, command: &mut Command) -> Self {
         let background = Self(agent);
-        assert!(command.status().unwrap().success());
+        assert!(Running::start(command).end().success());
         wait_until("the daemon to be ready", || agent.is_ready());
         background
     }

@@ -587,9 +587,8 @@ mod tests {
         queries.submit(command("refused", 1, None), slow.clone());
         assert_eq!(*lock(&slow.codes), [503]);
         assert_eq!(codes(&slow, 2).await, [503, 200]);
-        while queries.bytes.load(Ordering::Relaxed) != 0 {
-            tokio::task::yield_now().await;
-        }
+        let is_empty = || queries.bytes.load(Ordering::Relaxed) == 0;
+        wait_until_async("the bytes to be given back", is_empty).await;
         queries.submit(command("again", 9000, None), slow.clone());
         assert_eq!(codes(&slow, 1).await, [200]);
     }

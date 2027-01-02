@@ -293,8 +293,9 @@ async fn commands_over_the_queue_are_dropped_and_the_session_stays() {
     }
     fake.query(id, "after", &get("/ok"), 0);
     reply(&mut fake, "after").await;
+    // the commands came before the query that is answered
     assert_eq!(
-        daemon.commands.recv().await,
+        daemon.commands.try_recv().ok(),
         Some(Inbound::SendNodeInstances)
     );
     assert!(daemon.commands.try_recv().is_err());

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use nd_base::{Algorithm, Seconds, SnFlags, StoragePoint};
 use nd_storage::{Collector, Cursor, Metric, MetricGroup, Priority, Retention};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::*;
 
@@ -286,6 +287,13 @@ pub(super) fn id_of(name: &str) -> &'static str {
         "flt" => "flt",
         other => panic!("unknown dimension {other}"),
     }
+}
+
+/// The next report of a sender.
+#[track_caller]
+pub(crate) fn reported<T>(reports: &mut UnboundedReceiver<T>) -> impl Future<Output = T> {
+    let report = nd_test::in_time_async("a report", reports.recv());
+    async { report.await.expect("a sender that reports") }
 }
 
 /// A section of `exporting.conf`.

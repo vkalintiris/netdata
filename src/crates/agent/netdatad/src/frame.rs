@@ -506,9 +506,7 @@ mod tests {
             Duration::from_millis(1),
             move || *counted.lock().unwrap() += 1,
         );
-        while *count.lock().unwrap() < 3 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        nd_test::wait_until_async("the third time", || *count.lock().unwrap() >= 3).await;
         assert!(stop(parts).await);
         assert_eq!(Arc::strong_count(&count), 1);
     }

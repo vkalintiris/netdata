@@ -3,12 +3,13 @@
 
 use super::*;
 
+use nd_test::in_time_async;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::config::Config;
-use crate::tests::section;
+use crate::tests::{reported, section};
 
 fn instance(connector: &str, options: &[(&str, &str)]) -> Instance {
     let options = [&[("enabled", "yes")], options].concat();
@@ -38,7 +39,8 @@ fn batch(body: &str) -> Batch {
 
 async fn read(stream: &mut (impl AsyncRead + Unpin), length: usize) -> String {
     let mut data = vec![0; length];
-    stream.read_exact(&mut data).await.expect("data");
+    let filled = in_time_async("data", stream.read_exact(&mut data)).await;
+    filled.expect("data");
     String::from_utf8(data).expect("text")
 }
 
@@ -53,18 +55,16 @@ async fn request(stream: &mut (impl AsyncRead + Unpin)) -> String {
     head(stream).await;
     let mut body = Vec::new();
     while !body.ends_with(b"\n") {
-        body.push(stream.read_u8().await.expect("body"));
+        let next = in_time_async("the body", stream.read_u8()).await;
+        body.push(next.expect("body"));
     }
     String::from_utf8(body).expect("text")
 }
 
 /// Fails a test instead of leaving it to wait for a connection that will not come.
 async fn accept(listener: &TcpListener) -> TcpStream {
-    let accepted = tokio::time::timeout(nd_test::LIMIT, listener.accept()).await;
-    accepted
-        .expect("a connection in time")
-        .expect("connection")
-        .0
+    let accepted = in_time_async("a connection", listener.accept()).await;
+    accepted.expect("connection").0
 }
 
 /// An instance of `connector` that sends to the returned listener.
@@ -80,7 +80,8 @@ async fn listening(connector: &str, options: &[(&str, &str)]) -> (TcpListener, A
 async fn head(stream: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await.expect("headers"));
+        let next = in_time_async("the headers", stream.read_u8()).await;
+        head.push(next.expect("headers"));
     }
     head
 }
@@ -93,7 +94,7 @@ async fn each_batch_of_a_backlog_is_reported() {
     queue.push(batch("two\n"));
     let task = tokio::spawn(sender(queue.clone(), environment));
     for _ in 0..2 {
-        assert_eq!(reports.recv().await.expect("report").writes, 1);
+        assert_eq!(reported(&mut reports).await.writes, 1);
     }
     task.abort();
 }
@@ -119,8 +120,7 @@ async fn an_exporter_that_panics_is_started_again() {
     // the batch that waited goes over the connection of the sender that was started again
     let mut second = accept(&listener).await;
     assert_eq!(read(&mut second, 4).await, "two\n");
-    let report = tokio::time::timeout(nd_test::LIMIT, reports.recv()).await;
-    assert_eq!(report.expect("in time").expect("report").writes, 1);
+    assert_eq!(reported(&mut reports).await.writes, 1);
     task.abort();
 }
 
@@ -144,7 +144,7 @@ async fn a_backlog_survives_a_server_of_one_request_per_connection() {
             tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut rest)).await;
     }
     for _ in 0..3 {
-        let stats = reports.recv().await.expect("report");
+        let stats = reported(&mut reports).await;
         assert_eq!((stats.writes, stats.failures), (1, 0));
     }
     task.abort();
@@ -161,7 +161,7 @@ async fn a_batch_answered_with_an_error_is_kept() {
     let mut stream = accept(&listener).await;
     assert_eq!(request(&mut stream).await, "one\n");
     reply(&mut stream, "500 Internal Server Error").await;
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!(
         (stats.failures, stats.writes, stats.sent_metrics),
         (1, 0, 0)
@@ -173,7 +173,7 @@ async fn a_batch_answered_with_an_error_is_kept() {
     for body in ["one\n", "two\n"] {
         assert_eq!(request(&mut stream).await, body);
         reply(&mut stream, "200 OK").await;
-        assert_eq!(reports.recv().await.expect("report").writes, 1);
+        assert_eq!(reported(&mut reports).await.writes, 1);
     }
     task.abort();
 }
@@ -195,7 +195,7 @@ async fn what_is_never_accepted_counts_as_lost_and_not_as_sent() {
         let mut stream = accept(&listener).await;
         assert_eq!(request(&mut stream).await, oldest);
         reply(&mut stream, "500 Internal Server Error").await;
-        let stats = reports.recv().await.expect("report");
+        let stats = reported(&mut reports).await;
         assert_eq!((stats.sent_metrics, stats.sent_bytes), (0, 0));
         assert_eq!((stats.buffered_metrics, stats.failures), (1, 1));
         lost.push(stats.lost_metrics);
@@ -216,7 +216,7 @@ async fn every_reply_slower_than_the_limit_gives_each_batch_once() {
         queue.push(batch(body));
         let mut stream = accept(&listener).await;
         assert_eq!(request(&mut stream).await, body);
-        let stats = reports.recv().await.expect("report");
+        let stats = reported(&mut reports).await;
         assert_eq!(
             (stats.writes, stats.sent_metrics, stats.failures),
             (1, 1, 1),
@@ -228,7 +228,8 @@ async fn every_reply_slower_than_the_limit_gives_each_batch_once() {
     // nothing was repeated, and each connection was closed
     for mut stream in open {
         let mut rest = Vec::new();
-        stream.read_to_end(&mut rest).await.expect("end");
+        let end = in_time_async("the end", stream.read_to_end(&mut rest)).await;
+        end.expect("end");
         assert!(rest.is_empty());
     }
     let more = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
@@ -250,7 +251,7 @@ async fn a_batch_that_is_refused_for_good_is_dropped() {
     for (body, status) in [("one\n", "400 Bad Request"), ("two\n", "401 Unauthorized")] {
         assert_eq!(request(&mut stream).await, body);
         reply(&mut stream, status).await;
-        let stats = reports.recv().await.expect("report");
+        let stats = reported(&mut reports).await;
         assert_eq!(
             (stats.failures, stats.discards, stats.writes),
             (1, 1, 0),
@@ -263,7 +264,7 @@ async fn a_batch_that_is_refused_for_good_is_dropped() {
     }
     assert_eq!(request(&mut stream).await, "three\n");
     reply(&mut stream, "200 OK").await;
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!((stats.writes, stats.discards), (1, 0));
     task.abort();
 }
@@ -284,7 +285,7 @@ async fn a_refusal_before_the_body_is_read_counts() {
     reply(&mut stream, "401 Unauthorized").await;
     drop(stream);
 
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!((stats.discards, stats.lost_bytes), (1, body.len() as u64));
     task.abort();
 }
@@ -300,7 +301,7 @@ async fn a_batch_that_may_be_taken_later_is_kept() {
         let mut stream = accept(&listener).await;
         assert_eq!(request(&mut stream).await, "0\n", "{status}");
         reply(&mut stream, status).await;
-        let stats = reports.recv().await.expect("report");
+        let stats = reported(&mut reports).await;
         assert_eq!((stats.failures, stats.discards), (1, 0), "{status}");
     }
     task.abort();
@@ -323,8 +324,8 @@ async fn a_write_that_ends_part_way_resumes_at_a_line() {
     let task = tokio::spawn(sender(queue.clone(), environment));
 
     // nothing is read until the sender gives up
-    let (mut first, _) = listener.accept().await.expect("connection");
-    let stats = reports.recv().await.expect("report");
+    let mut first = accept(&listener).await;
+    let stats = reported(&mut reports).await;
     assert_eq!(stats.failures, 1);
     let mut head = String::new();
     first.read_to_string(&mut head).await.expect("first part");
@@ -334,7 +335,7 @@ async fn a_write_that_ends_part_way_resumes_at_a_line() {
     assert_eq!(stats.sent_metrics, head.matches('\n').count() as u64);
 
     queue.push(batch("last\n"));
-    let (mut second, _) = listener.accept().await.expect("second connection");
+    let mut second = accept(&listener).await;
     let mut tail = vec![0; body.len() - whole + "last\n".len()];
     second.read_exact(&mut tail).await.expect("the rest");
     let tail = String::from_utf8(tail).expect("text");
@@ -359,20 +360,20 @@ async fn batches_wait_for_the_server_up_to_the_limit() {
     let task = tokio::spawn(sender(queue.clone(), environment));
 
     queue.push(batch("one\n"));
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!(
         (stats.failures, stats.reconnects, stats.buffered_metrics),
         (1, 1, 1)
     );
     queue.push(batch("two\n"));
-    reports.recv().await.expect("report");
+    reported(&mut reports).await;
 
     let listener = socket.listen(8).expect("listen");
     queue.push(batch("three\n"));
-    let (mut stream, _) = listener.accept().await.expect("connection");
+    let mut stream = accept(&listener).await;
     // the oldest is gone, the rest arrives in order
     assert_eq!(read(&mut stream, 10).await, "two\nthree\n");
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!(
         (stats.discards, stats.lost_metrics, stats.lost_bytes),
         (1, 1, 4)
@@ -381,7 +382,7 @@ async fn batches_wait_for_the_server_up_to_the_limit() {
         (stats.writes, stats.sent_metrics, stats.sent_bytes),
         (1, 1, 4)
     );
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!(
         (stats.writes, stats.sent_metrics, stats.sent_bytes),
         (1, 1, 6)
@@ -396,19 +397,19 @@ async fn a_server_that_closes_is_connected_again() {
     let task = tokio::spawn(sender(queue.clone(), environment));
 
     queue.push(batch("one\n"));
-    let (mut stream, _) = listener.accept().await.expect("connection");
+    let mut stream = accept(&listener).await;
     assert_eq!(read(&mut stream, 4).await, "one\n");
-    reports.recv().await.expect("report");
+    reported(&mut reports).await;
     // the sender closes its side once it has seen the end, and the next batch must not go before that
     stream.shutdown().await.expect("close");
     let mut rest = Vec::new();
-    let end = tokio::time::timeout(nd_test::LIMIT, stream.read_to_end(&mut rest));
-    end.await.expect("the sender to see the end").expect("end");
+    let end = in_time_async("the sender to see the end", stream.read_to_end(&mut rest)).await;
+    end.expect("end");
 
     queue.push(batch("two\n"));
-    let (mut stream, _) = listener.accept().await.expect("second connection");
+    let mut stream = accept(&listener).await;
     assert_eq!(read(&mut stream, 4).await, "two\n");
-    let stats = reports.recv().await.expect("report");
+    let stats = reported(&mut reports).await;
     assert_eq!((stats.reconnects, stats.failures), (1, 0));
     task.abort();
 }
@@ -434,7 +435,7 @@ async fn https_with_credentials_and_a_certificate_of_its_own() {
     let task = tokio::spawn(sender(queue.clone(), environment));
 
     queue.push(batch("[]"));
-    let (stream, _) = listener.accept().await.expect("connection");
+    let stream = accept(&listener).await;
     let mut stream = acceptor.accept(stream).await.expect("handshake");
     let expected = format!(
         "POST /api/put HTTP/1.1\r\nHost: {destination}\r\nAuthorization: Basic dXNlcjpwQHNz\r\n\
@@ -442,7 +443,7 @@ async fn https_with_credentials_and_a_certificate_of_its_own() {
     );
     assert_eq!(read(&mut stream, expected.len()).await, expected);
     reply(&mut stream, "204 No Content").await;
-    assert_eq!(reports.recv().await.expect("report").writes, 1);
+    assert_eq!(reported(&mut reports).await.writes, 1);
     task.abort();
 }
 

@@ -75,9 +75,7 @@ mod tests {
         watched(&control, None, |cancelled| {
             assert!(!cancelled.load(Relaxed));
             left.store(true, Relaxed);
-            while !cancelled.load(Relaxed) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            nd_test::wait_until("the flag", || cancelled.load(Relaxed));
         });
     }
 

@@ -322,16 +322,11 @@ mod tests {
             let (commands, stopping) = (commands.clone(), stopping.clone());
             tokio::spawn(async move { commands.execute("dyncfg-tree", &stopping).await })
         };
-        while commands
-            .known(Command::DyncfgTree)
-            .unwrap()
-            .try_lock()
-            .is_ok()
-        {
-            tokio::task::yield_now().await;
-        }
+        let known = commands.known(Command::DyncfgTree).unwrap();
+        nd_test::wait_until_async("the first command", || known.try_lock().is_err()).await;
         let second = commands.execute("dyncfg-tree", &stopping);
         stopping.cancel();
+        let second = nd_test::in_time_async("the second command", second);
         assert_eq!(second.await, None);
         first.abort();
     }
@@ -375,6 +370,6 @@ mod tests {
                 .all(|a| *a == Answer::ok("pong"))
         );
         stopping.cancel();
-        serving.await.unwrap();
+        nd_test::in_time_async("the end", serving).await.unwrap();
     }
 }

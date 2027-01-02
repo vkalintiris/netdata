@@ -6,7 +6,7 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
 };
 
-use nd_test::LIMIT;
+use nd_test::{LIMIT, in_time};
 
 use crate::agent::{Agent, Running};
 
@@ -72,7 +72,8 @@ fn announced(owner: &str, signals: &[(&str, bool)], check: impl FnOnce(&Agent, R
     let agent = Agent::new();
     let listener = UnixListener::bind(agent.at("bus")).unwrap();
     let running = agent.start();
-    let (mut bus, _) = listener.accept().unwrap();
+    let accept = move || (listener.accept().unwrap().0, listener);
+    let (mut bus, _listener) = in_time("the daemon to come to the bus", accept);
     bus.set_read_timeout(Some(LIMIT)).unwrap();
     let mut login = Vec::new();
     while !login.ends_with(b"\r\n") {

@@ -110,5 +110,6 @@ async fn socks_is_socks4_as_for_libcurl() {
     request.proxy = format!("socks://127.0.0.1:{port}");
     daemon.cloud.claim(&request).await.unwrap_err();
     assert_eq!(claims(&mut fake), 0);
+    let version = nd_test::in_time_async("a connection to the proxy", version);
     assert_eq!(version.await.unwrap(), 4);
 }

@@ -80,6 +80,25 @@ impl Line {
         serde_json::from_str(&text.await).unwrap()
     }
 
+    /// What Cloud hears of an alert that is raised, after it asked: a snapshot, or an event if it asked before the alert was
+    /// noted for it. The API shows the alert earlier; then both know of none, and there is nothing to compare.
+    async fn hears_of(&mut self, alert: &str) {
+        self.fake
+            .expect(alert, |seen| {
+                let Seen::Publish { topic, payload } = seen else {
+                    return None;
+                };
+                let (_, name) = topic.rsplit_once('/')?;
+                let text = match name {
+                    "alarm-snapshot-v2" => to_json("AlarmSnapshot", &payload),
+                    "alarm-log-v2" => to_json("AlarmLogEntry", &payload),
+                    _ => return None,
+                };
+                (text.contains(alert) && text.contains("WARNING")).then_some(())
+            })
+            .await;
+    }
+
     async fn online(&mut self) {
         self.fake.message("agent-connection", |_| Some(())).await;
     }
@@ -158,16 +177,14 @@ async fn cloud_gets_the_contexts_the_alerts_and_the_facts_of_a_node() {
     line.said("contexts-snapshot", "ContextsSnapshot", "test.context")
         .await;
 
-    line.ask_for_alerts(claim, NODE);
-    let raised = line.said("alarm-snapshot-v2", "AlarmSnapshot", "test_high");
-    let shown = raised.await;
-    assert!(shown.to_string().contains("WARNING"), "{shown}");
-
     let info = "UpdateNodeInfo";
     let shown = line
         .said("node-instance-info", info, "_aclk_available")
         .await;
     assert!(shown.to_string().contains("tester"), "{shown}");
+
+    line.ask_for_alerts(claim, NODE);
+    line.hears_of("test_high").await;
 
     let conversation = agent.text("log/aclk.log");
     for (direction, message) in [
@@ -430,7 +447,7 @@ async fn a_rule_made_over_cloud_stays_over_a_restart() {
     let (running, claim) = introduced(&mut line, &agent).await;
 
     line.ask_for_alerts(claim, NODE);
-    line.said("alarm-snapshot-v2", "AlarmSnapshot", "").await;
+    line.hears_of("promql_high").await;
 
     let id = "health:alert:rule";
     let rule = json!({"expr": "max(test_context)", "warning": {"is": "above", "limit": 20}, "every": "1s"});
@@ -507,7 +524,6 @@ async fn cloud_hears_that_a_child_with_alerts_left() {
     let sending = block(|| child.start());
     let node = "99999999-2222-3333-4444-888888888888";
     line.name(claim, &child.guid(), node).await;
-    // an alert that is raised after Cloud asked is told as an event, and there is no snapshot
     block(|| {
         let child = child.guid();
         wait_until("the alert", || {
@@ -516,8 +532,7 @@ async fn cloud_hears_that_a_child_with_alerts_left() {
         });
     });
     line.ask_for_alerts(claim, node);
-    line.said("alarm-snapshot-v2", "AlarmSnapshot", "WARNING")
-        .await;
+    line.hears_of("test_high").await;
     block(|| sending.stop());
     line.becomes(node, false).await;
     block(|| {
