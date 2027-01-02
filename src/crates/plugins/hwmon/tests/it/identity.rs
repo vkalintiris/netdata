@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Which chip is read, and by which name.
 
-mod common;
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use common::{configure, write};
+use crate::trees::{configure, write};
 use hwmon::{Chip, Config, Role};
 
 fn file(root: &Path, path: &str, line: &str) {

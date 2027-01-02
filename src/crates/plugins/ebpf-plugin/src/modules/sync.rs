@@ -219,7 +219,7 @@ mod tests {
     use super::*;
     use crate::{
         config::Settings,
-        test_host::{TestHost, settings},
+        test_host::{Nothing, TestHost, settings},
     };
 
     type Numbers = Rc<[Cell<u64>; 6]>;
@@ -347,17 +347,8 @@ mod tests {
                 let why = failed.err().unwrap();
                 assert!(matches!(why, Failure::Disable(_)));
                 assert!(why.to_string().contains(reason), "{why}");
-                Ok(Box::new(Idle))
+                Ok(Box::new(Nothing))
             });
-        }
-    }
-
-    /// What the rig runs when the test is about a module that does not start.
-    struct Idle;
-
-    impl Module for Idle {
-        fn collect(&mut self, _: &Cx<'_>) -> Result<(), Failure> {
-            Ok(())
         }
     }
 }

@@ -5,7 +5,7 @@ use std::{fs, path::Path, sync::Arc};
 
 use app_groups::AppGroups;
 use nd_config::Config;
-use nd_plugin::{Env, Failure, MemoryOptions, Module, ModuleDef, Rig, Setup, Start, Stop};
+use nd_plugin::{Cx, Env, Failure, MemoryOptions, Module, ModuleDef, Rig, Setup, Start, Stop};
 use tempfile::TempDir;
 
 use crate::{
@@ -40,6 +40,24 @@ pub fn settings() -> Settings {
         way: Way::Trampoline,
         own: Config::new(),
     }
+}
+
+/// Stands for a module that did not start.
+pub struct Nothing;
+
+impl Module for Nothing {
+    fn collect(&mut self, _: &Cx<'_>) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// A process below `proc`, as far as one is read there.
+pub fn write_process(proc: &Path, id: u32, name: &str, command_line: &str) {
+    let directory = proc.join(id.to_string());
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("comm"), format!("{name}\n")).unwrap();
+    fs::write(directory.join("cmdline"), command_line).unwrap();
+    fs::write(directory.join("status"), format!("Tgid:\t{id}\n")).unwrap();
 }
 
 fn never(_: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
@@ -82,11 +100,7 @@ impl TestHost {
 
     /// A process runs from now on.
     pub fn begin(&self, id: u32, name: &str) {
-        let process = self.proc().join(id.to_string());
-        fs::create_dir(&process).unwrap();
-        fs::write(process.join("comm"), format!("{name}\n")).unwrap();
-        fs::write(process.join("cmdline"), name).unwrap();
-        fs::write(process.join("status"), format!("Tgid:\t{id}\n")).unwrap();
+        write_process(self.proc(), id, name, name);
         self.shared().apps.refresh().unwrap();
     }
 

@@ -36,12 +36,10 @@ fn clients_get_what_the_last_scan_found() {
         ..ClientConfig::default()
     };
     let mut client = AppsLookupClient::new(&endpoint.directory.path, SERVICE, config);
-    let start = Instant::now();
-    while !client.ready() {
-        assert!(start.elapsed() < Duration::from_secs(20));
+    nd_test::wait_until("the server", || {
         client.refresh();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        client.ready()
+    });
     let response = client.call(&[10, 1, 11, 99]).unwrap();
     assert_eq!((response.item_count, response.generation), (4, 1));
     let item = response.item(0).unwrap();

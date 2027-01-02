@@ -106,6 +106,12 @@ impl Scanner {
         }
     }
 
+    /// How many threads still have no answer about the groups of programs.
+    #[cfg(test)]
+    pub(crate) fn waiting_for_groups(&self) -> usize {
+        self.groups.as_ref().map_or(0, Aside::waiting)
+    }
+
     /// Fails only when the system does not list its processes.
     pub fn scan(&mut self, system: &mut impl System, app_groups: &AppGroups) -> io::Result<()> {
         system.begin_scan()?;
@@ -566,5 +572,4 @@ fn log_once(logged: &mut bool, error: &io::Error, what: &str, id: u32, command: 
 }
 
 #[cfg(test)]
-#[path = "scan_tests.rs"]
 mod tests;

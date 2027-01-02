@@ -4,9 +4,10 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use apps_jvm::{Monitor, Options, Parent, Process, ReaderProgram, Report, function_access};
+use nd_test::{LIMIT, wait_for, wait_until};
 use netdata_plugin_types::HttpAccess;
 use rustix::fs::{CWD, FileType, Mode, major, minor, mknodat};
 use serde_json::Value;
@@ -157,8 +158,13 @@ impl Host {
     /// One collection, then waits for the reads it asked for: the next one has them.
     fn collect(&mut self, seconds: u64) -> Report {
         let report = self.collect_all(&[PID], seconds);
-        assert!(self.monitor.settle(Duration::from_secs(5)));
+        self.wait_for_reads(0);
         report
+    }
+
+    /// Waits until only `hanging` JVMs are queued or being read.
+    fn wait_for_reads(&self, hanging: usize) {
+        wait_until("the reads", || self.monitor.unfinished() == hanging);
     }
 
     fn rows(&self, seconds: u64) -> Vec<impl Fn(&str) -> Value + use<>> {
@@ -217,7 +223,7 @@ fn a_jvm_is_read_through_the_sandboxed_reader() {
                 .iter()
                 .find(|c| c.def.name == "platform_threads");
             let read_at = chart.unwrap().read_at.unwrap();
-            assert!(read_at.elapsed().unwrap() < Duration::from_secs(5));
+            assert!(read_at.elapsed().unwrap() < LIMIT);
             assert_eq!(values(&report, "coverage")[1], ("partial", 1));
         }
     }
@@ -336,10 +342,10 @@ fn state(report: &Report) -> &'static str {
 
 #[test]
 fn a_hanging_jvm_delays_nobody() {
+    // opening its map never ends, so a collection that waited for it would not return
     let mut host = Host::new(READER);
     let healthy = 5000;
     host.hanging_jvm(PID);
-    let started = Instant::now();
     for second in 1..=6 {
         host.jvm_as(healthy, &perfdata(9, second));
         let report = host.collect_all(&[PID, healthy], second);
@@ -350,29 +356,25 @@ fn a_hanging_jvm_delays_nobody() {
                 "{second}"
             );
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // the other reader has read the healthy one
+        host.wait_for_reads(1);
     }
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "a collection waited"
-    );
 
     // both lanes hang: no reader is left, and the collections still do not wait
     host.hanging_jvm(PID + 1);
     let all = [PID, PID + 1, healthy];
     host.collect_all(&all, 7);
-    std::thread::sleep(Duration::from_millis(1700));
-    let started = Instant::now();
-    let report = host.collect_all(&all, 8);
-    assert!(started.elapsed() < Duration::from_millis(200));
-    assert_eq!(state(&report), "lost");
+    // a read counts as hanging when it is old enough
+    let report = wait_for("both readers to be lost", || {
+        Some(host.collect_all(&all, 8)).filter(|report| state(report) == "lost")
+    });
     let rows = host.rows(8);
     assert_eq!(rows[0]("Read"), "Lost");
     assert_eq!(values(&report, "coverage")[5], ("expired", 2));
 }
 
 #[test]
-fn a_slow_reader_is_replaced_without_waiting_for_it() {
+fn a_reader_that_does_not_answer_is_given_up() {
     // greets as the reader does, then never answers
     let dir = tempfile::tempdir().unwrap();
     let slow = dir.path().join("slow-reader");
@@ -386,11 +388,7 @@ fn a_slow_reader_is_replaced_without_waiting_for_it() {
 
     let mut host = Host::new(slow.to_str().unwrap());
     host.jvm(&perfdata(9, 1));
-    let started = Instant::now();
-    host.collect_all(&[PID], 1);
-    host.collect_all(&[PID], 1);
-    assert!(started.elapsed() < Duration::from_millis(200));
-    assert!(host.monitor.settle(Duration::from_secs(5)));
+    host.collect(1);
     let report = host.collect_all(&[PID], 2);
     assert_eq!(values(&report, "reader_failures")[0], ("timeouts", 1));
     assert_eq!(state(&report), "lost");

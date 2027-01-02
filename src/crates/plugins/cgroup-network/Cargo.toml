@@ -19,5 +19,6 @@ nix = { workspace = true, features = ["fs", "process", "sched", "signal", "user"
 tracing = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 netlink = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

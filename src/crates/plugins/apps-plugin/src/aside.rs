@@ -128,6 +128,17 @@ impl<Q: PartialEq + Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
         }
     }
 
+    /// How many threads still have no answer.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        let held = self.held.iter();
+        let silent = held.filter(|(list, place)| {
+            let page = list.page();
+            page.answers.get(*place).is_some_and(Option::is_none)
+        });
+        silent.count()
+    }
+
     /// For questions that a system that works needs longer for.
     pub fn with_patience(mut self, patience: Duration) -> Self {
         self.patience = patience;
@@ -198,5 +209,4 @@ impl<Q: PartialEq + Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
 }
 
 #[cfg(test)]
-#[path = "aside_tests.rs"]
 mod tests;

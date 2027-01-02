@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn containers_and_services_have_their_names() {
+    fn an_actor_is_named_after_its_container_or_unit() {
         let docker = cgroup(
             Status::Known,
             Orchestrator::Docker,
@@ -202,29 +202,17 @@ mod tests {
         );
     }
 
+    // which cgroups are sessions is tested in `cgroup-rules`
     #[test]
-    fn sessions_have_the_name_of_the_user() {
+    fn the_actor_of_a_session_has_the_name_of_its_user() {
         let path = "/user.slice/user-1000.slice/session-2.scope";
-        for status in [
-            Status::Known,
-            Status::RetryLater,
-            Status::UnknownPermanent,
-            Status::HostRoot,
-        ] {
-            let session = cgroup(status, Orchestrator::Systemd, path, "session-2");
-            assert_eq!(actor(None, &session), ("user", "user", "someone".into()));
-            assert_eq!(
-                actor(Some(1001), &session),
-                ("user", "user", "other".into())
-            );
-            assert_eq!(placement(None, &session).unit_name, "session-2.scope");
-        }
-        // a container without root lives there too
-        let podman = cgroup(Status::Known, Orchestrator::Podman, path, "web");
+        let session = cgroup(Status::Known, Orchestrator::Systemd, path, "session-2");
+        assert_eq!(actor(None, &session), ("user", "user", "someone".into()));
         assert_eq!(
-            actor(None, &podman),
-            ("podman_container", "podman_container", "web".into())
+            actor(Some(1001), &session),
+            ("user", "user", "other".into())
         );
+        assert_eq!(placement(None, &session).unit_name, "session-2.scope");
     }
 
     #[test]

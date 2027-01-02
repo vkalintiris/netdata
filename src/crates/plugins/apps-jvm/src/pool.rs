@@ -218,24 +218,12 @@ impl Pool {
         self.shared.lock().hangs(owner, Instant::now())
     }
 
-    /// Waits until nothing is queued or being read; false if that takes longer than `limit`.
-    pub fn settle(&self, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
-        loop {
-            let state = self.shared.lock();
-            let reading = state
-                .lanes
-                .iter()
-                .any(|l| matches!(l.activity, Activity::Reading(..)));
-            if state.queue.is_empty() && !reading {
-                return true;
-            }
-            drop(state);
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    /// How many JVMs are queued or being read.
+    pub fn unfinished(&self) -> usize {
+        let state = self.shared.lock();
+        let lanes = state.lanes.iter();
+        let reading = lanes.filter(|l| matches!(l.activity, Activity::Reading(..)));
+        state.queue.len() + reading.count()
     }
 
     /// Ends the reader processes until the next [`Pool::submit`].

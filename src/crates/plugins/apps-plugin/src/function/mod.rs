@@ -20,7 +20,7 @@ use crate::{
 mod columns;
 mod filter;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use columns::{Cell, Column, Has, Row};
 use filter::{Filter, Wanted};

@@ -332,16 +332,15 @@ mod tests {
 
     #[test]
     fn the_stock_file_of_netdata_is_understood() {
-        // The file comes with a submodule, which need not be checked out.
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../collectors/debugfs.plugin/libsensors/vendored/etc/sensors.conf.default"
         );
-        let Ok(text) = std::fs::read_to_string(path) else {
-            eprintln!("skipped: no {path}");
+        let what = "sensors.conf.default of the libsensors submodule";
+        if !nd_test::has(what, std::path::Path::new(path).exists()) {
             return;
-        };
-        let (config, warnings) = parse(&text);
+        }
+        let (config, warnings) = parse(&std::fs::read_to_string(path).unwrap());
 
         assert_eq!(warnings, Vec::<u32>::new());
         assert_eq!(config.label(&chip("it8718"), "in8"), Some("Vbat"));

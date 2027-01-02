@@ -42,5 +42,6 @@ nix = { workspace = true, features = ["hostname", "time"] }
 nd-plugin-test = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 regex = { workspace = true }
 tempfile = { workspace = true }

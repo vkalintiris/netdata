@@ -163,7 +163,9 @@ mod tests {
         let patience = Duration::from_millis(300);
         let system = Arc::new(System::new(ask, patience));
         let name = |id| system.name(id, Instant::now() + patience);
-        assert_eq!(name(2).as_deref(), Some("user2"));
+        // on a busy machine the first answer can take longer, and then it is there for a later call
+        let first = nd_test::wait_for("the name of 2", || name(2));
+        assert_eq!(&*first, "user2");
         let start = Instant::now();
         assert_eq!(name(1), None);
         assert!(start.elapsed() >= patience);
@@ -172,7 +174,8 @@ mod tests {
         for id in 3..1000 {
             assert_eq!(name(id), None);
         }
-        assert!(start.elapsed() < patience * 20);
+        // to wait for each of them would be minutes
+        assert!(start.elapsed() < nd_test::LIMIT);
         assert_eq!(name(2).as_deref(), Some("user2"));
     }
 
@@ -205,9 +208,7 @@ mod tests {
         let system = Arc::new(system);
         let name = || {
             let name = system.name(1, Instant::now() + Duration::from_secs(60));
-            while system.state().asking.is_some() {
-                std::thread::yield_now();
-            }
+            nd_test::wait_until("the answer", || system.state().asking.is_none());
             name.unwrap()
         };
         assert_eq!(&*name(), "old");

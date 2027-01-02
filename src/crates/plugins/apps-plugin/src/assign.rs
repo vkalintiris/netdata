@@ -247,5 +247,4 @@ fn own_name<'a>(table: &'a Table, process: &'a Process, app_groups: &AppGroups) 
 }
 
 #[cfg(test)]
-#[path = "assign_tests.rs"]
 mod tests;

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a scan finds in the trees of real chips, without any configuration.
 
-mod common;
-
-use common::{describe, scan};
+use crate::trees::{describe, scan};
 
 fn found(fixture: &str) -> String {
     let (_tree, chips) = scan(fixture, "");

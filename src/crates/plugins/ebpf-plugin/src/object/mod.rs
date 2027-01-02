@@ -218,7 +218,10 @@ mod tests {
 
     #[test]
     fn files_for_old_kernels_have_no_types() {
-        // empty in a build without the CO-RE files
+        let what = "CO-RE files (NETDATA_EBPF_CORE_HEADERS at the build)";
+        if !nd_test::has(what, !CORE_FILES.is_empty()) {
+            return;
+        }
         for (subject, file) in CORE_FILES {
             let new = ObjectFile::new(file.to_vec(), &kernel("6.1")).unwrap();
             let old = ObjectFile::new(file.to_vec(), &kernel("4.15")).unwrap();

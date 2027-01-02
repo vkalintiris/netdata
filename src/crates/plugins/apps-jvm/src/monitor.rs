@@ -316,10 +316,10 @@ impl Monitor {
         }
     }
 
-    /// Waits until every JVM asked for was read, or `limit` has passed. For tests.
+    /// How many of the JVMs asked for are not read yet, so that a test can wait for the reads.
     #[doc(hidden)]
-    pub fn settle(&self, limit: Duration) -> bool {
-        self.pool.settle(limit)
+    pub fn unfinished(&self) -> usize {
+        self.pool.unfinished()
     }
 
     /// Takes in what the pool finished.

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the kernel says about this process.
 
-use std::{fs::File, hint::black_box};
+use std::{fs::File, hint::black_box, time::Duration};
+
+use nix::time::{ClockId, clock_gettime};
 
 use super::*;
 use crate::files::{Descriptors, FileKind, OpenFiles};
@@ -42,15 +44,17 @@ fn this_process_is_described() {
 fn time_is_in_microseconds() {
     let (mut system, own) = scanned();
     let before = system.stat(own).unwrap();
-    let begin = std::time::Instant::now();
-    while begin.elapsed().as_millis() < 300 {
+    // processor time of this thread, which does not depend on how busy the machine is
+    let used = || Duration::from(clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).unwrap());
+    let start = used();
+    while used() - start < Duration::from_millis(300) {
         black_box(own);
     }
     system.begin_scan().unwrap();
     let after = system.stat(own).unwrap();
     assert_eq!(after.started, before.started);
     let grown = after.own.minus(before.own).cpu;
-    // on a busy machine it is less; other tests run beside it
+    // the other tests of this process add to it
     assert!((20_000..20_000_000).contains(&(grown.user + grown.system)));
 }
 

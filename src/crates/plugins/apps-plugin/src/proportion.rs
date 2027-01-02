@@ -161,11 +161,11 @@ mod tests {
         );
 
         drop(guard);
-        for scan in 4.. {
+        let mut scan = 3;
+        nd_test::wait_until("the late answer", || {
+            scan += 1;
             sampler.sample(&mut scanner.table, scan);
-            if ratio(&scanner, 2).is_some() {
-                break;
-            }
-        }
+            ratio(&scanner, 2).is_some()
+        });
     }
 }

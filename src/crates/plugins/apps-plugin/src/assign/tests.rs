@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{
-    io,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::{io, sync::Mutex, time::Instant};
 
 use user_names::Names;
 
@@ -261,9 +257,11 @@ fn a_user_whose_name_comes_late_gets_a_new_target() {
     first.sort();
     assert_eq!(first, ["0", "7"]);
     drop(guard);
-    while !users(&rig).contains(&"user0".into()) {
+    nd_test::wait_until("the name of the user 0", || {
         rig.scan();
-    }
+        users(&rig).contains(&"user0".into())
+    });
+    // for what must not happen: the late answer about 7 makes no new target. A short look can only miss that
     for _ in 0..50 {
         rig.scan();
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -285,18 +283,19 @@ fn a_name_that_nobody_tells_holds_up_no_scan() {
     let mut rig = Rig::new("", 100);
     rig.names.users = Names::asking(ask).into();
     let start = Instant::now();
-    for id in 2..50 {
+    // so many that to wait in each scan would take minutes
+    for id in 2..100 {
         rig.system.start(id, 1, "program").status.user = id;
         rig.scan();
     }
     // the first scan waits for a moment, and the others know better
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < nd_test::LIMIT);
     assert_eq!(rig.user(2), "2");
     drop(gone);
-    while rig.user(2) != "user2" {
-        assert!(start.elapsed() < Duration::from_secs(60));
+    nd_test::wait_until("the name of the user 2", || {
         rig.scan();
-    }
+        rig.user(2) == "user2"
+    });
 }
 
 #[test]
@@ -339,10 +338,8 @@ fn a_group_that_comes_late_is_taken_at_once() {
     rig.scan();
     assert_eq!(rig.name(10), "helper");
     drop(guard);
-    // not only when it is its turn again, after 30 scans; the thread needs a moment
-    for _ in 0..5 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        rig.scan();
-    }
+    nd_test::wait_until("the late group", || rig.scanner.waiting_for_groups() == 0);
+    // the next scan asks again, not only the one whose turn it is, 30 scans later
+    rig.scan();
     assert_eq!(rig.name(10), "Maker");
 }

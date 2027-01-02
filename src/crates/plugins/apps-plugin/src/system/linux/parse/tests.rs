@@ -216,42 +216,53 @@ fn ids_in_namespaces() {
     assert!(namespace_ids(b"Name:\tjava\nPid:\t812\n").is_empty());
 }
 
+/// A file that an old system showed, from `tests/fixtures`.
+macro_rules! recorded {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/",
+            $name
+        ))
+    };
+}
+
 /// CentOS 7 with Linux 3.10: a service that runs as a user of its own.
 #[test]
 fn files_of_linux_3_10() {
-    let stat = stat(include_bytes!("testdata/centos7/stat"), true).unwrap();
+    let stat = stat(recorded!("centos7/stat"), true).unwrap();
     assert_eq!(*stat.command, *b"chronyd");
     assert_eq!((stat.parent, stat.started), (1, 1576));
     assert_eq!((stat.own.cpu.system, stat.own.faults.major), (4, 2));
-    let text = include_bytes!("testdata/centos7/status");
+    let text = recorded!("centos7/status");
     let status = status(text).unwrap();
     assert_eq!((status.user, status.user_group), (998, 995));
     assert_eq!(status.memory.resident, 1708 * 1024);
     assert_eq!(status.memory.shared, 1284 * 1024);
     assert_eq!(status.switches.voluntary, 100);
     assert!(namespace_ids(text).is_empty());
-    let io = io(include_bytes!("testdata/centos7/io"));
+    let io = io(recorded!("centos7/io"));
     assert_eq!((io.logical_read, io.physical_read), (18916, 139_264));
-    let limits = include_bytes!("testdata/centos7/limits");
+    let limits = recorded!("centos7/limits");
     assert_eq!(open_files_limit(limits), Some(1024));
-    let cgroup = cgroup(include_bytes!("testdata/centos7/cgroup"));
+    let cgroup = cgroup(recorded!("centos7/cgroup"));
     assert_eq!(cgroup, Some(&b"/system.slice/chronyd.service"[..]));
 }
 
 /// Ubuntu 18.04 with Linux 4.15: the first process, with both versions of cgroups.
 #[test]
 fn files_of_linux_4_15() {
-    let stat = stat(include_bytes!("testdata/ubuntu1804/stat"), true).unwrap();
+    let stat = stat(recorded!("ubuntu1804/stat"), true).unwrap();
     assert_eq!((stat.parent, stat.started), (0, 10));
     assert_eq!(
         (stat.children.cpu.user, stat.children.cpu.system),
         (1787, 1684)
     );
-    let text = include_bytes!("testdata/ubuntu1804/status");
+    let text = recorded!("ubuntu1804/status");
     assert_eq!(status(text).unwrap().memory.shared, 6680 * 1024);
     assert_eq!(namespace_ids(text), [1]);
-    let limits = include_bytes!("testdata/ubuntu1804/limits");
+    let limits = recorded!("ubuntu1804/limits");
     assert_eq!(open_files_limit(limits), Some(1_048_576));
-    let cgroup = cgroup(include_bytes!("testdata/ubuntu1804/cgroup"));
+    let cgroup = cgroup(recorded!("ubuntu1804/cgroup"));
     assert_eq!(cgroup, Some(&b"/init.scope"[..]));
 }

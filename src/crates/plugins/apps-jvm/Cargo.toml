@@ -18,4 +18,5 @@ seccompiler = "0.5"
 serde_json = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

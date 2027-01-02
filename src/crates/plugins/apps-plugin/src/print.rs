@@ -62,3 +62,28 @@ fn line<S: System>(text: &mut String, accounting: &Accounting<S>, process: &Proc
         process.name(),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{function::tests::accounting, options::Settings};
+
+    #[test]
+    fn the_tree_shows_targets() {
+        let text = tree(&accounting(Settings::DEFAULT));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "[1] orig: 'init' new: 'init' [target: init]: cmdline: init"
+        );
+        assert_eq!(
+            lines[1],
+            " \\_ [5] orig: 'web' new: 'web' [target: site]: cmdline: web"
+        );
+        assert!(
+            lines[2].starts_with("     \\_ [6] orig: 'worker'"),
+            "{}",
+            lines[2]
+        );
+    }
+}

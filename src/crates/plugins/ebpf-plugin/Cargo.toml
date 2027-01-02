@@ -25,6 +25,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 libc = { workspace = true }
 nix = { workspace = true, features = ["fs", "mount", "resource", "uio", "user"] }
 object = { version = "0.39", default-features = false, features = ["write_core"] }

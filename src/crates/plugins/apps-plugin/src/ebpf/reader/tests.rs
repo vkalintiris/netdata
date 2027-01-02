@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use ebpf_shm::Lock;
+use ebpf_shm::{Lock, SAMPLE};
 
 use super::*;
 use crate::{
@@ -18,9 +18,14 @@ use crate::{
     targets::{Family, Limits, TargetId},
 };
 
-const SEGMENT: &[u8] = include_bytes!("../../../ebpf-shm/src/testdata/processes-v6.bin");
-/// Where the row starts.
+/// Where the one row of the sample starts.
 const ROW: usize = 24;
+/// Where in the row the numbers stand that the tests change: the page cache and the files tell by `ct` that an interval
+/// is new, and the directory cache has three numbers for now and three for before.
+const PAGE_CACHE_CT: usize = 104;
+const DIRECTORY_NOW: usize = 200;
+const DIRECTORY_BEFORE: usize = 224;
+const FILES_CT: usize = 256;
 /// When it was published.
 const PUBLISHED: u64 = 123_456_789_012;
 /// Which numbers there are.
@@ -75,7 +80,7 @@ impl Rig {
             },
             now,
             directory,
-            bytes: SEGMENT.to_vec(),
+            bytes: SAMPLE.to_vec(),
             table,
             apps,
             app,
@@ -147,8 +152,8 @@ fn an_interval_is_added_once() {
     assert_eq!(totals.calls, calls);
 
     // the next interval
-    rig.set(104, 12);
-    rig.set(256, 42);
+    rig.set(PAGE_CACHE_CT, 12);
+    rig.set(FILES_CT, 42);
     rig.update(PUBLISHED + 1);
     let totals = rig.totals();
     assert_eq!((totals.page_cache.hits, totals.calls.opened), (28, 84));
@@ -158,16 +163,14 @@ fn an_interval_is_added_once() {
 fn the_directory_cache_is_of_one_interval() {
     let mut rig = Rig::new();
     rig.flags(DCSTAT);
-    // references, slow and not found, now and before
-    for (at, value) in [
-        (200, 110),
-        (208, 25),
-        (216, 12),
-        (224, 10),
-        (232, 5),
-        (240, 2),
+    // references, slow and not found
+    for (at, numbers) in [
+        (DIRECTORY_NOW, [110, 25, 12]),
+        (DIRECTORY_BEFORE, [10, 5, 2]),
     ] {
-        rig.set(at, value);
+        for (i, number) in numbers.into_iter().enumerate() {
+            rig.set(at + i * 8, number);
+        }
     }
     let available = rig.update(PUBLISHED);
     assert!(!available.page_cache && !available.calls);

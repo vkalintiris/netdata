@@ -11,7 +11,7 @@ use crate::{
     system::{Known, fake::Fake},
 };
 
-fn accounting(settings: Settings) -> Accounting<Fake> {
+pub fn accounting(settings: Settings) -> Accounting<Fake> {
     let mut system = Fake::default();
     system.start(1, 0, "init");
     // nobody has such an id
@@ -289,23 +289,4 @@ fn descriptions_have_no_rows() {
     assert_eq!(ask(&mut accounting, &["info"]).get("data"), None);
     let help = answer(&Call::of(NAME, &["help"], None), &mut accounting);
     assert_eq!(help.format, "text/plain");
-}
-
-#[test]
-fn the_tree_shows_targets() {
-    let text = crate::print::tree(&accounting(Settings::DEFAULT));
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(
-        lines[0],
-        "[1] orig: 'init' new: 'init' [target: init]: cmdline: init"
-    );
-    assert_eq!(
-        lines[1],
-        " \\_ [5] orig: 'web' new: 'web' [target: site]: cmdline: web"
-    );
-    assert!(
-        lines[2].starts_with("     \\_ [6] orig: 'worker'"),
-        "{}",
-        lines[2]
-    );
 }

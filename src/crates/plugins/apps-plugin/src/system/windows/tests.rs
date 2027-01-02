@@ -108,7 +108,7 @@ fn processes_have_titles_and_users() {
 
 /// Shows what the parts of a scan take: run it with `--ignored --nocapture`.
 #[test]
-#[ignore = "it only measures"]
+#[ignore = "a measurement"]
 fn costs() {
     fn time<T>(what: &str, count: usize, mut work: impl FnMut() -> T) {
         let start = Instant::now();

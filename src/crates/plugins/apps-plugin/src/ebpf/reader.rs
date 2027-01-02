@@ -101,5 +101,4 @@ fn add(totals: &mut Totals, seen: &mut Seen, row: &Row, available: Available) {
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
 mod tests;

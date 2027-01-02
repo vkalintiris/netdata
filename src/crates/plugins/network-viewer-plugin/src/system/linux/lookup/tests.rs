@@ -15,11 +15,12 @@ use netipc::{
     service::apps_lookup::{Handler, ManagedServer, ServerConfig},
 };
 
+use nd_test::LIMIT;
+
 use super::*;
 use crate::cgroup::{Orchestrator, Status};
 
 const TOKEN: u64 = 42;
-const LONG: Duration = Duration::from_secs(20);
 
 /// Processes started at their PID times 100. 1 is unknown, 2 is new, and the others are in a container.
 struct Server {
@@ -99,7 +100,7 @@ impl Server {
         let thread = std::thread::spawn(move || {
             let _ = server.run();
         });
-        assert!(listening.wait(LONG));
+        assert!(listening.wait(LIMIT));
         Self {
             running,
             thread: Some(thread),
@@ -125,7 +126,7 @@ fn the_first_call_gets_an_answer_and_the_next_one_from_memory() {
     let server = Server::start(dir.path());
     let lookup = lookup(dir.path());
     let wanted = [(1, 100), (2, 200), (3, 300), (4, 7), (0, 1), (5, 0)];
-    let found = lookup.cgroups(wanted, LONG);
+    let found = lookup.cgroups(wanted, LIMIT);
     let mut pids: Vec<_> = found.keys().copied().collect();
     pids.sort_unstable();
     // 4 is another process now
@@ -137,7 +138,7 @@ fn the_first_call_gets_an_answer_and_the_next_one_from_memory() {
     assert_eq!(shop.labels, [("team".into(), "blue".into())]);
 
     let before = server.asked.load(Ordering::Relaxed);
-    assert_eq!(lookup.cgroups([(3, 300)], LONG).len(), 1);
+    assert_eq!(lookup.cgroups([(3, 300)], LIMIT).len(), 1);
     assert_eq!(server.asked.load(Ordering::Relaxed), before);
     let metrics = &lookup.shared.metrics;
     assert_eq!((metrics.sent.get(), metrics.responded.get()), (1, 1));
@@ -156,7 +157,7 @@ fn a_call_gets_all_that_it_wants() {
             let (lookup, wanted) = (&lookup, &wanted);
             scope.spawn(move || {
                 for _ in 0..3 {
-                    assert_eq!(lookup.cgroups(wanted(first), LONG).len(), 20_000);
+                    assert_eq!(lookup.cgroups(wanted(first), LIMIT).len(), 20_000);
                 }
             });
         }
@@ -177,8 +178,9 @@ fn without_the_other_plugin_nobody_waits_long() {
     let lookup = lookup(dir.path());
     let start = Instant::now();
     for _ in 0..2 {
-        assert!(lookup.cgroups([(3, 300)], LONG).is_empty());
+        assert!(lookup.cgroups([(3, 300)], LIMIT).is_empty());
     }
     drop(lookup);
-    assert!(start.elapsed() < LONG);
+    // one call that waited for its answer would have taken all of this
+    assert!(start.elapsed() < LIMIT);
 }

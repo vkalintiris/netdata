@@ -38,5 +38,5 @@ mod segment;
 pub use dns::DnsQuery;
 pub use header::Header;
 pub use lock::{Lock, Refusal};
-pub use process::{DirectoryCache, Files, Lookups, PageCache, Process, Sockets};
+pub use process::{DirectoryCache, Files, Lookups, PageCache, Process, SAMPLE, Sockets};
 pub use segment::{Published, Row, Segment};

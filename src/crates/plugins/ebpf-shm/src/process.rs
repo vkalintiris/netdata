@@ -71,6 +71,11 @@ pub struct Sockets {
     pub update_every: u32,
 }
 
+/// A segment of one row, written by a C program with the header of the writer: every field has its own number. For the
+/// tests of this crate and of its readers.
+#[doc(hidden)]
+pub const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/processes-v6.bin");
+
 impl Row for Process {
     const SEGMENT: &'static str = "netdata_shm_integration_ebpfgo_v6";
     const SEMAPHORE: &'static str = "netdata_sem_integration_ebpfgo_v6";
@@ -157,13 +162,10 @@ mod tests {
     use super::*;
     use crate::Header;
 
-    /// A segment of one row, written by a C program with the header of the writer: every field has its own number.
-    const SEGMENT: &[u8] = include_bytes!("testdata/processes-v6.bin");
-
     #[test]
     fn sizes_and_offsets_are_those_of_c() {
-        assert_eq!(SEGMENT.len(), Header::SIZE + Process::SIZE);
-        let header = Header::read(Bytes(SEGMENT));
+        assert_eq!(SAMPLE.len(), Header::SIZE + Process::SIZE);
+        let header = Header::read(Bytes(SAMPLE));
         let expected = Header {
             flags: 31,
             update_every: 7,
@@ -172,7 +174,7 @@ mod tests {
         };
         assert_eq!(header, expected);
 
-        let row = Process::read(&SEGMENT[Header::SIZE..]);
+        let row = Process::read(&SAMPLE[Header::SIZE..]);
         assert_eq!(row.pid, 1001);
         let page_cache = PageCache {
             ct: 11,

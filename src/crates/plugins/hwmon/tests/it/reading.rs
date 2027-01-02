@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reading again and again, and the ways in which there is no value.
 
-mod common;
-
 use std::fs;
 
-use common::{configure, sysfs, value, write};
+use crate::trees::{configure, sysfs, value, write};
 use hwmon::{Chip, ReadError, Role};
 use tempfile::TempDir;
 

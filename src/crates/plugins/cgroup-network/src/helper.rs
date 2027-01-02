@@ -118,7 +118,7 @@ fn read_lines(output: impl Read, pairs: &mut Pairs) {
 
 #[cfg(test)]
 mod tests {
-    use std::{thread, time::Duration, time::Instant};
+    use std::thread;
 
     use crate::{environment::Environment, test_support::tree};
 
@@ -192,24 +192,23 @@ mod tests {
         assert_eq!(out, b"tap0 tap0\nvnet1 br0_vnet1\n");
     }
 
+    // no other test may run a helper: the one to be killed is kept for the whole process
     #[test]
     fn a_hung_helper_is_killed_with_its_children() {
         // the children hold the pipe: it ends only when all of them are gone
         let dir = tree(&[("script", "echo a b\nsleep 60 &\nsleep 60\n")]);
         let script = dir.path().join("script");
         let helper = Helper::new(dir.path(), &Choice::new(None, None, None));
-        let start = Instant::now();
         let running = thread::spawn(move || {
             let mut pairs = Pairs::default();
             let shell = Path::new("/bin/sh");
             helper.run_script(shell, script.as_os_str(), "".as_ref(), &mut pairs);
             pairs
         });
-        while !running.is_finished() && start.elapsed() < Duration::from_secs(30) {
-            thread::sleep(Duration::from_millis(50));
+        // it may not have started yet, so it is killed until the pipe ends
+        nd_test::wait_until("the end of the helper and its children", || {
             deadline::kill_helper();
-        }
-        assert!(running.is_finished());
-        assert!(start.elapsed() < Duration::from_secs(30));
+            running.is_finished()
+        });
     }
 }

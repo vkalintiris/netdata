@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What `sensors.conf` changes, and which files of it count.
 
-mod common;
-
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use common::{configure, describe, scan, sysfs, write};
+use crate::trees::{configure, describe, scan, sysfs, write};
 use hwmon::{Config, ConfigDirs};
 use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;

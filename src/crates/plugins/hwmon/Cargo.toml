@@ -14,4 +14,5 @@ nix = { workspace = true, features = ["fs"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

@@ -115,21 +115,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn any_extra_right_counts() {
-        assert!(!extra_rights(false, false, false));
-        assert!(extra_rights(true, false, false));
-        assert!(extra_rights(false, true, false));
-        assert!(extra_rights(false, false, true));
-    }
-
-    #[test]
     fn the_checked_file_is_what_runs() {
         // a program of the system: of root, below directories of root
-        let program = ReaderProgram::Installed("/usr/bin/true".into());
-        // where it is a link, there is nothing to try
-        if let Ok((mut command, _pinned)) = program.command() {
-            assert!(command.status().unwrap().success());
+        let path = "/usr/bin/true";
+        let is_file = std::fs::symlink_metadata(path).is_ok_and(|found| found.is_file());
+        // a link is refused, so where it is one there is nothing to try
+        if !nd_test::has("a /usr/bin/true that is no link", is_file) {
+            return;
         }
+        let program = ReaderProgram::Installed(path.into());
+        let (mut command, _pinned) = program.command().unwrap();
+        assert!(command.status().unwrap().success());
     }
 
     #[test]

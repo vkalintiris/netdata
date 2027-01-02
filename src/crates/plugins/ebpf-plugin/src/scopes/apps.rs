@@ -197,14 +197,7 @@ impl Module for Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn process(proc: &Path, id: u32, name: &str, command_line: &str) {
-        let directory = proc.join(id.to_string());
-        fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("comm"), format!("{name}\n")).unwrap();
-        fs::write(directory.join("cmdline"), command_line).unwrap();
-        fs::write(directory.join("status"), format!("Name: x\nTgid:\t{id}\n")).unwrap();
-    }
+    use crate::test_host::write_process;
 
     fn name(apps: &Apps, id: Option<AppId>) -> &str {
         id.map_or("", |id| &apps.all[id].name)
@@ -213,9 +206,9 @@ mod tests {
     #[test]
     fn processes_and_threads_and_those_that_are_gone() {
         let proc = tempfile::tempdir().unwrap();
-        process(proc.path(), 10, "sqld", "sqld\0--big");
-        process(proc.path(), 11, "java", "java\0-jar\0kafka.jar");
-        process(proc.path(), 12, "unknown", "");
+        write_process(proc.path(), 10, "sqld", "sqld\0--big");
+        write_process(proc.path(), 11, "java", "java\0-jar\0kafka.jar");
+        write_process(proc.path(), 12, "unknown", "");
         fs::create_dir(proc.path().join("20")).unwrap();
         fs::write(proc.path().join("20/status"), "Tgid:\t10\n").unwrap();
         let groups = AppGroups::parse("sql.db: sqld\nkafka: *kafka*\nidle: nothing\n");
@@ -229,7 +222,7 @@ mod tests {
         assert_eq!(name(&apps, Some(apps.of_other(999, b"sqld"))), "sql.db");
 
         // a new program in the same process; and one that ended
-        process(proc.path(), 12, "sqld", "sqld");
+        write_process(proc.path(), 12, "sqld", "sqld");
         fs::remove_dir_all(proc.path().join("11")).unwrap();
         apps.refresh().unwrap();
         assert_eq!([of(12), of(11)], ["sql.db", ""]);

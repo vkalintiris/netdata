@@ -229,5 +229,4 @@ fn write(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "lookup_tests.rs"]
 mod tests;

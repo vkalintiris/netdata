@@ -120,7 +120,7 @@ mod tests {
     fn a_system_that_hangs_holds_up_callers_only_once() {
         let (answer, wait) = mpsc::channel::<u32>();
         let patience = Duration::from_millis(200);
-        let aside = Aside::new(patience, move || wait.recv().unwrap_or_default());
+        let mut aside = Aside::new(patience, move || wait.recv().unwrap_or_default());
         let start = Instant::now();
         assert_eq!(aside.ask(), None);
         assert!(start.elapsed() >= patience);
@@ -128,14 +128,15 @@ mod tests {
         for _ in 0..1000 {
             assert_eq!(aside.ask(), None);
         }
-        assert!(start.elapsed() < patience * 20);
+        // to wait for each of them would be minutes
+        assert!(start.elapsed() < nd_test::LIMIT);
 
         // one question was asked, and after its answer there can be another
         answer.send(1).unwrap();
-        while aside.shared.state().asked.is_some() {
-            std::thread::yield_now();
-        }
+        nd_test::wait_until("the late answer", || aside.shared.state().asked.is_none());
         answer.send(2).unwrap();
+        // what follows is not about patience
+        aside.patience = nd_test::LIMIT;
         assert_eq!(aside.ask(), Some(2));
     }
 }

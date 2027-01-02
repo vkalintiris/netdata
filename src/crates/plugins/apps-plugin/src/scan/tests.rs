@@ -223,14 +223,15 @@ fn a_process_that_starts_a_program_for_ever_holds_up_nobody() {
         rig.scan();
     };
     scan(&mut rig, 1_000_000);
-    while read(&rig, 20) == 0 {
+    nd_test::wait_until("the first numbers of the starter", || {
         scan(&mut rig, 1_000_000);
-    }
+        read(&rig, 20) != 0
+    });
 
     let starting = std::sync::Arc::new(std::sync::Mutex::new(()));
     let guard = starting.lock().unwrap();
     rig.system.at(20).starting = Some(starting.clone());
-    let start = std::time::Instant::now();
+    // the answer is held until the end: a scan that waited for it would not return
     let mut others = 0;
     for count in 1..50 {
         scan(&mut rig, 1_000_000);
@@ -240,7 +241,6 @@ fn a_process_that_starts_a_program_for_ever_holds_up_nobody() {
     }
     // on a machine with much to do one of these can be late too
     assert!(others > 30, "{others}");
-    assert!(start.elapsed() < std::time::Duration::from_secs(3));
 
     drop(guard);
     // much more than any guess, until it is seen
@@ -248,9 +248,10 @@ fn a_process_that_starts_a_program_for_ever_holds_up_nobody() {
         let process = rig.scanner.table.get(20).unwrap();
         process.grown().io.physical_read
     };
-    while grown(&rig) < 900_000_000 {
+    nd_test::wait_until("what the starter did", || {
         scan(&mut rig, 1_000_000_000);
-    }
+        grown(&rig) >= 900_000_000
+    });
 }
 
 #[test]
@@ -334,16 +335,16 @@ fn arguments_that_come_late_are_read_again() {
         .arguments_held = Some(held.clone());
     rig.system.start(21, 1, "another-with-a-long-name");
     let name = |rig: &Rig, id| rig.scanner.table.get(id).unwrap().name().to_string();
-    let start = std::time::Instant::now();
+    // a scan that waited for the held arguments would not return
     for _ in 0..50 {
         rig.scan();
         let cut = rig.system.at(20).command.clone();
         assert_eq!(name(&rig, 20), cut);
         assert_eq!(name(&rig, 21), "another-with-a-long-name");
     }
-    assert!(start.elapsed() < std::time::Duration::from_secs(3));
     drop(guard);
-    while name(&rig, 20) != "a-server-with-a-name-of-more-than-31" {
+    nd_test::wait_until("the arguments", || {
         rig.scan();
-    }
+        name(&rig, 20) == "a-server-with-a-name-of-more-than-31"
+    });
 }

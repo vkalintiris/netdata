@@ -245,11 +245,12 @@ mod tests {
 
     use nd_config::Config;
     use nd_plugin::Rig;
+    use tempfile::TempDir;
 
     use super::*;
     use crate::{
         config::Settings,
-        test_host::{TestHost, settings},
+        test_host::{Nothing, TestHost, settings},
     };
 
     /// What the kernel does in a test.
@@ -295,22 +296,13 @@ mod tests {
         types.iter().map(line).collect()
     }
 
-    /// Stands for a module that did not start.
-    struct Nothing;
-
-    impl Module for Nothing {
-        fn collect(&mut self, _: &Cx<'_>) -> Result<(), Failure> {
-            Ok(())
-        }
-    }
-
-    /// The rig, whether the module started, and the mount table that it reads.
-    fn rig(settings: Settings, fake: &Fakes, mounts: &[&str]) -> (Rig, bool, PathBuf) {
-        let directory = tempfile::tempdir().unwrap().keep();
-        let file = directory.join("mountinfo");
+    /// The rig, whether the module started, and the directory with the mount table that it reads.
+    fn rig(settings: Settings, fake: &Fakes, mounts: &[&str]) -> (Rig, bool, TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("mountinfo");
         fs::write(&file, mountinfo(mounts)).unwrap();
         let host = TestHost::new("filesystem", settings, "");
-        let tables = vec![directory.join("none"), file.clone()];
+        let tables = vec![directory.path().join("none"), file];
         let loader = Box::new(fake.clone());
         let mut has_started = false;
         let rig = host.rig(|env| {
@@ -322,7 +314,7 @@ mod tests {
                 Err(_) => Box::new(Nothing),
             })
         });
-        (rig, has_started, file)
+        (rig, has_started, directory)
     }
 
     #[test]
@@ -352,7 +344,8 @@ mod tests {
     fn mounts_are_followed_and_a_refusal_is_final() {
         let fake = Fakes::default();
         fake.0.borrow_mut().refused = vec!["xfs"];
-        let (mut rig, _, file) = rig(settings(), &fake, &["ext4", "xfs"]);
+        let (mut rig, _, directory) = rig(settings(), &fake, &["ext4", "xfs"]);
+        let file = directory.path().join("mountinfo");
         rig.collect().unwrap();
         fs::write(&file, mountinfo(&["xfs"])).unwrap();
         rig.after(100).unwrap();

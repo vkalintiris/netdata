@@ -304,5 +304,4 @@ pub fn processors(text: &[u8]) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "parse_tests.rs"]
 mod tests;

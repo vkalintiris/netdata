@@ -126,10 +126,8 @@ mod tests {
             (&["--other", "1"], 1),
             (&["--pid", "0"], 2),
             (&["-p", "abc"], 2),
-            (&["--cgroup", "relative"], 1),
+            // which paths are refused is tested in `paths`
             (&["--cgroup", "/nonexistent-cgroup"], 1),
-            (&["--cgroup", "/tmp;id"], 1),
-            (&["--cgroup", "/proc"], 1),
         ];
         for (arguments, code) in cases {
             let (got, out, _) = outcome(arguments, "");

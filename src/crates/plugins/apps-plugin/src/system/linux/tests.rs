@@ -104,9 +104,7 @@ fn open_files_are_links() {
 
 #[test]
 fn this_process_can_be_read_here() {
-    let Ok(mut linux) = Linux::new(Path::new(""), false) else {
-        return;
-    };
+    let mut linux = Linux::new(Path::new(""), false).unwrap();
     linux.begin_scan().unwrap();
     let id = std::process::id();
     let started = linux.stat(id).unwrap().started;

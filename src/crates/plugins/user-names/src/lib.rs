@@ -157,13 +157,15 @@ mod tests {
             assert!(names.begin_round().is_empty());
             assert_eq!(*names.name(id), *id.to_string());
         }
-        assert!(start.elapsed() < PATIENCE);
+        // to wait for each of them would be minutes
+        assert!(start.elapsed() < nd_test::LIMIT);
 
         drop(guard);
         let mut named = Vec::new();
-        while !names.late.is_empty() {
+        nd_test::wait_until("the late names", || {
             named.extend(names.begin_round());
-        }
+            names.late.is_empty()
+        });
         named.sort_unstable();
         // the number was right for this one
         assert!(named.len() == 97 && !named.contains(&50));

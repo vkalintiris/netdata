@@ -20,4 +20,5 @@ nix = { workspace = true, features = ["user"] }
 nd-sys = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }
