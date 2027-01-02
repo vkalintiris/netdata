@@ -179,7 +179,7 @@ fn run(options: Options) -> (Statsd, Vec<Flush>) {
 }
 
 #[test]
-fn default_options() {
+fn with_default_options_the_charts_are_those_of_c() {
     let (mut statsd, mut flushes) = run(options());
     compare("c_default.json", &flushes, DIFFER, true);
     flushes.extend((10..=11).map(|second| statsd.flush(START + second)));
@@ -187,7 +187,7 @@ fn default_options() {
 }
 
 #[test]
-fn variant_options() {
+fn with_other_options_the_charts_are_those_of_c() {
     let (mut statsd, mut flushes) = run(variant());
     // the rates of C in this run are uneven, because it stores gaps between them
     compare("c_variant.json", &flushes, DIFFER, false);

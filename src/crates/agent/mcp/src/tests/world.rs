@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The daemon that the recordings of C were made with, rebuilt: its nodes and samples over the memory engine, and the
 //! functions of its plugin. Alerts are a fake that notes what it is asked. Hosts, charts and samples are those of
-//! `fixtures/spec.json`.
+//! `tests/fixtures/spec.json`.
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -266,7 +266,8 @@ pub(crate) struct World {
 
 impl World {
     pub fn new() -> Self {
-        let spec: Value = serde_json::from_str(include_str!("fixtures/spec.json")).unwrap();
+        let spec: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/spec.json")).unwrap();
         let now = number(&spec, "now");
         let nd_model_test::World { hosts, contexts } = nd_model_test::World::recorded(&spec);
         let children = spec["hosts"].as_array().into_iter().flatten();
@@ -286,7 +287,8 @@ impl World {
         let asked: Arc<Mutex<Vec<Asked>>> = Arc::default();
         let functions = Arc::new(Functions::new(Limits::default()));
         let of_agent = functions.host(());
-        let plugin: Value = serde_json::from_str(include_str!("fixtures/functions.json")).unwrap();
+        let plugin: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/functions.json")).unwrap();
         for function in plugin.as_array().unwrap() {
             let definition = Definition {
                 name: text(function, "name").as_bytes(),

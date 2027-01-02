@@ -166,6 +166,7 @@ fn a_virtual_node_waits_for_a_child_that_attaches() {
             let reason = Reason::LOCAL_VNODE_CLAIMED;
             parent.receivers.disconnect(&pin, reason, nd_test::LIMIT)
         });
+        // the claim waits for its turn by then; if not, this only tests less
         std::thread::sleep(Duration::from_millis(50));
         *received.current.lock() = Some(live.clone());
         drop(turn);

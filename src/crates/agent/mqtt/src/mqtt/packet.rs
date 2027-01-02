@@ -451,7 +451,7 @@ mod tests {
 
     // the values of test_uint32_mqtt_vbi() in mqtt_ng.c
     #[test]
-    fn variable_byte_integers() {
+    fn variable_byte_integers_are_written_as_in_c() {
         let cases: [(usize, &[u8]); 8] = [
             (0, &[0x00]),
             (127, &[0x7f]),
@@ -538,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn short_and_optional_forms() {
+    fn packets_may_leave_out_only_what_is_optional() {
         assert_eq!(decoded(&[0x40, 2, 0, 7]), Ok(Some(Incoming::PubAck(7))));
         assert_eq!(
             decoded(&[0x40, 3, 0, 7, 0x10]),
@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn connack_properties() {
+    fn the_limits_in_a_connack_are_read_among_its_other_properties() {
         let bytes = [
             0x20, 20, 0, 0, 17, // properties
             0x21, 0, 10, 0x27, 0, 1, 0, 0, 0x26, 0, 1, b'k', 0, 1, b'v', 0x24, 1,
@@ -582,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_publish() {
+    fn a_publish_beyond_the_limit_is_too_big() {
         let mut bytes = vec![0x30];
         put_vbi(&mut bytes, MAX_REMAINING + 1);
         assert_eq!(decoded(&bytes), Err(DecodeError::TooBig));

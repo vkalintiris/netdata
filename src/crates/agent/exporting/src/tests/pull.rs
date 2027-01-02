@@ -99,7 +99,7 @@ fn sample_of(samples: &BTreeMap<String, (String, i64)>, id: &str) -> (f64, i64) 
 }
 
 #[test]
-fn prometheus() {
+fn prometheus_answers_are_those_of_c() {
     type Query = &'static [(&'static str, &'static str)];
     let cases: [(&str, Query); 5] = [
         (
@@ -194,7 +194,7 @@ fn a_filter_takes_the_place_of_the_configured_charts() {
 }
 
 #[test]
-fn shell_and_json() {
+fn shell_and_json_answers_are_those_of_c() {
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/pull_json.txt")).unwrap();
     let stored = |id: &str| {
@@ -220,7 +220,12 @@ fn shell_and_json() {
         chart["last_updated"] = expected["test.gauge"]["last_updated"].clone();
     }
     assert_eq!(got, expected);
+}
 
+#[test]
+fn an_unknown_format_is_refused() {
+    let mock = source(|_| (1.0, 1_000_000_000, 1.0));
+    let pull = AllMetrics::new(config().prometheus, "/nonexistent");
     let unknown = ask(&pull, &mock, &[("format", "xml")], 0);
     assert_eq!(unknown.status, 400);
 }

@@ -11,8 +11,8 @@ use nd_base::{Algorithm, ChartType};
 use nd_http::{Request, Response, StaticFiles};
 use nd_model::{ChartSpec, DimensionSpec};
 
+use super::fixture::{Fixture, add_host, fixture, guid, model, request, seconds_now, store};
 use super::recorded::like_c;
-use super::{Fixture, add_host, fixture, guid, model, request, seconds_now, store};
 use crate::support::web_server;
 
 #[test]

@@ -270,7 +270,7 @@ mod tests {
 
     // Expected text: the format strings of stream_connect() and rrdhost_system_info_to_url_encode_stream().
     #[test]
-    fn render_and_parse() {
+    fn a_request_is_written_as_c_does() {
         let mut system = SystemInfo::default();
         system.ml_enabled = true;
         system.set(SystemField::HostOsName, Some("Debian GNU/Linux"));
@@ -300,7 +300,10 @@ mod tests {
             "&NETDATA_SYSTEM_TOTAL_DISK_SIZE=&NETDATA_PROTOCOL_VERSION=1.1 HTTP/1.1\r\n\
              User-Agent: netdata/v2\r\nAccept: */*\r\n\r\n"
         ));
+    }
 
+    #[test]
+    fn a_request_is_read_with_names_that_we_do_not_know() {
         let query =
             "key=my-key&hostname=h&ver=4294967295&NETDATA_SYSTEM_OS_NAME=Debian&hops=16&&=x&y==z";
         let parsed = ParentRequest::parse(query, Some("netdata/v2.1/x"), ours());
@@ -318,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn versions_and_hops() {
+    fn the_first_version_of_a_request_counts() {
         let parse = |q: &str| ParentRequest::parse(q, None, ours());
         assert_eq!(parse("").capabilities, Capabilities::V1);
         assert_eq!(
@@ -329,6 +332,11 @@ mod tests {
             parse("ver=3&ver=5").capabilities,
             Capabilities::negotiate(3, ours())
         );
+    }
+
+    #[test]
+    fn hops_outside_their_range_are_invalid() {
+        let parse = |q: &str| ParentRequest::parse(q, None, ours());
         for bad in ["0", "-1", "32768", "1x", "0x10", " "] {
             assert!(parse(&format!("hops={bad}")).invalid_hops, "{bad}");
         }
@@ -337,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn admission() {
+    fn a_child_is_admitted_or_refused_with_the_reason() {
         let mut conf = ConfSections::new();
         conf.set(KEY, "enabled", "yes");
         let ask = |conf: &ConfSections, query: &str| {

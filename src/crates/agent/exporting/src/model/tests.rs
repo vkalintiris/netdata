@@ -258,7 +258,7 @@ fn averages_and_sums_come_from_the_storage() {
 }
 
 #[test]
-fn shell_and_json_answers() {
+fn shell_and_json_answers_come_from_the_model() {
     let hosts = daemon();
     let shell = pull(&hosts, no_alerts(), &[]);
     assert_eq!(shell, include_str!("../../tests/fixtures/pull_shell.txt"));
@@ -270,7 +270,10 @@ fn shell_and_json_answers() {
     assert_eq!(gauge["last_updated"], T);
     assert_eq!(gauge["dimensions"]["d-2"]["name"], "d.two");
     assert_eq!(json["test.rate"]["dimensions"]["r2"]["value"], 8.0);
+}
 
+#[test]
+fn alerts_are_in_the_shell_answer() {
     let alerts: Alerts = Arc::new(|host| {
         vec![Alert {
             chart: "test.gauge".into(),
@@ -280,7 +283,7 @@ fn shell_and_json_answers() {
             status: "CLEAR".into(),
         }]
     });
-    let shell = pull(&hosts, alerts, &[]);
+    let shell = pull(&daemon(), alerts, &[]);
     assert!(shell.contains("NETDATA_ALARM_TEST_GAUGE_OF_1_STATUS=\"CLEAR\""));
 }
 

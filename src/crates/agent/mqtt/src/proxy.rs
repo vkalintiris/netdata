@@ -524,7 +524,7 @@ mod tests {
 
     // expected values follow aclk_set_proxy() and aclk_proxy_get_full_display()
     #[test]
-    fn settings() {
+    fn a_proxy_setting_is_read_as_in_c() {
         for value in ["", "none", "env", "ftp://h:1", "https://h:1"] {
             let selection = read(value);
             assert_eq!(selection.proxy, None, "{value}");
@@ -588,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn environment() {
+    fn the_first_variable_that_is_not_empty_gives_the_proxy() {
         let env = |name: &str| match name {
             "http_proxy" => Some(String::new()),
             "https_proxy" => Some("socks5h://h:9".to_string()),
@@ -622,7 +622,7 @@ mod tests {
 
     // the bytes of aclk_socks5_handshake() when no user is configured
     #[tokio::test]
-    async fn socks5_without_authentication() {
+    async fn socks5_without_a_user_offers_no_authentication() {
         let (mut client, mut server) = tokio::io::duplex(256);
         let proxy = socks5_without_credentials();
         let server_side = async {
@@ -655,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn censoring() {
+    fn the_credentials_in_a_url_are_censored() {
         assert_eq!(censor("http://u:p@h"), "http://XXX@h");
         assert_eq!(censor("u:p@h"), "XXX@h");
         assert_eq!(censor("@h"), "@h");

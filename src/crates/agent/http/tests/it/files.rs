@@ -5,7 +5,7 @@ use crate::client::{get, status};
 use crate::site::start;
 
 #[test]
-fn static_files_and_redirects() {
+fn a_directory_without_its_slash_is_redirected_to_this_server_only() {
     let server = start(|_| {});
     let cases: [(&str, u16, Option<&str>); 13] = [
         ("/v3", 301, Some("./v3/")),
@@ -48,7 +48,11 @@ fn static_files_and_redirects() {
             assert!(header.contains("\r\nContent-Type: text/plain"), "{target}");
         }
     }
+}
 
+#[test]
+fn files_of_the_web_directory_are_served_to_each_dashboard() {
+    let server = start(|_| {});
     let (header, body) = get(server.tcp, "/app.js");
     assert_eq!(body, "x()");
     assert!(header.contains("Content-Type: application/javascript; charset=utf-8\r\n"));

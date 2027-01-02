@@ -7,7 +7,7 @@ use crate::client::{connect, exchange, read_response, split, status};
 use crate::site::{KEY, start, start_app, tls_client};
 
 #[test]
-fn stream_takeover() {
+fn a_stream_request_takes_over_the_connection() {
     let server = start(|_| {});
     assert_eq!(
         exchange(server.tcp, b"STREAM key=no HTTP/1.1\r\n\r\n"),
@@ -34,7 +34,7 @@ fn stream_takeover() {
 }
 
 #[test]
-fn websocket() {
+fn a_websocket_is_opened_used_and_closed() {
     let server = start(|_| {});
     let mut stream = connect(server.tcp);
     // the key and accept value of the example in RFC 6455
@@ -61,8 +61,12 @@ fn websocket() {
     let mut rest = Vec::new();
     stream.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"\x88\x02\x03\xe8");
+}
 
-    // as the reference daemon does, a broken handshake gets the request back
+/// As the daemon in C does.
+#[test]
+fn a_broken_websocket_handshake_gets_its_request_back() {
+    let server = start(|_| {});
     let request = b"GET /nope HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
           Sec-WebSocket-Key: x\r\n\r\n";
     let refused = exchange(server.tcp, request);
@@ -92,7 +96,7 @@ fn shutdown_closes_websockets() {
 }
 
 #[test]
-fn mcp_preview_key_in_the_query() {
+fn mcp_over_websocket_needs_the_whole_preview_key() {
     let server = start_app(true, |_| {});
     let handshake = |query: &str| {
         let mut stream = connect(server.tcp);

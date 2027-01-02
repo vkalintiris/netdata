@@ -105,7 +105,7 @@ fn only_the_connect_goes_out_before_connack() {
 }
 
 #[test]
-fn aliases_from_the_server() {
+fn aliases_from_the_server_are_kept_and_wrong_ones_refused() {
     let (mut session, now) = connected();
     assert_eq!(
         topic_of(session.receive(incoming(Some("alias300"), Some(300), 1), now)),

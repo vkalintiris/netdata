@@ -35,7 +35,7 @@ fn rejected(line: &str) -> bool {
 }
 
 #[test]
-fn chart_defaults() {
+fn what_a_chart_leaves_out_has_its_default() {
     let Command::Chart(c) = plugin("CHART a.b.c\n") else {
         panic!()
     };
@@ -52,7 +52,10 @@ fn chart_defaults() {
         (c.options, c.plugin, c.module, c.slot),
         (None, None, None, None)
     );
+}
 
+#[test]
+fn every_word_of_a_chart_is_read() {
     let line = "CHART SLOT:#B t.i t.n 'T' '' f c stacked 5 99999999999 'obsolete hidden' p m\n";
     let Command::Chart(c) = plugin(line) else {
         panic!()
@@ -74,7 +77,10 @@ fn chart_defaults() {
         })
     );
     assert_eq!((c.plugin, c.module), (Some(&b"p"[..]), Some(&b"m"[..])));
+}
 
+#[test]
+fn a_chart_named_as_its_id_or_as_nothing_has_no_name() {
     for name in ["i", "t.i", "null", "(NULL)", "''", "t."] {
         let line = format!("CHART t.i {name}\n");
         let Command::Chart(c) = plugin(&line) else {
@@ -82,6 +88,10 @@ fn chart_defaults() {
         };
         assert_eq!(c.name, None, "{name}");
     }
+}
+
+#[test]
+fn a_chart_needs_a_type_and_an_id() {
     for line in [
         "CHART\n",
         "CHART type\n",
@@ -94,7 +104,7 @@ fn chart_defaults() {
 }
 
 #[test]
-fn dimensions_and_their_slots() {
+fn what_a_dimension_leaves_out_has_its_default() {
     let Command::Dimension(d) = plugin("DIMENSION x\n") else {
         panic!()
     };
@@ -106,7 +116,11 @@ fn dimensions_and_their_slots() {
         (d.obsolete, d.hidden, d.no_reset_detection, d.value_type),
         (false, false, false, None)
     );
+    assert!(rejected("DIMENSION ''\n"));
+}
 
+#[test]
+fn every_word_of_a_dimension_is_read() {
     let Command::Dimension(d) =
         plugin("DIMENSION SLOT:0 x '' incremental 0 -0x10 'nooverflow type=float'\n")
     else {
@@ -121,8 +135,10 @@ fn dimensions_and_their_slots() {
         (Algorithm::Incremental, true)
     );
     assert_eq!(d.value_type, Some(ValueType::Float));
+}
 
-    // a slot above the cap is consumed but unusable
+#[test]
+fn a_slot_above_the_cap_is_consumed_but_unusable() {
     let Command::Set(set) = plugin("SET SLOT:65536 x = 1\n") else {
         panic!()
     };
@@ -134,11 +150,10 @@ fn dimensions_and_their_slots() {
         (begin.slot.map(|s| s.get()), begin.id),
         (Some(1_000_000), None)
     );
-    assert!(rejected("DIMENSION ''\n"));
 }
 
 #[test]
-fn the_lines_of_a_collection() {
+fn begin_set_and_end_need_only_their_names() {
     let Command::Begin(b) = plugin("BEGIN t.i -5\n") else {
         panic!()
     };
@@ -168,7 +183,7 @@ fn the_lines_of_a_collection() {
 }
 
 #[test]
-fn the_points_of_a_child() {
+fn a_hash_in_a_point_stands_for_the_number_before_it() {
     let Command::Begin2(b) = child("BEGIN2 SLOT:#C 'a.b' 1 0x10 #\n") else {
         panic!()
     };
@@ -191,7 +206,10 @@ fn the_points_of_a_child() {
         }
     );
     assert_eq!((s.value, s.value_raw), (None, &b"#"[..]));
+}
 
+#[test]
+fn a_point_that_is_no_number_or_marked_empty_is_a_gap() {
     for line in ["SET2 d 1 nan A\n", "SET2 d 1 1 AE\n", "SET2 d 1 inf ''\n"] {
         let Command::Set2(s) = child(line) else {
             panic!()
@@ -202,6 +220,10 @@ fn the_points_of_a_child() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn the_lines_of_a_point_need_all_their_words() {
     assert_eq!(child("END2\n"), Command::End2);
     for line in ["BEGIN2 a 1 2\n", "SET2 d 1 1\n", "SET2 '' 1 1 A\n"] {
         assert!(rejected(line), "{line}");
@@ -209,7 +231,7 @@ fn the_points_of_a_child() {
 }
 
 #[test]
-fn variables_and_labels() {
+fn a_variable_is_of_the_host_only_if_it_says_so() {
     let Command::Variable(v) = plugin("VARIABLE HOST v = 3\n") else {
         panic!()
     };
@@ -222,16 +244,23 @@ fn variables_and_labels() {
     };
     assert_eq!((v.scope, v.value), (VariableScope::Current, None));
     assert!(rejected("VARIABLE CHART\n"));
+}
 
+#[test]
+fn a_chart_label_needs_its_source_but_may_be_empty() {
     let Command::ChartLabel(l) = plugin("CLABEL k '' 2\n") else {
         panic!()
     };
     assert_eq!((l.name, l.value, l.source), (&b"k"[..], &b""[..], 2));
+    assert!(rejected("CLABEL k v\n"));
+}
+
+#[test]
+fn a_host_label_goes_to_the_end_of_its_line_up_to_a_limit() {
     let Command::HostLabel(l) = plugin("LABEL k 1 a  b c\n") else {
         panic!()
     };
     assert_eq!((l.source, l.value.as_ref()), (1, &b"a b c"[..]));
-    assert!(rejected("CLABEL k v\n"));
     assert!(rejected("LABEL k 1\n"));
 
     let long = format!("LABEL k 1 {} {}\n", "x".repeat(20_000), "y");
@@ -242,7 +271,7 @@ fn variables_and_labels() {
 }
 
 #[test]
-fn functions_and_their_progress() {
+fn what_a_function_leaves_out_has_its_default() {
     let Command::Function(f) = plugin("FUNCTION GLOBAL \"top\" 0 \"help\"\n") else {
         panic!()
     };
@@ -260,6 +289,10 @@ fn functions_and_their_progress() {
     );
     assert_eq!(Access::from_hex_or_role(b"0xffff"), Access::ALL);
     assert!(rejected("FUNCTION f 30\n"));
+}
+
+#[test]
+fn a_function_is_removed_by_its_name() {
     assert_eq!(
         plugin("FUNCTION_DEL GLOBAL f\n"),
         Command::FunctionDel {
@@ -268,6 +301,10 @@ fn functions_and_their_progress() {
         }
     );
     assert!(rejected("FUNCTION_DEL GLOBAL\n"));
+}
+
+#[test]
+fn progress_needs_no_total() {
     let Command::Progress(p) = plugin("FUNCTION_PROGRESS tx 1\n") else {
         panic!()
     };
@@ -275,7 +312,7 @@ fn functions_and_their_progress() {
 }
 
 #[test]
-fn result_body() {
+fn the_body_of_a_result_is_not_read_for_keywords() {
     let mut parser = Parser::new(Repertoire::Plugins);
     let begin = parser
         .parse(b"FUNCTION_RESULT_BEGIN tx 302 json 100\n")
@@ -310,8 +347,11 @@ fn result_body() {
         b"EXIT\n'FUNCTION_RESULT_END'\nFUNCTION_RESULT_ENDS\n\n"
     );
     assert_eq!(parser.deferred(), None);
+}
 
-    // an incomplete begin line still opens a body
+#[test]
+fn an_incomplete_begin_of_a_result_still_opens_a_body() {
+    let mut parser = Parser::new(Repertoire::Plugins);
     parser.parse(b"FUNCTION_RESULT_BEGIN\n").unwrap();
     parser.discard_body();
     assert_eq!(parser.parse(b"data\n").unwrap(), None);
@@ -325,7 +365,7 @@ fn result_body() {
 }
 
 #[test]
-fn body_limit() {
+fn a_body_beyond_the_limit_is_an_error() {
     let mut parser = Parser::new(Repertoire::Streaming);
     parser.parse(b"JSON ML_MODEL\n").unwrap();
     let chunk = vec![b'x'; nd_plugin_proto::DEFERRED_MAX];
@@ -339,7 +379,7 @@ fn body_limit() {
 }
 
 #[test]
-fn the_lines_of_replication() {
+fn the_end_of_a_definition_may_leave_out_the_clock() {
     let Command::ChartDefinitionEnd(e) = child("CHART_DEFINITION_END 5 9\n") else {
         panic!()
     };
@@ -347,7 +387,10 @@ fn the_lines_of_replication() {
         (e.first_entry, e.last_entry, e.wall_clock_time),
         (5, 9, None)
     );
+}
 
+#[test]
+fn a_replicated_window_is_checked_against_the_clock() {
     let Command::ReplayBegin(b) = child("RBEGIN '' 100 101 200\n") else {
         panic!()
     };
@@ -367,7 +410,10 @@ fn the_lines_of_replication() {
         panic!()
     };
     assert_eq!((b.window, b.accept(1, 100)), (None, None));
+}
 
+#[test]
+fn a_replicated_point_that_is_no_number_or_marked_empty_is_a_gap() {
     let Command::ReplaySet(s) = child("RSET d '' A\n") else {
         panic!()
     };
@@ -383,6 +429,10 @@ fn the_lines_of_replication() {
         let (value, flags) = s.sample();
         assert!(value.is_nan() && flags == EMPTY_SLOT, "{line}");
     }
+}
+
+#[test]
+fn the_states_of_a_replicated_collection_are_read() {
     let Command::ReplayDimensionState(s) = child("RDSTATE d #B 5 @D/wAAAAAAAA\n") else {
         panic!()
     };
@@ -396,7 +446,10 @@ fn the_lines_of_replication() {
         last_updated_ut: 0,
     };
     assert_eq!(child("RSSTATE 3\n"), Command::ReplayChartState(state));
+}
 
+#[test]
+fn replication_ends_with_streaming_only_if_it_says_true() {
     let Command::ReplayEnd(r) = child("REND 1 2 3 true 4 5\n") else {
         panic!()
     };
@@ -416,10 +469,11 @@ fn the_lines_of_replication() {
     assert!(rejected("REND 1 2 3 true 4\n"));
 }
 
+const GUID: &str = "0123456789ABCDEF0123456789abcdef";
+
 #[test]
-fn hosts_and_their_claims() {
-    let guid = "0123456789ABCDEF0123456789abcdef";
-    let line = format!("HOST_DEFINE {guid} node\n");
+fn a_host_is_defined_with_its_guid_and_labels() {
+    let line = format!("HOST_DEFINE {GUID} node\n");
     let Command::HostDefine {
         guid: parsed,
         hostname,
@@ -435,32 +489,35 @@ fn hosts_and_their_claims() {
         panic!()
     };
     assert_eq!(l.node_stale_after_seconds, Some(30));
-    assert_eq!(plugin("HOST\n"), Command::Host(None));
-    assert_eq!(plugin("HOST localhost\n"), Command::Host(None));
-    assert!(matches!(
-        plugin(&format!("HOST {guid}\n")),
-        Command::Host(Some(_))
-    ));
     for line in [
-        "HOST nope\n",
         "HOST_DEFINE nope node\n",
         "HOST_DEFINE x ''\n",
         "HOST_LABEL k\n",
     ] {
         assert!(rejected(line), "{line}");
     }
-
-    let line = format!("CLAIMED_ID {guid} NULL\n");
-    assert!(matches!(child(&line), Command::ClaimedId { claim_id, .. } if claim_id == [0; 16]));
-    assert!(rejected(&format!("CLAIMED_ID {guid} x\n")));
 }
 
 #[test]
-fn config_lines() {
-    let action = |line: &str| match parse(Repertoire::Plugins, line).unwrap() {
-        Command::Config(c) => format!("{:?}", c.action),
-        other => panic!("{other:?}"),
-    };
+fn a_host_is_chosen_by_its_guid_and_ours_by_none() {
+    assert_eq!(plugin("HOST\n"), Command::Host(None));
+    assert_eq!(plugin("HOST localhost\n"), Command::Host(None));
+    assert!(matches!(
+        plugin(&format!("HOST {GUID}\n")),
+        Command::Host(Some(_))
+    ));
+    assert!(rejected("HOST nope\n"));
+}
+
+#[test]
+fn a_host_that_is_not_claimed_says_null() {
+    let line = format!("CLAIMED_ID {GUID} NULL\n");
+    assert!(matches!(child(&line), Command::ClaimedId { claim_id, .. } if claim_id == [0; 16]));
+    assert!(rejected(&format!("CLAIMED_ID {GUID} x\n")));
+}
+
+#[test]
+fn every_word_of_a_new_config_is_read() {
     let line = "CONFIG a:b create running job /p dyncfg 'src' 'get | schema bogus' 0x8 ff restore-v1 g1 added\n";
     let Command::Config(c) = plugin(line) else {
         panic!()
@@ -489,7 +546,14 @@ fn config_lines() {
             role: Some(b"added")
         })
     );
+}
 
+#[test]
+fn the_restore_words_of_a_config_are_read_or_refused() {
+    let action = |line: &str| match plugin(line) {
+        Command::Config(c) => format!("{:?}", c.action),
+        other => panic!("{other:?}"),
+    };
     assert!(action("CONFIG i delete extra words\n").contains("generation: None, unlist: false"));
     assert!(action("CONFIG i delete restore-v1 g unlist\n").contains("unlist: true"));
     assert!(action("CONFIG i delete x y unlist\n").contains("unlist: false"));

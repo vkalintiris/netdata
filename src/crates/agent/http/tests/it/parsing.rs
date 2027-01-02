@@ -24,7 +24,7 @@ fn parse(bytes: &[u8]) -> (Validation, Request) {
 }
 
 #[test]
-fn optional_whitespace_around_values() {
+fn whitespace_around_header_values_does_not_count() {
     let cases = [
         ("X-Forwarded-For: 127.0.0.1\r\nHost: h", "127.0.0.1", "h"),
         ("X-Forwarded-For:\t127.0.0.1\r\nHost:\th", "127.0.0.1", "h"),
@@ -46,7 +46,7 @@ fn optional_whitespace_around_values() {
 }
 
 #[test]
-fn registry_cookie() {
+fn the_cookie_of_the_registry_is_read() {
     let (_, req) = parse(
         b"GET /api/v1/registry?action=hello HTTP/1.1\r\n\
           Cookie:\tnetdata_registry_id=b5dd255b-a36c-44ad-a598-115c1e06b964\r\n\r\n",
@@ -75,7 +75,7 @@ fn a_get_is_complete_whatever_comes_behind_it() {
 }
 
 #[test]
-fn malformed_headers() {
+fn malformed_headers_are_refused() {
     let cases: [&str; 16] = [
         "GET /api/v1/info HTTP/1.1\r\nJunk\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n",
         "GET /api/v1/info HTTP/1.1\r\nX-Forwarded-For: 127.0.0.1\r\n continued\r\n\r\n",
@@ -111,7 +111,7 @@ fn two_parts(bytes: &[u8], first: usize) -> (Validation, Validation, Request) {
 }
 
 #[test]
-fn split_malformed_requests() {
+fn malformed_headers_that_arrive_in_parts_are_refused() {
     let get = b"GET /api/v1/info HTTP/1.1\r\nJunk\r\nHost: h\r\n\r\n";
     let (a, b, _) = two_parts(get, 30);
     assert_eq!(
@@ -138,7 +138,7 @@ fn malformed_header_closes_the_connection() {
 }
 
 #[test]
-fn post_framing() {
+fn a_post_needs_one_valid_content_length() {
     use ContentType::{Json, TextPlain};
     let cases = [
         (
@@ -195,7 +195,7 @@ fn binary_body_is_not_read_as_headers() {
 }
 
 #[test]
-fn post_split_at_every_byte() {
+fn a_post_may_be_split_at_every_byte() {
     let post = b"POST /api/v1/info HTTP/1.1\r\nX-Orig-Content-Length: 0\r\nContent-Length:\t4\r\n\
                  Content-Type:\tapplication/json\r\n\r\ntest";
     for first in 5..post.len() {
@@ -207,7 +207,7 @@ fn post_split_at_every_byte() {
 }
 
 #[test]
-fn every_method_split_after_its_first_bytes() {
+fn every_method_may_be_split_after_its_first_bytes() {
     for method in ["GET", "PUT", "POST", "DELETE", "STREAM", "OPTIONS"] {
         let length = if matches!(method, "PUT" | "POST") {
             "Content-Length: 0\r\n"
@@ -248,7 +248,7 @@ fn feed(bytes: &[u8], chunk: usize) -> Validation {
 }
 
 #[test]
-fn requests_of_a_mebibyte() {
+fn a_request_of_a_mebibyte_is_taken() {
     let mut get = b"GET /".to_vec();
     get.resize(1024 * 1024 - 13, b'a');
     get.extend_from_slice(b" HTTP/1.1\r\n\r\n");
@@ -261,7 +261,7 @@ fn requests_of_a_mebibyte() {
 }
 
 #[test]
-fn oversized_target() {
+fn a_target_beyond_a_mebibyte_is_too_long() {
     let mut get = b"GET /".to_vec();
     get.resize(4 + 1024 * 1024, b'a');
     get.extend_from_slice(b" HTTP/1.1\r\n\r\n");
@@ -288,7 +288,7 @@ fn slow_clients_are_dropped() {
 }
 
 #[test]
-fn unknown_methods() {
+fn unknown_methods_are_not_supported() {
     for request in ["HEAD / HTTP/1.1\r\n\r\n", "get / HTTP/1.1\r\n\r\n", "GE"] {
         assert_eq!(
             parse(request.as_bytes()).0,
@@ -299,7 +299,7 @@ fn unknown_methods() {
 }
 
 #[test]
-fn forced_tls_and_redirect() {
+fn where_tls_is_demanded_a_get_is_redirected_and_a_stream_refused() {
     for (request, expected) in [
         ("GET / HTTP/1.1\r\n\r\n", Validation::Redirect),
         (
@@ -320,7 +320,7 @@ fn forced_tls_and_redirect() {
 }
 
 #[test]
-fn forwarded_for() {
+fn x_forwarded_for_counts_only_if_it_starts_with_an_address() {
     let cases = [
         ("203.0.113.7", "203.0.113.7"),
         ("2001:db8::7", "2001:db8::7"),
@@ -370,7 +370,7 @@ fn forwarded_for() {
 }
 
 #[test]
-fn transaction_id() {
+fn a_valid_transaction_id_of_the_client_is_kept() {
     let generated = Uuid::from_u128(1);
     let given = Uuid::parse_str("5a3e7b1c-9d24-4f6a-8b0e-2c71d9f4a6e3").unwrap();
     for (header, replaces) in [
@@ -396,7 +396,7 @@ fn transaction_id() {
 }
 
 #[test]
-fn url_decoding() {
+fn urls_are_decoded_and_broken_escapes_refused() {
     for (encoded, decoded) in [
         ("plain", Some("plain")),
         ("a+b", Some("a b")),

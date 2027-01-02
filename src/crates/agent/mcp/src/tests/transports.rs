@@ -23,7 +23,7 @@ fn method(name: &str) -> Option<Method> {
 #[test]
 fn http_answers_are_those_of_c() {
     let world = World::new();
-    for case in cases(include_str!("fixtures/transports.json")) {
+    for case in cases(include_str!("../../tests/fixtures/transports.json")) {
         let label = case["label"].as_str().unwrap();
         // `OPTIONS` is the web server's
         let Some(method) = method(case["method"].as_str().unwrap()) else {

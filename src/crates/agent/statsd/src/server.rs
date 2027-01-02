@@ -322,7 +322,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn service_names_as_ports() {
+    fn a_service_name_is_a_port_of_its_protocol() {
         let services = || "# comment\nstatsd 8125/udp metrics # both\nother 9/tcp\n".to_string();
         let ports = |entry| {
             let binding = Binding::parse(entry, 1);

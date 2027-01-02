@@ -122,7 +122,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn charts_of_an_instance() {
+    fn the_charts_of_an_instance_are_those_of_c() {
         let stats = Stats {
             sent_bytes: 7,
             received_bytes: 3,

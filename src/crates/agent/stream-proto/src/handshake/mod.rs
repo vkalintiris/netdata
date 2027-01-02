@@ -232,7 +232,7 @@ mod tests {
 
     // Expected values: stream-handshake.c and the stream_responses table of stream-connector.c.
     #[test]
-    fn replies() {
+    fn the_replies_of_a_parent_are_read_as_in_c() {
         assert_eq!(
             parse_reply(b"Hit me baby, push them over with the version=537"),
             Ok(537)
@@ -274,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn accepting() {
+    fn an_accepting_reply_carries_the_negotiated_capabilities() {
         let ours = Capabilities::ours(Capabilities::empty());
         for version in [0, 2, 3, 5, ours.bits() as i32] {
             let negotiated = Capabilities::negotiate(version, ours);
@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn reason_names() {
+    fn every_reason_has_a_name_and_a_status() {
         assert_eq!(HandshakeReason::shown(None), "CONNECTED");
         assert_eq!(HandshakeReason::NEVER.http_status(), 204);
         assert_eq!(

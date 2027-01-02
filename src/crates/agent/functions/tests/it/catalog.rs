@@ -86,7 +86,7 @@ fn entry(help: &str, version: u32, tags: &str, access: &[&str], priority: i32) -
 }
 
 #[test]
-fn host_json() {
+fn the_functions_of_a_host_are_listed_as_in_c() {
     let functions = Functions::default();
     let host = functions.host(());
     let (remote, _wire) = plugin();
@@ -124,7 +124,7 @@ fn host_json() {
 }
 
 #[test]
-fn across_hosts() {
+fn a_function_of_several_hosts_is_listed_once_with_its_hosts() {
     let functions = Functions::default();
     let (a, b) = (functions.host(()), functions.host(()));
     let (remote, _wire) = plugin();
@@ -156,7 +156,7 @@ fn across_hosts() {
 }
 
 #[test]
-fn streamed_to_a_parent() {
+fn functions_and_their_removal_are_streamed_to_a_parent_as_in_c() {
     let functions = Functions::default();
     let hooks = Hooks {
         streaming: true,
@@ -217,7 +217,7 @@ fn only_its_own_connection_removes_a_plugin_function() {
 }
 
 #[test]
-fn manifest() {
+fn the_manifest_stays_the_same_when_a_function_comes_again() {
     let functions = Functions::default();
     let host = functions.host(());
     let (remote, _wire) = plugin();
@@ -240,7 +240,7 @@ fn manifest() {
 
 /// What the fake parent was answered for the same commands and permissions.
 #[test]
-fn authorization() {
+fn a_caller_without_the_rights_is_told_what_is_missing() {
     let functions = Functions::default();
     let host = functions.host(());
     let (remote, _wire) = plugin();
@@ -272,8 +272,14 @@ fn authorization() {
         (status, &body["errorMsgKey"]),
         (403, &json!("ErrCommercialRequired"))
     );
+}
 
-    // trailing words are arguments
+#[test]
+fn the_words_behind_the_name_are_arguments() {
+    let host = Functions::default().host(());
+    let (remote, _wire) = plugin();
+    let remote: Arc<dyn Provider> = remote;
+    probe(&host, &remote);
     let found = host.authorize(b"spaced\t name  x y", Access::ANY, false);
     assert_eq!(found.unwrap().name, "spaced name");
     let long = format!("echo {}", "x".repeat(40_000));
@@ -281,6 +287,10 @@ fn authorization() {
 
     assert!(is_dyncfg_command(b"  config tree"));
     assert!(!is_dyncfg_command(b"configure"));
+}
+
+#[test]
+fn a_right_is_known_by_its_name() {
     assert_eq!(access_from_name("edit-config"), Access(0x40));
     assert_eq!(access_from_name("none"), Access(0));
 }

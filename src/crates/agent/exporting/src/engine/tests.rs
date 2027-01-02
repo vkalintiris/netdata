@@ -447,7 +447,7 @@ async fn https_with_credentials_and_a_certificate_of_its_own() {
 }
 
 #[test]
-fn schedule() {
+fn an_instance_is_due_at_the_last_tick_of_its_interval() {
     let due: Vec<Seconds> = (100..130).filter(|&t| is_due(t, 10, 1)).collect();
     assert_eq!(due, [109, 119, 129]);
     assert!((100..110).all(|t| is_due(t, 1, 5)));

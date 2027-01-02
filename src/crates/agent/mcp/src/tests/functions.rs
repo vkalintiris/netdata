@@ -57,7 +57,7 @@ fn answers_and_calls_are_those_of_c() {
     let world = World::new();
     let client = world.anonymous();
     let mut compared = Cases::default();
-    for case in cases(include_str!("fixtures/exec.json")) {
+    for case in cases(include_str!("../../tests/fixtures/exec.json")) {
         let label = case["label"].as_str().unwrap();
         world.asked.lock().unwrap().clear();
         let ours = world

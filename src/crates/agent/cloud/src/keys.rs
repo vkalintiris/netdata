@@ -128,11 +128,11 @@ fn pkcs8(pkcs1: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    // the files of testdata were made with OpenSSL 3.5:
+    // the files of tests/fixtures were made with OpenSSL 3.5:
     //   openssl genrsa -out k8.pem 2048; openssl rsa -in k8.pem -traditional -out k1.pem
     //   openssl rsa -in k8.pem -pubout -out pub.pem
     //   openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -in plain
-    const CHALLENGE: &str = include_str!("testdata/challenge.b64");
+    const CHALLENGE: &str = include_str!("../tests/fixtures/challenge.b64");
     const PLAIN: &[u8] = b"0b7f8a36-9f0e-4c1a-9a52-2f6f1f3c9d11";
 
     fn challenge() -> Vec<u8> {
@@ -144,10 +144,13 @@ mod tests {
     fn decrypts_what_openssl_encrypted_with_either_key_form() {
         // a throwaway key; without its header line, which scanners for leaked keys look for
         for (label, body) in [
-            ("PRIVATE KEY", include_str!("testdata/throwaway-pkcs8.b64")),
+            (
+                "PRIVATE KEY",
+                include_str!("../tests/fixtures/throwaway-pkcs8.b64"),
+            ),
             (
                 "RSA PRIVATE KEY",
-                include_str!("testdata/throwaway-pkcs1.b64"),
+                include_str!("../tests/fixtures/throwaway-pkcs1.b64"),
             ),
         ] {
             let pem = format!("-----BEGIN {label}-----\n{body}-----END {label}-----\n");
@@ -158,7 +161,7 @@ mod tests {
 
     #[test]
     fn a_public_key_is_written_as_openssl_writes_it() {
-        let openssl = include_str!("testdata/throwaway-public.pem");
+        let openssl = include_str!("../tests/fixtures/throwaway-public.pem");
         let der = pem_body(openssl, "PUBLIC KEY").unwrap();
         assert_eq!(pem("PUBLIC KEY", &der), openssl);
     }

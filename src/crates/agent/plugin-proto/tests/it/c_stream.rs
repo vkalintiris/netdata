@@ -123,7 +123,7 @@ fn rewrite_replay(command: Command<'_>, ieee754: bool) -> Vec<u8> {
 }
 
 #[test]
-fn data_lines_of_a_c_child() {
+fn lines_of_a_c_child_are_written_back_byte_by_byte() {
     for (lines, ieee754) in [(BINARY, true), (TEXT, false)] {
         for line in lines {
             assert_eq!(String::from_utf8_lossy(&rewrite(line, ieee754)), *line);

@@ -125,6 +125,7 @@ fn a_reply_in_two_parts_is_read_to_its_end() {
             }
             socket.set_nodelay(true).unwrap();
             let _ = socket.write_all(&reply.as_bytes()[..cut]);
+            // the rest comes on its own; if it is not late enough, this only tests less
             std::thread::sleep(Duration::from_millis(50));
             let _ = socket.write_all(&reply.as_bytes()[cut..]);
             read_all(socket);

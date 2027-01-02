@@ -28,7 +28,7 @@ fn defaults() -> ReceiverDefaults {
 }
 
 #[test]
-fn the_health_log_of_a_child() {
+fn the_health_log_of_a_child_is_kept_at_least_a_day() {
     let kept = |c: &ConfSections, of_parent| {
         let defaults = ReceiverDefaults {
             health_log_retention_s: of_parent,
@@ -132,7 +132,7 @@ fn sizes_are_parsed_as_in_c() {
 }
 
 #[test]
-fn receiver_sections() {
+fn the_section_of_a_machine_comes_before_that_of_its_key() {
     let c = conf(&[
         (STREAM, "enabled", "yes"),
         (STREAM, "destination", "up"),
@@ -180,7 +180,10 @@ fn receiver_sections() {
         CompressionAlgorithm::Gzip
     );
     assert_eq!(r.keepalive, Keepalive::Auto);
+}
 
+#[test]
+fn a_child_gets_the_default_database_when_there_is_no_dbengine() {
     let no_engine = ReceiverDefaults {
         db_mode: DbMode::Ram,
         dbengine_enabled: false,
@@ -193,7 +196,7 @@ fn receiver_sections() {
 }
 
 #[test]
-fn the_tcp_keepalive_of_a_child() {
+fn the_tcp_keepalive_of_a_child_is_between_30_seconds_and_an_hour() {
     use Keepalive::*;
     let cases = [
         ("auto", Auto),
@@ -233,7 +236,7 @@ fn the_tcp_keepalive_of_a_child() {
 // Expected values: inicfg_get_duration_seconds() of the C daemon, followed by the clamp of
 // stream_conf_receiver_config().
 #[test]
-fn update_every_of_a_child() {
+fn the_update_every_of_a_child_is_never_negative() {
     let receive = |option: Option<&str>, update_every| {
         let mut c = ConfSections::new();
         if let Some(value) = option {

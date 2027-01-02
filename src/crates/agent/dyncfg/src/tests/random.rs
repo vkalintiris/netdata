@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nd_functions::{Access, Invocation, Provider, Responder};
+use nd_test::Random;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -42,25 +43,6 @@ const STOCK: [&str; 2] = ["s1", "s2"];
 const NAMES: [&str; 3] = ["a", "b", "s2"];
 /// Longer than any answer is waited for.
 const LONG: Duration = Duration::from_secs(31);
-
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
-    }
-
-    fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
-        from[self.below(from.len())]
-    }
-}
 
 type Calls = Mutex<VecDeque<(Invocation, Responder)>>;
 
@@ -131,7 +113,7 @@ struct Asked {
 type Answers = Arc<Mutex<Vec<(usize, Option<(u16, String)>)>>>;
 
 struct World {
-    rng: Rng,
+    random: Random,
     dir: TempDir,
     dyncfg: Arc<DynCfg>,
     host: Arc<nd_functions::HostFunctions>,
@@ -174,11 +156,11 @@ impl World {
             .unwrap();
         let dir = TempDir::new().unwrap();
         let now = Instant::now();
-        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let restore = rng.one_in(2);
+        let mut random = Random::new(seed);
+        let restore = random.once_in(2);
         let (_, host, dyncfg) = runtime.block_on(async { daemon(&dir) });
         let world = Self {
-            rng,
+            random,
             dyncfg,
             host,
             dir,
@@ -322,7 +304,7 @@ impl World {
         let Some((call, responder)) = lock(&connection.calls).pop_front() else {
             return false;
         };
-        let mood = match self.rng.below(12) {
+        let mood = match self.random.below(12) {
             0 => Mood::Refuses,
             1 => Mood::Forgets,
             _ => Mood::Does,
@@ -364,7 +346,7 @@ impl World {
         // a plugin may say what follows before it answers, or after
         // without the restore protocol a registration before the answer to an update gets the old settings again
         let late = !self.plugin.restore && words[2] == "update";
-        let (before, after) = if self.rng.one_in(2) && !late {
+        let (before, after) = if self.random.once_in(2) && !late {
             (after, Vec::new())
         } else {
             (Vec::new(), after)
@@ -423,7 +405,7 @@ impl World {
             self.plugin.jobs.insert(id.clone(), job);
             return (202, vec![Self::created(&id, "dyncfg")]);
         }
-        let again = self.rng.one_in(2);
+        let again = self.random.once_in(2);
         let Some(job) = self.plugin.jobs.get_mut(&id) else {
             return (404, Vec::new());
         };
@@ -589,15 +571,15 @@ impl World {
         if !self.plugin.connection.is_available() || ids.is_empty() {
             return;
         }
-        let id = ids[self.rng.below(ids.len())].clone();
+        let id = ids[self.random.below(ids.len())].clone();
         let job = self.plugin.jobs[&id].clone();
         if !self.plugin.restore {
-            let status = self.rng.pick(&["running", "failed", "incomplete"]);
+            let status = self.random.one_of(&["running", "failed", "incomplete"]);
             return self.line(&format!("CONFIG {id} status {status}"));
         }
         let generation = job.generation;
         let is_stock = generation.starts_with('g') && id != SINGLE;
-        match self.rng.below(3) {
+        match self.random.below(3) {
             0 if is_stock && job.listed => {
                 self.plugin.jobs.get_mut(&id).unwrap().listed = false;
                 self.line(&format!(
@@ -611,7 +593,7 @@ impl World {
                 self.create(&id, "stock", &generation, "publish");
             }
             _ => {
-                let status = self.rng.pick(&["running", "failed", "incomplete"]);
+                let status = self.random.one_of(&["running", "failed", "incomplete"]);
                 self.line(&format!(
                     "CONFIG {id} status {status} restore-v1 {generation}"
                 ));
@@ -622,7 +604,7 @@ impl World {
     // ------------------------------------------------------------ the user
 
     fn user(&mut self) {
-        let action = match self.rng.below(14) {
+        let action = match self.random.below(14) {
             0..=2 => Action::Add,
             3 | 4 => Action::Update,
             5 | 6 => Action::Disable,
@@ -632,11 +614,11 @@ impl World {
             12 => Action::Test,
             _ => Action::Restart,
         };
-        let id = match (action, self.rng.below(5)) {
-            (Action::Add, _) => job_id(self.rng.pick(&NAMES)),
+        let id = match (action, self.random.below(5)) {
+            (Action::Add, _) => job_id(self.random.one_of(&NAMES)),
             (Action::Update | Action::Remove, 0) | (_, 1) => SINGLE.to_string(),
             (_, 0) => TEMPLATE.to_string(),
-            _ => job_id(self.rng.pick(&["a", "b", "s1", "s2"])),
+            _ => job_id(self.random.one_of(&["a", "b", "s1", "s2"])),
         };
         self.command(action, &id);
     }
@@ -768,25 +750,25 @@ impl World {
     }
 
     fn event(&mut self) {
-        match self.rng.below(20) {
+        match self.random.below(20) {
             0..=5 => self.user(),
             6..=11 => {
                 self.plugin_reads();
             }
             12..=15 => {
-                let works = !self.rng.one_in(5);
+                let works = !self.random.once_in(5);
                 self.write(works);
             }
             16 | 17 => self.plugin_acts(),
-            18 if self.rng.one_in(3) => {
+            18 if self.random.once_in(3) => {
                 if self.plugin.connection.is_available() {
                     self.end_plugin();
                 } else {
                     self.start_plugin();
                 }
             }
-            19 if self.rng.one_in(3) => {
-                let time = [Duration::from_secs(4), LONG][self.rng.below(2)];
+            19 if self.random.once_in(3) => {
+                let time = [Duration::from_secs(4), LONG][self.random.below(2)];
                 self.passes(time);
             }
             _ => {}
@@ -920,7 +902,7 @@ impl World {
 
     fn run(&mut self) {
         self.start_plugin();
-        for _ in 0..self.rng.below(120) {
+        for _ in 0..self.random.below(120) {
             self.event();
         }
         self.check_rest(false);
@@ -943,7 +925,8 @@ fn number(name: &str) -> Option<u64> {
 fn random_sequences_keep_what_users_were_told() {
     let seeds = match number("ND_DYNCFG_SEED") {
         Some(one) => one..one + 1,
-        None => 1..number("ND_DYNCFG_SEEDS").unwrap_or(150) + 1,
+        // fewer seeds never reach a job that is refused at a restore, waits and asks again
+        None => 1..number("ND_DYNCFG_SEEDS").unwrap_or(200) + 1,
     };
     let mut traces = String::new();
     let mut failed: Vec<(u64, String)> = Vec::new();

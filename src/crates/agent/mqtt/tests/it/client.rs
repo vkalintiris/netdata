@@ -18,7 +18,7 @@ fn session_error(result: Result<Connection, ConnectError>) -> SessionError {
 }
 
 #[tokio::test]
-async fn a_whole_session() {
+async fn a_session_works_from_connect_to_disconnect() {
     within(async {
         let server = Server::start().await;
         let client = Client::new(ClientConfig::default());
@@ -134,7 +134,7 @@ async fn a_whole_session() {
 }
 
 #[tokio::test]
-async fn large_messages_both_ways() {
+async fn messages_of_megabytes_arrive_whole_both_ways() {
     within(async {
         let server = Server::start().await;
         let client = Client::new(ClientConfig::default());
@@ -255,7 +255,7 @@ async fn a_server_that_disconnects_and_does_not_close_times_out() {
 }
 
 #[tokio::test]
-async fn the_ways_a_session_ends() {
+async fn each_end_of_a_session_says_what_it_was() {
     within(async {
         let server = Server::start().await;
         let client = Client::new(ClientConfig::default());

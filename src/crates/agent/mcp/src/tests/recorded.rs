@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Messages of `/mcp` against what the C daemon answered to them (`fixtures/`), and how our answers are compared.
+//! Messages of `/mcp` against what the C daemon answered to them (`tests/fixtures/`), and how our answers are compared.
 
 use nd_model_test::{Cases, close, differences};
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ fn answers_are_those_of_c() {
     let world = World::new();
     let client = world.anonymous();
     let mut compared = Cases::default();
-    for case in cases(include_str!("fixtures/http.json")) {
+    for case in cases(include_str!("../../tests/fixtures/http.json")) {
         let label = case["label"].as_str().unwrap();
         let ours = world
             .server

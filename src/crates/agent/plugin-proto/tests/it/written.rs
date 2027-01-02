@@ -19,8 +19,7 @@ fn written(f: impl FnOnce(&mut Vec<u8>)) -> String {
 }
 
 #[test]
-fn definitions_written() {
-    let hex = Encodings::metrics(false);
+fn a_chart_is_written_as_in_c_and_read_back() {
     let chart = write::ChartDefinition {
         id: b"a.b",
         name: b"",
@@ -38,7 +37,7 @@ fn definitions_written() {
         plugin: b"p",
         module: b"",
     };
-    let line = written(|o| write::chart(o, hex, Some(10), &chart));
+    let line = written(|o| write::chart(o, Encodings::metrics(false), Some(10), &chart));
     assert_eq!(
         line,
         "CHART SLOT:0xA \"a.b\" \"\" \"A title\" \"ms\" \"f\" \"c\" \"area\" 7 1 \" store_first \" \"p\" \"\"\n"
@@ -50,7 +49,10 @@ fn definitions_written() {
         (parsed.title, parsed.priority, parsed.module),
         (&b"A title"[..], 7, Some(&b""[..]))
     );
+}
 
+#[test]
+fn a_dimension_is_written_as_in_c_and_read_back() {
     let dimension = write::DimensionDefinition {
         id: b"d",
         name: b"D",
@@ -62,7 +64,7 @@ fn definitions_written() {
         no_reset_detection: false,
         value_type: ValueType::Int,
     };
-    let line = written(|o| write::dimension(o, hex, None, &dimension));
+    let line = written(|o| write::dimension(o, Encodings::metrics(false), None, &dimension));
     assert_eq!(
         line,
         "DIMENSION \"d\" \"D\" \"incremental\" -8 1000 \" hidden  type=int\"\n"
@@ -74,18 +76,15 @@ fn definitions_written() {
         (parsed.multiplier, parsed.hidden, parsed.value_type),
         (-8, true, Some(ValueType::Int))
     );
+}
 
+#[test]
+fn labels_are_written_as_in_c() {
     assert_eq!(
         written(|o| write::chart_label(o, b"k", b"v", 1)),
         "CLABEL \"k\" \"v\" 1\n"
     );
     assert_eq!(written(write::chart_label_commit), "CLABEL_COMMIT\n");
-    assert_eq!(
-        written(|o| write::chart_definition_end(o, 1, 2, 3)),
-        "CHART_DEFINITION_END 1 2 3\n"
-    );
-    let host = written(|o| write::variable(o, write::VariableKind::Host, b"v", 2.5));
-    assert_eq!(host, "VARIABLE HOST v = 2.5000000\n");
     assert_eq!(
         written(|o| write::host_label(o, b"k", 2, b"a b")),
         "LABEL \"k\" = 2 \"a b\"\n"
@@ -94,7 +93,21 @@ fn definitions_written() {
 }
 
 #[test]
-fn data_written() {
+fn a_variable_is_written_as_in_c() {
+    let host = written(|o| write::variable(o, write::VariableKind::Host, b"v", 2.5));
+    assert_eq!(host, "VARIABLE HOST v = 2.5000000\n");
+}
+
+#[test]
+fn the_end_of_a_definition_is_written_as_in_c() {
+    assert_eq!(
+        written(|o| write::chart_definition_end(o, 1, 2, 3)),
+        "CHART_DEFINITION_END 1 2 3\n"
+    );
+}
+
+#[test]
+fn the_points_of_a_child_are_written_as_in_c() {
     let b64 = Encodings::metrics(true);
     let line = written(|o| {
         write::begin2(
@@ -133,7 +146,10 @@ fn data_written() {
     });
     assert_eq!(line, "SET2 'd' 7 # E\n");
     assert_eq!(written(write::end2), "END2\n");
+}
 
+#[test]
+fn a_collection_is_written_as_in_c() {
     assert_eq!(written(|o| write::begin(o, b"a.b", 5)), "BEGIN \"a.b\" 5\n");
     assert_eq!(
         written(|o| write::set(o, b"d", write::SetValue::Float(1.25))),
@@ -173,7 +189,7 @@ const ALL: ReplayFormat = ReplayFormat {
 };
 
 #[test]
-fn replication_written() {
+fn replication_is_written_as_in_c_in_both_encodings() {
     assert_eq!(
         answer(ReplayFormat::default()),
         "RBEGIN 'system.cpu'\n\
@@ -192,7 +208,10 @@ fn replication_written() {
     ));
     assert!(encoded.contains(" AR\n") && encoded.contains("RDSTATE SLOT:#B 'user' #D0JA -#D "));
     assert!(encoded.ends_with("REND #B #C #D true  #E #F #G\n"));
+}
 
+#[test]
+fn a_chart_without_points_and_an_unknown_one_are_answered_too() {
     let mut out = ReplayWriter::new(ReplayFormat {
         slots: true,
         ..ReplayFormat::default()
@@ -207,9 +226,8 @@ fn replication_written() {
     );
 }
 
-/// The parent reads what the child writes, whatever they agreed on.
 #[test]
-fn replication_read_again() {
+fn replication_is_read_back_whatever_both_sides_agreed_on() {
     for number in 0..8 {
         let format = ReplayFormat {
             slots: number & 1 != 0,
@@ -292,7 +310,7 @@ fn replication_read_again() {
 }
 
 #[test]
-fn functions_written() {
+fn functions_are_written_as_in_c() {
     let f = write::FunctionDefinition {
         name: b"top",
         timeout_s: 10,
@@ -318,6 +336,10 @@ fn functions_written() {
         written(|o| write::function_del(o, b"top")),
         "FUNCTION_DEL GLOBAL \"top\"\n"
     );
+}
+
+#[test]
+fn results_and_progress_are_written_as_in_c() {
     let result = written(|o| write::function_result(o, b"tx", 200, b"text/plain", 9, b"body"));
     assert_eq!(
         result,
@@ -327,6 +349,10 @@ fn functions_written() {
         written(|o| write::progress(o, b"tx", 1, 2)),
         "FUNCTION_PROGRESS 'tx' 1 2\n"
     );
+}
+
+#[test]
+fn the_ids_of_a_node_and_json_are_written_as_in_c() {
     assert_eq!(
         written(|o| write::claimed_id(o, b"g", "")),
         "CLAIMED_ID 'g' 'NULL'\n"
@@ -337,7 +363,10 @@ fn functions_written() {
     );
     let json = written(|o| write::json(o, JsonKind::StreamPath, b"{}"));
     assert_eq!(json, "JSON STREAM_PATH\n{}\nJSON_PAYLOAD_END\n");
+}
 
+#[test]
+fn what_a_parent_asks_is_written_as_in_c() {
     let call = write::FunctionCall {
         transaction: b"tx",
         timeout_s: 9,

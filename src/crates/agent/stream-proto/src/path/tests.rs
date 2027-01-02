@@ -91,7 +91,7 @@ fn numbers_of_an_entry_are_read_as_in_c() {
 }
 
 #[test]
-fn rejected_entries() {
+fn entries_without_a_host_or_of_wrong_types_are_rejected() {
     let good = entry(HOST, "0", "1", "0", "0", "0");
     for bad in [
         good.replace("\"h\"", "\"\""),

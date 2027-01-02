@@ -149,7 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn units() {
+    fn units_become_suffixes_as_in_c() {
         // worked out from prometheus_units_copy(); the common units are also in the fixtures of `tests`
         for (units, old, expected) in [
             ("percentage", false, "_percentage"),
@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn names() {
+    fn names_and_values_keep_what_their_format_allows() {
         assert_eq!(dotted_name("a.b c-é"), "a.b_c___");
         assert_eq!(
             graphite_path("h;o st\u{a0}~\u{1c}é\u{1}"),

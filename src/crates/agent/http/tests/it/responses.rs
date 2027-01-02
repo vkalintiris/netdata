@@ -10,7 +10,7 @@ use crate::client::{connect, exchange, get, read_response, split, status, unchun
 use crate::site::start;
 
 #[test]
-fn response_headers() {
+fn the_headers_are_those_of_c() {
     let server = start(|_| {});
     let reply = exchange(
         server.tcp,
@@ -41,7 +41,7 @@ fn response_headers() {
 }
 
 #[test]
-fn options_and_errors() {
+fn options_say_what_a_browser_may_send() {
     let server = start(|_| {});
     let reply = exchange(server.tcp, b"OPTIONS /mcp HTTP/1.1\r\n\r\n");
     let (header, body) = split(&reply);
@@ -51,7 +51,11 @@ fn options_and_errors() {
     );
     assert!(header.contains("Access-Control-Max-Age: 1209600\r\n"));
     assert!(!header.contains("Cache-Control"));
+}
 
+#[test]
+fn a_request_that_cannot_be_served_is_told_why() {
+    let server = start(|_| {});
     let reply = exchange(server.tcp, b"HEAD / HTTP/1.1\r\n\r\n");
     let (header, body) = split(&reply);
     assert_eq!(status(&header), 400);
@@ -76,7 +80,7 @@ fn options_and_errors() {
 }
 
 #[test]
-fn keep_alive() {
+fn a_connection_is_kept_only_if_the_client_asks() {
     let server = start(|_| {});
     let mut stream = connect(server.tcp);
     for n in 0..3 {
@@ -92,6 +96,7 @@ fn keep_alive() {
     stream
         .write_all(b"POST /api/v3/p HTTP/1.1\r\nContent-Length: 4\r\n\r\n")
         .unwrap();
+    // the body comes on its own; if it is not late enough, this only tests less
     std::thread::sleep(Duration::from_millis(50));
     stream.write_all(b"body").unwrap();
     let (header, body) = read_response(&mut stream);
@@ -101,7 +106,7 @@ fn keep_alive() {
 }
 
 #[test]
-fn gzip_in_chunks() {
+fn a_large_answer_goes_as_gzip_in_chunks() {
     let server = start(|_| {});
     let reply = exchange(
         server.tcp,
@@ -119,7 +124,7 @@ fn gzip_in_chunks() {
 }
 
 #[test]
-fn the_access_log_record() {
+fn the_access_log_has_the_sizes_of_an_answer() {
     let server = start(|_| {});
     let reply = exchange(
         server.tcp,

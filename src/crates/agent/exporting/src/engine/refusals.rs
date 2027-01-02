@@ -79,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_is_final() {
+    fn errors_of_the_client_are_final_unless_they_may_pass() {
         assert!([400, 401, 403, 404, 413, 499].into_iter().all(is_final));
         assert!(
             ![200, 301, 399, 408, 429, 500, 503]

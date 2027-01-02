@@ -64,7 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_that_windows_reads_differently() {
+    fn names_that_windows_reads_differently_are_no_files() {
         for name in [
             "",
             "index.html",

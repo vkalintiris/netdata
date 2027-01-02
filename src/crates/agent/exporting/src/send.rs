@@ -390,7 +390,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn destination_entries() {
+    fn destinations_are_read_in_every_form() {
         let services =
             |name: &str, udp| services::port_in("carbon 2004/tcp\ncarbon 2005/udp", name, udp);
         let parse = |entry| {

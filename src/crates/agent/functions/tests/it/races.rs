@@ -70,7 +70,7 @@ async fn race(kinds: &[u8], deadline_passes: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn every_end_against_every_other() {
+async fn ends_of_a_call_that_race_give_one_reply() {
     for round in 0..300 {
         let (a, b, c) = (round % 6, (round / 6) % 6, (round / 36) % 6);
         race(&[a as u8, b as u8, c as u8], false).await;
@@ -78,7 +78,7 @@ async fn every_end_against_every_other() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn against_the_timeout() {
+async fn ends_that_race_with_the_timeout_give_one_reply() {
     let races: Vec<_> = (0..24u8)
         .map(|i| tokio::spawn(async move { race(&[i % 6, (i / 6) % 6], true).await }))
         .collect();
@@ -88,7 +88,7 @@ async fn against_the_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn registrations_against_calls() {
+async fn every_call_gets_a_reply_while_its_function_comes_and_goes() {
     let functions = Arc::new(Functions::default());
     let host = functions.host(Hooks {
         streaming: true,

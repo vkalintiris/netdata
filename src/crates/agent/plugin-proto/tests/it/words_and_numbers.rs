@@ -11,7 +11,7 @@ fn words(line: &[u8]) -> Vec<&[u8]> {
 }
 
 #[test]
-fn splitting() {
+fn lines_are_split_into_words_as_in_c() {
     let cases: &[(&[u8], &[&[u8]])] = &[
         (b"", &[]),
         (b" \t=\n", &[]),
@@ -44,7 +44,7 @@ fn splitting() {
 }
 
 #[test]
-fn integers() {
+fn integers_are_read_as_in_c() {
     for (text, unsigned, signed) in [
         ("#BA", 64, 64),
         ("-#BA", 0, -64),
@@ -63,7 +63,7 @@ fn integers() {
 }
 
 #[test]
-fn doubles() {
+fn doubles_are_read_as_in_c() {
     for (text, value, used) in [
         ("@D/wAAAAAAAA", 1.0, 12),
         ("%3FF8000000000000", 1.5, 17),
@@ -85,7 +85,7 @@ fn doubles() {
 }
 
 #[test]
-fn printing() {
+fn numbers_are_written_as_in_c() {
     let print = |f: &dyn Fn(&mut Vec<u8>)| {
         let mut out = Vec::new();
         f(&mut out);

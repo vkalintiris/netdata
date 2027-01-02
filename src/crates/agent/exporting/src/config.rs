@@ -490,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn instances_and_inheritance() {
+    fn an_instance_inherits_what_its_section_leaves_out() {
         let config = Config::from_sections(
             &[
                 section(
@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn time_limits() {
+    fn a_time_limit_of_zero_is_none_and_an_invalid_one_the_default() {
         let limit = |value| {
             let config = Config::from_sections(
                 &[section(

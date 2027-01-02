@@ -30,7 +30,7 @@ async fn ends<T>(call: impl Future<Output = T>) -> T {
 }
 
 #[tokio::test(start_paused = true)]
-async fn result_of_the_plugin() {
+async fn the_plugin_gets_the_call_and_its_result_is_the_reply() {
     let s = setup();
     let task = start(&s, request("slow a b", 1)).await;
     // C sent: FUNCTION <tx> 2 "slow a b" "0x7ff" "test"
@@ -159,7 +159,7 @@ async fn progress_reports_reach_the_caller_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cancelled_by_transaction_by_the_caller_and_by_dropping() {
+async fn a_call_is_cancelled_by_transaction_by_its_caller_and_by_dropping_it() {
     let s = setup();
     let tx = Uuid::from_u128(1);
 
@@ -197,7 +197,7 @@ impl Caller for ClosedConnection {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_polled_caller_that_leaves() {
+async fn a_polled_caller_that_leaves_ends_its_call() {
     let s = setup();
     let reply = s
         .functions
@@ -207,7 +207,7 @@ async fn a_polled_caller_that_leaves() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_connection_ends() {
+async fn a_call_ends_with_the_connection_of_its_plugin() {
     let s = setup();
     let task = start(&s, request("slow", 1)).await;
     s.remote.close();
@@ -231,7 +231,7 @@ async fn the_connection_ends() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_host_is_lost_then_destroyed() {
+async fn the_functions_of_a_lost_host_come_back_but_not_those_of_a_destroyed_one() {
     let s = setup();
     s.host.retire_all();
     let reply = s.functions.call(&s.host, request("slow", 1), &()).await;
@@ -252,7 +252,7 @@ async fn the_host_is_lost_then_destroyed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown() {
+async fn a_shutdown_ends_the_calls_and_refuses_new_ones() {
     let s = setup();
     let task = start(&s, request("slow", 1)).await;
     s.functions.shutdown();
@@ -265,7 +265,7 @@ async fn shutdown() {
 
 /// C: 400 "Duplicate transaction." while the first call runs.
 #[tokio::test(start_paused = true)]
-async fn duplicate_transaction() {
+async fn a_second_call_of_a_running_transaction_is_refused() {
     let s = setup();
     let task = start(&s, request("slow", 1)).await;
     let reply = s.functions.call(&s.host, request("slow", 1), &()).await;
@@ -277,7 +277,7 @@ async fn duplicate_transaction() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn limits() {
+async fn what_exceeds_a_limit_is_refused() {
     let functions = Arc::new(Functions::new(Limits {
         calls: 1,
         functions_per_host: 1,
@@ -318,7 +318,7 @@ impl Link for Deaf {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_call_cannot_be_sent() {
+async fn a_call_that_cannot_be_sent_is_answered_with_an_error() {
     let functions = Functions::default();
     let host = functions.host(());
     host.register(

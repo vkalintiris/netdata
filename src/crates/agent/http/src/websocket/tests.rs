@@ -92,7 +92,7 @@ fn entries(log: &Log) -> Vec<String> {
 }
 
 #[test]
-fn a_message_in_fragments_with_a_ping_between() {
+fn a_message_in_fragments_is_joined_around_a_ping() {
     let (mut engine, log) = engine(false);
     let mut bytes = frame(0x01, b"hel");
     bytes.extend(frame(0x89, b"p"));
@@ -141,7 +141,7 @@ fn a_client_close_is_echoed() {
 }
 
 #[test]
-fn protocol_errors() {
+fn protocol_errors_close_with_their_code_and_reason() {
     let cases: [(Vec<u8>, u16, &str); 8] = [
         (frame(0xa1, b"x"), 1002, "RSV2 bit set"),
         (frame(0xc1, b"x"), 1002, "RSV1 bit set without compression"),
@@ -217,7 +217,7 @@ fn random(len: usize) -> Vec<u8> {
 }
 
 #[test]
-fn decompression_limits() {
+fn what_inflates_too_much_is_refused() {
     const MIB: usize = 1024 * 1024;
     let mut client = Deflate::new(6, false, 15);
     let mut server = Decompressor::new(OPTIONS);
@@ -272,7 +272,7 @@ fn decompression_limits() {
 }
 
 #[test]
-fn compressed_round_trip() {
+fn compressed_messages_are_answered_compressed_and_short_ones_plain() {
     let (mut engine, log) = engine(true);
     let text = "netdata ".repeat(100);
     let mut client = Deflate::new(6, false, 15);

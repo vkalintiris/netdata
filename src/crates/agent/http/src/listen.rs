@@ -270,7 +270,7 @@ mod tests {
 
     /// The reading of `bind_to_this()` in `listen-sockets.c`.
     #[test]
-    fn bind_to_entries() {
+    fn bind_to_entries_are_read_as_in_c() {
         let everything = EVERYTHING | Acl::SSL_DEFAULT;
         let some = Acl::DASHBOARD | Acl::MCP | Acl::SSL_DEFAULT;
         type Case<'a> = (
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn service_names_and_interfaces() {
+    fn an_entry_may_name_a_service_and_an_interface() {
         // loopback with a service name, and with an interface, whose name only Linux is sure to have
         let interface: &[&str] = if cfg!(target_os = "linux") {
             &["[::1]%lo:0"]

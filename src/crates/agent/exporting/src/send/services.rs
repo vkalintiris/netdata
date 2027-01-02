@@ -31,7 +31,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_and_aliases() {
+    fn a_port_is_found_by_name_alias_and_protocol() {
         let text = "# comment\ngraphite 2003/tcp carbon # line receiver\nstatsd 8125/udp\n";
         assert_eq!(port_in(text, "graphite", false), Some(2003));
         assert_eq!(port_in(text, "carbon", false), Some(2003));

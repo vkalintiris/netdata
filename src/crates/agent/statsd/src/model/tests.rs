@@ -216,7 +216,7 @@ const APP: &str = "\
 ";
 
 #[test]
-fn application_charts() {
+fn an_application_chart_is_as_its_file_says() {
     let mut d = Daemon::new(Options::default(), apps(APP));
     for at in 0..10 {
         d.second(at, &format!("shop.orders:{}|c\nshop.money:5|g", at + 1));

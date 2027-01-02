@@ -21,7 +21,7 @@ fn app() -> App {
 }
 
 #[test]
-fn host_selection() {
+fn a_path_selects_a_host_but_no_host_within_it() {
     let server = start(|_| {});
     let app = app();
     // like the C unit test, which calls the API dispatch: the last component is no endpoint
@@ -57,7 +57,7 @@ fn host_selection() {
 }
 
 #[test]
-fn cloud_requests() {
+fn requests_of_cloud_get_the_api_only_and_are_logged() {
     let app = app();
     let records = app.records.clone();
     let run = |raw: &[u8]| {

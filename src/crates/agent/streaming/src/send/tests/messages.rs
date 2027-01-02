@@ -106,6 +106,7 @@ fn functions_run_for_the_parent() {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
+                // the progress goes out before the answer; if it goes with it, this only tests less
                 std::thread::sleep(Duration::from_millis(20));
                 responder.respond(Reply {
                     status: 200,

@@ -123,14 +123,14 @@ mod tests {
     }
 
     #[test]
-    fn excerpts() {
+    fn an_excerpt_is_one_short_line() {
         assert_eq!(excerpt(b" bad\nkey\r\n", false), "bad key");
         assert_eq!(excerpt(b"3\r\nbad\r\n0\r\n\r\n", true), "bad");
         assert_eq!(excerpt(&b"x".repeat(1000), false).len(), EXCERPT);
     }
 
     #[test]
-    fn replies() {
+    fn a_reply_ends_where_its_headers_say() {
         let cases: [(&str, Option<Head>); 9] = [
             ("HTTP/1.1 204 No Content\r\n\r\n", head(204, true, true)),
             ("HTTP/1.1 200 OK\r\nContent-Le", None),

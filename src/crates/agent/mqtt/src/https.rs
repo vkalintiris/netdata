@@ -422,7 +422,7 @@ mod tests {
 
     // the cases of https_client_chunked_unittest()
     #[test]
-    fn chunked_bodies() {
+    fn chunked_bodies_are_joined_and_malformed_ones_refused() {
         assert_eq!(
             chunked(b"3\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n"),
             ok(200, b"abc0123456789")
@@ -466,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn status_and_headers() {
+    fn a_wrong_status_line_or_contradicting_headers_are_malformed() {
         let head = |headers: &str| format!("HTTP/1.1 201 Created\r\n{headers}\r\n").into_bytes();
         let with = |headers: &str, body: &str| {
             parse(&[head(headers), body.as_bytes().to_vec()].concat(), 3)

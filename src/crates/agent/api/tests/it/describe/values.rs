@@ -13,7 +13,7 @@ use nd_storage::{Tier, TierStatistics};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{add_host, define, fixture, guid, model, seconds_now};
+use super::fixture::{add_host, define, fixture, guid, model, seconds_now};
 
 /// `cargo test --release -p nd-api --test it a_thousand_nodes -- --ignored --nocapture`
 #[test]

@@ -96,7 +96,7 @@ mod tests {
 
     /// The verdicts of `simple_pattern_matches()` of the C build for these lists.
     #[test]
-    fn consecutive_asterisks() {
+    fn consecutive_asterisks_match_nothing_as_in_c() {
         let inputs = ["1.2.3.4", "abc", "10.0.0.9", "192.168.7.7", "good"];
         let cases: [(&str, [bool; 5]); 6] = [
             ("**foo", [false; 5]),
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn names() {
+    fn a_name_counts_only_if_it_leads_back_to_the_address() {
         let list = AccessPattern::new("UNKNOWN *.lan", "yes");
         let address: IpAddr = "10.0.0.1".parse().unwrap();
         // (reverse, forward, allowed, cached name)

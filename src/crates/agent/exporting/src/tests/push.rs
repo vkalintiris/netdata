@@ -89,7 +89,7 @@ fn halve(mut mock: Mock, instance: &Instance) -> Mock {
 }
 
 #[test]
-fn graphite() {
+fn graphite_lines_are_as_c_sends_them() {
     let average = instance("graphite", "average", &[]);
     check_text(
         include_str!("../../tests/fixtures/graphite_average.txt"),
@@ -105,7 +105,7 @@ fn graphite() {
 }
 
 #[test]
-fn opentsdb_telnet() {
+fn opentsdb_telnet_lines_are_as_c_sends_them() {
     let raw = instance("opentsdb", "as collected", &[]);
     check_text(
         include_str!("../../tests/fixtures/opentsdb_raw.txt"),
@@ -153,7 +153,7 @@ fn check_json(
 }
 
 #[test]
-fn json() {
+fn json_and_mongodb_documents_are_as_c_sends_them() {
     check_json(
         json_values(include_str!("../../tests/fixtures/json_average.jsonl")),
         &instance("json", "average", &[]),
@@ -175,7 +175,7 @@ fn json() {
 }
 
 #[test]
-fn opentsdb_http() {
+fn opentsdb_http_documents_are_as_c_sends_them() {
     let dimension: fn(&serde_json::Value) -> &str = |r| last_part(r["metric"].as_str().unwrap());
     check_json(
         json_values(include_str!("../../tests/fixtures/opentsdb_http_sum.body")),
@@ -190,7 +190,7 @@ fn opentsdb_http() {
 }
 
 #[test]
-fn http_headers() {
+fn http_headers_are_as_c_sends_them() {
     let header = |instance: &Instance, connected_to: &str, head: &str| {
         let length = head
             .split("Content-Length: ")
@@ -267,7 +267,7 @@ fn label<'a>(series: &'a Series, name: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn remote_write() {
+fn remote_write_series_are_as_c_sends_them() {
     for (fixture, data_source) in [
         (
             include_bytes!("../../tests/fixtures/remote_write_average.body").as_slice(),

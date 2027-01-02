@@ -38,7 +38,7 @@ fn hex(text: &str) -> Vec<u8> {
 
 /// Made by `gzip.c` (level 3) and `lz4.c` (acceleration 1) of the daemon: the second piece refers back to the first.
 #[test]
-fn pieces_of_c() {
+fn pieces_that_c_compressed_are_read() {
     let messages: [&[u8]; 2] = [
         b"BEGIN2 'system.cpu' 1 1700000000 #\nSET2 'user' 10 # A\nEND2\n",
         b"BEGIN2 'system.cpu' 1 1700000001 #\nSET2 'user' 11 # A\nEND2\n",
@@ -69,7 +69,7 @@ fn pieces_of_c() {
 }
 
 #[test]
-fn growing_messages() {
+fn messages_of_every_size_survive_compression() {
     for algorithm in CompressionAlgorithm::ALL {
         let mut compressor =
             Compressor::new(algorithm, CompressionLevels::default().of(algorithm)).unwrap();
@@ -139,7 +139,7 @@ fn data_that_does_not_compress_fits_in_a_frame() {
 }
 
 #[test]
-fn hostile_input() {
+fn junk_never_becomes_more_than_a_chunk() {
     for algorithm in CompressionAlgorithm::ALL {
         for seed in 0..200u32 {
             let junk: Vec<u8> = (0..1 + seed * 37 % 900)

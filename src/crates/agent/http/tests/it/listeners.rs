@@ -33,7 +33,8 @@ fn a_second_server_on_the_port_fails() {
     assert_taken(server.tcp);
 }
 
-/// The daemon of [`restarts_under_load`], a program of its own: it serves until its input ends.
+/// The daemon of [`a_daemon_gets_its_port_back_after_a_restart_under_load`], a program of its own: it serves until its
+/// input ends.
 fn daemon(bind_to: String) {
     let handler = Arc::new(|_: &Request, resp: &mut Response| {
         resp.text(200, "x".repeat(256 * 1024));
@@ -55,7 +56,7 @@ fn daemon(bind_to: String) {
 /// A daemon that ends, cleanly or not, while clients are connected is followed by one that gets its port, and no other
 /// program gets it while one listens.
 #[test]
-fn restarts_under_load() {
+fn a_daemon_gets_its_port_back_after_a_restart_under_load() {
     if let Some(bind_to) = nd_test::part() {
         return daemon(bind_to);
     }
@@ -125,7 +126,7 @@ fn restarts_under_load() {
 }
 
 #[test]
-fn access_lists() {
+fn a_client_that_is_not_on_the_list_is_refused() {
     let server = start(|c| {
         c.access.dashboard = AccessPattern::new("10.*", "no");
         c.access.registry = AccessPattern::new("10.*", "no");
@@ -140,7 +141,10 @@ fn access_lists() {
     // STREAM refusals have no header at all
     let reply = exchange(server.tcp, b"STREAM key=1 HTTP/1.1\r\n\r\n");
     assert_eq!(reply, b"You need to be authorized to access this resource");
+}
 
+#[test]
+fn a_connection_that_is_not_allowed_is_closed_without_an_answer() {
     let closed = start(|c| c.access.connections = AccessPattern::new("10.*", "no"));
     let mut stream = connect(closed.tcp);
     let _ = stream.write_all(b"GET / HTTP/1.1\r\n\r\n");
@@ -149,7 +153,7 @@ fn access_lists() {
 
 #[cfg(unix)]
 #[test]
-fn unix_socket() {
+fn a_unix_socket_serves_requests() {
     let server = start(|_| {});
     let mut stream = UnixStream::connect(&server.unix).unwrap();
     stream
@@ -161,7 +165,7 @@ fn unix_socket() {
 }
 
 #[test]
-fn tls_and_plain_on_one_port() {
+fn a_port_that_demands_tls_redirects_plain_requests() {
     let server = start(|_| {});
     let reply = exchange(
         server.forced,

@@ -156,7 +156,7 @@ fn a_close_ends_it_with_the_code_and_the_reason() {
 }
 
 #[test]
-fn protocol_violations() {
+fn frames_that_violate_the_protocol_are_errors() {
     let cases: [&[u8]; 9] = [
         &[0xc2, 0],
         &[0x02, 0],
@@ -177,7 +177,7 @@ fn protocol_violations() {
 }
 
 #[test]
-fn the_inbound_limit() {
+fn a_frame_beyond_the_inbound_limit_is_too_big() {
     let mut decoder = Decoder::default();
     let mut input = BytesMut::from(frame(0x82, &letters(5000)).as_slice());
     let (mut mqtt, mut out) = (BytesMut::new(), BytesMut::new());
@@ -189,7 +189,7 @@ fn the_inbound_limit() {
 
 // the example of RFC 6455 1.3, which is what C computes
 #[test]
-fn the_accept_value_of_the_rfc() {
+fn the_accept_value_is_that_of_the_rfc() {
     assert_eq!(
         accept_value("dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="

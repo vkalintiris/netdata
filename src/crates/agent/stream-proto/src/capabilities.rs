@@ -159,14 +159,14 @@ mod tests {
 
     // Expected values: compiled from stream-capabilities.c with all compressions enabled.
     #[test]
-    fn our_bits() {
+    fn our_capabilities_are_the_bits_of_c() {
         let ours = Capabilities::ours(Capabilities::empty());
         assert_eq!(ours.bits(), 0x1ffc_fff8);
         assert_eq!(ours.names().count(), 24);
     }
 
     #[test]
-    fn old_versions() {
+    fn versions_before_capabilities_are_negotiated_as_in_c() {
         let ours = Capabilities::ours(Capabilities::empty());
         let of = |v| Capabilities::negotiate(v, ours).to_string();
         assert_eq!(of(-1), "V1 ");

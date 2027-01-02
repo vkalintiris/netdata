@@ -8,7 +8,7 @@ use nd_model::HostSpec;
 use nd_model_test::{Cases, Contexts, differences, host_spec};
 use serde_json::{Value, json};
 
-use super::{Fixture, NAMES, add_host, define, fixture, guid, model, seconds_now};
+use super::fixture::{Fixture, NAMES, add_host, define, fixture, guid, model, seconds_now};
 use crate::known_differences::{self, NOT_COMPARED};
 
 /// The world of the fixtures. The times are those of the C daemons when their answers were taken.

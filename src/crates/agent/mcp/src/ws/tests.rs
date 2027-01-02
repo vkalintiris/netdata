@@ -28,7 +28,7 @@ fn frames_are_answered_as_c_answers_them() {
     let world = World::new();
     let (mut connection, hears, say) = connect(&world);
     let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../tests/fixtures/ws.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/ws.json")).unwrap();
     // binary frames are the web server's messages of another kind
     for case in cases.iter().filter(|case| case["opcode"] == 1) {
         let message = case["message"].as_str().unwrap();

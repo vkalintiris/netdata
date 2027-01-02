@@ -365,7 +365,7 @@ impl<'a> Text<'a> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn os_release() {
+    fn the_lines_of_os_release_become_labels() {
         let file = "PRETTY_NAME=\"Debian 13\"\nID=debian\nVERSION_ID='13'\nbroken\nA1-B=x\\y\t\n";
         let labels = super::os_labels(file);
         let labels: Vec<(&str, &str)> = labels

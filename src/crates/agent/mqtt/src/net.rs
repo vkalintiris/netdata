@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn name_servers_that_do_not_answer() {
+    async fn name_servers_that_do_not_answer_are_left_at_the_limit() {
         let silent = std::future::pending::<std::io::Result<std::vec::IntoIter<SocketAddr>>>();
         let begin = Instant::now();
         let error = resolved(silent, Duration::from_secs(5)).await;
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unresolvable_host() {
+    async fn a_host_that_cannot_be_resolved_is_reported_as_such() {
         let mut ipv4_only = false;
         // too long for a name, so nobody is asked; an empty one is this computer on Windows
         let name = "a".repeat(300);
