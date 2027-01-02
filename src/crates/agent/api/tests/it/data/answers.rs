@@ -7,7 +7,7 @@ use std::sync::Arc;
 use nd_api::data::{AlertInfo, DataRequest};
 use nd_api::endpoints::{Badge, BadgeRequest, Data, MetricWeights, WeightsRequest, WeightsShape};
 use nd_api::selection::{AlertValue, Health};
-use nd_api::{Control, Operation, Params, Reply, Transactions};
+use nd_api::{Control, Operation, Params, QueryCounter, QuerySource, Reply, Transactions};
 use nd_base::Algorithm;
 use nd_http::{Auth, Response};
 use nd_model::{Chart, DimensionSpec};
@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use super::recorded::{DB_FIRST, DB_LAST, answers_world};
 use super::{World, ask};
 
-// C: `buffer_cacheable()` for a chart badge that is asked over fixed times and refreshes
 /// What a data query of `answers_world` answers.
 fn reply(world: &World, url: &str) -> Reply {
     let auth = Auth::default();
@@ -26,6 +25,7 @@ fn reply(world: &World, url: &str) -> Reply {
     Data(world.data.clone()).run(&caller, &request).unwrap()
 }
 
+// C: `buffer_cacheable()` for a chart badge that is asked over fixed times and refreshes
 #[test]
 fn a_badge_over_fixed_times_may_be_cached() {
     let spec: Value =
@@ -201,4 +201,30 @@ fn an_answer_without_data_has_the_units_asked_for_and_what_the_database_keeps() 
         DB_LAST + 1100
     ));
     assert_eq!(future["db"]["per_tier"][0]["last_entry"], DB_LAST);
+}
+
+#[test]
+fn queries_are_counted() {
+    #[derive(Default)]
+    struct Seen(std::sync::Mutex<Vec<(QuerySource, u64, u64, u64)>>);
+    impl QueryCounter for Seen {
+        fn queried(&self, source: QuerySource, metrics: u64, read: u64, made: u64) {
+            self.0.lock().unwrap().push((source, metrics, read, made));
+        }
+    }
+
+    let world = answers_world();
+    let (auth, seen) = (Default::default(), Seen::default());
+    let url = "/api/v1/data?chart=test.a&after=-240&points=240";
+    let (mut caller, url) = world.caller(url, DB_LAST, &auth);
+    caller.counter = Some(&seen);
+    let (_, query) = url.split_once('?').unwrap();
+    let request = DataRequest::parse(caller.version, &Params::new(query), 1).unwrap();
+    Data(world.data.clone()).run(&caller, &request).unwrap();
+    let seen = seen.0.into_inner().unwrap();
+    let [(QuerySource::Data, 2, read, made)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    // two dimensions, of which one has a gap
+    assert!(read >= 479 && made >= 480, "{read} read, {made} made");
 }

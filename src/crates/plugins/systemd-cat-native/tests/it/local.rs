@@ -88,12 +88,7 @@ fn lines_longer_than_one_read_stay_whole() {
     let sender = std::thread::spawn(move || run(&[&socket], &[], &input));
     for length in lengths {
         let expected = [b"A=".as_slice(), &vec![b'x'; length], b"\nB=1\n"].concat();
-        let received = if expected.len() > 1 << 16 {
-            journal.receive_large()
-        } else {
-            journal.receive()
-        };
-        assert_eq!(received, expected);
+        assert_eq!(journal.receive(), expected);
     }
     assert!(sender.join().unwrap().status.success());
 }

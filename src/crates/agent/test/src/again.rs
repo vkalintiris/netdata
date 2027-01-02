@@ -32,7 +32,14 @@ impl ThisTest {
     }
 
     /// This test in another process, where [`part`] is `part`. What the process writes has lines of the runner in it too.
+    #[track_caller]
     pub fn as_part(&self, part: &str) -> Command {
+        // or a part that runs into the code of its parent would start processes without end
+        assert_ne!(
+            self::part().as_deref(),
+            Some(part),
+            "a part starts itself again"
+        );
         let program = std::env::current_exe().expect("the program of the tests");
         let mut command = Command::new(program);
         command

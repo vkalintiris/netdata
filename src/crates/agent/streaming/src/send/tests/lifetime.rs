@@ -39,6 +39,45 @@ fn the_parent_with_the_newest_samples_is_used() {
     });
 }
 
+/// The data and the alerts of a host wait at the parent for its return.
+#[test]
+fn a_connection_that_lasted_is_made_again_without_the_reconnect_delay() {
+    let parent = Parent::new();
+    let mut settings = conf(&parent.text());
+    // a second of it is a millisecond here: 1 to 2 seconds
+    settings.reconnect_delay_s = 2000;
+    let child = Child::new(settings);
+    let chart = chart(&child.local, "a", 1);
+    run_until_live(&child, &chart, collect);
+    let at_parent = || {
+        let status = child.sender.status(&child.local).unwrap();
+        status.parents.into_iter().next().unwrap()
+    };
+    wait_until("the wait that began with the connection is over", || {
+        at_parent().next_check.is_none()
+    });
+    parent.budget.store(0, Ordering::Relaxed);
+    wait_until("the connection is cut", || {
+        collect(&chart, chart.last_updated() + 1);
+        parent.budget.load(Ordering::Relaxed) < 0
+    });
+    parent.budget.store(i64::MAX, Ordering::Relaxed);
+    wait_until("it connects again", || {
+        collect(&chart, chart.last_updated() + 1);
+        let now = at_parent();
+        // the two times are of the sender, so a busy machine does not change what is between them
+        if now.last_handshake != HandshakeReason::CONNECTED
+            && let (Some(since), Some(next)) = (now.since, now.next_check)
+        {
+            let wait = next.duration_since(since).unwrap_or_default();
+            assert!(wait < Duration::from_millis(500), "{wait:?}");
+        }
+        let seen = parent.seen.lock();
+        let streams = seen.requests.iter().filter(|r| r.starts_with("STREAM "));
+        streams.count() > 1
+    });
+}
+
 #[test]
 fn stopping_is_final() {
     let parent = Parent::new();

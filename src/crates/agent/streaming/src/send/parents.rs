@@ -734,7 +734,6 @@ mod tests {
         let (mut a, _) = parents("a");
         a.connected(0);
         a.list[0].connected = Instant::now().checked_sub(Duration::from_secs(60));
-        a.conclude(HandshakeReason::CONNECTED, 2000);
         // the wait that was chosen at the handshake is over by now
         a.list[0].postponed = Some(Instant::now());
         a.lost(HandshakeReason::CLOSED_BY_REMOTE, 30);

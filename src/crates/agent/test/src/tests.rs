@@ -99,3 +99,12 @@ fn random_numbers_stay_in_their_range_and_are_the_same_again() {
     assert_eq!(numbers, draw(0));
     assert_ne!(numbers, draw(1));
 }
+
+#[test]
+fn a_part_that_runs_into_the_code_of_its_parent_ends() {
+    let output = this_test!().as_part("parent").output().unwrap();
+    // the child comes here too, and asks for itself
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("a part starts itself again"), "{errors}");
+}

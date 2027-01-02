@@ -144,7 +144,8 @@ pub fn data(request: &str, path: &str, c: &Value, ours: &Value) -> bool {
     let (Some(number_of_c), number) = (c.as_f64(), ours.as_f64()) else {
         return data_rules(request, path).any(|values| match values {
             Values::All => !c.is_null() && !ours.is_null(),
-            Values::EndingWith(end) => path.ends_with(end),
+            // a list or an object at that place is looked into, not passed over
+            Values::EndingWith(end) => path.ends_with(end) && !c.is_array() && !c.is_object(),
             Values::NullInC => c.is_null() && !ours.is_null(),
             Values::ZeroInC | Values::Near => false,
         });

@@ -7,10 +7,7 @@ use std::time::{Duration, Instant};
 
 use nd_api::data::DataRequest;
 use nd_api::endpoints::Data;
-use nd_api::{
-    ApiError, Control, Endpoint, Operation, Params, QueryCounter, QuerySource, Router, Site,
-    Transactions,
-};
+use nd_api::{ApiError, Control, Endpoint, Operation, Params, Router, Site, Transactions};
 use serde_json::{Value, json};
 
 use super::recorded::{DB_LAST, answers_world};
@@ -123,32 +120,6 @@ fn the_writing_of_an_answer_ends_with_the_client() {
         let left = run(&url(240), few + 2).0;
         assert_eq!(left, Err(ApiError::Cancelled), "{format}");
     }
-}
-
-#[test]
-fn queries_are_counted() {
-    #[derive(Default)]
-    struct Seen(std::sync::Mutex<Vec<(QuerySource, u64, u64, u64)>>);
-    impl QueryCounter for Seen {
-        fn queried(&self, source: QuerySource, metrics: u64, read: u64, made: u64) {
-            self.0.lock().unwrap().push((source, metrics, read, made));
-        }
-    }
-
-    let world = answers_world();
-    let (auth, seen) = (Default::default(), Seen::default());
-    let url = "/api/v1/data?chart=test.a&after=-240&points=240";
-    let (mut caller, url) = world.caller(url, DB_LAST, &auth);
-    caller.counter = Some(&seen);
-    let (_, query) = url.split_once('?').unwrap();
-    let request = DataRequest::parse(caller.version, &Params::new(query), 1).unwrap();
-    Data(world.data.clone()).run(&caller, &request).unwrap();
-    let seen = seen.0.into_inner().unwrap();
-    let [(QuerySource::Data, 2, read, made)] = seen[..] else {
-        panic!("{seen:?}");
-    };
-    // two dimensions, of which one has a gap
-    assert!(read >= 479 && made >= 480, "{read} read, {made} made");
 }
 
 /// `cargo test --release -p nd-api --test it ten_thousand_metrics -- --ignored --nocapture`: the time from the

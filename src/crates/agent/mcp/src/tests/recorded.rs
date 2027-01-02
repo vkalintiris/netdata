@@ -2,7 +2,7 @@
 //! Messages of `/mcp` against what the C daemon answered to them (`fixtures/`), and how our answers are compared.
 
 use nd_model_test::{Cases, close, differences};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::known_differences::{as_result, comparable, differs_on_purpose, masked, mend_examples};
 use super::world::World;
@@ -25,7 +25,8 @@ fn put_right(value: &mut Value) {
     if let Value::String(text) = value
         && let Ok(parsed @ Value::Object(_)) = serde_json::from_str(text)
     {
-        *value = parsed;
+        // marked, so that a text never equals an object that is no text
+        *value = json!({ "text": parsed });
     }
     match value {
         Value::Object(members) => {

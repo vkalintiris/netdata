@@ -254,6 +254,19 @@ impl<K> Queue<K> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_stop_wakes_a_worker_that_pauses() {
+        nd_test::in_time("the worker to wake", || {
+            let queue = Queue::<i64>::default();
+            std::thread::scope(|scope| {
+                scope.spawn(|| queue.pause(Duration::from_secs(3600)));
+                // mostly it pauses by then; if it does not, the test holds too
+                std::thread::sleep(Duration::from_millis(50));
+                queue.stop();
+            });
+        });
+    }
+
     fn take(queue: &Queue<i64>) -> Option<i64> {
         match queue.pop(Instant::now(), Duration::ZERO, |&k| k % 100) {
             Popped::Train(k, _) => Some(k),

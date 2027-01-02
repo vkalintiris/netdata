@@ -342,35 +342,37 @@ fn state(report: &Report) -> &'static str {
 
 #[test]
 fn a_hanging_jvm_delays_nobody() {
-    // opening its map never ends, so a collection that waited for it would not return
-    let mut host = Host::new(READER);
-    let healthy = 5000;
-    host.hanging_jvm(PID);
-    for second in 1..=6 {
-        host.jvm_as(healthy, &perfdata(9, second));
-        let report = host.collect_all(&[PID, healthy], second);
-        if second >= 3 {
-            assert_eq!(
-                values(&report, "platform_threads"),
-                [("live", 9)],
-                "{second}"
-            );
+    nd_test::in_time("collections that do not wait", || {
+        // opening its map never ends, so a collection that waited for it would not return
+        let mut host = Host::new(READER);
+        let healthy = 5000;
+        host.hanging_jvm(PID);
+        for second in 1..=6 {
+            host.jvm_as(healthy, &perfdata(9, second));
+            let report = host.collect_all(&[PID, healthy], second);
+            if second >= 3 {
+                assert_eq!(
+                    values(&report, "platform_threads"),
+                    [("live", 9)],
+                    "{second}"
+                );
+            }
+            // the other reader has read the healthy one
+            host.wait_for_reads(1);
         }
-        // the other reader has read the healthy one
-        host.wait_for_reads(1);
-    }
 
-    // both lanes hang: no reader is left, and the collections still do not wait
-    host.hanging_jvm(PID + 1);
-    let all = [PID, PID + 1, healthy];
-    host.collect_all(&all, 7);
-    // a read counts as hanging when it is old enough
-    let report = wait_for("both readers to be lost", || {
-        Some(host.collect_all(&all, 8)).filter(|report| state(report) == "lost")
+        // both lanes hang: no reader is left, and the collections still do not wait
+        host.hanging_jvm(PID + 1);
+        let all = [PID, PID + 1, healthy];
+        host.collect_all(&all, 7);
+        // a read counts as hanging when it is old enough
+        let report = wait_for("both readers to be lost", || {
+            Some(host.collect_all(&all, 8)).filter(|report| state(report) == "lost")
+        });
+        let rows = host.rows(8);
+        assert_eq!(rows[0]("Read"), "Lost");
+        assert_eq!(values(&report, "coverage")[5], ("expired", 2));
     });
-    let rows = host.rows(8);
-    assert_eq!(rows[0]("Read"), "Lost");
-    assert_eq!(values(&report, "coverage")[5], ("expired", 2));
 }
 
 #[test]

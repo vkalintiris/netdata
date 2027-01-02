@@ -68,16 +68,8 @@ impl Journal {
 
     /// The next datagram.
     pub fn receive(&self) -> Vec<u8> {
-        self.receive_into(1 << 16)
-    }
-
-    /// The next datagram, which may be larger than most.
-    pub fn receive_large(&self) -> Vec<u8> {
-        self.receive_into(1 << 20)
-    }
-
-    fn receive_into(&self, room: usize) -> Vec<u8> {
-        let mut buffer = vec![0; room];
+        // more than the largest entry of these tests
+        let mut buffer = vec![0; 1 << 20];
         let n = self.socket.recv(&mut buffer).expect("a datagram");
         buffer.truncate(n);
         buffer

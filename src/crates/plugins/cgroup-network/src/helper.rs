@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn a_hung_helper_is_killed_with_its_children() {
         // the children hold the pipe: it ends only when all of them are gone
-        let dir = tree(&[("script", "echo a b\nsleep 60 &\nsleep 60\n")]);
+        let dir = tree(&[("script", "echo a b\nsleep 120 &\nsleep 120\n")]);
         let script = dir.path().join("script");
         let helper = Helper::new(dir.path(), &Choice::new(None, None, None));
         let running = thread::spawn(move || {

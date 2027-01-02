@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Output;
 
-use crate::{ND_RUN, nd_run, output_of};
+use crate::{nd_run, output_of};
 
 fn read(arguments: &[&str]) -> Output {
     output_of(nd_run(&["--file-reader"]).args(arguments))
@@ -108,6 +108,6 @@ fn files_that_the_caller_left_open_are_closed() {
         ("/dev/fd/7", libc::EBADF)
     };
     let script = format!("exec \"$0\" --file-reader read stream 100000 {path} 7</etc/passwd");
-    let output = output_of(std::process::Command::new("sh").args(["-c", &script, ND_RUN]));
+    let output = output_of(std::process::Command::new("sh").args(["-c", &script, crate::ND_RUN]));
     check(&output, &format!("1 {error}"), b"");
 }

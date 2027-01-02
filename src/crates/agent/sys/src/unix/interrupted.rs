@@ -132,6 +132,8 @@ mod tests {
         let places = [innermost, middle, outermost].map(place);
         println!("PLACES {} {} {}", places[0], places[1], places[2]);
         outermost(fault);
+        // no fault came, and what follows is for the parent
+        crate::exit_now(1);
     }
 
     /// The signal and the address, and where the three functions of ours are in the trace.

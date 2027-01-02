@@ -166,7 +166,6 @@ fn workers_train_in_parallel_and_stop_writes_what_is_pending() {
     wait_until("a model of each dimension", || {
         handles.iter().all(|h| !h.metric.state.models().is_empty())
     });
-    // a worker paces its trainings a quarter of an hour apart: only one that is woken stops
     let stopping = std::thread::spawn(move || workers.stop());
     wait_until("the workers stop", || stopping.is_finished());
     stopping.join().unwrap();

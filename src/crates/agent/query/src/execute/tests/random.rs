@@ -441,5 +441,6 @@ fn switches_of_tiers_keep_every_second() {
         }
     }
     println!("{switched} of {cases} cases with a switch");
-    assert!(switched > cases / 5);
+    // `ND_QUERY_CASES=1` repeats a single case, which may have none
+    assert!(cases < 100 || switched > cases / 5);
 }

@@ -150,7 +150,7 @@ fn readers_never_see_a_torn_ring() {
     let mut collector = collect(&engine, &metric);
     let flags = SnFlags::DEFAULT.with(SnFlags::COUNTER_SOURCE);
     let done = AtomicBool::new(false);
-    // the writer goes on only when every reader has seen a full ring, and they read beside it
+    // the writer goes on when all readers are there, so they read beside it
     let reading = Barrier::new(5);
     let mut store = |seconds: std::ops::RangeInclusive<Seconds>| {
         for second in seconds {
@@ -177,13 +177,16 @@ fn readers_never_see_a_torn_ring() {
         }
     };
 
+    check();
     thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                check();
                 reading.wait();
-                while !done.load(Ordering::Relaxed) {
+                loop {
                     check();
+                    if done.load(Ordering::Relaxed) {
+                        break;
+                    }
                 }
             });
         }
