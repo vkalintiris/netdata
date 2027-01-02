@@ -58,15 +58,21 @@ fn the_verdicts_are_those_of_c() {
 }
 
 #[test]
-fn extraction_is_bounded() {
+fn no_more_is_extracted_than_there_is_room_for() {
     let p = SimplePattern::new("foo*", Separators::Whitespace, Exact, true);
     let mut w = Vec::new();
     assert_eq!(p.check_extract("foobar", &mut w, 3), Positive);
     assert_eq!(w, b"ba");
+}
 
+#[test]
+fn an_empty_string_matches_no_name() {
     let p = SimplePattern::new("a b c", Separators::Whitespace, Exact, true);
     assert_eq!(p.check(""), NotMatched);
+}
 
+#[test]
+fn a_pattern_of_the_configuration_says_whether_it_can_hold_names() {
     assert!(SimplePattern::from_config("*", Exact, true).is_none());
     let p = SimplePattern::from_config("localhost,10.*,fd*", Exact, true).unwrap();
     assert!(p.is_potential_name() && p.matches("10.0.0.1"));

@@ -23,11 +23,6 @@ fn a_commit_of_labels_without_usable_names_removes_the_others() {
     let mut session = daemon.plugin();
     let lines = "CHART t.c '' T u f ctx line 1 1\nCLABEL first 1 1\nCLABEL_COMMIT\nCLABEL _ 2 1\nCLABEL_COMMIT\n";
     feed(&mut session, lines).unwrap();
-    let chart = daemon
-        .hosts
-        .localhost()
-        .unwrap()
-        .chart_by_id("t.c")
-        .unwrap();
+    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
     assert!(chart.labels().get("first").is_none());
 }

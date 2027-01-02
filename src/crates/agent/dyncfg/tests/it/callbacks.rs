@@ -106,14 +106,14 @@ fn the_agent_may_call_back() {
         .unwrap();
     let dir = TempDir::new().unwrap();
     let status = runtime.block_on(async {
-        let cell = Hooks::default();
+        let cell: Arc<OnceLock<Weak<DynCfg>>> = Arc::default();
         let seen = cell.clone();
         let daemon = start_with(&dir, (), move || {
-            if let Some(dyncfg) = seen.0.get().and_then(Weak::upgrade) {
+            if let Some(dyncfg) = seen.get().and_then(Weak::upgrade) {
                 dyncfg.exists("test:single");
             }
         });
-        cell.0.set(Arc::downgrade(&daemon.dyncfg)).unwrap();
+        cell.set(Arc::downgrade(&daemon.dyncfg)).unwrap();
         daemon.user(ADMIN, "tree", "", "", "").await.status
     });
     // a thread that hangs must not hang the test

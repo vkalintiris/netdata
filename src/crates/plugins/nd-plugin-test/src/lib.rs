@@ -32,13 +32,10 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use nd_base::DbMode;
 use nd_functions::{Definition, Reply, Uuid};
 use nd_ingest::{Outward, Session, Stop};
-use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{Backfill, Chart, DimensionFlags, Host, HostSpec, HostTier, Hosts, Settings};
+use nd_model::{Chart, DimensionFlags, Host};
 use nd_plugin_proto::command::Config;
-use nd_system_info::SystemInfo;
 
 mod bench;
 
@@ -80,37 +77,8 @@ impl Default for TestDaemon {
 }
 
 impl TestDaemon {
-    #[allow(clippy::expect_used, reason = "it is for tests")]
     pub fn new() -> Self {
-        let settings = Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 3600,
-            cleanup_orphan_hosts_after: 3600,
-            cleanup_ephemeral_hosts_after: 0,
-        };
-        let hosts = Hosts::new(settings, Arc::new(()));
-        let spec = HostSpec {
-            machine_guid: "11111111-1111-1111-1111-111111111111",
-            hostname: "test",
-            registry_hostname: "test",
-            os: "linux",
-            timezone: "UTC",
-            abbreviated_timezone: "UTC",
-            utc_offset: 0,
-            program_name: "netdata",
-            program_version: "test",
-            update_every: 1,
-            ephemeral: false,
-            system: Arc::new(SystemInfo::default()),
-            mode: DbMode::Alloc,
-            history: 3600,
-            tiers: Box::new([HostTier {
-                engine: Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1)),
-                grouping: 1,
-            }]),
-        };
-        let host = hosts.define_localhost(&spec, 1).expect("a host");
+        let (hosts, host) = nd_model_test::localhost(1);
         let session = Session::plugin(hosts, host.clone(), "test.plugin", 1, Nobody);
         Self {
             host,

@@ -203,7 +203,8 @@ fn a_small_cache_costs_no_samples() {
                         .flat_map(|n| tiers.each_ref().map(|tier| collect(tier, n, 1)))
                         .collect();
                     store(&mut collectors, start..start + 500, |_, _| 1.0);
-                    // all pages at once
+                    // all pages are ended at once
+                    drop(collectors);
                 });
             }
         });

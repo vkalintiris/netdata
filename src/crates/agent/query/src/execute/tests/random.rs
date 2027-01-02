@@ -6,6 +6,7 @@
 
 use nd_base::{STORAGE_TIERS, Seconds, SnFlags, StoragePoint};
 use nd_storage::{Priority, Retention};
+use nd_test::Random;
 use nd_timegroup::{Aggregator, Smoothing, TimeGrouping};
 
 use super::{Stored, plain::Plain};
@@ -18,57 +19,36 @@ use crate::window::{self, Database, Window, WindowRequest};
 /// A multiple of a day.
 const BASE: Seconds = 1_699_920_000;
 
-struct Random(nd_test::Random);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(nd_test::Random::new(seed))
-    }
-
-    /// Both ends included.
-    fn between(&mut self, low: i64, high: i64) -> i64 {
-        low + self.0.of(0..(high - low + 1) as u64) as i64
-    }
-
-    fn one_in(&mut self, n: u64) -> bool {
-        self.0.once_in(n)
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.0.of(0..from.len() as u64) as usize]
-    }
-}
-
 /// The samples of one metric at tier 0.
 fn samples(random: &mut Random, interval: Seconds) -> Vec<StoragePoint> {
     let mut points = Vec::new();
-    let mut end = BASE + random.between(0, 50) * interval;
+    let mut end = BASE + random.within(0, 50) * interval;
     let mut step = interval;
-    let scale = random.pick(&[1.0, 0.1, 1e-7, 1e12]);
-    let negative = random.one_in(3);
+    let scale = random.one_of(&[1.0, 0.1, 1e-7, 1e12]);
+    let negative = random.once_in(3);
     while points.len() < 1500 {
         // the lengths of rows and of coarse points are about these
-        let length = random.pick(&[1, 2, 5, 30, 200]);
-        let length = random.between(1, length);
-        let kind = random.between(0, 9);
+        let length = random.one_of(&[1, 2, 5, 30, 200]);
+        let length = random.within(1, length);
+        let kind = random.within(0, 9);
         if kind == 0 {
             // nothing is stored
             end += length * step;
             continue;
         }
-        if kind == 1 && random.one_in(4) {
-            step = interval * random.between(1, 4);
+        if kind == 1 && random.once_in(4) {
+            step = interval * random.within(1, 4);
         }
-        let constant = random.between(0, 3) as f64;
+        let constant = random.within(0, 3) as f64;
         for _ in 0..length {
             end += step;
             let value = match kind {
                 2 => f64::NAN,
                 3 => constant,
                 4 => 0.0,
-                _ => random.between(if negative { -500 } else { 0 }, 1000) as f64 * scale,
+                _ => random.within(if negative { -500 } else { 0 }, 1000) as f64 * scale,
             };
-            let anomalous = value.is_finite() && random.one_in(7);
+            let anomalous = value.is_finite() && random.once_in(7);
             points.push(StoragePoint {
                 start_time: end - step,
                 end_time: end,
@@ -76,7 +56,7 @@ fn samples(random: &mut Random, interval: Seconds) -> Vec<StoragePoint> {
                 min: value,
                 max: value,
                 anomaly_count: u32::from(anomalous),
-                flags: if random.one_in(40) {
+                flags: if random.once_in(40) {
                     SnFlags::RESET
                 } else {
                     SnFlags::NONE
@@ -84,7 +64,7 @@ fn samples(random: &mut Random, interval: Seconds) -> Vec<StoragePoint> {
                 ..StoragePoint::GAP
             });
         }
-        if random.one_in(12) {
+        if random.once_in(12) {
             break;
         }
     }
@@ -128,22 +108,22 @@ fn rolled_up(samples: &[StoragePoint], width: Seconds) -> Vec<StoragePoint> {
 
 /// Repeats points, steps back in time, or loses and widens some.
 fn damage(random: &mut Random, points: &mut Vec<StoragePoint>) {
-    for _ in 0..random.between(1, 4) {
+    for _ in 0..random.within(1, 4) {
         if points.is_empty() {
             return;
         }
-        let at = random.between(0, points.len() as i64 - 1) as usize;
-        let length = random.between(1, 20) as usize;
+        let at = random.within(0, points.len() as i64 - 1) as usize;
+        let length = random.within(1, 20) as usize;
         let some: Vec<_> = points[at..(at + length).min(points.len())].to_vec();
-        match random.between(0, 4) {
+        match random.within(0, 4) {
             0 => drop(points.splice(at..at, some)),
             1 => drop(points.splice(
                 at..at,
-                vec![some[0]; random.pick(&[1, 3, 99, 100, 101, 250])],
+                vec![some[0]; random.one_of(&[1, 3, 99, 100, 101, 250])],
             )),
             2 => points[at..at + some.len()].reverse(),
             3 => drop(points.drain(at..at + some.len())),
-            _ => points[at].start_time -= random.between(1, 100),
+            _ => points[at].start_time -= random.within(1, 100),
         }
     }
 }
@@ -163,49 +143,50 @@ pub(super) struct Case {
 impl Case {
     /// `None` when the numbers give no window.
     fn new(random: &mut Random) -> Option<Self> {
-        let interval = random.pick(&[1, 1, 1, 2, 5, 10]);
+        let interval = random.one_of(&[1, 1, 1, 2, 5, 10]);
         let samples = samples(random, interval);
         let (first, last) = (samples.first()?.end_time, samples.last()?.end_time);
         let duration = last - first + interval;
 
         let mut metrics = Vec::new();
         let mut width = interval;
-        let tiers = random.pick(&[1, 2, 2, 3, 3]);
+        let tiers = random.one_of(&[1, 2, 2, 3, 3]);
         for tier in 0..tiers {
             let mut points = if tier == 0 {
                 samples.clone()
             } else {
-                width *= random.pick(&[2, 5, 6, 10, 60]);
+                width *= random.one_of(&[2, 5, 6, 10, 60]);
                 rolled_up(&samples, width)
             };
             // finer tiers start later, and coarser ones end sooner
-            if tier + 1 < tiers && !random.one_in(4) {
-                let from = first + random.between(0, duration);
+            if tier + 1 < tiers && !random.once_in(4) {
+                let from = first + random.within(0, duration);
                 points.retain(|p| p.end_time >= from);
             }
             if tier > 0 {
-                let until = last - random.between(0, 2) * width - random.between(0, duration / 4);
+                let until = last - random.within(0, 2) * width - random.within(0, duration / 4);
                 points.retain(|p| p.end_time <= until);
             }
-            if random.one_in(8) {
-                points.retain(|_| !random.one_in(10));
+            if random.once_in(8) {
+                points.retain(|_| !random.once_in(10));
             }
             let ends = points.first().zip(points.last());
             let kept = ends.map(|(first, last)| Retention {
                 first: first.end_time,
                 last: last.end_time,
             });
-            if random.one_in(10) {
+            if random.once_in(10) {
                 damage(random, &mut points);
             }
             metrics.push(kept.map(|kept| (Stored::new(points, kept), width as u32)));
         }
 
-        let grouping = random.pick(TimeGrouping::NAMES).1;
+        let grouping = random.one_of(TimeGrouping::NAMES).1;
         // average and sum are most of what is asked
-        let grouping = random.pick(&[grouping, grouping, TimeGrouping::Average, TimeGrouping::Sum]);
+        let grouping =
+            random.one_of(&[grouping, grouping, TimeGrouping::Average, TimeGrouping::Sum]);
         let grouping_options = if grouping.is_condition() {
-            random.pick(&[
+            random.one_of(&[
                 ">0",
                 "=0",
                 "!=gap",
@@ -217,7 +198,7 @@ impl Case {
                 "=previous",
             ])
         } else {
-            random.pick(&["", "", "10", "99.5"])
+            random.one_of(&["", "", "10", "99.5"])
         };
         let grouping_options = match grouping.check_options(grouping_options) {
             Ok(()) => grouping_options,
@@ -231,21 +212,21 @@ impl Case {
             (Options::NATURAL_POINTS, 3),
             (Options::VIRTUAL_POINTS, 3),
         ] {
-            options.set(option, random.one_in(n));
+            options.set(option, random.once_in(n));
         }
         let forced = random
-            .one_in(5)
-            .then(|| random.between(0, tiers - 1) as usize);
-        let resampling = if random.one_in(6) {
-            random.pick(&[10, 60, 90, 600])
+            .once_in(5)
+            .then(|| random.within(0, tiers - 1) as usize);
+        let resampling = if random.once_in(6) {
+            random.one_of(&[10, 60, 90, 600])
         } else {
             0
         };
         // rows from a fraction of a point to all of it
-        let points = random.pick(&[1, 2, 7, 40, 300, 2000]);
-        let points = random.between(1, points) as usize;
-        let after = first + random.between(-duration / 5, duration);
-        let before = after + random.between(1, duration + duration / 5 + 1);
+        let points = random.one_of(&[1, 2, 7, 40, 300, 2000]);
+        let points = random.within(1, points) as usize;
+        let after = first + random.within(-duration / 5, duration);
+        let before = after + random.within(1, duration + duration / 5 + 1);
         let window = window::calculate(
             &WindowRequest {
                 after,
@@ -270,8 +251,8 @@ impl Case {
             options,
             forced,
             resampling,
-            stored_as_rate: random.one_in(2),
-            last_value: random.one_in(2).then(|| random.between(-3, 3) as f64),
+            stored_as_rate: random.once_in(2),
+            last_value: random.once_in(2).then(|| random.within(-3, 3) as f64),
         })
     }
 
@@ -391,12 +372,12 @@ fn switches_of_tiers_keep_every_second() {
     for seed in seed..seed + cases {
         let random = &mut Random::new(seed);
         // as the database has them: each tier a whole number of points of the one below
-        let middle = random.between(2, 20);
-        let widths = [1, middle, middle * random.pick(&[2, 6, 60])];
+        let middle = random.within(2, 20);
+        let widths = [1, middle, middle * random.one_of(&[2, 6, 60])];
         // the finer a tier, the later it starts
-        let coarse = widths[2] + random.between(1, 200);
-        let starts = [random.between(400, 800), random.between(0, 400), 0].map(|s| coarse + s);
-        let last = coarse + widths[2] + random.between(1000, 3000);
+        let coarse = widths[2] + random.within(1, 200);
+        let starts = [random.within(400, 800), random.within(0, 400), 0].map(|s| coarse + s);
+        let last = coarse + widths[2] + random.within(1000, 3000);
         let metrics = widths.into_iter().zip(starts).map(|(width, start)| {
             let first = if width == widths[2] {
                 0
@@ -405,8 +386,8 @@ fn switches_of_tiers_keep_every_second() {
             };
             Some(super::steady(width, first, last / width * width, 1.0))
         });
-        let width = random.between(1, 200);
-        let grouping = random.pick(&[
+        let width = random.within(1, 200);
+        let grouping = random.one_of(&[
             TimeGrouping::Sum,
             TimeGrouping::Average,
             TimeGrouping::Max,

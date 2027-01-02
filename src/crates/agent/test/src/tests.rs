@@ -89,6 +89,41 @@ fn files_come_with_their_directories() {
 }
 
 #[test]
+fn the_log_has_the_level_the_message_and_the_fields() {
+    Log::of_this_thread(|log| {
+        tracing::warn!(name = "x", count = 2, shown = %"y", "a message");
+        assert_eq!(log.take(), ["WARN a message name=\"x\" count=2 shown=y"]);
+        assert_eq!(log.lines(), Vec::<String>::new());
+    });
+}
+
+/// Another test may come first to a line that this one wants to see.
+#[test]
+fn a_line_that_another_thread_said_before_is_in_the_log() {
+    alone!(|| {
+        let say = || tracing::info!("here");
+        Log::of_this_thread(|log| {
+            std::thread::spawn(say).join().unwrap();
+            assert_eq!(log.lines(), Vec::<String>::new());
+            say();
+            assert_eq!(log.lines(), ["INFO here"]);
+        });
+    });
+}
+
+#[test]
+fn requests_are_read_one_by_one() {
+    let mut sent =
+        &b"POST / HTTP/1.1\r\ncontent-length: 3\r\n\r\nabcGET /x HTTP/1.1\r\n\r\nPOST"[..];
+    let first = HttpRequest::read(&mut sent).unwrap();
+    assert!(first.head.ends_with(": 3\r\n\r\n"), "{first:?}");
+    assert_eq!(first.body, b"abc");
+    let second = HttpRequest::read(&mut sent).unwrap();
+    assert_eq!(second.head, "GET /x HTTP/1.1\r\n\r\n");
+    assert!(HttpRequest::read(&mut sent).is_none());
+}
+
+#[test]
 fn random_numbers_stay_in_their_range_and_are_the_same_again() {
     let draw = |seed| {
         let mut random = Random::new(seed);

@@ -12,6 +12,7 @@ use nd_ml::{
     SampleSource, StoreError, Target, storage::ModelRow,
 };
 use nd_storage::Retention;
+use nd_test::Random;
 use uuid::Uuid;
 
 pub fn environment() -> Environment {
@@ -33,17 +34,19 @@ pub fn config(options: &[(&str, &str)]) -> Arc<MlConfig> {
 }
 
 /// A series that starts at second 1000; NaN is a gap.
-/// The second number: seconds until its page is full.
-pub struct Series(pub Vec<f64>, pub Mutex<Option<Seconds>>);
+pub struct Series {
+    pub values: Vec<f64>,
+    pub page_full_in: Mutex<Option<Seconds>>,
+}
 
 impl SampleSource for Series {
     fn page_time_to_close(&self) -> Option<Seconds> {
-        *self.1.lock().unwrap()
+        *self.page_full_in.lock().unwrap()
     }
     fn retention(&self) -> Option<Retention> {
-        (!self.0.is_empty()).then(|| Retention {
+        (!self.values.is_empty()).then(|| Retention {
             first: 1000,
-            last: 999 + self.0.len() as Seconds,
+            last: 999 + self.values.len() as Seconds,
         })
     }
     fn samples(
@@ -53,7 +56,11 @@ impl SampleSource for Series {
     ) -> Box<dyn Iterator<Item = StoragePoint> + '_> {
         Box::new(
             (after..=before)
-                .filter_map(|t| self.0.get(usize::try_from(t - 1000).ok()?).map(|&v| (t, v)))
+                .filter_map(|t| {
+                    self.values
+                        .get(usize::try_from(t - 1000).ok()?)
+                        .map(|&v| (t, v))
+                })
                 .map(|(t, v)| StoragePoint {
                     min: v,
                     max: v,
@@ -124,7 +131,10 @@ impl Daemon {
             metric: Arc::new(Metric {
                 uuid: Uuid::from_u128(key as u128 + 1),
                 state: MlDimension::new(true),
-                series: Series(values, Mutex::default()),
+                series: Series {
+                    values,
+                    page_full_in: Mutex::default(),
+                },
                 meanwhile: Mutex::default(),
                 sent: Mutex::default(),
             }),
@@ -174,13 +184,8 @@ impl ModelStore for MemoryStore {
 
 /// A repeatable noisy wave.
 pub fn wave(n: usize, seed: u64) -> Vec<f64> {
-    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut random = Random::new(seed);
     (0..n)
-        .map(|i| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            50.0 + 20.0 * ((i % 60) as f64 / 60.0) + (x % 1000) as f64 / 100.0
-        })
+        .map(|i| 50.0 + 20.0 * ((i % 60) as f64 / 60.0) + random.of(0..1000) as f64 / 100.0)
         .collect()
 }

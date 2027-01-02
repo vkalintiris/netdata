@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The supervisor with real plugins.
 
-use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,15 +15,16 @@ use nd_test::wait_until_async;
 
 use crate::support::{alive, exists, pids, spawner};
 
+/// Sections, names and values.
 #[derive(Default)]
-struct Config(HashMap<(&'static str, &'static str), &'static str>);
+struct Config(&'static [(&'static str, &'static str, &'static str)]);
 
 impl Config {
     fn get(&self, section: &str, name: &str) -> Option<&str> {
         self.0
             .iter()
-            .find(|((s, n), _)| *s == section && *n == name)
-            .map(|(_, v)| *v)
+            .find(|(s, n, _)| *s == section && *n == name)
+            .map(|(_, _, v)| *v)
     }
 }
 
@@ -129,7 +130,7 @@ async fn the_files_of_the_directories_that_are_plugins_run_once() {
     // left behind by an older agent
     plugin(stock.path(), "otel-signal-viewer.plugin", "echo never");
 
-    let config = Config(HashMap::from([(("plugins", "off"), "no")]));
+    let config = Config(&[("plugins", "off", "no")]);
     let recorder = Arc::new(Recorder::default());
     let missing = stock.path().join("missing");
     let supervisor = supervise(
@@ -160,10 +161,10 @@ async fn a_plugin_gets_its_options_and_the_environment_and_is_told_to_quit() {
         quit.display()
     );
     plugin(dir.path(), "args.plugin", &script);
-    let config = Config(HashMap::from([
-        (("plugin:args", "update every"), "7"),
-        (("plugin:args", "command options"), "one 'two words'"),
-    ]));
+    let config = Config(&[
+        ("plugin:args", "update every", "7"),
+        ("plugin:args", "command options", "one 'two words'"),
+    ]);
     let recorder = Arc::new(Recorder::default());
     let supervisor = supervise(&[dir.path()], config, recorder.clone());
     wait_until_async("the plugin to quit", || {
@@ -230,16 +231,29 @@ async fn dropping_the_supervisor_kills_the_plugins() {
     wait_until_async("the plugin", || !exists(pid)).await;
 }
 
-/// Panics in the second run.
-#[derive(Default)]
-struct Panics(std::sync::atomic::AtomicU32);
+/// Panics in one run. The plugin is to run again after those before it, and not after the next one.
+struct PanicsIn {
+    run: u32,
+    runs: AtomicU32,
+}
 
-impl Handler for Panics {
+impl PanicsIn {
+    fn run(run: u32) -> Arc<Self> {
+        let runs = AtomicU32::new(0);
+        Arc::new(Self { run, runs })
+    }
+}
+
+impl Handler for PanicsIn {
     async fn serve(&self, _: &Plugin, lines: &mut Lines, _: &Stdin) -> Report {
-        let run = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
         lines.next().await;
-        assert!(run != 1, "a panic of the handler, on purpose");
-        let end = if run == 0 { End::Closed } else { End::Disabled };
+        assert!(run != self.run, "a panic of the handler, on purpose");
+        let end = if run < self.run {
+            End::Closed
+        } else {
+            End::Disabled
+        };
         Report {
             collections: 1,
             end,
@@ -259,8 +273,7 @@ async fn a_panic_in_the_handler_restarts_the_plugin() {
             file.display()
         ),
     );
-    let handler = Arc::new(Panics::default());
-    let supervisor = supervise(&[dir.path()], Config::default(), handler);
+    let supervisor = supervise(&[dir.path()], Config::default(), PanicsIn::run(2));
     let started = pids(&file, 3).await;
     wait_until_async("the plugins", || started.iter().all(|&pid| !exists(pid))).await;
     supervisor.shutdown().await;
@@ -297,22 +310,6 @@ async fn a_plugin_whose_task_panicked_is_started_again() {
     supervisor.shutdown().await;
 }
 
-/// Panics in the first run, before anything was collected.
-#[derive(Default)]
-struct PanicsFirst(std::sync::atomic::AtomicU32);
-
-impl Handler for PanicsFirst {
-    async fn serve(&self, _: &Plugin, lines: &mut Lines, _: &Stdin) -> Report {
-        let run = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        lines.next().await;
-        assert!(run != 0, "a panic of the handler, on purpose");
-        Report {
-            collections: 1,
-            end: End::Disabled,
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_panic_of_the_reader_is_not_held_against_the_plugin() {
     let dir = tempfile::tempdir().unwrap();
@@ -326,11 +323,8 @@ async fn a_panic_of_the_reader_is_not_held_against_the_plugin() {
             file.display()
         ),
     );
-    let supervisor = supervise(
-        &[dir.path()],
-        Config::default(),
-        Arc::new(PanicsFirst::default()),
-    );
+    // in the first run, before anything was collected
+    let supervisor = supervise(&[dir.path()], Config::default(), PanicsIn::run(1));
     pids(&file, 2).await;
     supervisor.shutdown().await;
 }

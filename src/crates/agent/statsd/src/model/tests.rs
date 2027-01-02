@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nd_base::Algorithm;
-use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{Backfill, DimensionFlags, HostSpec, HostTier, Hosts, Settings};
-use nd_storage::Priority;
-use nd_system_info::SystemInfo;
+use nd_model::{DimensionFlags, Hosts, Settings};
+use nd_model_test::{LOCAL, clock, host_spec, values};
 
 use super::*;
 use crate::{Apps, Gaps, Options, Statsd};
@@ -12,39 +10,14 @@ const T0: Seconds = 1_700_000_000;
 const NAN: f64 = f64::NAN;
 
 fn localhost() -> (Arc<Hosts>, Arc<Host>) {
-    let hosts = Hosts::new(
-        Settings {
-            gap_when_lost: 3,
-            backfill: Backfill::New,
-            cleanup_obsolete_charts_after: 100,
-            cleanup_orphan_hosts_after: 200,
-            cleanup_ephemeral_hosts_after: 0,
-        },
-        Arc::new(()),
-    );
-    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
-    let spec = HostSpec {
-        machine_guid: "11111111-1111-1111-1111-111111111111",
-        hostname: "here",
-        registry_hostname: "",
-        os: "linux",
-        timezone: "UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
-        program_version: "v2",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::new(SystemInfo::default()),
-        mode: DbMode::Alloc,
-        history: 3600,
-        tiers: Box::new([HostTier {
-            engine,
-            grouping: 1,
-        }]),
+    let settings = Settings {
+        cleanup_obsolete_charts_after: 100,
+        cleanup_orphan_hosts_after: 200,
+        ..Settings::default()
     };
-    let host = hosts.define_localhost(&spec, T0).unwrap();
-    (hosts, host)
+    let hosts = Hosts::new(settings, Arc::new(()));
+    let host = hosts.define_localhost(&host_spec(LOCAL, "here"), T0);
+    (hosts, host.unwrap())
 }
 
 /// A server, a model, and a second of traffic at a time.
@@ -73,14 +46,7 @@ impl Daemon {
     fn second(&mut self, at: Seconds, traffic: &str) -> Flush {
         self.statsd.process(traffic.as_bytes(), T0 + at);
         let flush = self.statsd.flush(T0 + at);
-        let wall = (T0 + at).cast_unsigned() * 1_000_000;
-        self.charts.apply(
-            &flush,
-            Now {
-                wall,
-                since_boot: T0 + at,
-            },
-        );
+        self.charts.apply(&flush, clock(T0 + at));
         flush
     }
     fn chart(&self, id: &str) -> Arc<Chart> {
@@ -89,15 +55,10 @@ impl Daemon {
     /// The points of tier 0 from `T0` to `T0 + until`; NaN is a gap.
     fn points(&self, chart: &str, dimension: &str, until: Seconds) -> Vec<f64> {
         let dimension = self.chart(chart).dimension(dimension).unwrap();
-        let metric = &dimension.metrics[0];
-        let mut cursor = metric.query(T0, T0 + until, Priority::Synchronous);
-        let mut points = Vec::new();
-        while let Some(point) = cursor.next() {
-            if (T0..=T0 + until).contains(&point.end_time) {
-                points.push(point.sum);
-            }
-        }
-        points
+        values(&*dimension.metrics[0], T0, T0 + until)
+            .into_iter()
+            .map(|(_, value)| value.unwrap_or(NAN))
+            .collect()
     }
 }
 
@@ -230,8 +191,7 @@ fn obsolete_and_removed_charts_come_back() {
 
 fn apps(conf: &str) -> Apps {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("statsd.d")).unwrap();
-    std::fs::write(dir.path().join("statsd.d/app.conf"), conf).unwrap();
+    nd_test::write_files(dir.path(), &[("statsd.d/app.conf", conf)]);
     Apps::load(dir.path(), &dir.path().join("none"))
 }
 

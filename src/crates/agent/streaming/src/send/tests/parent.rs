@@ -2,8 +2,8 @@
 //! A parent that asks for history like the C one, keeps all samples, and writes down every breach of the protocol.
 
 use std::{
-    collections::{BTreeMap, HashMap},
-    io::{self, Read, Write},
+    collections::{BTreeMap, HashMap, HashSet},
+    io::{self, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
@@ -16,6 +16,7 @@ use nd_base::Seconds;
 use nd_plugin_proto::parent::HistoryRequest;
 use nd_plugin_proto::{Command, Event, LineBuffer, Parser, Repertoire, write};
 use nd_stream_proto::{Capabilities, compression::StreamDecoder, handshake::accept_reply};
+use nd_test::HttpRequest;
 use parking_lot::Mutex;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
@@ -28,7 +29,7 @@ const STEP: Seconds = 600;
 pub struct KnownChart {
     pub dimensions: HashMap<String, Samples>,
     /// Defined in this session.
-    defined: HashMap<String, ()>,
+    defined: HashSet<String>,
     last: Seconds,
     pub is_live: bool,
     is_asking: bool,
@@ -47,6 +48,7 @@ pub struct Seen {
     pub to_child: Option<TcpStream>,
 }
 
+#[derive(Clone)]
 pub struct Parent {
     pub address: SocketAddr,
     pub seen: Arc<Mutex<Seen>>,
@@ -90,10 +92,10 @@ impl Parent {
             refusal: Arc::default(),
             turn: Arc::default(),
         };
-        let shared = parent.share();
+        let shared = parent.clone();
         std::thread::spawn(move || {
             for socket in listener.incoming().flatten() {
-                let shared = shared.share();
+                let shared = shared.clone();
                 let tls = tls.clone();
                 std::thread::spawn(move || match tls {
                     None => shared.answer(socket),
@@ -105,18 +107,6 @@ impl Parent {
             }
         });
         parent
-    }
-    pub fn share(&self) -> Self {
-        Self {
-            address: self.address,
-            seen: self.seen.clone(),
-            capabilities: self.capabilities.clone(),
-            budget: self.budget.clone(),
-            is_stuck: self.is_stuck.clone(),
-            info: self.info.clone(),
-            refusal: self.refusal.clone(),
-            turn: self.turn.clone(),
-        }
     }
     pub fn text(&self) -> String {
         self.address.to_string()
@@ -138,15 +128,11 @@ impl Parent {
     where
         S: Read + Write + MaybeClone,
     {
-        let mut request = Vec::new();
-        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
-            let mut byte = [0; 1024];
-            match socket.read(&mut byte) {
-                Ok(length) if length > 0 => request.extend_from_slice(&byte[..length]),
-                _ => return,
-            }
-        }
-        let request = String::from_utf8(request).unwrap();
+        // the child says no more before it has the answer, so nothing stays behind in the reader
+        let Some(request) = HttpRequest::read(&mut BufReader::new(&mut socket)) else {
+            return;
+        };
+        let request = request.head;
         let is_probe = request.starts_with("GET /api/v3/stream_info?");
         self.seen.lock().requests.push(request);
         if is_probe {
@@ -294,7 +280,7 @@ impl Session {
             }
             Command::Dimension(dimension) => {
                 let chart = charts.get_mut(&self.chart).unwrap();
-                chart.defined.insert(text(dimension.id), ());
+                chart.defined.insert(text(dimension.id));
             }
             Command::ChartDefinitionEnd(end) => {
                 let chart = charts.get_mut(&self.chart).unwrap();
@@ -322,7 +308,7 @@ impl Session {
                 if !chart.is_asking {
                     breach("history that was not asked for");
                 }
-                if !chart.defined.contains_key(&id) {
+                if !chart.defined.contains(&id) {
                     breach("history of an unknown dimension");
                 }
                 self.row.push((id, value));
@@ -357,7 +343,7 @@ impl Session {
                 let Some(chart) = charts.get_mut(&self.chart) else {
                     return;
                 };
-                if !chart.defined.contains_key(&id) {
+                if !chart.defined.contains(&id) {
                     breach("a point of an unknown dimension");
                 }
                 self.row.push((id, value));

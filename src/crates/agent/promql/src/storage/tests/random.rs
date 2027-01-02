@@ -2,12 +2,12 @@
 //! Random pages and calls, against a reference that is simple to read.
 
 use super::*;
-use crate::tests::random::Random;
+use nd_test::Random;
 
 /// Pages of one tier in a part of the seconds 1 to 900.
 fn random_pages(random: &mut Random, tier: usize, counter: bool, bad: bool) -> Vec<StoredPage> {
     let cadence = [1, 10, 60][tier];
-    let cadence = if tier == 0 && random.one_in(5) {
+    let cadence = if tier == 0 && random.once_in(5) {
         5
     } else {
         cadence
@@ -23,13 +23,13 @@ fn random_pages(random: &mut Random, tier: usize, counter: bool, bad: bool) -> V
         time += (step - time % step) % step;
         let native = counter && time > changes;
         let slots = (0..random.within(1, 40)).map(|_| {
-            let count = if random.one_in(9) { 1 } else { cadence };
+            let count = if random.once_in(9) { 1 } else { cadence };
             let sum = random.within(-40, 200) as f64 / 4.0 * f64::from(count);
             StoredSlot {
-                sum: (!random.one_in(8)).then_some(sum),
+                sum: (!random.once_in(8)).then_some(sum),
                 count,
-                reset: random.one_in(20),
-                bad: bad && random.one_in(150),
+                reset: random.once_in(20),
+                bad: bad && random.once_in(150),
             }
         });
         let page = StoredPage {
@@ -40,7 +40,7 @@ fn random_pages(random: &mut Random, tier: usize, counter: bool, bad: bool) -> V
         };
         time += page.slots.len() as i64 * step;
         pages.push(page);
-        if random.one_in(4) {
+        if random.once_in(4) {
             time += random.within(1, 4 * step);
         }
     }
@@ -296,7 +296,7 @@ fn answer(next: Result<Next, CursorError>) -> Answer {
 fn random_case(seed: u64) {
     let fake = Fake::start();
     let mut random = Random::new(seed);
-    let (counter, bad) = (random.one_in(2), random.one_in(6));
+    let (counter, bad) = (random.once_in(2), random.once_in(6));
     let metric = metric(&fake, counter);
     let mut tiers = vec![Vec::new(); 3];
     let only = random.below(6);
@@ -308,11 +308,11 @@ fn random_case(seed: u64) {
     }
     let start = random.within(1, 700);
     let mut request = request(start, random.within(start, 900), counter);
-    if random.one_in(3) {
+    if random.once_in(3) {
         request.resolution = Some(Resolution {
             max_cadence_s: random.within(1, 100) as u32,
             last_ms: random.within(request.start_ms, request.end_ms),
-            fine_tail: random.one_in(2),
+            fine_tail: random.once_in(2),
         });
     }
     request.settled_s = match random.below(3) {
@@ -330,8 +330,8 @@ fn random_case(seed: u64) {
             let options = CursorOptions {
                 start_ms,
                 end_ms: random.within(start_ms, request.end_ms),
-                pin_window: random.one_in(2),
-                absolute: random.one_in(3),
+                pin_window: random.once_in(2),
+                absolute: random.once_in(3),
             };
             let reference = Reference {
                 entries: entries(&tiers, series.spans(), &request, &options),
@@ -351,7 +351,7 @@ fn random_case(seed: u64) {
         let (cursor, reference, replay_until) = &mut cursors[at];
         let case = format!("seed {seed}, call {call} for cursor {at}");
         let near = random.within(reference.from_ms - 2000, reference.to_ms + 30_000);
-        let near = if random.one_in(2) {
+        let near = if random.once_in(2) {
             near / 1000 * 1000
         } else {
             near
@@ -367,7 +367,7 @@ fn random_case(seed: u64) {
         match random.below(8) {
             kind @ 0..4 => {
                 // The engine asks up to the end for the first sample, and then goes on with nearer times.
-                let until_ms = if random.one_in(3) {
+                let until_ms = if random.once_in(3) {
                     reference.end_ms
                 } else {
                     until_ms.max(reference.to_ms)

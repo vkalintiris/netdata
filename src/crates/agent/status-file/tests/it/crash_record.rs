@@ -161,13 +161,10 @@ fn a_fifo_in_place_of_the_temporary_file_does_not_block_the_crash() {
     let writer = start(root).crash_writer();
     let temp = root.join("lib").join(format!("{STATUS_FILENAME}-crash"));
     nix::unistd::mkfifo(&temp, nix::sys::stat::Mode::S_IRWXU).unwrap();
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let saved = matches!(writer.record(&crash("A")), Recorded::Saved(_));
-        done.send(saved).unwrap();
+    let saved = nd_test::in_time("the crash to be saved", move || {
+        matches!(writer.record(&crash("A")), Recorded::Saved(_))
     });
-    let saved = finished.recv_timeout(nd_test::LIMIT);
-    assert_eq!(saved, Ok(true));
+    assert!(saved);
     assert!(root.join("cache").join(STATUS_FILENAME).is_file());
 }
 

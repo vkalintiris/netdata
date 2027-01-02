@@ -3,19 +3,8 @@
 //! files of this shape (`tools/compare_charts.py` with the path options).
 
 use nd_collect::{Failure, Rig};
-use tempfile::TempDir;
 
-use crate::host::{host, module, write};
-
-fn started<'a>(
-    name: &str,
-    host: &TempDir,
-    options: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-) -> Rig {
-    let mut rig = Rig::start(module(name), host.path(), options).unwrap();
-    rig.collect().unwrap();
-    rig
-}
+use crate::host::{collected, host, write};
 
 fn value(rig: &Rig, chart: &str, dimension: &str) -> Option<i64> {
     rig.recorder.chart(chart).unwrap().value(dimension)
@@ -43,7 +32,7 @@ Udp: 11 12 13
         ("proc/net/snmp", snmp),
         ("proc/net/snmp6", "Ip6OutOctets \t 4\nIp6InOctets \t 3\n"),
     ]);
-    let mut rig = started("/proc/net/netstat", &host, []);
+    let mut rig = collected("/proc/net/netstat", &host, []);
     // no charts of UDP-Lite, which the files do not list
     assert_eq!(rig.recorder.live().len(), 47);
     assert_eq!(value(&rig, "system.ip", "received"), Some(10));
@@ -81,7 +70,7 @@ fn netstat_options_of_three_sections() {
         ("plugin:proc:/proc/net/snmp", "ipv4 ICMP packets", "no"),
         ("plugin:proc:/proc/net/snmp6", "icmp types", "no"),
     ];
-    let rig = started("/proc/net/netstat", &host, options);
+    let rig = collected("/proc/net/netstat", &host, options);
     let live = rig.recorder.live();
     // no snmp6, as without IPv6
     assert!(
@@ -111,7 +100,7 @@ fn sockstat_and_the_limits_of_tcp() {
         ("proc/sys/net/ipv4/tcp_mem", "100\t200\t300\n"),
         ("proc/sys/net/ipv4/tcp_max_orphans", "8192\n"),
     ]);
-    let rig = started("/proc/net/sockstat", &host, []);
+    let rig = collected("/proc/net/sockstat", &host, []);
     assert_eq!(value(&rig, "ip.sockstat_sockets", "used"), Some(100));
     let tcp = rig.recorder.chart("ipv4.sockstat_tcp_sockets").unwrap();
     let ids: Vec<_> = tcp.dimensions.iter().map(|d| &*d.id).collect();
@@ -132,7 +121,7 @@ fn sockstat_and_the_limits_of_tcp() {
     assert_eq!(variable("tcp_mem_high"), Some(300.0 * page / 1024.0));
     assert_eq!(variable("tcp_max_orphans"), Some(8192.0));
 
-    let rig = started("/proc/net/sockstat6", &host, []);
+    let rig = collected("/proc/net/sockstat6", &host, []);
     assert_eq!(rig.recorder.live().len(), 4);
     assert_eq!(value(&rig, "ipv6.sockstat6_tcp_sockets", "inuse"), Some(10));
     assert_eq!(
@@ -151,7 +140,7 @@ fn tcp_page(rig: &Rig) -> i32 {
 fn sctp() {
     let text = "SctpInCtrlChunks\t4\nSctpCurrEstab\t1\nSctpOutOfBlues\t2\n\nSctpUnknown\t9\n";
     let host = host(&[("proc/net/sctp/snmp", text)]);
-    let rig = started("/proc/net/sctp/snmp", &host, []);
+    let rig = collected("/proc/net/sctp/snmp", &host, []);
     assert_eq!(rig.recorder.live().len(), 6);
     assert_eq!(value(&rig, "sctp.established", "SctpCurrEstab"), Some(1));
     assert_eq!(value(&rig, "sctp.packet_errors", "SctpOutOfBlues"), Some(2));
@@ -174,7 +163,7 @@ fn softnet_by_the_columns_there_are() {
     let section = "plugin:proc:/proc/net/softnet_stat";
     let host = host(&[("proc/net/softnet_stat", &softnet_lines(2, 9))]);
     let options = [(section, "softnet_stat per core", "yes")];
-    let mut rig = started("/proc/net/softnet_stat", &host, options);
+    let mut rig = collected("/proc/net/softnet_stat", &host, options);
     let all = rig.recorder.chart("system.softnet_stat").unwrap();
     assert_eq!(all.dimensions.len(), 3);
     assert_eq!(all.value("squeezed"), Some(104));
@@ -191,7 +180,7 @@ fn softnet_by_the_columns_there_are() {
     );
 
     write(host.path(), "proc/net/softnet_stat", &softnet_lines(2, 15));
-    let rig = started("/proc/net/softnet_stat", &host, []);
+    let rig = collected("/proc/net/softnet_stat", &host, []);
     assert_eq!(rig.recorder.live(), ["system.softnet_stat"]);
     assert_eq!(
         value(&rig, "system.softnet_stat", "flow_limit_count"),
@@ -201,7 +190,7 @@ fn softnet_by_the_columns_there_are() {
     // the sum wraps as the counters of the kernel do
     let large = "ffffffff 0 0\n00000002 0 0\n";
     write(host.path(), "proc/net/softnet_stat", large);
-    let rig = started("/proc/net/softnet_stat", &host, []);
+    let rig = collected("/proc/net/softnet_stat", &host, []);
     assert_eq!(value(&rig, "system.softnet_stat", "processed"), Some(1));
 }
 
@@ -213,7 +202,7 @@ fn ip_vs() {
        A       1F        3        200000000                5
 ";
     let host = host(&[("proc/net/ip_vs_stats", text)]);
-    let mut rig = started("/proc/net/ip_vs/stats", &host, []);
+    let mut rig = collected("/proc/net/ip_vs/stats", &host, []);
     let net = rig.recorder.chart("ipvs.net").unwrap();
     assert_eq!(net.module, "/proc/net/ip_vs_stats");
     assert_eq!(net.value("received"), Some(0x2_0000_0000));
@@ -233,7 +222,7 @@ entries syn_received cookie_invalid cookie_valid cookie_retrans conn_reopened
 00000000 00000001
 ";
     let host = host(&[("proc/net/stat/synproxy", text)]);
-    let rig = started("/proc/net/stat/synproxy", &host, []);
+    let rig = collected("/proc/net/stat/synproxy", &host, []);
     assert_eq!(
         value(&rig, "netfilter.synproxy_syn_received", "received"),
         Some(17)
@@ -262,7 +251,7 @@ fn conntrack_statistics() {
         ("proc/net/stat/nf_conntrack", &stat),
         ("proc/sys/net/netfilter/nf_conntrack_max", "262144\n"),
     ]);
-    let rig = started("/proc/net/stat/conntrack", &host, []);
+    let rig = collected("/proc/net/stat/conntrack", &host, []);
     assert_eq!(rig.recorder.live().len(), 6);
     let get = |chart, dimension| value(&rig, chart, dimension);
     assert_eq!(
@@ -284,7 +273,7 @@ fn conntrack_statistics() {
 #[test]
 fn conntrack_with_the_number_only() {
     let host = host(&[("proc/sys/net/netfilter/nf_conntrack_count", "42\n")]);
-    let rig = started("/proc/net/stat/conntrack", &host, []);
+    let rig = collected("/proc/net/stat/conntrack", &host, []);
     assert_eq!(rig.recorder.live(), ["netfilter.conntrack_sockets"]);
     assert_eq!(
         value(&rig, "netfilter.conntrack_sockets", "connections"),
@@ -301,7 +290,7 @@ fn netstat_has_no_dimension_for_a_counter_the_kernel_does_not_have() {
     let netstat = "TcpExt: TCPSACKReorder TCPRenoReorder\nTcpExt: 1 2\n";
     let snmp = "Udp: InDatagrams NoPorts\nUdp: 11 12\n";
     let host = host(&[("proc/net/netstat", netstat), ("proc/net/snmp", snmp)]);
-    let rig = started("/proc/net/netstat", &host, []);
+    let rig = collected("/proc/net/netstat", &host, []);
     let ids = |chart: &str| -> Vec<String> {
         let chart = rig.recorder.chart(chart).expect(chart);
         chart.dimensions.iter().map(|d| d.id.clone()).collect()

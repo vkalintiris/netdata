@@ -7,13 +7,7 @@ use std::{fs, os::unix::fs::symlink, path::Path};
 use nd_collect::{Failure, Recorded, Rig};
 use tempfile::TempDir;
 
-use crate::host::{module, write};
-
-fn write_all(host: &Path, dir: &str, files: &[(&str, &str)]) {
-    for (file, text) in files {
-        write(host, &format!("{dir}/{file}"), text);
-    }
-}
+use crate::host::{module, write, write_all};
 
 fn link(host: &Path, target: &str, path: &str) {
     let path = host.join(path);

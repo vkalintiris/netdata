@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 use nd_ml::{Lookup, MlChart, MlHost, Model, StoreError, Trainer, Worker, Workers};
-use nd_test::wait_until;
+use nd_test::{in_time, wait_until};
 
 use crate::{
     daemon::{Daemon, MemoryStore, config, wave},
-    trainer::{GUID, after, feed, model, payload},
+    trainer::{GUID, after, feed, model, now, payload},
 };
 
 #[test]
@@ -82,7 +82,7 @@ fn a_model_of_a_child_that_arrives_at_the_claim_leaves_one_place_in_the_passes()
 fn stored_models_are_loaded_into_an_empty_dimension() {
     let daemon = Daemon::default();
     let store = Arc::new(MemoryStore::default());
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as u32;
+    let now = now();
     let mut bad = (&model(now - 100, now - 50)).into();
     let good: nd_ml::storage::ModelRow = bad;
     bad.before = -1;
@@ -98,10 +98,7 @@ fn stored_models_are_loaded_into_an_empty_dimension() {
 fn stored_models_are_read_before_the_first_training() {
     let daemon = Daemon::default();
     let store = Arc::new(MemoryStore::default());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as u32;
+    let now = now();
     let stored = [model(now - 300, now - 200), model(now - 200, now - 100)];
     *store.rows.lock().unwrap() = stored.iter().map(Into::into).collect();
     let trainer = Trainer::new(config(&[]), daemon.clone(), Some(store));
@@ -120,7 +117,7 @@ fn stored_models_are_read_before_the_first_training() {
 fn a_failed_load_is_tried_again_and_a_missing_database_is_not() {
     let daemon = Daemon::default();
     let store = Arc::new(MemoryStore::default());
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as u32;
+    let now = now();
     *store.rows.lock().unwrap() = vec![(&model(now - 100, now - 50)).into()];
     let trainer = Trainer::new(config(&[]), daemon.clone(), Some(store.clone()));
     let host = Arc::new(MlHost::default());
@@ -166,9 +163,7 @@ fn workers_train_in_parallel_and_stop_writes_what_is_pending() {
     wait_until("a model of each dimension", || {
         handles.iter().all(|h| !h.metric.state.models().is_empty())
     });
-    let stopping = std::thread::spawn(move || workers.stop());
-    wait_until("the workers stop", || stopping.is_finished());
-    stopping.join().unwrap();
+    in_time("the workers to stop", move || workers.stop());
     let written: usize = store
         .batches
         .lock()

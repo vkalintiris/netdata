@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
-description = "What the tests of many crates need: waiting, a process for one test, files, random numbers"
+description = "What the tests of many crates need: waiting, a process for one test, files, what is logged, random numbers"
 
 [lints]
 workspace = true
@@ -12,7 +12,13 @@ workspace = true
 # None of our crates may stand here: then the unit tests of every crate can use this one.
 [dependencies]
 tokio = { workspace = true, features = ["time"] }
+# the small part of `tracing` that takes what is logged, without its macros
+tracing-core = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tracing = { workspace = true }

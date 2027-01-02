@@ -9,7 +9,6 @@ use crate::site::start;
 #[test]
 fn an_incomplete_request_times_out() {
     let server = start(|c| c.first_request_timeout = Duration::from_millis(200));
-    // an incomplete request does not outlive the first request timeout
     let reply = exchange(server.tcp, b"GET /");
     assert!(reply.is_empty());
 }

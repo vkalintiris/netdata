@@ -72,8 +72,7 @@ cd src/crates
 cargo xwin clippy --target x86_64-pc-windows-msvc -p netdatad -p nd-cli --all-targets
 ```
 
-This runs no test. Tests of the `windows` modules need a Windows machine; put what can be decided without the system into
-other files, whose tests run everywhere.
+This runs no test. Tests of the `windows` modules need a Windows machine: see [TESTING.md](TESTING.md#other-systems).
 
 ## A wrong value
 
@@ -246,26 +245,12 @@ and `src/health/REFERENCE.md`.
 
 ## Tests
 
+[TESTING.md](TESTING.md) says where a test belongs, which helpers there are, and how to run tests, also on other systems and as
+root. Before you commit, for each crate that you changed:
+
 ```sh
 cd src/crates
-cargo test -p nd-ingest                     # one crate
-cargo test -p netdatad --test it            # starts the daemon, each time with directories of its own
+cargo test -p nd-ingest
 cargo clippy -p nd-ingest --all-targets
 cargo fmt --check
 ```
-
-Tests need no root, no network and no C daemon. What C does is recorded in fixtures. `netdatad/tests/as-root.sh` runs in a
-container and tests what the daemon does as root.
-
-They run on Linux, FreeBSD and macOS. Run them on each system whose modules you changed: SQLite and other C code is compiled
-too, so a check for another system needs its compiler and headers.
-
-On macOS there are three more:
-
-- `packaging/installer/tests/test_macos_service.py`: the launchd service, with a pretended launchd.
-- `tests/install-macos.sh`: install, update, crash, restart and removal. Only in a virtual machine that is thrown away.
-- `plugins/exec-helpers/tests/as-root-macos.sh`: `nd-run` and `ndsudo` as root. Only in such a machine too.
-
-To compare with a C daemon: `api/examples/compare.rs` sends the same requests to two daemons, `collect/tools/compare_charts.py`
-compares the charts of the collectors, and `tests/query-corpus` tests the answers of queries. Give each daemon its own
-directories and port, set `DISABLE_TELEMETRY=1`, and `crash reports = off` in `[global]`: a test must send nothing to anybody.

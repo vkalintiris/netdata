@@ -280,6 +280,13 @@ pub fn known_data() -> HostData {
     }
 }
 
+pub fn dimension(id: &str) -> DimensionSpec<'_> {
+    DimensionSpec {
+        id,
+        ..DimensionSpec::default()
+    }
+}
+
 pub fn a_chart() -> ChartSpec<'static> {
     ChartSpec {
         type_id: "a",

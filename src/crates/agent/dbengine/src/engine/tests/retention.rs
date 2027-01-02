@@ -38,17 +38,23 @@ fn a_page_that_is_lost_leaves_no_retention() {
     assert!(tier.metric(&id(2)).is_none());
 }
 
+/// An engine with a quota that makes its files small, so that there are several.
+fn with_small_files(dir: &Path) -> Engine {
+    let tier = TierConfig {
+        max_disk_bytes: 40 << 20,
+        max_retention: None,
+    };
+    Engine::open(EngineConfig {
+        tiers: vec![tier],
+        ..config(dir, 1)
+    })
+    .unwrap()
+}
+
 /// Some indexed files with the metrics 0 to 108, of which the first has the metric 1000 too.
 fn indexed_files(dir: &Path) -> Vec<Arc<DataFile>> {
     let start = now_s() - 100_000;
-    let engine = Engine::open(EngineConfig {
-        tiers: vec![TierConfig {
-            max_disk_bytes: 40 << 20,
-            max_retention: None,
-        }],
-        ..config(dir, 1)
-    })
-    .unwrap();
+    let engine = with_small_files(dir);
     let tier = engine.tier(0).unwrap();
     let mut early = collect(&tier, 1000);
     // before all others, whatever file their first pages are in
@@ -75,14 +81,7 @@ fn an_index_that_cannot_be_read_forgets_no_metric_and_keeps_no_other() {
     for damaged in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         indexed_files(temp.path());
-        let engine = Engine::open(EngineConfig {
-            tiers: vec![TierConfig {
-                max_disk_bytes: 40 << 20,
-                max_retention: None,
-            }],
-            ..config(temp.path(), 1)
-        })
-        .unwrap();
+        let engine = with_small_files(temp.path());
         engine.flush();
         let tier = Arc::clone(&engine.tiers[0]);
         let files = tier.files();

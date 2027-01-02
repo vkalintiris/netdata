@@ -48,6 +48,12 @@ async fn connected() -> (FakeCloud, Daemon, Uuid) {
     (fake, daemon, id)
 }
 
+/// The next hello or goodbye of the agent.
+async fn agent_connection(fake: &mut FakeCloud) -> Value {
+    let said = fake.publication("agent-connection").await;
+    decode("UpdateAgentConnection", &said)
+}
+
 /// The request of a query.
 fn get(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n")

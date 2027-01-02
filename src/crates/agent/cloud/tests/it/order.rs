@@ -1,40 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use nd_cloud::*;
 use nd_cloud_test::{FakeCloud, Seen};
-use nd_test::LIMIT;
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Metadata, Subscriber};
+use nd_test::{LIMIT, on_each_line};
 use uuid::Uuid;
 
 use super::*;
-
-/// Stops its thread at the first line of the log, until it is told to go on.
-struct Stop {
-    stopped: Sender<()>,
-    go_on: Mutex<Receiver<()>>,
-}
-
-impl Subscriber for Stop {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-    fn event(&self, _: &Event<'_>) {
-        self.stopped.send(()).unwrap();
-        let _ = self.go_on.lock().unwrap().recv_timeout(LIMIT);
-    }
-    fn enter(&self, _: &Id) {}
-    fn exit(&self, _: &Id) {}
-}
 
 /// Sends a message, and stops its thread between the first look at the session and the queue. Returns what lets it go on,
 /// and the thread.
@@ -42,12 +17,13 @@ fn stopped_message(cloud: &Cloud) -> (Sender<()>, JoinHandle<Result<(), SendErro
     let (stopped, is_stopped) = channel();
     let (go_on, wait) = channel();
     let cloud = cloud.clone();
+    let wait = Mutex::new(wait);
     let sender = std::thread::spawn(move || {
-        let stop = Stop {
-            stopped,
-            go_on: Mutex::new(wait),
+        let stop = move |_| {
+            stopped.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv_timeout(LIMIT);
         };
-        tracing::subscriber::with_default(stop, || {
+        on_each_line(stop, || {
             cloud.send(Outbound::NodeCollectors {
                 node_id: Uuid::from_u128(1),
                 collectors: &[],

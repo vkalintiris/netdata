@@ -2,7 +2,7 @@
 //! Parents that misbehave on the way to a connection, or in it.
 
 use std::{
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
         Arc, Barrier,
@@ -16,7 +16,7 @@ use nd_stream_proto::{
     Capabilities,
     handshake::{HandshakeReason, accept_reply},
 };
-use nd_test::{LIMIT, wait_until};
+use nd_test::{HttpRequest, LIMIT, wait_until};
 
 use super::{child::*, parent::Parent};
 use crate::send::{State, Status, host::HostStream};
@@ -30,15 +30,11 @@ fn listen(answer: impl Fn(TcpStream, &str) + Send + Sync + 'static) -> String {
         for mut socket in listener.incoming().flatten() {
             let answer = answer.clone();
             std::thread::spawn(move || {
-                let mut request = Vec::new();
-                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
-                    let mut part = [0; 1024];
-                    match socket.read(&mut part) {
-                        Ok(length) if length > 0 => request.extend_from_slice(&part[..length]),
-                        _ => return,
-                    }
-                }
-                answer(socket, &String::from_utf8(request).unwrap());
+                // the child says no more before it has the answer, so nothing stays behind in the reader
+                let Some(request) = HttpRequest::read(&mut BufReader::new(&mut socket)) else {
+                    return;
+                };
+                answer(socket, &request.head);
             });
         }
     });
@@ -56,6 +52,9 @@ fn read_all(mut socket: TcpStream) {
 }
 fn status(child: &Child) -> Option<Status> {
     child.sender.status(&child.local)
+}
+fn is_connected(child: &Child) -> bool {
+    status(child).is_some_and(|status| status.state.is_connected())
 }
 /// Collects until it is true. False when it does not become true in time.
 fn within(limit: Duration, chart: &Arc<Chart>, mut is_true: impl FnMut() -> bool) -> bool {
@@ -87,8 +86,7 @@ fn a_parent_that_closes_probes_is_used() {
     });
     let child = Child::new(conf(&address));
     let chart = chart(&child.local, "a", 1);
-    let is_connected = || status(&child).is_some_and(|status| status.state.is_connected());
-    assert!(within(LIMIT, &chart, is_connected));
+    assert!(within(LIMIT, &chart, || is_connected(&child)));
     let probes = probes.load(Ordering::Relaxed) as u64;
     assert!(probes > 0);
     assert_eq!(child.sender.counters().info_requests, probes);
@@ -109,8 +107,7 @@ fn a_slow_probe_does_not_keep_a_healthy_parent_away() {
     });
     let child = Child::new(conf(&format!("{slow} {}", good.text())));
     let chart = chart(&child.local, "a", 1);
-    let is_connected = || status(&child).is_some_and(|status| status.state.is_connected());
-    assert!(within(LIMIT, &chart, is_connected));
+    assert!(within(LIMIT, &chart, || is_connected(&child)));
     assert_eq!(status(&child).unwrap().destination, good.text());
 }
 
@@ -180,9 +177,7 @@ fn a_parent_that_asks_and_does_not_read_is_left() {
             point(chart, at);
         }
     }
-    wait_until("the connection", || {
-        status(&child).is_some_and(|status| status.state.is_connected())
-    });
+    wait_until("the connection", || is_connected(&child));
     // with this sample the parent gets to know the chart
     for chart in &charts {
         point(chart, chart.last_updated() + 1);

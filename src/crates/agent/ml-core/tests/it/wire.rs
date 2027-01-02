@@ -300,9 +300,8 @@ fn hostile_nesting_does_not_crash() {
 
 #[test]
 fn a_text_longer_than_any_model_is_not_parsed() {
-    let guid = ids().machine_guid;
     let mut payload = format!("{{\"x\":[{}]}}", "0,".repeat(10_000)).into_bytes();
-    let refused = |payload: &[u8]| decode_payload(payload, guid).unwrap_err().to_string();
+    let refused = |payload: &[u8]| decode_payload(payload, GUID).unwrap_err().to_string();
     assert_eq!(
         refused(&payload),
         "the message of 20008 bytes is longer than any model"

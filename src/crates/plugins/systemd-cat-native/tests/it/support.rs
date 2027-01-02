@@ -3,7 +3,7 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io::Seek;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::TcpListener;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+
+use nd_test::HttpRequest;
 
 /// The program, with nothing in its environment.
 pub fn program() -> Command {
@@ -48,7 +50,7 @@ pub fn run(arguments: &[&str], env: &[(&str, &str)], input: &[u8]) -> Output {
 #[cfg(unix)]
 pub struct Journal {
     socket: UnixDatagram,
-    pub path: PathBuf,
+    path: PathBuf,
 }
 
 #[cfg(unix)]
@@ -156,22 +158,7 @@ fn serve(
     sender: &std::sync::mpsc::Sender<Upload>,
 ) {
     let mut reader = BufReader::new(stream);
-    loop {
-        let mut head = String::new();
-        while !head.ends_with("\r\n\r\n") {
-            if reader.read_line(&mut head).unwrap_or(0) == 0 {
-                return;
-            }
-        }
-        let length = head
-            .to_ascii_lowercase()
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok())
-            .unwrap_or(0);
-        let mut body = vec![0; length];
-        if reader.read_exact(&mut body).is_err() {
-            return;
-        }
+    while let Some(HttpRequest { head, body }) = HttpRequest::read(&mut reader) {
         let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: 3\r\n\r\nOK\n");
         let upload = Upload {
             head,

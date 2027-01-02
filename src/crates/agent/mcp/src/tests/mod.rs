@@ -11,4 +11,4 @@ mod tools;
 mod transports;
 mod world;
 
-pub(crate) use world::World;
+pub(crate) use world::{World, tool_call};

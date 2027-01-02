@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, channel};
 
 use super::*;
-use crate::tests::World;
+use crate::tests::{World, tool_call};
 
 /// A connection, and what it says.
 fn connect(world: &World) -> (Connection, Receiver<String>, Say) {
@@ -48,9 +48,8 @@ fn frames_are_answered_as_c_answers_them() {
 }
 
 fn hang(id: u64) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
-        "name": "execute_function", "arguments": {"node": "agent", "function": "fx-hang"}}})
-    .to_string()
+    let arguments = json!({"node": "agent", "function": "fx-hang"});
+    tool_call(id, "execute_function", arguments).to_string()
 }
 
 #[test]

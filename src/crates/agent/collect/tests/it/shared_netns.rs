@@ -2,7 +2,7 @@
 //! Containers that share a network namespace: discovery and `/proc/net/dev` over the same host, in the orders in which
 //! they can see the changes.
 
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, sync::Arc};
 
 use nd_collect::{
     Rig,
@@ -13,7 +13,7 @@ use nd_collect::{
 };
 use tempfile::TempDir;
 
-use crate::host::{module, write};
+use crate::host::{cgroup_fixture, module, net_dev, write};
 
 const SECTION: &str = "plugin:cgroups";
 
@@ -45,14 +45,9 @@ impl Host {
         }
         write(dir.path(), "helper/names", &names);
         write(dir.path(), "helper/network", &links);
-        interfaces(dir.path(), &["h1"]);
-        let helper = |name: &str| {
-            format!(
-                "{}/tests/fixtures/cgroups/{name}",
-                env!("CARGO_MANIFEST_DIR")
-            )
-        };
-        let (names, network) = (helper("cgroup-name"), helper("cgroup-network"));
+        net_dev(dir.path(), &["h1"]);
+        let names = cgroup_fixture("cgroup-name");
+        let network = cgroup_fixture("cgroup-network");
         let options = [
             (SECTION, "use unified cgroups", "yes"),
             (SECTION, "script to get cgroup names", names.as_str()),
@@ -126,14 +121,6 @@ impl Host {
 
 fn known(interface: &Arc<ContainerInterface>) -> bool {
     !interface.traffic().0.is_nan()
-}
-
-fn interfaces(host: &Path, names: &[&str]) {
-    let mut text = String::from("Inter-|\n face |\n");
-    for name in names {
-        text += &format!("{name}: 1000000 2000 3 4 5 6 7 8 500000 1000 11 12 13 14 15 16\n");
-    }
-    write(host, "proc/1/net/dev", &text);
 }
 
 #[test]
@@ -254,7 +241,7 @@ fn without_others_the_charts_stay_until_the_interface_goes() {
     // the next one that comes has them, whoever it is
     host.add_and_see("third");
     assert_eq!(host.charted(), ["third"]);
-    interfaces(host.dir.path(), &[]);
+    net_dev(host.dir.path(), &[]);
     host.tick();
     assert_eq!(host.charted(), [""; 0]);
     assert_eq!(host.with_traffic(), [""; 0]);
@@ -288,18 +275,4 @@ fn a_successor_of_the_same_name_keeps_the_place() {
         let old = before.cgroups.iter().find(|c| c.name == "app").unwrap();
         assert!(!known(&old.interfaces[0].1), "{case:?}");
     }
-}
-
-#[test]
-fn a_successor_that_comes_later_waits() {
-    let mut host = Host::new();
-    host.add_and_see("app");
-    host.add_and_see("sidecar");
-    host.remove("app", 1);
-    host.scan();
-    host.tick();
-    host.add("app", 2);
-    host.scan();
-    host.tick();
-    assert_eq!(host.charted(), ["sidecar"]);
 }

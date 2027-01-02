@@ -51,16 +51,9 @@ fn exposition(text: &str) -> (Vec<String>, BTreeMap<String, (String, i64)>) {
 }
 
 fn config() -> Config {
-    let option = |n: &str, v: &str| (n.to_string(), v.to_string());
     let sections = [
-        Section {
-            name: "exporting:global".into(),
-            options: vec![option("update every", "2")],
-        },
-        Section {
-            name: "prometheus:exporter".into(),
-            options: vec![option("send charts matching", "test.*")],
-        },
+        section("exporting:global", &[("update every", "2")]),
+        section("prometheus:exporter", &[("send charts matching", "test.*")]),
     ];
     Config::from_sections(&sections, "test box")
 }

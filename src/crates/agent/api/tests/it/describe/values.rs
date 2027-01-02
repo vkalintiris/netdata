@@ -54,8 +54,6 @@ fn a_thousand_nodes() {
     }
 }
 
-/// The time in the queue of the web server is a part of the `timeout`.
-
 #[test]
 fn a_virtual_node_has_the_learning_and_the_correlations_of_its_agent() {
     let (hosts, contexts) = model();

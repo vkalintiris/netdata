@@ -2,28 +2,22 @@
 //! Network interfaces, wired and wireless, over files made here: containers, the Function, and charts that the C daemon
 //! shows for the same files (`tools/compare_charts.py`).
 
-use std::{fs, path::Path};
+use std::fs;
 
 use nd_collect::{Label, Rig, modules::linux::ContainerInterface, register_network_interfaces};
 use nd_functions::{Functions, Limits};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::host::{host, module, write};
+use crate::host::{host, module, net_dev, write, write_all};
 
-fn list(host: &Path, names: &[&str]) {
-    let mut text = String::from("Inter-|\n face |\n");
-    for name in names {
-        text += &format!("{name}: 1000000 2000 3 4 5 6 7 8 500000 1000 11 12 13 14 15 16\n");
-    }
-    write(host, "proc/1/net/dev", &text);
-}
-
-fn attributes(host: &Path, name: &str, values: &[(&str, &str)]) {
-    for (file, value) in values {
-        write(host, &format!("sys/class/net/{name}/{file}"), value);
-    }
-}
+const UP: &[(&str, &str)] = &[
+    ("speed", "1000"),
+    ("duplex", "full"),
+    ("operstate", "up"),
+    ("carrier", "1"),
+    ("mtu", "1500"),
+];
 
 fn table(rig: &Rig) -> Value {
     let table = rig
@@ -37,16 +31,9 @@ fn table(rig: &Rig) -> Value {
 #[test]
 fn the_function_shows_what_was_charted() {
     let host = TempDir::new().unwrap();
-    list(host.path(), &["lo", "eth0", "veth1"]);
-    let up = [
-        ("speed", "1000"),
-        ("duplex", "full"),
-        ("operstate", "up"),
-        ("carrier", "1"),
-        ("mtu", "1500"),
-    ];
-    attributes(host.path(), "eth0", &up);
-    attributes(host.path(), "veth1", &up);
+    net_dev(host.path(), &["lo", "eth0", "veth1"]);
+    write_all(host.path(), "sys/class/net/eth0", UP);
+    write_all(host.path(), "sys/class/net/veth1", UP);
     write(host.path(), "sys/devices/virtual/net/veth1/mtu", "1500");
     let mut rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
     assert_eq!(table(&rig)["data"], json!([]));
@@ -115,7 +102,8 @@ fn the_function_shows_what_was_charted() {
     assert_eq!(row[14], 12.0);
 
     // a link that is down has no speed, and what cannot be read is unknown
-    attributes(host.path(), "eth0", &[("carrier", "0"), ("speed", "0")]);
+    let down = [("carrier", "0"), ("speed", "0")];
+    write_all(host.path(), "sys/class/net/eth0", &down);
     fs::remove_file(host.path().join("sys/class/net/eth0/duplex")).unwrap();
     rig.after(1).unwrap();
     let row = &table(&rig)["data"][0];
@@ -124,7 +112,7 @@ fn the_function_shows_what_was_charted() {
         (&json!("down"), &json!("unknown"), &Value::Null)
     );
 
-    list(host.path(), &["lo"]);
+    net_dev(host.path(), &["lo"]);
     rig.after(1).unwrap();
     assert_eq!(table(&rig)["data"], json!([]));
 }
@@ -132,7 +120,7 @@ fn the_function_shows_what_was_charted() {
 #[test]
 fn a_container_that_is_told_again_keeps_its_charts() {
     let host = TempDir::new().unwrap();
-    list(host.path(), &["veth1"]);
+    net_dev(host.path(), &["veth1"]);
     let mut rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
     let container = |type_id: &str, image: &str| {
         let labels = vec![Label {
@@ -172,7 +160,7 @@ fn a_container_that_is_told_again_keeps_its_charts() {
 #[test]
 fn the_function_can_be_registered() {
     let host = TempDir::new().unwrap();
-    list(host.path(), &[]);
+    net_dev(host.path(), &[]);
     let rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
     let functions = Functions::new(Limits::default());
     let of_host = functions.host(());
@@ -241,17 +229,8 @@ fn network() -> TempDir {
         ("proc/1/net/dev", &all),
         ("sys/devices/virtual/net/veth1/mtu", "1500\n"),
     ]);
-    for (name, speed) in [("eth0", "1000"), ("veth1", "10000")] {
-        for (file, text) in [
-            ("speed", speed),
-            ("duplex", "full"),
-            ("operstate", "up"),
-            ("carrier", "1"),
-            ("mtu", "1500"),
-        ] {
-            write(host.path(), &format!("sys/class/net/{name}/{file}"), text);
-        }
-    }
+    write_all(host.path(), "sys/class/net/eth0", UP);
+    write_all(host.path(), "sys/class/net/veth1", UP);
     host
 }
 

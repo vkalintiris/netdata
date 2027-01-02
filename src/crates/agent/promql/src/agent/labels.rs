@@ -253,7 +253,7 @@ impl<C: Catalogue> ChartLabels<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::random::Random;
+    use nd_test::Random;
 
     #[test]
     fn an_alias_is_never_ruled_out() {
@@ -261,7 +261,7 @@ mod tests {
         let mut random = Random::new(1);
         for _ in 0..20_000 {
             let len = random.below(8);
-            let exact: Vec<_> = (0..len).map(|_| random.pick(BYTES)).collect();
+            let exact: Vec<_> = (0..len).map(|_| random.one_of(BYTES)).collect();
             let alias = prometheus_name(&exact);
             assert!(can_be_alias(&alias, &exact), "{}", exact.escape_ascii());
         }

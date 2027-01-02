@@ -13,6 +13,7 @@ use nd_model::{ChartSpec, DimensionSpec};
 
 use super::recorded::like_c;
 use super::{Fixture, add_host, fixture, guid, model, request, seconds_now, store};
+use crate::support::web_server;
 
 #[test]
 fn a_request_stops_at_its_time_limit_and_when_the_client_leaves() {
@@ -135,6 +136,7 @@ fn fixture_of_one() -> Fixture {
     fixture(hosts, contexts)
 }
 
+/// The time in the queue of the web server is a part of the `timeout`.
 #[test]
 fn a_timeout_counts_from_the_arrival() {
     use std::io::{Read, Write};
@@ -152,18 +154,7 @@ fn a_timeout_counts_from_the_arrival() {
     }
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let config = nd_http::Config {
-        bind_to: "127.0.0.1:0=dashboard".into(),
-        ..nd_http::Config::default()
-    };
-    let guard = runtime.enter();
-    let server = nd_http::Server::bind(config, Arc::new(Queue(like_c()))).unwrap();
-    let address = server.listeners()[0].address.unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = runtime.spawn(server.run(async {
-        let _ = stopped.await;
-    }));
-    drop(guard);
+    let (address, stop) = web_server(&runtime, Queue(like_c()));
     for (path, code) in [
         ("/api/v3/contexts?timeout=1000", 504),
         ("/api/v3/contexts?timeout=60000", 200),
@@ -178,6 +169,5 @@ fn a_timeout_counts_from_the_arrival() {
             "{path}: {reply}"
         );
     }
-    stop.send(()).unwrap();
-    runtime.block_on(served).unwrap();
+    stop();
 }

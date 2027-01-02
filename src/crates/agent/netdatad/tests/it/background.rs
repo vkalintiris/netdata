@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The start in the background, as service scripts and users at a prompt do it.
 
-use std::{io::Read, process::Command, sync::mpsc};
+use std::{io::Read, process::Command};
 
-use nd_test::{LIMIT, wait_until};
+use nd_test::{LIMIT, in_time, wait_until};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -60,13 +60,8 @@ fn it_lets_go_of_the_output_of_its_caller() {
     let _running = Background::start(&agent, &mut command);
     // it holds the other end of the pipe
     drop(command);
-    let (tell, ended) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = output.read_to_end(&mut Vec::new());
-        let _ = tell.send(());
-    });
-    let ended = ended.recv_timeout(LIMIT);
-    assert!(ended.is_ok(), "the daemon holds the output of its caller");
+    let read = move || output.read_to_end(&mut Vec::new());
+    in_time("the daemon to let go of the output of its caller", read).unwrap();
 }
 
 /// The daemon is a second process there: who starts it has to learn how its start ended.

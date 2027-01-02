@@ -69,7 +69,6 @@ fn objects_instances_and_counters() {
 
 #[test]
 fn clocks_go_with_the_type() {
-    let names = names();
     let kinds = [
         (CounterType::COUNTER, TICKS, TICKS_PER_SECOND),
         (CounterType::TIMER_100NS, TIME_100NS, 10_000_000),
@@ -79,10 +78,7 @@ fn clocks_go_with_the_type() {
     ];
     for (kind, time, frequency) in kinds {
         let bytes = block(&[Object::single(4, words(&[1, 0])).counter(18, kind, 8)]);
-        let block = Block::parse(&bytes).unwrap();
-        let object = block.object(&names, "Memory").unwrap().unwrap();
-        let counter = object.counter(&names, "Bytes").unwrap();
-        let sample = object.row().unwrap().unwrap().sample(&counter).unwrap();
+        let sample = memory_bytes(&bytes).unwrap();
         assert_eq!(
             (sample.time, sample.frequency),
             (time, frequency),
@@ -93,18 +89,13 @@ fn clocks_go_with_the_type() {
 
 #[test]
 fn base_missing_or_not_a_base() {
-    let names = names();
     let fraction = |second: Option<CounterType>| {
         let mut object =
             Object::single(4, words(&[1, 4])).counter(18, CounterType::RAW_FRACTION, 8);
         if let Some(kind) = second {
             object = object.counter(16, kind, 12);
         }
-        let bytes = block(&[object]);
-        let block = Block::parse(&bytes).unwrap();
-        let object = block.object(&names, "Memory").unwrap().unwrap();
-        let counter = object.counter(&names, "Bytes").unwrap();
-        object.row().unwrap().unwrap().sample(&counter).unwrap()
+        memory_bytes(&block(&[object])).unwrap()
     };
     assert_eq!(
         fraction(Some(CounterType::RAW_BASE)).value(None),
@@ -116,7 +107,6 @@ fn base_missing_or_not_a_base() {
 
 #[test]
 fn values_outside_of_the_row_and_types_without_value() {
-    let names = names();
     for (kind, offset) in [
         (CounterType::RAWCOUNT, 0),
         (CounterType::RAWCOUNT, 16),
@@ -130,11 +120,7 @@ fn values_outside_of_the_row_and_types_without_value() {
         (CounterType(0x1234_5678), 8),
     ] {
         let bytes = block(&[Object::single(4, words(&[1, 2])).counter(18, kind, offset)]);
-        let block = Block::parse(&bytes).unwrap();
-        let object = block.object(&names, "Memory").unwrap().unwrap();
-        let counter = object.counter(&names, "Bytes").unwrap();
-        let row = object.row().unwrap().unwrap();
-        assert!(row.sample(&counter).is_none(), "{kind:?} at {offset}");
+        assert!(memory_bytes(&bytes).is_none(), "{kind:?} at {offset}");
     }
 }
 

@@ -6,10 +6,10 @@
 use std::fs;
 use std::io::ErrorKind;
 
+use nd_dbengine::format::TierDir;
 use nd_dbengine::format::journal_v1::Damage;
 use nd_dbengine::format::journal_v2::Rejected;
 use nd_dbengine::format::recovery::{Event, PairError};
-use nd_dbengine::format::{MetricTable, TierDir};
 
 use crate::fixtures::*;
 
@@ -78,10 +78,9 @@ fn a_replayed_journal_is_indexed_as_c_indexes_it() {
 
     // and the same for the newest datafile, once it is a day old
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
-    let mut table = MetricTable::default();
     let mut options = options(0);
     options.now_s = FIRST + 200_000;
-    let state = nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
+    let (state, _) = run_with(&dir, options);
     assert_eq!(state.events, [Event::JournalV2Written(1)]);
     assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
     assert_eq!(state.last_fileno, 2);
@@ -234,7 +233,7 @@ fn page_lists_are_only_checked_on_request() {
 
     let mut checking = options(0);
     checking.journal_integrity_check = true;
-    let state = nd_dbengine::format::recover(&dir, checking, &mut MetricTable::default()).unwrap();
+    let (state, _) = run_with(&dir, checking);
     assert_eq!(
         state.events[0],
         Event::JournalV2Rejected(1, Rejected::Invalid)
@@ -291,16 +290,14 @@ fn only_the_newest_datafile_is_lost() {
 #[test]
 fn a_sample_stamped_a_second_ahead_is_not_ahead() {
     let (_temp, dir) = two();
-    let mut real = MetricTable::default();
-    nd_dbengine::format::recover(&dir, options(0), &mut real).unwrap();
+    let (_, real) = run(&dir, 0);
 
     for (ahead, said) in [(1, false), (2, true)] {
         let mut options = options(0);
         options.now_s = FIRST + 108 - ahead;
 
         let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
-        let mut table = MetricTable::default();
-        let state = nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
+        let (state, table) = run_with(&dir, options);
         assert_eq!(table.0[&plain()].last_time_s, FIRST + 108);
         assert_eq!(state.datafiles[0].open_pages.len(), 8);
         let found = state
@@ -311,8 +308,7 @@ fn a_sample_stamped_a_second_ahead_is_not_ahead() {
 
         // also from a journal v2
         let (_temp, dir) = two();
-        let mut table = MetricTable::default();
-        nd_dbengine::format::recover(&dir, options, &mut table).unwrap();
+        let (_, table) = run_with(&dir, options);
         assert_eq!(table.0[&plain()], real.0[&plain()]);
     }
 }
@@ -324,7 +320,7 @@ fn pages_ahead_of_the_clock_are_indexed_like_the_others() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     let mut behind = options(0);
     behind.now_s = FIRST - 100 * 365 * 86_400;
-    let state = nd_dbengine::format::recover(&dir, behind, &mut MetricTable::default()).unwrap();
+    let (state, _) = run_with(&dir, behind);
     assert_eq!(
         state.events,
         [

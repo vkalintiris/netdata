@@ -188,7 +188,6 @@ fn samples_of_the_counters() {
 #[test]
 fn a_kernel_without_ipv6() {
     let mut host = Host::new();
-    let registry = |host: &Host, text: &str| host.write(PROTOCOLS, text);
     host.write(SNMP, CHANGED);
     host.next();
     // neither the file nor the parameter of the module
@@ -205,10 +204,13 @@ fn a_kernel_without_ipv6() {
         "protocol size sockets\nUDP 1152 0\n",
         "protocol size sockets\nUDP 1152 0\nTCP 2368 1\ntruncated\n",
     ] {
-        registry(&host, inconclusive);
+        host.write(PROTOCOLS, inconclusive);
         assert_eq!(host.next().family, Family::Unknown, "{inconclusive}");
     }
-    registry(&host, "protocol  size sockets\nUDP 1152 0\nTCP 2368 1\n");
+    host.write(
+        PROTOCOLS,
+        "protocol  size sockets\nUDP 1152 0\nTCP 2368 1\n",
+    );
     host.write(SNMP, INITIAL);
     let sample = host.next();
     assert_eq!((sample.family, sample.udp.received), (Family::V4, None));

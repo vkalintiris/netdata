@@ -187,7 +187,7 @@ fn virtual_nodes_belong_to_their_plugin() {
 
 /// The table of rrdhost-unittest.c.
 #[test]
-fn variables_in_labels() {
+fn variables_in_labels_are_replaced_or_have_a_default() {
     let variable = |name: &str| match name {
         "VAR" => Some("value".to_string()),
         "OTHER" => Some("second".to_string()),
@@ -537,13 +537,7 @@ fn collection_ends_for_one_host_and_for_all() {
     let define = |host: &Arc<Host>, id| {
         let spec = ChartSpec { id, ..a_chart() };
         let chart = host.define_chart(&spec, 1000)?;
-        chart.define_dimension(
-            &DimensionSpec {
-                id: "d",
-                ..DimensionSpec::default()
-            },
-            1000,
-        )?;
+        chart.define_dimension(&dimension("d"), 1000)?;
         Ok(chart)
     };
     let of_child = define(&pin, "b").unwrap();

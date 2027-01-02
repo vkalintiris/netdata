@@ -14,6 +14,7 @@ use nd_promql::{
 };
 use nd_promql_store::Samples;
 use nd_storage::Sample as Stored;
+use nd_test::Random;
 use uuid::Uuid;
 
 const GUID: &str = "3d9e1c7a-52b4-4f0d-8a1e-6c2b9f4d7e10";
@@ -21,58 +22,40 @@ const GUID: &str = "3d9e1c7a-52b4-4f0d-8a1e-6c2b9f4d7e10";
 const BATCHES: u64 = 4;
 const CASES: u64 = 250;
 
-/// Choices that are the same in every run of a seed.
-struct Random(nd_test::Random);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(nd_test::Random::new(seed))
-    }
-    fn below(&mut self, limit: u64) -> u64 {
-        self.0.of(0..limit)
-    }
-    fn within(&mut self, a: i64, b: i64) -> i64 {
-        a + self.below((b - a + 1) as u64) as i64
-    }
-    fn one_in(&mut self, n: u64) -> bool {
-        self.0.once_in(n)
-    }
-}
-
 fn pages(r: &mut Random, tier: usize, counter: bool, least: i64) -> Vec<StoredPage> {
     let base = [1u32, 10, 60][tier];
-    let mut cadence = if r.one_in(6) { [2, 5, 30][tier] } else { base };
+    let mut cadence = if r.once_in(6) { [2, 5, 30][tier] } else { base };
     let (mut time, mut out) = (r.within(1, 500), Vec::new());
-    if r.one_in(2) {
+    if r.once_in(2) {
         time = (time / i64::from(base) + 1) * i64::from(base);
     }
     let mut sum: Option<f64> = None;
     let max = [60, 28, 5][tier];
     for _ in 0..r.within(1, [12, 5, 4][tier]) {
-        if r.one_in(8) {
+        if r.once_in(8) {
             cadence = [1u32, 2, 10, 20, 60][r.within(0, 4) as usize];
         }
-        let native = counter && !r.one_in(3);
+        let native = counter && !r.once_in(3);
         let n = r.within(least, max) as usize;
         let mut slots: Vec<StoredSlot> = (0..n)
             .map(|i| {
-                if i > 0 && r.one_in(6) {
+                if i > 0 && r.once_in(6) {
                     return StoredSlot::empty();
                 }
                 let count = if tier == 0 { 1 } else { r.within(1, 4) as u32 };
                 let mut v = r.within(0, 100) as f64;
-                if !native && r.one_in(4) {
+                if !native && r.once_in(4) {
                     v = -v;
                 }
                 StoredSlot {
                     sum: Some(v),
                     count,
-                    reset: native && r.one_in(12),
+                    reset: native && r.once_in(12),
                     bad: false,
                 }
             })
             .collect();
-        if n > 1 && r.one_in(3) {
+        if n > 1 && r.once_in(3) {
             slots[0].reset = false;
         }
         let start = native.then(|| *sum.get_or_insert(0.0));
@@ -94,7 +77,7 @@ fn pages(r: &mut Random, tier: usize, counter: bool, least: i64) -> Vec<StoredPa
             slots,
         });
         time = last
-            + if r.one_in(3) {
+            + if r.once_in(3) {
                 r.within(1, 120)
             } else {
                 i64::from(cadence)
@@ -185,16 +168,16 @@ fn case(seed: u64, real: &Samples, tiers: &[Vec<StoredPage>], id: Uuid, counter:
     let mut r = Random::new(!seed);
     let start = r.within(1, 700);
     let end = r.within(start, 1000);
-    let resolution = r.one_in(3).then(|| Resolution {
+    let resolution = r.once_in(3).then(|| Resolution {
         max_cadence_s: r.within(1, 100) as u32,
         last_ms: r.within(start * 1000, end * 1000),
-        fine_tail: r.one_in(2),
+        fine_tail: r.once_in(2),
     });
     let request = SeriesRequest {
         start_ms: start * 1000,
         end_ms: end * 1000,
         counter,
-        tier: r.one_in(6).then(|| r.below(3) as u32),
+        tier: r.once_in(6).then(|| r.below(3) as u32),
         resolution,
         settled_s: match r.below(3) {
             0 => i64::MIN,
@@ -237,18 +220,18 @@ fn case(seed: u64, real: &Samples, tiers: &[Vec<StoredPage>], id: Uuid, counter:
             let o = CursorOptions {
                 start_ms: s,
                 end_ms: r.within(s, request.end_ms),
-                pin_window: r.one_in(2),
-                absolute: r.one_in(3),
+                pin_window: r.once_in(2),
+                absolute: r.once_in(3),
             };
             (a.cursor(&ga, o), b.cursor(&gb, o), o, s, s - 1, 0i64)
         })
         .collect();
     for call in 0..80 {
-        let at = r.below(cs.len() as u64) as usize;
+        let at = r.below(cs.len());
         let (a, b, o, from, to, ru) = &mut cs[at];
         let what = format!("seed {seed} call {call} cursor {at} {o:?}");
         let mut n = r.within(*from - 2000, *to + 30_000);
-        if r.one_in(2) {
+        if r.once_in(2) {
             n = n / 1000 * 1000
         }
         n = match r.below(12) {
@@ -261,7 +244,7 @@ fn case(seed: u64, real: &Samples, tiers: &[Vec<StoredPage>], id: Uuid, counter:
         let until = n.min(o.end_ms);
         match r.below(8) {
             k @ 0..4 => {
-                let until = if r.one_in(3) {
+                let until = if r.once_in(3) {
                     o.end_ms
                 } else {
                     until.max(*to)
@@ -366,8 +349,8 @@ fn the_engine_answers_as_the_fake_one() {
         for n in 0..CASES {
             let seed = batch * CASES + n + 1;
             let mut r = Random::new(seed);
-            let counter = r.one_in(2);
-            let only = r.below(6) as usize;
+            let counter = r.once_in(2);
+            let only = r.below(6);
             let tiers: Vec<_> = (0..3)
                 .map(|t| {
                     if only == t || only > 2 {

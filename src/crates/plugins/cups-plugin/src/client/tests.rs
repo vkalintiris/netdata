@@ -7,6 +7,8 @@ use std::net::TcpListener;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
+use nd_test::HttpRequest;
+
 use super::*;
 use crate::server::Encryption;
 
@@ -87,22 +89,8 @@ impl System for Fake {
 }
 
 /// Reads one request and returns its headers.
-fn take_request(stream: &mut impl BufRead) -> String {
-    let mut head = String::new();
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if stream.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-            break;
-        }
-        if let Some(value) = line.strip_prefix("Content-Length: ") {
-            length = value.trim().parse().unwrap_or(0);
-        }
-        head.push_str(&line);
-    }
-    let mut body = vec![0; length];
-    stream.read_exact(&mut body).ok();
-    head
+fn take_request(client: &mut impl BufRead) -> String {
+    HttpRequest::read(client).expect("a request").head
 }
 
 fn reply(stream: &mut BufReader<UnixStream>, status: &str, headers: &str, body: &[u8]) {

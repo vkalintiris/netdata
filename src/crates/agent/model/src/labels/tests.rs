@@ -355,7 +355,7 @@ fn json(summary: &LabelSummary, limit: usize) -> String {
 }
 
 #[test]
-fn summaries_and_their_limit() {
+fn a_summary_shows_at_most_so_many_values_of_a_label() {
     let mut first = LabelSummary::default();
     assert!(first.is_empty());
     first.add(&set(&[("a", "1"), ("b", "x"), ("c", "3")]));

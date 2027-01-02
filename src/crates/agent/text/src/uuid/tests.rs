@@ -27,17 +27,13 @@ fn uuids_are_read_and_written_as_c_does() {
 #[test]
 fn the_same_content_gives_the_uuid_of_c() {
     assert_eq!(
-        unparse_lower(&from_hash(lower_bytes())),
+        unparse_lower(&from_hash(b"550e8400-e29b-41d4-a716-446655440000")),
         "95fb7f18-60ff-46a6-86d4-257f1e3ae47f"
     );
     assert_eq!(
         unparse_lower(&from_hash(b"")),
         "7f498d46-24c3-4160-9898-4701d306aa99"
     );
-}
-
-fn lower_bytes() -> &'static [u8] {
-    b"550e8400-e29b-41d4-a716-446655440000"
 }
 
 /// The values are those of `XXH3_64bits()` of the C library.

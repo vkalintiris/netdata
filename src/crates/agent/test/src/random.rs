@@ -27,6 +27,20 @@ impl Random {
         range.start + self.number() % (range.end - range.start)
     }
 
+    /// Less than `end`: an index.
+    pub fn below(&mut self, end: usize) -> usize {
+        self.of(0..end as u64) as usize
+    }
+
+    /// From `first` to `last`, both too.
+    pub fn within(&mut self, first: i64, last: i64) -> i64 {
+        first + self.of(0..(last - first + 1) as u64) as i64
+    }
+
+    pub fn one_of<T: Copy>(&mut self, list: &[T]) -> T {
+        list[self.below(list.len())]
+    }
+
     /// True once in `n` times.
     pub fn once_in(&mut self, n: u64) -> bool {
         self.number().is_multiple_of(n)

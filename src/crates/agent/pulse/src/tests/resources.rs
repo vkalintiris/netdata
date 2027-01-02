@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn memory_and_process() {
+fn the_process_tells_its_memory_threads_files_and_queues() {
     let mut daemon = daemon(false);
     let mut figures = figures();
     figures.dbengine.as_mut().unwrap().engine.hot_bytes = 24_000;

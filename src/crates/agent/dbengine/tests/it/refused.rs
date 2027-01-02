@@ -2,13 +2,13 @@
 //! Permissions, limits, links and `/dev/full`.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use nd_base::now_s;
 use nd_dbengine::EngineConfig;
-use nd_dbengine::format::recovery::{Event, PairError};
+use nd_dbengine::format::recovery::{Event, Options, PairError, Recovered};
 use nd_dbengine::format::{MetricTable, TierDir, recover};
 use nd_test::{ThisTest, this_test};
 
@@ -64,6 +64,15 @@ fn drop_rights(command: &mut std::process::Command) {
     }
 }
 
+/// Recovery in a directory that takes no renames and no new files. The files in it can still be written.
+fn recover_in_closed(dir: &TierDir, options: Options) -> io::Result<Recovered> {
+    let writable = fs::metadata(dir.path()).unwrap().permissions();
+    set_mode(dir.path(), 0o555);
+    let result = recover(dir, options, &mut MetricTable::default());
+    fs::set_permissions(dir.path(), writable).unwrap();
+    result
+}
+
 /// From now on this process cannot write files that are larger, so it must be one of its own.
 fn limit_files(bytes: libc::rlim_t) {
     let limit = libc::rlimit {
@@ -85,28 +94,20 @@ fn files_that_cannot_be_moved_are_not_overwritten() {
         let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
         edit(&dir, DATA, 1, |d| d[0] ^= 1);
         let bad = fs::read(dir.file(DATA, 1)).unwrap();
-        let writable = fs::metadata(dir.path()).unwrap().permissions();
-        set_mode(dir.path(), 0o555);
-        let mut table = MetricTable::default();
-        let result = recover(&dir, options(0), &mut table);
-        fs::set_permissions(dir.path(), writable).unwrap();
+        let result = recover_in_closed(&dir, options(0));
         assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
         assert_eq!(fs::read(dir.file(DATA, 1)).unwrap(), bad);
     });
 }
 
-/// The newest datafile is a day old, so new samples need a new pair. The directory takes no new files.
+/// The newest datafile is a day old, so new samples need a new pair.
 #[test]
 fn a_pair_that_cannot_be_created_is_reported() {
     without_rights(this_test!(), || {
         let (_temp, dir) = tier(&[(1, "gorilla-tier0", false)]);
-        let writable = fs::metadata(dir.path()).unwrap().permissions();
-        set_mode(dir.path(), 0o555);
         let mut options = options(0);
         options.now_s = FIRST + 200_000;
-        let state = recover(&dir, options, &mut MetricTable::default());
-        fs::set_permissions(dir.path(), writable).unwrap();
-        let state = state.unwrap();
+        let state = recover_in_closed(&dir, options).unwrap();
         assert_eq!(
             state.events.last(),
             Some(&Event::PairNotCreated(2, ErrorKind::PermissionDenied))
@@ -115,7 +116,6 @@ fn a_pair_that_cannot_be_created_is_reported() {
     });
 }
 
-/// The directory takes no renames and no new files, but the files in it can still be written.
 #[test]
 fn an_invalid_index_that_cannot_be_moved_is_not_overwritten() {
     without_rights(this_test!(), || {
@@ -125,13 +125,7 @@ fn an_invalid_index_that_cannot_be_moved_is_not_overwritten() {
             edit(&dir, V2, 1, |v| v[at] ^= 1);
             fs::write(dir.path().join("journalfile-1-0000000009.njf"), [1]).unwrap();
             let bad = fs::read(dir.file(V2, 1)).unwrap();
-            let writable = fs::metadata(dir.path()).unwrap().permissions();
-            set_mode(dir.path(), 0o555);
-            let mut table = MetricTable::default();
-            let state = recover(&dir, options(0), &mut table);
-            fs::set_permissions(dir.path(), writable).unwrap();
-            let state = state.unwrap();
-
+            let state = recover_in_closed(&dir, options(0)).unwrap();
             assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), bad);
             assert!(
                 state

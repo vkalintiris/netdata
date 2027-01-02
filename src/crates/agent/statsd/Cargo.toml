@@ -24,9 +24,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 tracing = { workspace = true }
 
 [dev-dependencies]
-nd-memdb = { workspace = true }
-nd-storage = { workspace = true }
-nd-system-info = { workspace = true }
+nd-model-test = { workspace = true }
 nd-test = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

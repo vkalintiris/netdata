@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use super::RAW;
 use super::parent::{Options, Parent, RawChild, query};
-use super::{CHART, RAW};
 use crate::send::tests::child::wall;
 
 /// Many that connected before it say nothing, and it is read all the same. Would each of them have a turn of a second, a few
@@ -21,10 +21,7 @@ fn no_child_waits_for_another() {
         .map(|n| RawChild::accepted(&parent, &Uuid::from_u128(0x3000 + n).to_string()))
         .collect();
     let mut child = RawChild::accepted(&parent, RAW);
-    let now = wall();
-    child.send(CHART);
-    child.send(&format!("CHART_DEFINITION_END {} {now} {now}\n", now - 50));
-    child.expect("REPLAY_CHART");
+    child.define_chart(wall());
     let took = started.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(parent.receivers.connected(), SILENT + 1);
@@ -45,10 +42,7 @@ fn many_children() {
                         let child = RawChild::new(parent, &query(&guid));
                         child.is_accepted().then_some(child)
                     });
-                    let now = wall();
-                    child.send(CHART);
-                    child.send(&format!("CHART_DEFINITION_END {} {now} {now}\n", now - 50));
-                    child.expect("REPLAY_CHART");
+                    child.define_chart(wall());
                     drop(child);
                     let host = parent.host(&guid).unwrap();
                     wait_until("it is gone", || !host.is_online());

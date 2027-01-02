@@ -10,11 +10,9 @@ description = "For the tests of plugins: the daemon's reader, and a bench for ch
 workspace = true
 
 [dependencies]
-nd-base = { workspace = true }
 nd-collect-framework = { workspace = true }
 nd-functions = { workspace = true }
 nd-ingest = { workspace = true }
-nd-memdb = { workspace = true }
 nd-model = { workspace = true }
+nd-model-test = { workspace = true }
 nd-plugin-proto = { workspace = true }
-nd-system-info = { workspace = true }

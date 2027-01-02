@@ -15,11 +15,15 @@ fn exists(pid: Pid) -> bool {
     kill(pid, None).is_ok()
 }
 
+fn spawner() -> Spawner {
+    let log = Arc::new(TracingLog::new(|_| {}));
+    Spawner::new(log, StderrLimits::default()).unwrap()
+}
+
 #[tokio::test]
 async fn a_dead_keeper_is_replaced() {
     let _turn = crate::SPAWNING.lock().await;
-    let log = Arc::new(TracingLog::new(|_| {}));
-    let spawner = Spawner::new(log, StderrLimits::default()).unwrap();
+    let spawner = spawner();
     let first = spawner.guardian().pid().unwrap();
     // ours: the spawner started it a moment ago
     kill(first, Signal::SIGKILL).unwrap();
@@ -40,8 +44,7 @@ async fn a_dead_keeper_is_replaced() {
 #[tokio::test]
 async fn a_child_whose_pipe_cannot_be_registered_is_ended_and_reaped() {
     let _turn = crate::SPAWNING.lock().await;
-    let log = Arc::new(TracingLog::new(|_| {}));
-    let spawner = Spawner::new(log, StderrLimits::default()).unwrap();
+    let spawner = spawner();
     let mut command = Command::new("sleep");
     command.arg("60");
     let mut started = start(&command, spawner.guardian()).unwrap();
@@ -59,8 +62,7 @@ async fn a_child_whose_pipe_cannot_be_registered_is_ended_and_reaped() {
 #[tokio::test]
 async fn a_signal_to_a_child_that_has_just_ended_is_no_error() {
     let _turn = crate::SPAWNING.lock().await;
-    let log = Arc::new(TracingLog::new(|_| {}));
-    let spawner = Spawner::new(log, StderrLimits::default()).unwrap();
+    let spawner = spawner();
     let process = start(&Command::shell("exit 3"), spawner.guardian())
         .unwrap()
         .process;

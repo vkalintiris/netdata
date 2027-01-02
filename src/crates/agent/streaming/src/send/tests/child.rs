@@ -49,11 +49,6 @@ impl Hooks for Daemon {
             sender.host_changed(host);
         }
     }
-    fn host_variable_changed(&self, host: &Host, name: &str, value: f64) {
-        if let Some(sender) = self.0.get() {
-            sender.host_variable_changed(host, name, value);
-        }
-    }
     fn update_stream(
         &self,
         chart: &Arc<Chart>,
@@ -67,7 +62,6 @@ pub struct World {
     pub service: Arc<Functions>,
     pub functions: Arc<HostFunctions>,
     pub news: Mutex<Vec<News>>,
-    pub claim_id: Option<Uuid>,
     /// The next question for the features of a host fails by a bug.
     pub panics: AtomicBool,
 }
@@ -75,7 +69,7 @@ pub struct World {
 impl Environment for World {
     fn agent(&self) -> Agent {
         Agent {
-            claim_id: self.claim_id,
+            claim_id: Some(Uuid::from_u128(77)),
             started: 1000,
             ..Agent::default()
         }
@@ -142,7 +136,6 @@ impl Child {
             functions: service.host(()),
             service,
             news: Mutex::default(),
-            claim_id: Some(Uuid::from_u128(77)),
             panics: AtomicBool::new(false),
         });
         let settings = Settings {

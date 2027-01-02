@@ -1,58 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The hooks with real charts of the model.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use crate::support::{Shared, World, identity};
+use crate::support::{Shared, World};
 use nd_base::{Algorithm, ChartType};
 use nd_contexts::*;
 use nd_model::{
-    Chart, ChartSpec, Dimension, DimensionSpec, Hooks, HostSpec, Hosts,
+    ChartSpec, DimensionSpec, HostSpec, Hosts,
     collect::{Anomalies, Now},
 };
-use nd_model_test::host_spec;
-use uuid::Uuid;
-
-#[derive(Default)]
-struct Subsystems(OnceLock<Catalogue<Chart>>);
-
-impl Hooks for Subsystems {
-    fn known_dimension(&self, chart: &Chart, id: &str) -> Option<Uuid> {
-        model::known_dimension(chart, id)
-    }
-    fn chart_changed(&self, chart: &Arc<Chart>) {
-        model::chart_changed(chart);
-    }
-    fn chart_removed(&self, chart: &Arc<Chart>) {
-        model::chart_removed(chart);
-    }
-    fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
-        model::dimension_changed(chart, dimension);
-    }
-    fn dimension_removed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>, _: bool) {
-        model::dimension_removed(chart, dimension);
-    }
-    fn chart_replicated(&self, chart: &Arc<Chart>) {
-        model::chart_replicated(chart);
-    }
-}
+use nd_model_test::{Contexts, host_spec};
 
 #[test]
 fn charts_of_the_model_reach_their_context() {
     let world = Arc::new(World::default());
-    let hooks = Arc::new(Subsystems::default());
     let backend = Box::new(Shared(world.clone()));
-    let all = hooks
-        .0
-        .get_or_init(|| Catalogue::new(Settings::default(), backend, 1000));
-    let hosts = Hosts::new(nd_model::Settings::default(), hooks.clone());
+    let all = Arc::new(Catalogue::new(Settings::default(), backend, 1000));
+    let hooks = Arc::new(Contexts(all.clone()));
+    let hosts = Hosts::new(nd_model::Settings::default(), hooks);
     let spec = HostSpec {
         tiers: Box::new([]),
         ..host_spec("11111111-1111-1111-1111-111111111111", "here")
     };
     let local = hosts.define_localhost(&spec, 1000).unwrap();
-    let host = all.add_host(local.machine_guid, identity("here"), false);
-    model::attach_host(&local, host.clone());
+    let host = model::host(&local).unwrap();
 
     let chart_spec = |context: &'static str, obsolete| ChartSpec {
         type_id: "a",

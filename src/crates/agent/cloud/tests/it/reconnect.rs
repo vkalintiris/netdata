@@ -136,10 +136,7 @@ async fn cloud_asks_to_disconnect_then_bans() {
     fake.command(id, "DisconnectReq", field_number(1, 1));
     let started = Instant::now();
     daemon.reason("disconnected, due to remote request").await;
-    let bye = decode(
-        "UpdateAgentConnection",
-        &fake.publication("agent-connection").await,
-    );
+    let bye = agent_connection(&mut fake).await;
     assert_ne!(bye["reachable"], true);
     env_request(&mut fake).await;
     assert!(

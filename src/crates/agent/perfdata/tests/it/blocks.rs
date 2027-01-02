@@ -2,7 +2,7 @@
 
 //! Builds data blocks and name tables as Windows lays them out.
 
-use nd_perfdata::{CounterType, Names};
+use nd_perfdata::{Block, CounterType, Names, Sample};
 
 pub const TICKS: i64 = 1_000;
 pub const TICKS_PER_SECOND: i64 = 100;
@@ -196,4 +196,13 @@ pub fn names() -> Names {
 
 pub fn words(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// What the reader makes of the counter "Bytes" of "Memory", an object without instances.
+pub fn memory_bytes(block: &[u8]) -> Option<Sample> {
+    let names = names();
+    let block = Block::parse(block).unwrap();
+    let object = block.object(&names, "Memory").unwrap().unwrap();
+    let counter = object.counter(&names, "Bytes").unwrap();
+    object.row().unwrap().unwrap().sample(&counter)
 }

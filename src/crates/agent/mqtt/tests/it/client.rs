@@ -174,9 +174,7 @@ async fn an_answered_ping_is_told_and_the_next_one_follows() {
         let client = Client::new(ClientConfig::default());
         let mut params = params(&server);
         params.keepalive = 1;
-        let (connection, (mut broker, _)) =
-            tokio::join!(connect(&client, &params), Broker::session(&server));
-        let mut connection = connection.unwrap();
+        let (mut connection, mut broker) = open_with(&client, &server, &params).await;
         let server_side = async {
             assert_eq!(broker.packet().await, b"\xc0\x00");
             broker.send(b"\xd0\x00").await;
@@ -201,9 +199,7 @@ async fn a_goodbye_still_goes_out_after_a_ping_without_an_answer() {
         });
         let mut params = params(&server);
         params.keepalive = 1;
-        let (connection, (mut broker, _)) =
-            tokio::join!(connect(&client, &params), Broker::session(&server));
-        let mut connection = connection.unwrap();
+        let (mut connection, mut broker) = open_with(&client, &server, &params).await;
 
         let (ping, event) = tokio::join!(broker.packet(), connection.next_event());
         assert_eq!(ping, b"\xc0\x00");
@@ -247,9 +243,7 @@ async fn a_server_that_disconnects_and_does_not_close_times_out() {
         });
         let mut params = params(&server);
         params.keepalive = 1;
-        let (connection, (mut broker, _)) =
-            tokio::join!(connect(&client, &params), Broker::session(&server));
-        let mut connection = connection.unwrap();
+        let (mut connection, mut broker) = open_with(&client, &server, &params).await;
         broker.send(b"\xe0\x00").await;
         assert_eq!(
             connection.next_event().await,
@@ -324,25 +318,24 @@ async fn a_newer_connection_replaces_the_older() {
     within(async {
         let server = Server::start().await;
         let client = Client::new(ClientConfig::default());
-        let (mut old, _old_broker) = open(&client, &server).await;
+        let (mut first, _first_broker) = open(&client, &server).await;
         client.set_topic_alias("t");
         client.publish("t", "1").unwrap();
-        let (new, _broker) = open(&client, &server).await;
-        let (older, _older_broker) = open(&client, &server).await;
-        let (newest, _newest_broker) = open(&client, &server).await;
+        let (second, _second_broker) = open(&client, &server).await;
+        let (third, _third_broker) = open(&client, &server).await;
+        let (last, _last_broker) = open(&client, &server).await;
         // saying goodbye on a replaced connection does not touch the current one
-        older.disconnect(Duration::from_secs(1)).await;
+        third.disconnect(Duration::from_secs(1)).await;
         assert!(client.is_connected());
-        drop(new);
-        let new = newest;
+        drop(second);
         assert!(matches!(
-            old.next_event().await,
+            first.next_event().await,
             Err(SessionError::Dropped(_))
         ));
-        drop(old);
+        drop(first);
         assert!(client.is_connected());
         assert_eq!(client.stats().packets_waiting_puback, 0);
-        drop(new);
+        drop(last);
         assert!(!client.is_connected());
     })
     .await;

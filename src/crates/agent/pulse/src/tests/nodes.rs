@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn states_of_nodes() {
+fn a_child_is_counted_in_the_state_it_is_in() {
     let mut daemon = daemon(true);
     let permanent = "netdata.netdata.streaming_inbound_permanent";
     let state = format!("netdata.streaming.in.state.{CHILD}");
@@ -15,8 +15,7 @@ fn states_of_nodes() {
             replicates: true,
             replicating: Replicating { now, started },
         }),
-        bytes: 1000,
-        refused: Refused::default(),
+        ..running()
     };
 
     daemon.collect(0, &Figures::default(), Some(&session(0, 0)));
@@ -41,7 +40,7 @@ fn states_of_nodes() {
     let gone = Fake {
         session: None,
         bytes: 1500,
-        refused: Refused::default(),
+        ..running()
     };
     daemon.collect(6, &Figures::default(), Some(&gone));
     assert_eq!(daemon.value(permanent, "stale disconnected"), 1);
@@ -88,7 +87,7 @@ fn a_child_that_is_removed_loses_its_charts() {
 }
 
 #[test]
-fn events_by_reason() {
+fn ends_and_refusals_of_connections_are_counted_by_reason() {
     let mut daemon = daemon(true);
     attach(&daemon.hosts);
     daemon.collect(0, &Figures::default(), Some(&running()));

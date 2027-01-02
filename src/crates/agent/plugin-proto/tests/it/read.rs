@@ -567,8 +567,7 @@ fn lines_are_cut_at_newlines_across_chunks() {
 
 #[test]
 fn garbage_never_panics() {
-    let mut numbers = nd_test::Random::new(1);
-    let mut random = move |n: usize| numbers.of(0..n as u64) as usize;
+    let mut random = nd_test::Random::new(1);
     let tokens: &[&[u8]] = &[
         b"BEGIN2",
         b"SET2",
@@ -623,9 +622,9 @@ fn garbage_never_panics() {
     let mut parent = ParentParser::new();
     for _ in 0..200_000 {
         let mut line = Vec::new();
-        for _ in 0..random(24) {
-            line.extend_from_slice(tokens[random(tokens.len())]);
-            if random(2) == 0 {
+        for _ in 0..random.below(24) {
+            line.extend_from_slice(random.one_of(tokens));
+            if random.below(2) == 0 {
                 line.push(b' ');
             }
         }

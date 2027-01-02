@@ -16,16 +16,21 @@ use nd_test::Running;
 use crate::client::{connect, exchange, get, read_response, split, status};
 use crate::site::{start, tls_client};
 
-#[test]
-fn a_second_server_on_the_port_fails() {
-    let server = start(|_| {});
+/// A server that wants `address`, where one listens, is told why it does not get it.
+fn assert_taken(address: SocketAddr) {
     let config = Config {
-        bind_to: server.tcp.to_string(),
+        bind_to: address.to_string(),
         ..Config::default()
     };
     let handler = Arc::new(|_: &Request, _: &mut Response| {});
     let error = Server::bind(config, handler).err().unwrap().to_string();
     assert!(error.contains("Is Netdata already running?"), "{error}");
+}
+
+#[test]
+fn a_second_server_on_the_port_fails() {
+    let server = start(|_| {});
+    assert_taken(server.tcp);
 }
 
 /// The daemon of [`restarts_under_load`], a program of its own: it serves until its input ends.
@@ -100,13 +105,7 @@ fn restarts_under_load() {
     for round in 0..100 {
         assert_eq!(status(&get(address, "/api/v1/x").0), 200, "{round}");
         if round % 25 == 0 {
-            let config = Config {
-                bind_to: address.to_string(),
-                ..Config::default()
-            };
-            let handler = Arc::new(|_: &Request, _: &mut Response| {});
-            let error = Server::bind(config, handler).err().unwrap().to_string();
-            assert!(error.contains("Is Netdata already running?"), "{error}");
+            assert_taken(address);
         }
         if round % 2 == 0 {
             child.kill().unwrap();

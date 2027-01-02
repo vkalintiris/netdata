@@ -2,9 +2,11 @@
 
 //! The program as the daemon runs it: variables, arguments, what it prints and how it ends.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
+
+use nd_test::HttpRequest;
 
 const PRINTERS: &[u8] = include_bytes!("fixtures/printers.ipp");
 const JOBS: &[u8] = include_bytes!("fixtures/jobs.ipp");
@@ -31,21 +33,7 @@ fn answer(stream: &mut BufReader<UnixStream>, body: &[u8]) -> bool {
 
 /// Reads a request and answers it with `reply`.
 fn reply_to(stream: &mut BufReader<UnixStream>, reply: &str) -> bool {
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if stream.read_line(&mut line).unwrap_or(0) == 0 {
-            return false;
-        }
-        if line == "\r\n" {
-            break;
-        }
-        if let Some(value) = line.strip_prefix("Content-Length: ") {
-            length = value.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut request = vec![0; length];
-    stream.read_exact(&mut request).is_ok() && stream.get_mut().write_all(reply.as_bytes()).is_ok()
+    HttpRequest::read(stream).is_some() && stream.get_mut().write_all(reply.as_bytes()).is_ok()
 }
 
 #[test]
@@ -61,8 +49,7 @@ fn collects_then_fails_without_disabling_when_the_server_goes() {
     });
 
     let output = program(path.to_str().expect("path"))
-        .spawn()
-        .and_then(|child| child.wait_with_output())
+        .output()
         .expect("the program runs");
     server.join().expect("server");
 
@@ -81,8 +68,7 @@ fn collects_then_fails_without_disabling_when_the_server_goes() {
 #[test]
 fn without_a_server_it_ends_with_status_one() {
     let output = program("/nonexistent/cups.sock")
-        .spawn()
-        .and_then(|child| child.wait_with_output())
+        .output()
         .expect("the program runs");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
@@ -105,8 +91,7 @@ fn refused_jobs_leave_the_printers() {
     });
 
     let output = program(path.to_str().expect("path"))
-        .spawn()
-        .and_then(|child| child.wait_with_output())
+        .output()
         .expect("the program runs");
     server.join().expect("server");
 

@@ -7,7 +7,6 @@ use nd_perfdata::{Block, CounterType as Type, Sample};
 
 /// A reading of `kind`, made by the reader from a block and then given the numbers of the case.
 fn sample(kind: Type, value: u64, base: Option<u64>, time: i64) -> Sample {
-    let names = names();
     // The base type that goes with the kind decides the width of the base.
     let base_type = match kind {
         Type::LARGE_RAW_FRACTION
@@ -19,10 +18,7 @@ fn sample(kind: Type, value: u64, base: Option<u64>, time: i64) -> Sample {
     let bytes = block(&[Object::single(4, vec![0; 24])
         .counter(18, kind, 8)
         .counter(16, base_type, 16)]);
-    let block = Block::parse(&bytes).unwrap();
-    let object = block.object(&names, "Memory").unwrap().unwrap();
-    let counter = object.counter(&names, "Bytes").unwrap();
-    let mut sample = object.row().unwrap().unwrap().sample(&counter).unwrap();
+    let mut sample = memory_bytes(&bytes).unwrap();
     sample.value = value;
     sample.base = base;
     sample.time = time;
@@ -174,14 +170,11 @@ fn averages_and_their_base() {
 #[test]
 fn elapsed_time() {
     // The object's clock: 7000 ticks, 1000 in a second.
-    let names = names();
     let bytes = block(
         &[Object::single(4, 2_000u64.to_le_bytes().to_vec()).counter(18, Type::ELAPSED_TIME, 8)],
     );
     let block = Block::parse(&bytes).unwrap();
-    let object = block.object(&names, "Memory").unwrap().unwrap();
-    let counter = object.counter(&names, "Bytes").unwrap();
-    let mut up = object.row().unwrap().unwrap().sample(&counter).unwrap();
+    let mut up = memory_bytes(&bytes).unwrap();
     assert_eq!(up.value(None), Some(5.0));
     let wall = up.on_wall_clock(block.clocks());
     assert_eq!(wall.value(None), Some((TIME_100NS - 2_000) as f64 / 1e7));
@@ -193,7 +186,6 @@ fn elapsed_time() {
 
 #[test]
 fn an_average_timer_of_8_bytes() {
-    let names = names();
     // Its counter block has the time in 8 bytes, though the type says 4, and then the operations.
     let read = |time: u64, operations: u32| {
         let mut values = time.to_le_bytes().to_vec();
@@ -201,11 +193,7 @@ fn an_average_timer_of_8_bytes() {
         let object = Object::single(4, values)
             .sized_counter(18, Type::AVERAGE_TIMER, 8, 8)
             .counter(16, Type::AVERAGE_BASE, 16);
-        let bytes = block(&[object]);
-        let block = Block::parse(&bytes).unwrap();
-        let object = block.object(&names, "Memory").unwrap().unwrap();
-        let counter = object.counter(&names, "Bytes").unwrap();
-        object.row().unwrap().unwrap().sample(&counter).unwrap()
+        memory_bytes(&block(&[object])).unwrap()
     };
     // More ticks than half of 32 bits between two readings.
     let (before, now) = (read(1 << 33, 10), read((1 << 33) + 3_000_000_000, 40));

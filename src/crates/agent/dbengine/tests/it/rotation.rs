@@ -8,9 +8,7 @@ use std::thread;
 use nd_base::{lock, now_s};
 use nd_dbengine::{Engine, EngineConfig, TierConfig};
 use nd_storage::Tier;
-use nd_test::wait_until;
-
-use nd_test::in_time;
+use nd_test::{in_time, wait_until};
 
 use crate::support::*;
 

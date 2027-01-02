@@ -139,7 +139,7 @@ fn signed_parsing_wraps() {
 }
 
 #[test]
-fn str2ndd_quirks() {
+fn str2ndd_and_strtod_differ_where_those_of_c_do() {
     // (input, str2ndd value and end, strtod value and end)
     let cases: &[(&str, f64, usize, f64, usize)] = &[
         ("1.5", 1.5, 3, 1.5, 3),

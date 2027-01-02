@@ -64,7 +64,7 @@ fn a_chart_with_a_long_id_collects() {
             &format!("{define}{collect}{collect}{again}{collect}"),
         )
         .unwrap();
-        let chart = daemon.hosts.localhost().unwrap().chart_by_id(&id).unwrap();
+        let chart = daemon.localhost.chart_by_id(&id).unwrap();
         assert!(chart.id.len() < 1200);
         assert!(chart.flags().contains(ChartFlags::HIDDEN));
     }

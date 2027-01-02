@@ -133,15 +133,15 @@ fn unified_cgroup(id: &str) -> Vec<(String, String)> {
     .collect()
 }
 
-fn fixture(unified: bool, cgroups: &[&str]) -> Fixture {
+fn fixture(cgroups: &[&str]) -> Fixture {
     let files: Vec<_> = cgroups.iter().flat_map(|id| unified_cgroup(id)).collect();
     let files: Vec<_> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
-    Fixture::new(unified, &files)
+    Fixture::new(true, &files)
 }
 
 #[test]
 fn a_container_of_the_unified_hierarchy() {
-    let mut f = fixture(true, &["docker/web"]);
+    let mut f = fixture(&["docker/web"]);
     // the share of the limit needs the variable first, and then a value to compare with
     f.collect();
     f.collect();
@@ -170,7 +170,7 @@ fn a_container_of_the_unified_hierarchy() {
 
 #[test]
 fn a_service_has_its_memory_and_no_limits() {
-    let mut f = fixture(true, &["system.slice/ssh.service"]);
+    let mut f = fixture(&["system.slice/ssh.service"]);
     f.collect();
     let memory = f.chart("ssh", "mem_usage").unwrap();
     assert_eq!(memory.context, "systemd.service.memory.usage");
@@ -180,7 +180,7 @@ fn a_service_has_its_memory_and_no_limits() {
 
 #[test]
 fn a_cgroup_that_is_gone_takes_its_charts_and_its_row() {
-    let mut f = fixture(true, &["docker/web", "docker/db"]);
+    let mut f = fixture(&["docker/web", "docker/db"]);
     f.collect();
     assert_eq!(f.rows(), 2);
     f.remove("docker/db");
@@ -194,32 +194,31 @@ fn a_cgroup_that_is_gone_takes_its_charts_and_its_row() {
 #[test]
 fn a_service_that_restarts_keeps_its_charts() {
     let id = "system.slice/ssh.service";
-    let mut f = fixture(true, &[id]);
+    let mut f = fixture(&[id]);
     f.collect();
-    let cgroups = f.setup.clone();
-    let cgroups = &cgroups.shared.cgroups;
-    let instance =
-        |of: &crate::modules::linux::cgroups::Registry| of.snapshot().cgroups[0].instance;
-    let before = instance(cgroups);
+    let setup = f.setup.clone();
+    let registry = &setup.shared.cgroups;
+    let instance = || registry.snapshot().cgroups[0].instance;
+    let before = instance();
     // the update falls into the moment without a cgroup: a scan now would forget the service
     f.remove(id);
     f.collect();
-    assert!(!cgroups.take_read_error());
+    assert!(!registry.take_read_error());
     for (path, text) in unified_cgroup(id) {
         f.write(&path, &text);
     }
     f.collect();
-    assert!(cgroups.take_read_error());
+    assert!(registry.take_read_error());
     f.discovery.scan();
     f.collect();
-    assert_eq!(instance(cgroups), before);
+    assert_eq!(instance(), before);
     assert_eq!(f.values("ssh", "pids_current"), all(&[7]));
-    assert!(!cgroups.take_read_error());
+    assert!(!registry.take_read_error());
 }
 
 #[test]
 fn without_a_limit_the_host_is_the_limit_and_without_the_file_there_is_none() {
-    let mut f = fixture(true, &["docker/web"]);
+    let mut f = fixture(&["docker/web"]);
     f.write("docker/web/memory.max", "max\n");
     f.collect();
     f.collect();
@@ -233,7 +232,7 @@ fn without_a_limit_the_host_is_the_limit_and_without_the_file_there_is_none() {
 
 #[test]
 fn files_that_are_missing_or_damaged_leave_the_rest() {
-    let mut f = fixture(true, &["docker/web"]);
+    let mut f = fixture(&["docker/web"]);
     f.remove("docker/web/io.stat");
     f.write("docker/web/memory.current", "abc\n");
     f.write("docker/web/pids.current", "\n");

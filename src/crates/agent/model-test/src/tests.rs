@@ -86,7 +86,7 @@ fn a_world_takes_hooks_of_the_test() {
             self.0.host_data(host)
         }
     }
-    let world = World::with(NOW, |contexts| Arc::new(Mine(contexts)));
+    let world = World::with(NOW, |_, contexts| Arc::new(Mine(contexts)));
     let local = world
         .hosts
         .define_localhost(&host_spec(LOCAL, "here"), NOW)

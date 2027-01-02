@@ -96,33 +96,21 @@ pub struct Answer {
     pub body: String,
 }
 
-fn refused(error: ApiError) -> Answer {
-    let mut response = Response::default();
-    error.write(&mut response);
-    Answer {
-        status: response.code,
-        content_type: response.content_type.header_value().to_string(),
-        body: String::from_utf8_lossy(&response.body).into_owned(),
-    }
-}
-
 /// What a request answers, without the router.
 pub fn operate<O: Operation>(
     operation: &O,
     caller: &Caller<'_>,
     request: Result<O::Request, ApiError>,
 ) -> Answer {
+    let mut response = Response::default();
     match request.and_then(|request| operation.run(caller, &request)) {
-        Ok(reply) => {
-            let mut response = Response::default();
-            reply.write(&mut response);
-            Answer {
-                status: response.code,
-                content_type: response.content_type.header_value().to_string(),
-                body: String::from_utf8_lossy(&response.body).into_owned(),
-            }
-        }
-        Err(error) => refused(error),
+        Ok(reply) => reply.write(&mut response),
+        Err(error) => error.write(&mut response),
+    }
+    Answer {
+        status: response.code,
+        content_type: response.content_type.header_value().to_string(),
+        body: String::from_utf8_lossy(&response.body).into_owned(),
     }
 }
 

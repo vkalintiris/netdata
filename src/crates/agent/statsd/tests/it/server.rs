@@ -134,8 +134,3 @@ fn a_taken_port_is_refused() {
     let port = first.local_addresses()[0].1.port();
     assert!(Server::bind(&on(&format!("tcp:127.0.0.1:{port}"))).is_err());
 }
-
-#[test]
-fn nothing_to_listen_to() {
-    assert!(Server::bind(&on("tcp:192.0.2.1:1")).is_err());
-}

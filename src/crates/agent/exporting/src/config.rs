@@ -464,16 +464,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn section(name: &str, options: &[(&str, &str)]) -> Section {
-        Section {
-            name: name.to_string(),
-            options: options
-                .iter()
-                .map(|(n, v)| (n.to_string(), v.to_string()))
-                .collect(),
-        }
-    }
+    use crate::tests::section;
 
     #[test]
     fn the_file_of_the_user_comes_before_the_stock_one() {

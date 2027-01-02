@@ -110,9 +110,10 @@ fn every_command_of_prometheus_answers_a_get_and_a_form() {
 #[test]
 fn a_prometheus_query_stops_for_a_client_that_left() {
     let (_fake, api) = promql();
-    // work of many seconds: the client is looked for while it runs, not within the first moments
+    // work of many seconds, as no shortcut is known for a quantile: the client is looked for while it runs, not within
+    // the first moments
     let req = anonymous(
-        "/api/v1/query_range?query=max_over_time(vector(1)[6h:1s])&start=1&end=10000&step=1",
+        "/api/v1/query_range?query=quantile_over_time(0.5,vector(1)[6h:1s])&start=1&end=10000&step=1",
     );
     let gone = || true;
     let control = Control {

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use nd_api::Control;
-use nd_base::{ChartType, DbMode, Seconds};
+use nd_base::{ChartType, Seconds};
 use nd_cloud::proto::to_json;
 use nd_cloud::{ClaimRequest, Cloud, Config, Roots};
 use nd_cloud_nodes::{Contexts, Daemon, Joined, Nodes, Queries, Serve, Settings};
@@ -19,6 +19,7 @@ use nd_metadata::Write;
 use nd_model::{
     Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec, Hosts, Labels,
 };
+use nd_model_test::host_spec;
 use nd_test::{wait_until, wait_until_async};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -189,21 +190,8 @@ async fn world() -> World {
     );
     hosts.connect(Arc::new(Subsystems(nodes.clone()))).unwrap();
     let spec = HostSpec {
-        machine_guid: GUID,
-        hostname: "here",
-        registry_hostname: "",
-        os: "linux",
-        timezone: "UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
-        program_version: "v2",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::default(),
-        mode: DbMode::Ram,
-        history: 3600,
         tiers: Box::new([]),
+        ..host_spec(GUID, "here")
     };
     let local = hosts.define_localhost(&spec, 1000).unwrap();
     let backend = Box::new(Database(nodes.clone()));

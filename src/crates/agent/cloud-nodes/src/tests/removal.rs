@@ -5,6 +5,13 @@ use nd_model::HostError;
 
 use super::*;
 
+/// The child leaves, and Cloud has heard of it.
+fn goes_away(world: &World, child: &Arc<Host>) {
+    world.leave(child, 0);
+    world.pass_time(60_000);
+    world.take();
+}
+
 #[test]
 fn a_removed_node_is_forgotten_there_and_here() {
     let gone = |number| Sent::State {
@@ -60,9 +67,7 @@ fn a_node_cannot_be_removed_while_its_new_id_is_stored() {
     let world = World::known(claim(1));
     let child = world.known_child(2);
     child.node_id.store(None);
-    world.leave(&child, 0);
-    world.pass_time(60_000);
-    world.take();
+    goes_away(&world, &child);
 
     let refused = Arc::new(Mutex::new(None));
     let (hosts, host, told) = (world.hosts.clone(), child.clone(), refused.clone());
@@ -85,9 +90,7 @@ fn an_id_that_comes_during_the_removal_is_dropped() {
     let world = World::known(claim(1));
     let child = world.known_child(2);
     child.node_id.store(None);
-    world.leave(&child, 0);
-    world.pass_time(60_000);
-    world.take();
+    goes_away(&world, &child);
     world.daemon.writes.lock().clear();
 
     let (nodes, guid) = (world.nodes.clone(), child.machine_guid);
@@ -108,9 +111,7 @@ fn an_id_that_comes_during_the_removal_is_dropped() {
 fn a_node_that_is_being_removed_is_not_introduced_again() {
     let world = World::known(claim(1));
     let child = world.known_child(2);
-    world.leave(&child, 0);
-    world.pass_time(60_000);
-    world.take();
+    goes_away(&world, &child);
 
     let (nodes, millis, host) = (world.nodes.clone(), world.millis.clone(), child.clone());
     *world.hooks.during_removal.lock() = Some(Box::new(move || {

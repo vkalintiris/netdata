@@ -1,65 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a chart of a collector becomes in the data model.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
-use nd_base::{Algorithm, ChartType, DbMode};
-use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{ChartFlags, DimensionFlags, HostSpec, HostTier, Hosts, Settings};
-use nd_storage::Priority;
-use nd_system_info::SystemInfo;
+use nd_base::{Algorithm, ChartType};
+use nd_model::{ChartFlags, DimensionFlags, Hosts};
+use nd_model_test::{clock, localhost, values};
 
 use super::*;
 
 /// A whole second: the point that ends at a second is then exactly the sample of that second.
 const T0: Seconds = 1_700_000_000;
 
-fn localhost() -> (Arc<Hosts>, Arc<Host>) {
-    let hosts = Hosts::new(Settings::default(), Arc::new(()));
-    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
-    let spec = HostSpec {
-        machine_guid: "11111111-1111-1111-1111-111111111111",
-        hostname: "here",
-        registry_hostname: "",
-        os: "linux",
-        timezone: "UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
-        program_version: "v2",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::new(SystemInfo::default()),
-        mode: DbMode::Alloc,
-        history: 3600,
-        tiers: Box::new([HostTier {
-            engine,
-            grouping: 1,
-        }]),
-    };
-    let host = hosts.define_localhost(&spec, T0).unwrap();
-    (hosts, host)
-}
-
 /// A sink whose clock is at the second that the test says.
 struct Fixture {
     hosts: Arc<Hosts>,
     host: Arc<Host>,
     sink: HostSink,
-    second: Arc<AtomicU64>,
+    second: Arc<AtomicI64>,
 }
 
 fn fixture() -> Fixture {
-    let (hosts, host) = localhost();
-    let second = Arc::new(AtomicU64::new(T0.cast_unsigned()));
-    let clock = second.clone();
-    let sink = HostSink::with_clock(host.clone(), move || {
-        let second = clock.load(Relaxed);
-        Now {
-            wall: second * 1_000_000,
-            since_boot: second.cast_signed(),
-        }
-    });
+    let (hosts, host) = localhost(T0);
+    let second = Arc::new(AtomicI64::new(T0));
+    let now = second.clone();
+    let sink = HostSink::with_clock(host.clone(), move || clock(now.load(Relaxed)));
     Fixture {
         hosts,
         host,
@@ -70,7 +35,7 @@ fn fixture() -> Fixture {
 
 impl Fixture {
     fn at(&self, offset: Seconds) {
-        self.second.store((T0 + offset).cast_unsigned(), Relaxed);
+        self.second.store(T0 + offset, Relaxed);
     }
     fn chart(&self, id: &str) -> Arc<Chart> {
         self.host.chart_by_id(id).unwrap()
@@ -78,15 +43,10 @@ impl Fixture {
     /// The points of tier 0 after `T0` up to `T0 + until`; NaN is a gap.
     fn points(&self, chart: &str, dimension: &str, until: Seconds) -> Vec<(Seconds, f64)> {
         let dimension = self.chart(chart).dimension(dimension).unwrap();
-        let metric = &dimension.metrics[0];
-        let mut cursor = metric.query(T0 + 1, T0 + until, Priority::Synchronous);
-        let mut points = Vec::new();
-        while let Some(point) = cursor.next() {
-            if point.end_time > T0 && point.end_time <= T0 + until {
-                points.push((point.end_time - T0, point.sum));
-            }
-        }
-        points
+        values(&*dimension.metrics[0], T0 + 1, T0 + until)
+            .into_iter()
+            .map(|(at, value)| (at - T0, value.unwrap_or(NAN)))
+            .collect()
     }
 }
 

@@ -3,14 +3,13 @@
 
 use std::sync::Arc;
 
-use nd_base::{Algorithm, DbMode, Seconds};
-use nd_memdb::{MemTier, MemoryMode};
+use nd_base::{Algorithm, Seconds};
 use nd_storage::Tier;
 
-use super::{START, at, sample};
+use super::{START, at, host_in_memory, sample};
 use crate::{
     collect::{Anomalies, Refused, UnknownDimension},
-    testing::{LOCAL, host_spec, settings},
+    testing::{a_chart, settings},
     *,
 };
 
@@ -29,29 +28,11 @@ fn has_points(dimension: &Dimension, wanted: &[(Seconds, Option<f64>)]) {
 
 #[test]
 fn a_chart_serves_what_it_was_sent_until_it_is_removed() {
-    let hosts = Hosts::new(settings(), Arc::new(()));
-    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
-    let host = hosts
-        .define_localhost(
-            &HostSpec {
-                mode: DbMode::Alloc,
-                history: 100,
-                tiers: [HostTier {
-                    engine: engine.clone(),
-                    grouping: 1,
-                }]
-                .into(),
-                ..host_spec(LOCAL, "here", &[])
-            },
-            START,
-        )
-        .unwrap();
+    let (hosts, host, engine) = host_in_memory();
     let world = |now| {
         let spec = ChartSpec {
-            type_id: "a",
-            id: "b",
             update_every: 1,
-            ..ChartSpec::default()
+            ..a_chart()
         };
         let chart = host.define_chart(&spec, now).unwrap();
         let dimension = |id| {

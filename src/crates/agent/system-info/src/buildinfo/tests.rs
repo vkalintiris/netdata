@@ -130,12 +130,11 @@ fn values_come_from_the_build_the_system_and_the_runtime() {
         "{console}"
     );
     for line in [
-        "tiering (multiple dbs with different metrics resolution) ___ : YES (5)",
+        "Tiering (multiple dbs with different metrics resolution) ___ : YES (5)",
         "Profile ____________________________________________________ : parent",
         "apps (monitor processes) ___________________________________ : YES",
     ] {
-        let line = line.replacen('t', "T", usize::from(line.starts_with("tiering")));
-        assert!(console.contains(&line), "{line}\n{console}");
+        assert!(console.contains(line), "{line}\n{console}");
     }
 
     let features = info.features();

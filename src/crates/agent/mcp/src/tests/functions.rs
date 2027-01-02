@@ -83,13 +83,7 @@ fn answers_and_calls_are_those_of_c() {
 }
 
 fn run(world: &World, client: &Client, arguments: Value) -> Value {
-    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "execute_function", "arguments": arguments}});
-    let answer = world
-        .server
-        .message(client, message.to_string().as_bytes(), &Hooks::default())
-        .unwrap();
-    serde_json::from_str(&answer).unwrap()
+    world.call(client, "execute_function", arguments)
 }
 
 #[test]

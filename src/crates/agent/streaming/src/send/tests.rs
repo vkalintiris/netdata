@@ -10,6 +10,8 @@ mod parent;
 mod storms;
 mod tls;
 
+pub use self::parent::info;
+
 use std::{sync::Arc, time::Duration};
 
 use nd_base::Seconds;

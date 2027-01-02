@@ -10,7 +10,6 @@ mod describe;
 mod endpoints;
 pub(crate) mod memory;
 mod query;
-pub(crate) mod random;
 mod request;
 mod selection;
 

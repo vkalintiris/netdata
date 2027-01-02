@@ -151,14 +151,8 @@ fn alerts_are_counted_for_the_selected_instances_alone() {
     let base = "/api/v2/data?scope_contexts=test.ctx&after=-240&points=4";
     // of the two instances, and of the node and the context, in this order
     let counted = |filter: &str| {
-        let auth = Default::default();
-        let url = format!("{base}{filter}");
-        let (caller, url) = world.caller(&url, DB_LAST, &auth);
-        let (_, query) = url.split_once('?').unwrap();
-        let request = DataRequest::parse(caller.version, &Params::new(query), 1).unwrap();
-        let reply = Data(world.data.clone()).run(&caller, &request).unwrap();
         let mut response = Response::default();
-        reply.write(&mut response);
+        reply(&world, &format!("{base}{filter}")).write(&mut response);
         let body: Value = serde_json::from_slice(&response.body).unwrap();
         let summary = &body["summary"];
         let of = |list: &str, i: usize| summary[list][i]["al"]["wr"].as_u64().unwrap_or(0);

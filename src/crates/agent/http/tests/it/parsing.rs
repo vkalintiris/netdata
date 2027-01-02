@@ -121,14 +121,10 @@ fn split_malformed_requests() {
 
     let post = b"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nHost : h\r\n\r\ntest";
     let headers = post.len() - 4;
-    let mut reader = RequestReader::default();
-    let mut req = Request::default();
-    reader.push(&post[..headers - 3]);
-    assert_eq!(reader.validate(&mut req, &rules()), Validation::Incomplete);
-    reader.push(&post[headers - 3..headers]);
+    let (a, b, _) = two_parts(&post[..headers], headers - 3);
     assert_eq!(
-        reader.validate(&mut req, &rules()),
-        Validation::MalformedHeader
+        (a, b),
+        (Validation::Incomplete, Validation::MalformedHeader)
     );
 }
 

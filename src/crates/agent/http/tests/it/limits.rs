@@ -13,7 +13,7 @@ use nd_http::{
 };
 use nd_test::wait_until;
 
-use crate::client::connect;
+use crate::client::{connect, read_response};
 
 const MIB: usize = 1024 * 1024;
 
@@ -243,6 +243,17 @@ impl Fixture {
         let users = format!("X-Forwarded-For: 198.51.100.7, {address}");
         write!(stream, "GET {path} HTTP/1.1\r\n{users}\r\n\r\n").unwrap();
         stream
+    }
+
+    /// A connection that has become a WebSocket.
+    fn websocket(&self) -> TcpStream {
+        let mut ws = connect(self.address);
+        let handshake = "GET /echo HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                         Sec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        ws.write_all(handshake.as_bytes()).unwrap();
+        let (header, _) = read_response(&mut ws);
+        assert!(header.starts_with("HTTP/1.1 101"), "{header}");
+        ws
     }
 
     fn get(&self, path: &str) -> String {
@@ -553,13 +564,8 @@ fn clients_and_bytes_are_counted() {
 fn a_websocket_keeps_its_place_among_the_connections() {
     // one listener, one connection
     let server = start_with(Limits::default(), |config| config.max_sockets = 2);
-    let mut ws = TcpStream::connect(server.address).unwrap();
-    let handshake = "GET /echo HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-                     Sec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    ws.write_all(handshake.as_bytes()).unwrap();
+    let ws = server.websocket();
     let mut answer = [0; 12];
-    ws.read_exact(&mut answer).unwrap();
-    assert_eq!(&answer, b"HTTP/1.1 101");
     let mut next = server.ask("/me");
     // an answer may not be seen in this time, but without a fault there is none
     let short = Some(Duration::from_millis(200));
@@ -573,16 +579,7 @@ fn a_websocket_keeps_its_place_among_the_connections() {
 #[test]
 fn a_websocket_that_was_refused_room_gets_it_when_there_is_some() {
     let server = start(narrow());
-    let mut ws = connect(server.address);
-    let handshake = "GET /echo HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-                     Sec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    ws.write_all(handshake.as_bytes()).unwrap();
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        ws.read_exact(&mut byte).unwrap();
-        head.push(byte[0]);
-    }
+    let mut ws = server.websocket();
     let ask = |ws: &mut TcpStream| {
         // a text frame with a mask that changes nothing
         ws.write_all(&[0x81, 0x81, 0, 0, 0, 0, b'?']).unwrap();

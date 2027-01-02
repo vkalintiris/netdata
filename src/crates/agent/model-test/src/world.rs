@@ -25,15 +25,17 @@ pub struct World {
 
 impl World {
     pub fn new(now: Seconds) -> Self {
-        Self::with(now, |contexts| Arc::new(contexts))
+        Self::with(now, |_, contexts| Arc::new(contexts))
     }
 
-    /// For a test that has more than contexts above the model: its own hooks, which tell the contexts too.
-    pub fn with(now: Seconds, hooks: impl FnOnce(Contexts) -> Arc<dyn Hooks>) -> Self {
+    /// For a test that has more than contexts above the model: its own hooks, which tell the contexts too. They can keep the
+    /// hosts, which are empty still.
+    pub fn with(now: Seconds, hooks: impl FnOnce(&Arc<Hosts>, Contexts) -> Arc<dyn Hooks>) -> Self {
         let hosts = Hosts::unconnected(nd_model::Settings::default());
         let database = Box::new(NoDatabase(Arc::downgrade(&hosts)));
         let contexts = Arc::new(Catalogue::new(Settings::default(), database, now));
-        hosts.connect(hooks(Contexts(contexts.clone()))).unwrap();
+        let hooks = hooks(&hosts, Contexts(contexts.clone()));
+        hosts.connect(hooks).unwrap();
         Self { hosts, contexts }
     }
 

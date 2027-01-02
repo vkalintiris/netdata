@@ -31,6 +31,5 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]
 nd-promql = { workspace = true, features = ["fake"] }
-nd-sys = { workspace = true }
 nd-test = { workspace = true }
 tempfile = { workspace = true }

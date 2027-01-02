@@ -32,10 +32,7 @@ async fn another_url_or_claim_begins_another_session() {
     let text = std::fs::read_to_string(&conf).unwrap();
     std::fs::write(&conf, text.replace("127.0.0.1", "localhost")).unwrap();
     daemon.reload().await;
-    let bye = decode(
-        "UpdateAgentConnection",
-        &fake.publication("agent-connection").await,
-    );
+    let bye = agent_connection(&mut fake).await;
     assert_ne!(bye["reachable"], true);
     fake.publication("agent-connection").await;
     assert_eq!(daemon.json()["reconnect-count"], 1);
@@ -45,10 +42,7 @@ async fn another_url_or_claim_begins_another_session() {
     assert_ne!(first, second);
     fake.drain();
     daemon.reload().await;
-    let bye = decode(
-        "UpdateAgentConnection",
-        &fake.publication("agent-connection").await,
-    );
+    let bye = agent_connection(&mut fake).await;
     assert_eq!(bye["claimId"], first.to_string());
     let hello = fake
         .expect("hello", |s| match s {

@@ -27,23 +27,6 @@ use nd_test::wait_until;
 
 use crate::{agent::Agent, difference::difference};
 
-// the collectors differ, and so their options
-const STORED: &str = if cfg!(target_os = "freebsd") {
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/netdata_conf/served.freebsd.txt"
-    )
-} else if cfg!(target_os = "macos") {
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/netdata_conf/served.macos.txt"
-    )
-} else {
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/netdata_conf/served.linux.txt"
-    )
-};
 const STORE: &str = "NETDATA_STORE_CONF";
 
 /// The options whose default the machine gives, each with what it follows from.
@@ -86,6 +69,15 @@ pub fn same_on_every_machine(agent: &Agent) {
         }
     }
     agent.configure(&lines);
+}
+
+/// The collectors differ from system to system, and so their options.
+fn stored_file() -> String {
+    format!(
+        "{}/tests/fixtures/netdata_conf/served.{}.txt",
+        env!("CARGO_MANIFEST_DIR"),
+        std::env::consts::OS
+    )
 }
 
 fn normalized(conf: &str, dir: &str) -> String {
@@ -131,14 +123,15 @@ fn netdata_conf_is_as_stored() {
     let dir = agent.at("");
     let dir = dir.to_str().unwrap().trim_end_matches('/');
     let found = || normalized(&agent.get("/netdata.conf").1, dir);
+    let file = stored_file();
     if std::env::var_os(STORE).is_some() {
-        fs::write(STORED, found()).unwrap();
+        fs::write(&file, found()).unwrap();
     }
-    let stored = fs::read_to_string(STORED).unwrap_or_default();
+    let stored = fs::read_to_string(&file).unwrap_or_default();
     let differs = difference(&stored, &found());
     assert!(
         differs.is_empty(),
-        "netdata.conf is not as stored in {STORED} (- stored, + of this daemon). If that is meant, store it with \
+        "netdata.conf is not as stored in {file} (- stored, + of this daemon). If that is meant, store it with \
          {STORE}=1 and read the diff.\n{differs}"
     );
     running.stop();

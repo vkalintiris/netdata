@@ -112,8 +112,9 @@ pub(crate) async fn sender(queue: Arc<Queue>, environment: Environment) {
 mod tests {
     use super::*;
 
-    use crate::config::{Config, Section};
+    use crate::config::Config;
     use crate::encode::Batch;
+    use crate::tests::section;
 
     #[tokio::test]
     async fn what_is_not_inserted_is_lost() {
@@ -131,13 +132,8 @@ mod tests {
             ("collection", "c"),
             ("update every", "1"),
         ];
-        let section = Section {
-            name: "mongodb:x".to_string(),
-            options: options
-                .map(|(n, v)| (n.to_string(), v.to_string()))
-                .to_vec(),
-        };
-        let instance = Config::from_sections(&[section], "h").instances.remove(0);
+        let sections = [section("mongodb:x", &options)];
+        let instance = Config::from_sections(&sections, "h").instances.remove(0);
         let queue = Arc::new(Queue::new(instance));
         let (sent, mut reports) = tokio::sync::mpsc::unbounded_channel();
         let environment = Environment {

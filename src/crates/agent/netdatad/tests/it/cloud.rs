@@ -67,6 +67,11 @@ impl Line {
         self.fake.command(claim, name, payload);
     }
 
+    fn ask_for_alerts(&self, claim: Uuid, node: &str) {
+        let stream = [field_text(1, node), field_number(2, 0)].concat();
+        self.command(claim, "StartAlarmStreaming", stream);
+    }
+
     /// The message that has `wanted` in it.
     async fn said(&mut self, topic: &str, message: &str, wanted: &str) -> Value {
         let text = self.fake.message(topic, |payload| {
@@ -96,12 +101,11 @@ impl Line {
     }
 
     async fn becomes(&mut self, node: &str, is_live: bool) {
-        let live = format!("\"liveness\":{is_live}");
         let text = self.fake.message("node-instance-connection", |payload| {
             let text = to_json("UpdateNodeInstanceConnection", payload);
-            (text.contains(node) && text.contains(&live)
-                || !is_live && !text.contains("liveness") && text.contains(node))
-            .then_some(())
+            // what is false is left out
+            let says_live = text.contains("\"liveness\":true");
+            (text.contains(node) && says_live == is_live).then_some(())
         });
         text.await;
     }
@@ -145,18 +149,16 @@ async fn cloud_gets_the_contexts_the_alerts_and_the_facts_of_a_node() {
     agent.program("test.plugin", PLUGIN);
     let (running, claim) = introduced(&mut line, &agent).await;
 
-    let hash = 9_u8;
     let check = [
         field_text(1, &claim.to_string()),
         field_text(2, NODE),
-        field_number(3, hash.into()),
+        field_number(3, 9),
     ];
     line.command(claim, "ContextsCheckpoint", check.concat());
     line.said("contexts-snapshot", "ContextsSnapshot", "test.context")
         .await;
 
-    let stream = [field_text(1, NODE), field_number(2, 0)].concat();
-    line.command(claim, "StartAlarmStreaming", stream);
+    line.ask_for_alerts(claim, NODE);
     let raised = line.said("alarm-snapshot-v2", "AlarmSnapshot", "test_high");
     let shown = raised.await;
     assert!(shown.to_string().contains("WARNING"), "{shown}");
@@ -427,8 +429,7 @@ async fn a_rule_made_over_cloud_stays_over_a_restart() {
     let agent = trusting(alerts::with_rules(), &line.fake);
     let (running, claim) = introduced(&mut line, &agent).await;
 
-    let stream = [field_text(1, NODE), field_number(2, 0)].concat();
-    line.command(claim, "StartAlarmStreaming", stream);
+    line.ask_for_alerts(claim, NODE);
     line.said("alarm-snapshot-v2", "AlarmSnapshot", "").await;
 
     let id = "health:alert:rule";
@@ -514,8 +515,7 @@ async fn cloud_hears_that_a_child_with_alerts_left() {
             alarms.to_string().contains("WARNING")
         });
     });
-    let stream = [field_text(1, node), field_number(2, 0)].concat();
-    line.command(claim, "StartAlarmStreaming", stream);
+    line.ask_for_alerts(claim, node);
     line.said("alarm-snapshot-v2", "AlarmSnapshot", "WARNING")
         .await;
     block(|| sending.stop());

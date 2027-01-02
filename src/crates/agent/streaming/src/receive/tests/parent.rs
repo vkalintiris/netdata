@@ -23,9 +23,13 @@ use tokio::{runtime::Runtime, sync::Notify};
 use uuid::Uuid;
 
 use super::super::{Daemon, Departure, Health, Receivers, Settings, settings::Times};
+use super::CHART;
 use crate::{
     Agent, Environment, HostCalls, News,
-    send::{self, Sender, tests::child},
+    send::{
+        self, Sender,
+        tests::{child, info},
+    },
 };
 
 pub const GUID: &str = "22222222-2222-2222-2222-222222222222";
@@ -180,10 +184,7 @@ impl Handler for Web {
             )
         });
         response.code = 200;
-        response.body = format!(
-            r#"{{"version":1,"status":200,"host_id":"{GUID}","nodes":1,"receivers":0,"nonce":1,"db_status":"online","db_liveness":"stale","ingest_type":"{kind}","ingest_status":"{status}","first_time_s":1,"last_time_s":{last}}}"#
-        )
-        .into_bytes();
+        response.body = info(GUID, last, kind, status).into_bytes();
     }
     fn stream(&self, request: &Request) -> StreamReply {
         self.receivers.accept(request)
@@ -407,6 +408,14 @@ impl RawChild {
     }
     pub fn is_accepted(&self) -> bool {
         self.reply.starts_with("Hit me baby, push them over")
+    }
+    /// Defines `app.x` with 100 seconds of history up to `now`. Returns once the parent asks for it.
+    pub fn define_chart(&mut self, now: Seconds) -> String {
+        let first = now - 100;
+        self.send(&format!(
+            "{CHART}CHART_DEFINITION_END {first} {now} {now}\n"
+        ));
+        self.expect("REPLAY_CHART \"app.x\" ")
     }
     pub fn send(&mut self, text: &str) {
         self.socket.write_all(text.as_bytes()).unwrap();

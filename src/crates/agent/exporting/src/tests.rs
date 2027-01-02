@@ -288,18 +288,25 @@ pub(super) fn id_of(name: &str) -> &'static str {
     }
 }
 
+/// A section of `exporting.conf`.
+pub(crate) fn section(name: &str, options: &[(&str, &str)]) -> Section {
+    Section {
+        name: name.to_string(),
+        options: options
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
 pub(super) fn instance(connector: &str, source: &str, extra: &[(&str, &str)]) -> Instance {
-    let mut options = vec![
-        ("enabled".to_string(), "yes".to_string()),
-        ("data source".to_string(), source.to_string()),
-        ("send charts matching".to_string(), "test.*".to_string()),
-        ("update every".to_string(), "2".to_string()),
+    let usual = [
+        ("enabled", "yes"),
+        ("data source", source),
+        ("send charts matching", "test.*"),
+        ("update every", "2"),
     ];
-    options.extend(extra.iter().map(|(n, v)| (n.to_string(), v.to_string())));
-    let section = Section {
-        name: format!("{connector}:x"),
-        options,
-    };
-    let config = Config::from_sections(&[section], "test box");
+    let options = [&usual[..], extra].concat();
+    let config = Config::from_sections(&[section(&format!("{connector}:x"), &options)], "test box");
     config.instances.into_iter().next().expect("one instance")
 }

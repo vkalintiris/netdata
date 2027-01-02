@@ -373,9 +373,17 @@ mod tests {
     use crate::shutdown::DEADLINE;
     use crate::status::tests::status_in;
 
+    /// Whether all of them ended.
+    async fn stop(parts: Parts) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
+        let complete = parts.stop(&timeline).await;
+        timeline.end();
+        complete
+    }
+
     #[tokio::test]
     async fn stops_follow_the_steps_and_reverse_the_start() {
-        let dir = tempfile::tempdir().unwrap();
         let order = Arc::new(Mutex::new(Vec::new()));
         let mut parts = Parts::default();
         for (step, name) in [
@@ -393,9 +401,7 @@ mod tests {
         let steps: Vec<Step> = plan.iter().map(|(step, _)| *step).collect();
         assert_eq!(steps, Step::ALL);
         let planned: Vec<&str> = plan.into_iter().flat_map(|(_, parts)| parts).collect();
-        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
-        assert!(parts.stop(&timeline).await);
-        timeline.end();
+        assert!(stop(parts).await);
         let order = order.lock().unwrap();
         assert_eq!(*order, ["queries", "second", "first", "database"]);
         assert_eq!(*order, planned);
@@ -403,22 +409,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_part_that_does_not_stop_is_given_up() {
-        let dir = tempfile::tempdir().unwrap();
         let mut parts = Parts::default();
         let (tell, told) = tokio::sync::oneshot::channel();
         parts.on_stop(Step::Databases, "last", move || async move {
             tell.send(()).unwrap();
         });
         parts.on_stop(Step::Workers, "stuck", std::future::pending::<()>);
-        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
-        assert!(!parts.stop(&timeline).await);
-        timeline.end();
+        assert!(!stop(parts).await);
         told.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_part_that_does_not_stop_takes_nothing_from_the_others_of_its_step() {
-        let dir = tempfile::tempdir().unwrap();
         let mut parts = Parts::default();
         let ended = Arc::new(Mutex::new(false));
         let done = ended.clone();
@@ -435,15 +437,12 @@ mod tests {
         parts.on_stop(Step::ExportersHealthWeb, "web", || {
             tokio::time::sleep(Step::ExportersHealthWeb.limit() * 3 / 4)
         });
-        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
-        assert!(!parts.stop(&timeline).await);
-        timeline.end();
+        assert!(!stop(parts).await);
         assert!(*ended.lock().unwrap());
     }
 
     #[tokio::test]
     async fn a_thread_that_stores_is_waited_for_later() {
-        let dir = tempfile::tempdir().unwrap();
         let order = Arc::new(Mutex::new(Vec::new()));
         let mut parts = Parts::default();
         let (tell, told) = std::sync::mpsc::channel::<()>();
@@ -468,15 +467,12 @@ mod tests {
             between.lock().unwrap().push("between");
             drop(tell);
         });
-        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
-        assert!(parts.stop(&timeline).await);
-        timeline.end();
+        assert!(stop(parts).await);
         assert_eq!(*order.lock().unwrap(), ["between", "stored", "after"]);
     }
 
     #[tokio::test]
     async fn a_ticking_thread_ends_in_its_step() {
-        let dir = tempfile::tempdir().unwrap();
         let mut parts = Parts::default();
         let (tell, told) = std::sync::mpsc::channel();
         let every = Duration::from_millis(10);
@@ -486,9 +482,7 @@ mod tests {
         });
         let name = told.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(name.as_deref(), Some("TICKS"));
-        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
-        assert!(parts.stop(&timeline).await);
-        timeline.end();
+        assert!(stop(parts).await);
         while told.try_recv().is_ok() {}
         assert!(told.recv().is_err(), "its sender is gone with it");
     }
@@ -503,7 +497,6 @@ mod tests {
 
     #[tokio::test]
     async fn periodic_work_runs_until_its_step() {
-        let dir = tempfile::tempdir().unwrap();
         let mut parts = Parts::default();
         let count = Arc::new(Mutex::new(0));
         let counted = count.clone();
@@ -516,9 +509,7 @@ mod tests {
         while *count.lock().unwrap() < 3 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let timeline = Timeline::begin(status_in(dir.path()), DEADLINE);
-        assert!(parts.stop(&timeline).await);
-        timeline.end();
+        assert!(stop(parts).await);
         assert_eq!(Arc::strong_count(&count), 1);
     }
 }

@@ -15,18 +15,17 @@ use crate::send::tests::child::wall;
 
 /// Changes some bytes, words or lines.
 fn spoil(random: &mut Random, text: &mut Vec<u8>) {
-    let below = |random: &mut Random, limit: usize| random.of(0..limit.max(1) as u64) as usize;
-    for _ in 0..=below(random, 4) {
-        let at = below(random, text.len());
-        match below(random, 6) {
+    for _ in 0..=random.below(4) {
+        let at = random.below(text.len().max(1));
+        match random.below(6) {
             0 if !text.is_empty() => text[at] = random.number() as u8,
             1 => text.truncate(at),
             2 => {
-                let end = (at + below(random, 30)).min(text.len());
+                let end = (at + random.below(30)).min(text.len());
                 text.drain(at..end);
             }
             3 => {
-                let end = (at + below(random, 200)).min(text.len());
+                let end = (at + random.below(200)).min(text.len());
                 let again = text[at..end].to_vec();
                 text.splice(at..at, again);
             }
@@ -41,11 +40,11 @@ fn spoil(random: &mut Random, text: &mut Vec<u8>) {
                     b"0",
                     b" ",
                 ];
-                let word = words[below(random, words.len())];
+                let word = random.one_of(&words);
                 text.splice(at..at, word.iter().copied());
             }
             _ => {
-                let many = vec![random.number() as u8; below(random, 40_000)];
+                let many = vec![random.number() as u8; random.below(40_000)];
                 text.splice(at..at, many);
             }
         }
@@ -55,12 +54,7 @@ fn spoil(random: &mut Random, text: &mut Vec<u8>) {
 fn still_works(parent: &Parent) {
     wait_until("all are gone", || parent.receivers.connected() == 0);
     let mut child = RawChild::accepted(parent, "99999999-9999-9999-9999-999999999999");
-    let now = wall();
-    child.send(&format!(
-        "{CHART}CHART_DEFINITION_END {} {now} {now}\n",
-        now - 50
-    ));
-    child.expect("REPLAY_CHART \"app.x\" ");
+    child.define_chart(wall());
 }
 
 #[test]

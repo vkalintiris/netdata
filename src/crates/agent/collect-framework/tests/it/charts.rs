@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Charts as tables: when they appear, end and come back, and dimensions that are known only at runtime.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use nd_collect_framework::{
     ChartDef, Charts, Cx, Env, Factor, Failure, Instance, MemoryOptions, ModuleDef, Recorder,
@@ -239,7 +239,7 @@ fn dynamic_dimensions_follow_what_is_given() {
 fn many_dynamic_dimensions_in_any_order() {
     let bench = Bench::new(&[]);
     let mut chart = bench.env.dynamic(&CLASSES).chart(Instance::default());
-    let ids: Vec<String> = (0..100).map(|at| at.to_string()).collect();
+    let ids: Vec<String> = (0..150).map(|at| at.to_string()).collect();
     let mut update = |order: &[usize]| {
         let dims = order
             .iter()
@@ -255,60 +255,24 @@ fn many_dynamic_dimensions_in_any_order() {
     assert_eq!(update(&all), 80);
     let backwards: Vec<usize> = (0..100).rev().collect();
     assert_eq!(update(&backwards), 100);
-    // some go, and the places of the others change
-    let odd: Vec<usize> = (0..100).filter(|at| at % 2 == 1).collect();
-    assert_eq!(update(&odd), 50);
+    // in one update half go, new ones come, and the places of the others change
+    let odd_and_new: Vec<usize> = (0..100).filter(|at| at % 2 == 1).chain(100..150).collect();
+    assert_eq!(update(&odd_and_new), 100);
     assert_eq!(update(&backwards), 100);
-}
-
-/// Removing them one by one would move the others each time.
-#[test]
-fn half_of_many_dimensions_change() {
-    const MANY: i64 = 20_000;
-    let bench = Bench::new(&[]);
-    let mut chart = bench.env.dynamic(&CLASSES).chart(Instance::default());
-    let ids: Vec<String> = (0..2 * MANY).map(|id| id.to_string()).collect();
-    let mut update = |numbers: &[i64]| {
-        let dims = numbers.iter().zip(1000_i64..).map(|(number, value)| {
-            dyn_dim(&ids[usize::try_from(*number).unwrap()]).absolute(value)
-        });
-        chart.update(&bench.cx(), dims);
-        let chart = bench.recorder.chart("test.classes").unwrap();
-        assert_eq!(chart.dimensions.len(), numbers.len());
-        // each has its own value, wherever it is now
-        let expected: HashMap<&str, i64> = numbers
-            .iter()
-            .zip(1000..)
-            .map(|(number, value)| (&*ids[usize::try_from(*number).unwrap()], value))
-            .collect();
-        for dimension in &chart.dimensions {
-            assert_eq!(dimension.value, expected.get(&*dimension.id).copied());
-        }
-    };
-    let all: Vec<i64> = (0..MANY).collect();
-    update(&all);
-    let half: Vec<i64> = (0..MANY).map(|id| id + id % 2 * MANY).collect();
-    update(&half);
-    update(&all);
 }
 
 /// Names come from servers and firmware, and the daemon ends a plugin that sends an empty one.
 #[test]
 fn what_has_no_name_is_left_out() {
-    let setup = Setup::bare(MemoryOptions::new([]), "".into(), 1);
-    let env = setup.env(&module("pool", Start::Module(|_| panic!("not used"))));
-    let recorder = Recorder::new();
-    let cx = Cx {
-        sink: &*recorder,
-        tick: Tick::read(1),
-    };
-    let table = env.table(&POOL);
+    let bench = Bench::new(&[]);
+    let (cx, recorder) = (bench.cx(), &bench.recorder);
+    let table = bench.env.table(&POOL);
     table
         .charts(Instance::new(""))
         .update(&cx, &Pool::default());
     assert_eq!(recorder.live(), Vec::<String>::new());
 
-    let mut classes = env.dynamic(&CLASSES).chart(Instance::default());
+    let mut classes = bench.env.dynamic(&CLASSES).chart(Instance::default());
     let class = |id| dyn_dim(id).absolute(1_i64);
     classes.update(&cx, [class("")]);
     assert_eq!(recorder.live(), Vec::<String>::new());

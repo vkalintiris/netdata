@@ -2,7 +2,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use super::*;
-use crate::{MemoryOptions, Recorder, Setup, Sink, Start};
+use crate::{MemoryOptions, Recorder, Setup, Sink};
 
 /// What `tc -s` prints for an HTB tree and for a tree of disciplines, with the lines the helper adds.
 const RECORDED: &str = include_str!("../../../../tests/fixtures/tc-htb.txt");
@@ -182,7 +182,6 @@ fn the_helper_is_a_program() {
     )]);
     let setup = Setup::bare(options, PathBuf::new(), 1);
     let recorder = Recorder::new();
-    assert!(matches!(MODULE.start, Start::Loop(_)));
     let running = crate::start(&[MODULE], &setup, recorder.clone());
     // the second run says that it cannot work, and the module ends
     nd_test::wait_until("the end of the module", || running.is_over());

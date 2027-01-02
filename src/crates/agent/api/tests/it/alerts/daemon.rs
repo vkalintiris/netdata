@@ -4,8 +4,8 @@
 //! The test runs the steps of the daemon's threads itself, in a time that it moves.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 
 use nd_alerts::{Alerts, OtherAlerts};
 use nd_api::endpoints::*;
@@ -61,37 +61,30 @@ impl nd_health::Clock for Clock {
 /// Tells the contexts and the alerts what the model does.
 struct Wiring {
     contexts: ContextHooks,
-    /// Made after the hosts that it watches.
-    health: Arc<OnceLock<Arc<Health>>>,
-}
-
-impl Wiring {
-    fn health(&self) -> &Health {
-        self.health.get().expect("set before the first host")
-    }
+    health: Arc<Health>,
 }
 
 impl Hooks for Wiring {
     fn host_changed(&self, host: &Arc<nd_model::Host>) {
         self.contexts.host_changed(host);
-        self.health().host_changed(host);
+        self.health.host_changed(host);
     }
     fn host_archiving(&self, host: &Arc<nd_model::Host>) {
-        self.health().host_archiving(host);
+        self.health.host_archiving(host);
     }
     fn host_revived(&self, host: &Arc<nd_model::Host>) {
-        self.health().host_revived(host);
+        self.health.host_revived(host);
     }
     fn host_data(&self, host: &nd_model::Host) -> HostData {
         self.contexts.host_data(host)
     }
     fn chart_changed(&self, chart: &Arc<Chart>) {
         self.contexts.chart_changed(chart);
-        self.health().chart_changed(chart);
+        self.health.chart_changed(chart);
     }
     fn chart_removed(&self, chart: &Arc<Chart>) {
         self.contexts.chart_removed(chart);
-        self.health().chart_removed(chart);
+        self.health.chart_removed(chart);
     }
     fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
         self.contexts.dimension_changed(chart, dimension);
@@ -170,16 +163,9 @@ impl Daemon {
             },
         );
         let told = Arc::new(Told::default());
-        let health = Arc::new(OnceLock::new());
-        let world = World::with(started, |contexts| {
-            Arc::new(Wiring {
-                contexts,
-                health: health.clone(),
-            })
-        });
-        let World { hosts, contexts } = world;
-        health.get_or_init(|| {
-            Health::new(nd_health::Parts {
+        let mut health = None;
+        let World { hosts, contexts } = World::with(started, |hosts, contexts| {
+            let health = health.insert(Health::new(nd_health::Parts {
                 settings,
                 hosts: hosts.clone(),
                 clock: Arc::new(Clock(time.clone())),
@@ -187,9 +173,13 @@ impl Daemon {
                 scripts: told.clone(),
                 page: Arc::new(()),
                 cloud: Arc::new(()),
+            }));
+            Arc::new(Wiring {
+                contexts,
+                health: health.clone(),
             })
         });
-        let health = health.get().unwrap().clone();
+        let health = health.unwrap();
 
         let engine_directory = state.join("dbengine");
         std::fs::create_dir_all(&engine_directory).unwrap();

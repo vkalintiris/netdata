@@ -49,7 +49,7 @@ fn is<T: std::str::FromStr + PartialEq>(ours: T, text: &str) -> bool {
 }
 fn double(text: &str) -> f64 {
     match text.strip_prefix('x') {
-        Some(bits) => f64::from_bits(u64::from_str_radix(bits, 16).unwrap()),
+        Some(hex) => bits(hex),
         None => number(text),
     }
 }

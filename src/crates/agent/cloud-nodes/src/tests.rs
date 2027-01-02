@@ -17,11 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
-use nd_base::DbMode;
 use nd_cloud::proto::{ContextsCheckpoint, CreateNodeInstanceResult};
 use nd_cloud::{Agent, AlertSync, Inbound, Link, Outbound, SendError};
 use nd_metadata::Write;
 use nd_model::{Hooks, Host, HostData, HostSpec, Hosts, Replicating};
+use nd_model_test::host_spec;
 use netdata_health_engine::cloud::Request;
 use parking_lot::Mutex;
 use uuid::Uuid;
@@ -288,21 +288,9 @@ struct World {
 
 fn spec<'a>(guid: &'a str, hostname: &'a str) -> HostSpec<'a> {
     HostSpec {
-        machine_guid: guid,
-        hostname,
-        registry_hostname: "",
-        os: "linux",
-        timezone: "UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
         program_version: "v2-of-child",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::default(),
-        mode: DbMode::Ram,
-        history: 3600,
         tiers: Box::new([]),
+        ..host_spec(guid, hostname)
     }
 }
 

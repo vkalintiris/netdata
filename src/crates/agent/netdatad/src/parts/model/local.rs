@@ -199,21 +199,11 @@ mod tests {
         Arc::new(Settings::load(config, Arc::default(), facts, startup))
     }
 
-    /// A daemon that started with the `TZ` of `started`, and now has that of `now`.
-    fn local_in(
-        dir: &std::path::Path,
-        started: &str,
-        configured: Option<&str>,
-        now: &str,
-    ) -> Local {
-        let settings = settings(dir);
-        if let Some(name) = configured {
-            settings.config.set("global", "timezone", name);
-        }
-        let timezone = crate::environment::timezone(&settings, started, 0);
-        let hosts = Hosts::new(ModelSettings::default(), Arc::new(NoHooks));
-        let spec = HostSpec {
-            machine_guid: "11111111-1111-1111-1111-111111111111",
+    const LOCALHOST: &str = "11111111-1111-1111-1111-111111111111";
+
+    fn spec<'a>(machine_guid: &'a str, timezone: &'a Timezone) -> HostSpec<'a> {
+        HostSpec {
+            machine_guid,
             hostname: "node",
             registry_hostname: "node",
             os: "linux",
@@ -228,12 +218,29 @@ mod tests {
             mode: DbMode::None,
             history: 0,
             tiers: Vec::new().into(),
-        };
-        let localhost = hosts.define_localhost(&spec, 1).unwrap();
+        }
+    }
+
+    /// A daemon that started with the `TZ` of `started`, and now has that of `now`.
+    fn local_in(
+        dir: &std::path::Path,
+        started: &str,
+        configured: Option<&str>,
+        now: &str,
+    ) -> Local {
+        let settings = settings(dir);
+        if let Some(name) = configured {
+            settings.config.set("global", "timezone", name);
+        }
+        let timezone = crate::environment::timezone(&settings, started, 0);
+        let hosts = Hosts::new(ModelSettings::default(), Arc::new(NoHooks));
+        let localhost = hosts
+            .define_localhost(&spec(LOCALHOST, &timezone), 1)
+            .unwrap();
         let log = TracingLog::new(|_| {});
         Local {
-            host: localhost.clone(),
-            hosts: hosts.clone(),
+            host: localhost,
+            hosts,
             settings,
             scripts: Scripts {
                 spawner: Spawner::new(Arc::new(log), StderrLimits::default()).unwrap(),
@@ -265,50 +272,16 @@ mod tests {
     #[tokio::test]
     async fn reloaded_labels_say_whether_children_are_connected() {
         let dir = tempfile::tempdir().unwrap();
-        let hosts = Hosts::new(ModelSettings::default(), Arc::new(NoHooks));
-        let spec = |guid: &'static str| HostSpec {
-            machine_guid: guid,
-            hostname: "node",
-            registry_hostname: "node",
-            os: "linux",
-            timezone: "UTC",
-            abbreviated_timezone: "UTC",
-            utc_offset: 0,
-            program_name: "netdata",
-            program_version: "v0",
-            update_every: 1,
-            ephemeral: false,
-            system: Default::default(),
-            mode: DbMode::None,
-            history: 0,
-            tiers: Vec::new().into(),
-        };
-        let localhost = hosts
-            .define_localhost(&spec("11111111-1111-1111-1111-111111111111"), 1)
-            .unwrap();
-        let log = TracingLog::new(|_| {});
-        let local = Local {
-            host: localhost.clone(),
-            hosts: hosts.clone(),
-            settings: settings(dir.path()),
-            scripts: Scripts {
-                spawner: Spawner::new(Arc::new(log), StderrLimits::default()).unwrap(),
-                directory: dir.path().to_path_buf(),
-                variables: Default::default(),
-            },
-            tz: String::new(),
-            timezone: crate::environment::timezone(&settings(dir.path()), "AAA-1", 0),
-        };
+        let local = local_in(dir.path(), "AAA-1", None, "AAA-1");
         let is_parent = || {
-            let labels = localhost.labels();
+            let labels = local.host.labels();
             labels.get("_is_parent").map(|value| value.to_string())
         };
 
         local.reload_labels().await;
         assert_eq!(is_parent().as_deref(), Some("false"));
-        let child = hosts
-            .define_host(&spec("22222222-2222-2222-2222-222222222222"), 1)
-            .unwrap();
+        let spec = spec("22222222-2222-2222-2222-222222222222", &local.timezone);
+        let child = local.hosts.define_host(&spec, 1).unwrap();
         let connection = child.attach(1).unwrap();
         local.reload_labels().await;
         assert_eq!(is_parent().as_deref(), Some("true"));

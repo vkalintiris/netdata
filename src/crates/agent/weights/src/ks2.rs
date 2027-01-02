@@ -107,7 +107,7 @@ mod tests {
 
     // The known answers of C's mc_unittest(), which scipy made.
     #[test]
-    fn known_answers() {
+    fn probabilities_are_those_of_scipy() {
         let base = [
             1111, -2222, 33, 100, 100, 15555, -1, 19999, 888, 755, -1, -730,
         ];
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn too_few_rows() {
+    fn one_row_is_too_few_for_an_answer() {
         let mut samples = Samples::default();
         let one = || [1.0].into_iter();
         assert_eq!(samples.probability(one(), [1.0, 2.0].into_iter(), 0), None);

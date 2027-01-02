@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use nd_base::StoragePoint;
 use nd_functions::{Definition, Reply, Uuid};
 use nd_ingest::{Child, Clock, Outward, Replication, Session, Stop};
 use nd_model::collect::Now;
@@ -118,10 +119,14 @@ impl Daemon {
     }
 
     pub fn plugin(&self) -> Session<Noted> {
+        self.plugin_named("test.plugin")
+    }
+
+    pub fn plugin_named(&self, name: &str) -> Session<Noted> {
         let mut session = Session::plugin(
             self.hosts.clone(),
             self.localhost.clone(),
-            "test.plugin",
+            name,
             1,
             Noted::default(),
         );
@@ -130,6 +135,7 @@ impl Daemon {
     }
 
     /// A host that a child may feed.
+    #[cfg(unix)]
     pub fn define_child(&self, guid: &str, hostname: &str) -> nd_model::HostPin {
         self.hosts
             .define_host(&spec(guid, hostname, memory(HISTORY)), 1)
@@ -181,38 +187,29 @@ pub fn points(host: &Host, chart: &str, dimension: &str) -> Vec<(i64, f64)> {
 }
 
 pub fn dimension_points(dimension: &nd_model::Dimension) -> Vec<(i64, f64)> {
-    let Some(last) = dimension.metrics.first().and_then(|m| m.retention()) else {
-        return Vec::new();
-    };
-    let Some(metric) = dimension.metrics.first() else {
-        return Vec::new();
-    };
-    let mut cursor = metric.query(last.first, last.last, Priority::Normal);
-    let mut out = Vec::new();
-    while let Some(point) = cursor.next() {
-        if point.sum.is_finite() && point.count != 0 {
-            out.push((point.end_time, point.sum / f64::from(point.count)));
-        }
-    }
-    out
+    stored(dimension)
+        .filter(|point| point.sum.is_finite() && point.count != 0)
+        .map(|point| (point.end_time, point.sum / f64::from(point.count)))
+        .collect()
 }
 
 /// The times of the stored points that are anomalous.
 pub fn anomalous(dimension: &nd_model::Dimension) -> Vec<i64> {
-    let Some(metric) = dimension.metrics.first() else {
-        return Vec::new();
-    };
-    let Some(span) = metric.retention() else {
-        return Vec::new();
-    };
-    let mut cursor = metric.query(span.first, span.last, Priority::Normal);
-    let mut out = Vec::new();
-    while let Some(point) = cursor.next() {
-        if point.anomaly_count != 0 && point.sum.is_finite() {
-            out.push(point.end_time);
-        }
-    }
-    out
+    stored(dimension)
+        .filter(|point| point.anomaly_count != 0 && point.sum.is_finite())
+        .map(|point| point.end_time)
+        .collect()
+}
+
+/// All that tier 0 has of a dimension.
+fn stored(dimension: &nd_model::Dimension) -> impl Iterator<Item = StoragePoint> {
+    let cursor = dimension.metrics.first().and_then(|metric| {
+        let span = metric.retention()?;
+        Some(metric.query(span.first, span.last, Priority::Normal))
+    });
+    cursor
+        .into_iter()
+        .flat_map(|mut cursor| std::iter::from_fn(move || cursor.next()))
 }
 
 /// Applies a log of `<microseconds> <line>`, each line at its time.

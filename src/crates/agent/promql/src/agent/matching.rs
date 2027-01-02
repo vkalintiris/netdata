@@ -158,8 +158,8 @@ impl<'a> Matching<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::random::Random;
     use go_regex::quote::quoted;
+    use nd_test::Random;
     use netdata_promql_engine::{
         ParserOptions, Selector,
         storage::{LabelRef, TimeBounds},
@@ -198,7 +198,7 @@ mod tests {
         let own = KEYS.into_iter().filter(|_| random.below(3) == 0);
         let own: Vec<_> = own.collect();
         own.into_iter()
-            .map(|key| (key, random.pick(&VALUES)))
+            .map(|key| (key, random.one_of(&VALUES)))
             .collect()
     }
 
@@ -246,12 +246,12 @@ mod tests {
         let mut random = Random::new(1);
         let mut found = [0, 0];
         for round in 0..200_000 {
-            let fixed = FIXED.map(|_| random.pick(&VALUES));
+            let fixed = FIXED.map(|_| random.one_of(&VALUES));
             let (host, chart) = (labels(&mut random), labels(&mut random));
             let count = random.below(4);
             let mut matcher = || {
-                let kind = random.pick(&KINDS);
-                let value = random.pick(if kind.contains('~') {
+                let kind = random.one_of(&KINDS);
+                let value = random.one_of(if kind.contains('~') {
                     &PATTERNS
                 } else {
                     &VALUES

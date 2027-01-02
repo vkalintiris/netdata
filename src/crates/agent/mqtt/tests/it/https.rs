@@ -121,25 +121,22 @@ async fn a_broken_response_is_an_error_and_a_whole_one_is_not() {
     .await;
     assert_eq!(response.unwrap().status, 404);
 
+    // more than the client takes
+    let large = [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 20000\r\n\r\n",
+        &[b'x'; 20000][..],
+    ]
+    .concat();
     let cases: [(&[u8], &str); 4] = [
         (
             b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
             "https client read error",
         ),
-        (
-            b"HTTP/1.1 200 OK\r\nContent-Length: 20000\r\n\r\n",
-            "https client read error",
-        ),
+        (&large, "https client read error"),
         (b"nonsense\r\n", "https client parsing of response failed"),
         (b"", "https client read error"),
     ];
     for (reply, message) in cases {
-        let large = [reply, &[b'x'; 20000]].concat();
-        let reply: &[u8] = if reply.ends_with(b"20000\r\n\r\n") {
-            &large
-        } else {
-            reply
-        };
         let (response, _) = exchange(&server, &get, 0, &[reply], true).await;
         assert_eq!(response.unwrap_err().to_string(), message);
     }

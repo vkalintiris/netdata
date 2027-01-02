@@ -311,8 +311,8 @@ mod tests {
         );
         timeline.gave_up(Step::Workers, "somebody");
         timeline.end();
-        // the watcher ended, and its closure with it
-        assert!(told.recv_timeout(Duration::from_secs(10)).is_err());
+        // the watcher ended, and its closure with it: else it tells of the deadline
+        assert!(told.recv().is_err());
         let text = std::fs::read_to_string(dir.path().join("lib/status-netdata.json")).unwrap();
         let status: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(status["agent"]["status"], "exited");

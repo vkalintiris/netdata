@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn exporting_charts() {
+fn an_exporting_instance_has_all_its_charts() {
     let recorder = Recorder::new();
     let mut charts = ExportingCharts::default();
     let mut report = nd_exporting::Report {

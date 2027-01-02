@@ -157,9 +157,7 @@ fn figures() -> Figures {
             ..Memory::default()
         },
         memory_available: Some(1 << 30),
-        dbengine: Some(Dbengine {
-            ..Dbengine::default()
-        }),
+        dbengine: Some(Dbengine::default()),
         sqlite: Some(nd_sqlite::CountersSnapshot {
             queries: 3,
             ok: 2,

@@ -10,15 +10,20 @@ use nd_http::{
 use crate::client::{exchange, get, split};
 use crate::site::{App, start};
 
-#[test]
-fn host_selection() {
-    let server = start(|_| {});
-    let app = App {
-        files: StaticFiles::new(server.dir.path()),
+/// The handler of the server of [`start`], for what is relayed: that reads no files.
+fn app() -> App {
+    App {
+        files: StaticFiles::new("/nonexistent"),
         protected: false,
         log: Arc::default(),
         records: Arc::default(),
-    };
+    }
+}
+
+#[test]
+fn host_selection() {
+    let server = start(|_| {});
+    let app = app();
     // like the C unit test, which calls the API dispatch: the last component is no endpoint
     for (path, code) in [
         ("/host/localhost/x", 404),
@@ -53,14 +58,8 @@ fn host_selection() {
 
 #[test]
 fn cloud_requests() {
-    let server = start(|_| {});
-    let records = Arc::new(Mutex::new(Vec::new()));
-    let app = App {
-        files: StaticFiles::new(server.dir.path()),
-        protected: false,
-        log: Arc::default(),
-        records: records.clone(),
-    };
+    let app = app();
+    let records = app.records.clone();
     let run = |raw: &[u8]| {
         let gzip = Some(Default::default());
         execute_cloud(raw, &app, &Default::default(), gzip, CloudScope::Full)

@@ -15,7 +15,7 @@ use nd_http::{Protocol, Session};
 use nd_test::{LIMIT, wait_until};
 use serde_json::{Value, json};
 
-use super::World;
+use super::{World, tool_call};
 use crate::Server;
 
 const MIB: usize = 1024 * 1024;
@@ -90,9 +90,14 @@ impl Fixture {
         }
     }
 
-    fn send(&self, head: &str, body: &str) -> TcpStream {
-        let mut stream = TcpStream::connect(self.address).unwrap();
+    fn connect(&self) -> TcpStream {
+        let stream = TcpStream::connect(self.address).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream
+    }
+
+    fn send(&self, head: &str, body: &str) -> TcpStream {
+        let mut stream = self.connect();
         write!(
             stream,
             "{head} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
@@ -104,8 +109,7 @@ impl Fixture {
 
     /// A WebSocket of MCP on which `messages` were sent.
     fn websocket(&self, messages: &[Value]) -> TcpStream {
-        let mut stream = TcpStream::connect(self.address).unwrap();
-        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut stream = self.connect();
         write!(
             stream,
             "GET /mcp HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
@@ -143,13 +147,8 @@ fn read(mut stream: TcpStream) -> String {
     String::from_utf8(reply).unwrap()
 }
 
-fn call(id: u64, name: &str, arguments: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": name, "arguments": arguments}})
-}
-
 fn run_function(id: u64, function: &str) -> Value {
-    call(
+    tool_call(
         id,
         "execute_function",
         json!({"node": "agent", "function": function}),
@@ -188,7 +187,7 @@ fn a_port_of_mcp_alone_has_all_tools() {
         ),
         ("find_unstable_metrics", json!({})),
     ] {
-        let answer = read(fixture.post("/mcp", &call(1, name, arguments)));
+        let answer = read(fixture.post("/mcp", &tool_call(1, name, arguments)));
         assert!(
             answer.contains(r#""result""#) && !answer.contains(r#""isError""#),
             "{name}: {answer}"
@@ -204,7 +203,7 @@ fn what_is_answered_with_what_the_specification_says() {
     let response = json!({"jsonrpc": "2.0", "id": 1, "result": {}});
     assert!(read(fixture.post("/mcp", &response)).starts_with("HTTP/1.1 202"));
     assert!(read(fixture.send("GET /mcp", "")).starts_with("HTTP/1.1 405"));
-    let unknown = read(fixture.post("/mcp", &call(1, "no_such_tool", json!({}))));
+    let unknown = read(fixture.post("/mcp", &tool_call(1, "no_such_tool", json!({}))));
     assert!(unknown.contains("-32602"), "{unknown}");
 }
 
@@ -231,8 +230,8 @@ fn functions_that_hang_hold_no_thread_and_end_when_the_client_leaves() {
     // each is answered while the others hang: otherwise the read would never end
     for message in [
         ping.clone(),
-        call(1, "list_nodes", json!({})),
-        call(2, "list_metrics", json!({})),
+        tool_call(1, "list_nodes", json!({})),
+        tool_call(2, "list_metrics", json!({})),
         run_function(3, "fx-table"),
     ] {
         let reply = read(web.post("/mcp", &message));
@@ -288,12 +287,12 @@ fn large_answers_are_refused_when_there_is_no_memory_for_them() {
     let now = world.now.load(Relaxed);
     let asked = [
         run_function(1, "fx-huge"),
-        call(
+        tool_call(
             2,
             "find_unstable_metrics",
             json!({"after": now - 90, "before": now - 30}),
         ),
-        call(
+        tool_call(
             3,
             "get_nodes_details",
             json!({"nodes": ["agent", "child-a", "child-b"]}),

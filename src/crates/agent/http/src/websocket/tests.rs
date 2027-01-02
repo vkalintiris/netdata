@@ -6,14 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nd_test::wait_until_async;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use zlib_rs::{Deflate, DeflateFlush};
 
 use super::compression::{Decompressor, InflateFailure, Options};
 use super::engine::{Engine, Limits, State};
 use super::{Accepted, Callbacks, Clients, Message, Sender, Session, Timers, serve};
+use crate::memory::Memory;
 
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<String>>>);
@@ -336,39 +338,60 @@ fn the_backlog_counts_the_bytes_on_the_wire() {
     }
 }
 
-/// Serves a `Recorder` over a pipe that holds 1 KiB in each direction.
-fn served(timers: Timers) -> (tokio::io::DuplexStream, Log, watch::Sender<bool>) {
+/// A session as the server runs it, over a pipe that holds 1 KiB in each direction.
+struct Served {
+    client: DuplexStream,
+    sender: Sender,
+    task: JoinHandle<()>,
+    /// The server stops when this is dropped.
+    stop: watch::Sender<bool>,
+}
+
+fn serve_session(session: impl Session + 'static, limits: Limits, memory: &Arc<Memory>) -> Served {
     let (client, server) = tokio::io::duplex(1024);
-    let log = Log::default();
-    let limits = Limits {
-        max_outbound_frame: 1 << 20,
-        max_inbound_message: 1 << 20,
-    };
-    let session = Box::new(Recorder(log.clone()));
-    let (engine, sender) = Engine::new(None, limits, Some(session));
+    let (engine, sender) = Engine::new(None, limits, Some(Box::new(session)));
     let accepted = Accepted {
         response: Vec::new(),
         engine,
-        sender,
+        sender: sender.clone(),
     };
     let (stop, stopped) = watch::channel(false);
-    let clients = Clients::default();
-    let served = serve(
+    let task = tokio::spawn(serve(
         server,
         accepted,
-        clients,
+        Clients::default(),
         stopped,
-        timers,
+        Timers::default(),
         Callbacks::Runtime,
-        crate::memory::Memory::new(1 << 30).share(&"a".into()),
-    );
-    tokio::spawn(served);
-    (client, log, stop)
+        memory.share(&"a".into()),
+    ));
+    Served {
+        client,
+        sender,
+        task,
+        stop,
+    }
 }
+
+/// More than any test takes.
+fn roomy() -> Arc<Memory> {
+    Memory::new(1 << 30)
+}
+
+const MIB_LIMITS: Limits = Limits {
+    max_outbound_frame: 1 << 20,
+    max_inbound_message: 1 << 20,
+};
 
 #[tokio::test(start_paused = true)]
 async fn a_slow_reader_is_neither_dropped_nor_deaf() {
-    let (mut client, log, _stop) = served(Timers::default());
+    let log = Log::default();
+    let recorder = Recorder(log.clone());
+    let Served {
+        mut client,
+        stop: _stop,
+        ..
+    } = serve_session(recorder, MIB_LIMITS, &roomy());
     let big = vec![7; 60_000];
     client.write_all(&frame(0x82, &big)).await.unwrap();
     // the echo cannot be written yet, and this is read all the same
@@ -383,7 +406,12 @@ async fn a_slow_reader_is_neither_dropped_nor_deaf() {
 
 #[tokio::test]
 async fn a_client_that_closes_gets_the_pending_answers() {
-    let (mut client, _log, _stop) = served(Timers::default());
+    let recorder = Recorder(Log::default());
+    let Served {
+        mut client,
+        stop: _stop,
+        ..
+    } = serve_session(recorder, MIB_LIMITS, &roomy());
     let big = vec![7; 60_000];
     client.write_all(&frame(0x82, &big)).await.unwrap();
     let close = frame(0x88, &1000u16.to_be_bytes());
@@ -397,7 +425,13 @@ async fn a_client_that_closes_gets_the_pending_answers() {
 /// Activity is measured with the clock of tokio, which these tests move by hand.
 #[tokio::test(start_paused = true)]
 async fn idle_clients_are_pinged_and_closed() {
-    let (mut client, log, _stop) = served(Timers::default());
+    let log = Log::default();
+    let recorder = Recorder(log.clone());
+    let Served {
+        mut client,
+        stop: _stop,
+        ..
+    } = serve_session(recorder, MIB_LIMITS, &roomy());
     let start = tokio::time::Instant::now();
     let mut ping = [0; 2];
     client.read_exact(&mut ping).await.unwrap();
@@ -433,7 +467,6 @@ impl Session for Narrow {
 
 #[tokio::test]
 async fn a_full_session_gets_nothing_until_it_wakes() {
-    let (mut client, server) = tokio::io::duplex(1024);
     let (full, log) = (Arc::default(), Log::default());
     let limits = Limits {
         max_outbound_frame: 1024,
@@ -443,24 +476,12 @@ async fn a_full_session_gets_nothing_until_it_wakes() {
         full: Arc::clone(&full),
         log: log.clone(),
     };
-    let (engine, sender) = Engine::new(None, limits, Some(Box::new(session)));
-    let accepted = Accepted {
-        response: Vec::new(),
-        engine,
-        sender: sender.clone(),
-    };
-    let (_stop, stopped) = watch::channel(false);
-    let share = crate::memory::Memory::new(1 << 30).share(&"a".into());
-    let served = serve(
-        server,
-        accepted,
-        Clients::default(),
-        stopped,
-        Timers::default(),
-        Callbacks::Runtime,
-        share,
-    );
-    tokio::spawn(served);
+    let Served {
+        mut client,
+        sender,
+        stop: _stop,
+        ..
+    } = serve_session(session, limits, &roomy());
     let mut bytes = frame(0x81, b"a");
     bytes.extend(frame(0x81, b"b"));
     client.write_all(&bytes).await.unwrap();
@@ -505,30 +526,17 @@ fn only_what_calls_the_session_needs_a_thread() {
 #[tokio::test]
 async fn a_client_that_does_not_read_gives_way() {
     const WINDOW: Duration = Duration::from_millis(100);
-    let (client, server) = tokio::io::duplex(1024);
     let limits = Limits {
         max_outbound_frame: 1 << 20,
         max_inbound_message: 4096,
     };
-    let session = Box::new(Recorder(Log::default()));
-    let (engine, sender) = Engine::new(None, limits, Some(session));
-    let accepted = Accepted {
-        response: Vec::new(),
-        engine,
-        sender: sender.clone(),
-    };
-    let (_stop, stopped) = watch::channel(false);
-    let memory = crate::memory::Memory::with(200_000, WINDOW);
-    let share = memory.share(&"a".into());
-    let served = tokio::spawn(serve(
-        server,
-        accepted,
-        Clients::default(),
-        stopped,
-        Timers::default(),
-        Callbacks::Runtime,
-        share,
-    ));
+    let memory = Memory::with(200_000, WINDOW);
+    let Served {
+        client,
+        sender,
+        task: served,
+        stop: _stop,
+    } = serve_session(Recorder(Log::default()), limits, &memory);
     assert!(sender.send(Message::Binary(vec![7; 150_000])));
     wait_until_async("the message to take memory", || memory.used() > 140_000).await;
     tokio::time::sleep(2 * WINDOW).await;
@@ -584,27 +592,12 @@ fn a_client_that_does_not_take_its_answers_gets_no_more_worked_on() {
 #[tokio::test(start_paused = true)]
 async fn a_client_that_ends_its_sending_while_behind_gets_all_its_answers() {
     let worked = Arc::new(AtomicUsize::new(0));
-    let (mut client, server) = tokio::io::duplex(1024);
-    let limits = Limits {
-        max_outbound_frame: 1 << 20,
-        max_inbound_message: 1 << 20,
-    };
-    let (engine, sender) = Engine::new(None, limits, Some(Box::new(Large(worked.clone()))));
-    let accepted = Accepted {
-        response: Vec::new(),
-        engine,
-        sender,
-    };
-    let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(serve(
-        server,
-        accepted,
-        Clients::default(),
-        stopped,
-        Timers::default(),
-        Callbacks::Runtime,
-        crate::memory::Memory::new(1 << 30).share(&"a".into()),
-    ));
+    let large = Large(worked.clone());
+    let Served {
+        mut client,
+        stop: _stop,
+        ..
+    } = serve_session(large, MIB_LIMITS, &roomy());
     for _ in 0..10 {
         client.write_all(&frame(0x81, b"more")).await.unwrap();
     }

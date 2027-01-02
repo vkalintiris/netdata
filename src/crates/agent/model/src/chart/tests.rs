@@ -23,12 +23,6 @@ fn chart<'a>(type_id: &'a str, id: &'a str, name: &'a str) -> ChartSpec<'a> {
 fn by_name(host: &Host, name: &str) -> Option<Arc<Chart>> {
     host.charts.read().by_name.get(name).cloned()
 }
-fn dimension(id: &str) -> DimensionSpec<'_> {
-    DimensionSpec {
-        id,
-        ..DimensionSpec::default()
-    }
-}
 
 /// Answers of the C daemon: a plugin sent `CHART` lines in this order, and `/api/v1/charts` gave the names at the end.
 #[test]
@@ -252,7 +246,7 @@ fn charts_get_their_turns_in_the_order_they_are_made() {
 }
 
 #[test]
-fn dimensions_are_described() {
+fn a_dimension_is_described_by_its_last_definition() {
     let (_hosts, host, _) = daemon(Arc::new(()));
     let known = host.define_chart(&chart("t1", "dims", ""), 1).unwrap();
     let define = |spec: DimensionSpec<'_>| known.define_dimension(&spec, 1).unwrap();
@@ -557,6 +551,23 @@ fn retention_ends_with_the_last_update() {
             last: 60
         })
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_time_of_a_cleanup_grows_with_the_dimensions_not_with_their_square() {
+    let time_of = |many: usize| {
+        let (hosts, host, _) = daemon(Arc::new(()));
+        let known = host.define_chart(&chart("a", "b", ""), 1000).unwrap();
+        for id in 0..many {
+            let made = known.define_dimension(&dimension(&id.to_string()), 1000);
+            known.set_dimension_obsolete(&made.unwrap());
+        }
+        nd_test::processor_time(|| assert_eq!(hosts.clean_up(1101).dimensions, many))
+    };
+    let (small, large) = (time_of(4000), time_of(32_000));
+    // 8 times as many: about 8 times as long, and 64 times when it grows with the square
+    assert!(large < 24 * small, "{small:?} -> {large:?}");
 }
 
 #[test]

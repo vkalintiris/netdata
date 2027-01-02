@@ -13,6 +13,7 @@ use std::{
 
 use nd_base::{DbMode, Seconds};
 use nd_storage::Retention;
+use nd_test::Random;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -134,16 +135,6 @@ struct Child {
     id: u32,
 }
 
-struct Random(nd_test::Random);
-impl Random {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0.of(0..limit as u64) as usize
-    }
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())]
-    }
-}
-
 /// What a collector keeps between its rounds, also when it is long gone.
 #[derive(Default)]
 struct Kept {
@@ -191,8 +182,8 @@ impl World {
                 }
             }
             1 => {
-                let every = random.pick(&[1, 1, 1, 2]);
-                let who = random.pick(&[Anomalies::Child, Anomalies::Here]);
+                let every = random.one_of(&[1, 1, 1, 2]);
+                let who = random.one_of(&[Anomalies::Child, Anomalies::Here]);
                 let Ok(mut points) = chart.begin_points(now, every, second, second, who) else {
                     return;
                 };
@@ -228,13 +219,13 @@ impl World {
         thread: u64,
     ) {
         let now = self.now();
-        let guid = random.pick(&GUIDS);
+        let guid = random.one_of(&GUIDS);
         let host = self.hosts.by_guid(&machine_guid(guid).unwrap());
         match random.below(100) {
             0..4 => {
                 let name = format!("child {thread} {now}");
                 let spec = HostSpec {
-                    mode: random.pick(&[DbMode::DbEngine, DbMode::DbEngine, DbMode::Alloc]),
+                    mode: random.one_of(&[DbMode::DbEngine, DbMode::DbEngine, DbMode::Alloc]),
                     ..host_spec(guid, &name, &self.engines)
                 };
                 if let Ok(pin) = self.hosts.define_host(&spec, now)
@@ -264,12 +255,12 @@ impl World {
             }
             9..30 => {
                 let Some(host) = host else { return };
-                let id = random.pick(&CHARTS);
+                let id = random.one_of(&CHARTS);
                 let spec = ChartSpec {
                     type_id: "t",
                     id,
-                    name: random.pick(&["", "one", "two", "other"]),
-                    module: random.pick(&["", "a", "b"]),
+                    name: random.one_of(&["", "one", "two", "other"]),
+                    module: random.one_of(&["", "a", "b"]),
                     obsolete: random.below(20) == 0,
                     ..ChartSpec::default()
                 };
@@ -277,7 +268,7 @@ impl World {
                     return;
                 };
                 let spec = DimensionSpec {
-                    id: random.pick(&DIMENSIONS),
+                    id: random.one_of(&DIMENSIONS),
                     float: random.below(2) == 0,
                     ..DimensionSpec::default()
                 };
@@ -392,7 +383,7 @@ fn run() {
         for seed in 1..=THREADS {
             let world = &world;
             scope.spawn(move || {
-                let mut random = Random(nd_test::Random::new(seed));
+                let mut random = Random::new(seed);
                 let mut kept = Kept::default();
                 let mut connection = None;
                 for _ in 0..ROUNDS {

@@ -34,14 +34,19 @@ fn connack(reason: u8, maximum_packet_size: Option<u32>) -> Incoming {
     }
 }
 
-fn connected_with(limits: Limits, maximum_packet_size: Option<u32>) -> (Session, Instant) {
-    let now = Instant::now();
-    let mut session = Session::new(limits, now);
+/// A connection that the server accepts, also in place of an earlier one.
+fn connect(session: &mut Session, maximum_packet_size: Option<u32>, now: Instant) {
     session.connect(vec![0x10, 0], secs(60), now);
-    drain(&mut session, 100, now);
+    drain(session, 100, now);
     session
         .receive(connack(0, maximum_packet_size), now)
         .unwrap();
+}
+
+fn connected_with(limits: Limits, maximum_packet_size: Option<u32>) -> (Session, Instant) {
+    let now = Instant::now();
+    let mut session = Session::new(limits, now);
+    connect(&mut session, maximum_packet_size, now);
     (session, now)
 }
 
@@ -153,9 +158,7 @@ fn aliases_to_the_server_announce_the_topic_once() {
     );
 
     // aliases last one connection
-    session.connect(vec![0x10, 0], secs(60), now);
-    drain(&mut session, 100, now);
-    session.receive(connack(0, None), now).unwrap();
+    connect(&mut session, None, now);
     session.publish("t/a", Bytes::new(), now).unwrap();
     assert_eq!(
         drain(&mut session, 100, now),
@@ -184,9 +187,7 @@ fn the_server_limit_counts_a_margin_and_resets_on_connect() {
         session.publish("t", Bytes::from(vec![0; 31]), now),
         Err(PublishError::TooBig)
     );
-    session.connect(vec![0x10, 0], secs(60), now);
-    drain(&mut session, 100, now);
-    session.receive(connack(0, None), now).unwrap();
+    connect(&mut session, None, now);
     assert!(session.publish("t", Bytes::from(vec![0; 31]), now).is_ok());
 }
 

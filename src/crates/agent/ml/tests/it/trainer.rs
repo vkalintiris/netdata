@@ -51,6 +51,11 @@ pub fn feed(trainer: &Trainer<Daemon>, chart: &MlChart, handle: &Handle, values:
     last
 }
 
+/// The time of day in seconds, by which stored models age.
+pub fn now() -> u32 {
+    std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as u32
+}
+
 /// Seconds from now, on the clock that decides what is due.
 pub fn after(seconds: u64) -> std::time::Instant {
     std::time::Instant::now() + Duration::from_secs(seconds)

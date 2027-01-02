@@ -109,22 +109,9 @@ fn a_series_that_gives_no_model_is_tried_less_and_less() {
     assert!(stats.not_enough_values <= 9 + passes, "{stats:?} {passes}");
 }
 
-#[test]
-fn a_dimension_that_is_gone_leaves_both_queues() {
-    let daemon = Daemon::default();
-    let trainer = Trainer::new(config(&[]), daemon.clone(), None);
-    let host = Arc::new(MlHost::default());
-    let handle = daemon.add(0, &host, wave(2000, 1));
-    host.start(|| trainer.enqueue(0, &handle.metric.state));
-    daemon.0.lock().unwrap().remove(&0);
-    let mut worker = Worker::new(0);
-    trainer.step_at(&mut worker, after(60)).unwrap();
-    assert_eq!(trainer.queue().size, 0);
-}
-
 /// Else what a removed host leaves would stay for as long as a pass takes.
 #[test]
-fn dimensions_that_are_gone_take_no_time_of_a_pass() {
+fn dimensions_that_are_gone_leave_the_queues_and_take_no_time() {
     let daemon = Daemon::default();
     let trainer = Trainer::new(config(&[]), daemon.clone(), None);
     let host = Arc::new(MlHost::default());
@@ -157,7 +144,7 @@ fn all_have_a_model_after_one_turn_each(page_full_in: impl Fn(u64) -> Option<i64
     let handles: Vec<_> = (0..40)
         .map(|key| {
             let handle = daemon.add(key, &host, wave(2000, key as u64));
-            *handle.metric.series.1.lock().unwrap() = page_full_in(key as u64);
+            *handle.metric.series.page_full_in.lock().unwrap() = page_full_in(key as u64);
             feed(
                 &trainer,
                 &MlChart::default(),

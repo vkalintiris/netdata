@@ -163,10 +163,8 @@ fn a_virtual_node_waits_for_a_child_that_attaches() {
     ));
     std::thread::scope(|scope| {
         let claim = scope.spawn(|| {
-            let limit = nd_test::LIMIT;
-            parent
-                .receivers
-                .disconnect(&pin, Reason::LOCAL_VNODE_CLAIMED, limit)
+            let reason = Reason::LOCAL_VNODE_CLAIMED;
+            parent.receivers.disconnect(&pin, reason, nd_test::LIMIT)
         });
         std::thread::sleep(Duration::from_millis(50));
         *received.current.lock() = Some(live.clone());

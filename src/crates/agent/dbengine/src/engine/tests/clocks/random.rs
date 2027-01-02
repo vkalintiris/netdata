@@ -302,7 +302,7 @@ impl Run {
                 self.bench.engine().flush();
             }
             55..=62 => {
-                let line = self.random.one_of(&[0, 1, 2, 3, 4, 5, 6, 7]);
+                let line = self.random.below(self.lines.len());
                 self.log.push(format!("close the page of {line}"));
                 let line = &mut self.lines[line];
                 line.run += 1;
@@ -311,7 +311,7 @@ impl Run {
                 }
             }
             63..=67 => {
-                let line = self.random.one_of(&[0, 1, 2, 3, 4, 5, 6, 7]);
+                let line = self.random.below(self.lines.len());
                 self.log.push(format!("end the collector of {line}"));
                 self.lines[line].collector = None;
                 if self.random.within(0, 1) == 1 {
@@ -320,7 +320,7 @@ impl Run {
                 }
             }
             68..=70 => {
-                let line = self.random.one_of(&[0, 1, 2, 3, 4, 5, 6, 7]);
+                let line = self.random.below(self.lines.len());
                 let step = self.random.one_of(&[1, 2, 10, 60]);
                 self.log.push(format!("{line} every {step}"));
                 let line = &mut self.lines[line];

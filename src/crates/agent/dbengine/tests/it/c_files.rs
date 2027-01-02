@@ -6,7 +6,7 @@ use std::fs;
 
 use nd_base::{SnFlags, StorageNumber};
 use nd_dbengine::Engine;
-use nd_dbengine::format::extent::DecodedExtent;
+use nd_dbengine::format::extent::{DecodedExtent, LoadedPage};
 use nd_dbengine::format::{Compression, Extents, FileKind, JournalV2, TierDir};
 use nd_dbengine::page::{Cursor, Page, PageType, Sample};
 use nd_storage::Priority;
@@ -51,25 +51,26 @@ fn the_index_that_c_wrote_finds_its_pages() {
     assert!(journal.find_pages(&[0; 16], 0, i64::MAX).is_empty());
 }
 
-#[test]
-fn an_extent_that_c_wrote_has_its_samples() {
-    let (_temp, dir) = tier(&[(1, "gorilla-tier0", true)]);
-    let journal =
-        JournalV2::parse(fixture("gorilla-tier0", FileKind::JournalV2), 0, false).unwrap();
+/// The page that the index of a fixture finds first for `plain`, with its interval and the compression of its extent.
+fn first_page_of_plain(name: &str) -> (u32, Compression, LoadedPage) {
+    let (_temp, dir) = tier(&[(1, name, true)]);
+    let journal = JournalV2::parse(fixture(name, FileKind::JournalV2), 0, true).unwrap();
     let at = journal.find_pages(&plain(), 0, i64::MAX)[0];
     let bytes = Extents::open(&dir, 1)
         .unwrap()
         .read(at.extent_offset, at.extent_size)
         .unwrap();
     let extent = DecodedExtent::decode(&bytes).unwrap();
-    assert_eq!(extent.compression(), Compression::Zstd);
+    let mut pages = extent.descriptors().iter();
+    let index = pages.position(|d| d.uuid == plain()).unwrap();
+    let loaded = extent.load_page(index, at.update_every_s, NOW).unwrap();
+    (at.update_every_s, extent.compression(), loaded)
+}
 
-    let index = extent
-        .descriptors()
-        .iter()
-        .position(|d| d.uuid == plain())
-        .unwrap();
-    let loaded = extent.load_page(index, 1, NOW).unwrap();
+#[test]
+fn an_extent_that_c_wrote_has_its_samples() {
+    let (update_every, compression, loaded) = first_page_of_plain("gorilla-tier0");
+    assert_eq!((update_every, compression), (1, Compression::Zstd));
     let valid = loaded.valid.unwrap();
     assert_eq!(
         (
@@ -152,21 +153,9 @@ fn every_sample_and_journal_block_that_c_wrote_is_read() {
 
 #[test]
 fn points_of_tier_1_have_sum_minimum_maximum_and_count() {
-    let (_temp, dir) = tier(&[(1, "tier1", true)]);
-    let journal = JournalV2::parse(fixture("tier1", FileKind::JournalV2), 0, true).unwrap();
-    let at = journal.find_pages(&plain(), 0, i64::MAX)[0];
-    assert_eq!(at.update_every_s, 4);
-    let bytes = Extents::open(&dir, 1)
-        .unwrap()
-        .read(at.extent_offset, at.extent_size)
-        .unwrap();
-    let extent = DecodedExtent::decode(&bytes).unwrap();
-    let index = extent
-        .descriptors()
-        .iter()
-        .position(|d| d.uuid == plain())
-        .unwrap();
-    let page = extent.load_page(index, 4, NOW).unwrap().page.unwrap();
+    let (update_every, _, loaded) = first_page_of_plain("tier1");
+    assert_eq!(update_every, 4);
+    let page = loaded.page.unwrap();
     assert_eq!((page.kind(), page.used()), (PageType::ArrayTier1, 27));
     let mut cursor = Cursor::new(&page, 0, 1);
     // the window of the first point holds the samples 2 and 3, the next ones four each

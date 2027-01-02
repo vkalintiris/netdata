@@ -7,6 +7,7 @@ use nd_ml::{MlChart, MlHost, Model, SamplingMask, Trainer, Worker};
 use crate::{
     daemon::{Daemon, MemoryStore, config},
     series::{Rng, judged, series as make_series},
+    trainer::now,
 };
 
 fn model_bits(m: &Model) -> String {
@@ -74,7 +75,7 @@ fn models_and_decisions_are_those_of_c() {
         }
 
         // the models as ml.db would give them back, with times that are recent enough to be loaded
-        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as u32;
+        let now = now();
         let store = Arc::new(MemoryStore::default());
         *store.rows.lock().unwrap() = models
             .iter()

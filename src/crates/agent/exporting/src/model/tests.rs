@@ -1,26 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The model and the memory engine as the source of what is exported.
 
-use nd_base::{Algorithm, DbMode, Seconds};
-use nd_memdb::{MemTier, MemoryMode};
-use nd_model::{
-    HostSpec, HostTier, Hosts, Settings,
-    collect::{Now, Timing},
-};
-use nd_system_info::SystemInfo;
+use nd_base::{Algorithm, Seconds};
+use nd_model::{HostSpec, Hosts, Settings, collect::Timing};
+use nd_model_test::{LOCAL, clock, host_spec};
 
 use super::*;
-use crate::{AllMetrics, Config, PullRequest, Section, Window, format_batch};
+use crate::tests::section;
+use crate::{AllMetrics, Config, PullRequest, Window, format_batch};
 
 /// The time of the capture of C that the fixtures hold.
 const T: Seconds = 1_798_570_783;
-
-fn clock(at: Seconds) -> Now {
-    Now {
-        wall: at.cast_unsigned() * 1_000_000,
-        since_boot: at,
-    }
-}
 
 struct Line {
     id: &'static str,
@@ -108,26 +98,9 @@ fn add_chart(
 /// The charts of the plugin that C collected from, see `tests/fixtures/`.
 fn daemon() -> Arc<Hosts> {
     let hosts = Hosts::new(Settings::default(), Arc::new(()));
-    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
     let spec = HostSpec {
-        machine_guid: "11111111-1111-1111-1111-111111111111",
-        hostname: "test box",
-        registry_hostname: "",
-        os: "linux",
-        timezone: "UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
         program_version: "v2.13.0-2773-g5e09cda807",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::new(SystemInfo::default()),
-        mode: DbMode::Alloc,
-        history: 3600,
-        tiers: Box::new([HostTier {
-            engine,
-            grouping: 1,
-        }]),
+        ..host_spec(LOCAL, "test box")
     };
     let host = hosts.define_localhost(&spec, T - 2).unwrap();
     host.change_labels(|known| {
@@ -197,29 +170,13 @@ fn no_alerts() -> Alerts {
     Arc::new(|_| Vec::new())
 }
 
-fn config(sections: &[(&str, &[(&str, &str)])]) -> Config {
-    let sections: Vec<Section> = sections
-        .iter()
-        .map(|(name, options)| Section {
-            name: (*name).into(),
-            options: options
-                .iter()
-                .map(|(n, v)| (n.to_string(), v.to_string()))
-                .collect(),
-        })
-        .collect();
-    Config::from_sections(&sections, "test box")
-}
-
 fn graphite(source: &str, hosts: &Arc<Hosts>, window: Window) -> Vec<String> {
-    let config = config(&[(
-        "graphite:x",
-        &[
-            ("enabled", "yes"),
-            ("data source", source),
-            ("send charts matching", "test.*"),
-        ],
-    )]);
+    let options = [
+        ("enabled", "yes"),
+        ("data source", source),
+        ("send charts matching", "test.*"),
+    ];
+    let config = Config::from_sections(&[section("graphite:x", &options)], "test box");
     let model = ModelSource::new(hosts.clone(), no_alerts());
     let batch = format_batch(&config.instances[0], &model, window, 0);
     sorted_records(std::str::from_utf8(&batch.body).unwrap())
@@ -241,7 +198,8 @@ fn sorted_records(body: &str) -> Vec<String> {
 }
 
 fn pull(hosts: &Arc<Hosts>, alerts: Alerts, params: &[(&str, &str)]) -> String {
-    let config = config(&[("prometheus:exporter", &[("send charts matching", "test.*")])]);
+    let prometheus = section("prometheus:exporter", &[("send charts matching", "test.*")]);
+    let config = Config::from_sections(&[prometheus], "test box");
     let model = ModelSource::new(hosts.clone(), alerts);
     let host = model.view(hosts.localhost().unwrap());
     let request = PullRequest {

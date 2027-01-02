@@ -15,6 +15,12 @@ use crate::send::tests::{
     parent::Parent,
 };
 
+/// Whether a line about the host, or a result of a function, has `what`.
+fn heard(parent: &Parent, what: &str) -> bool {
+    let seen = parent.seen.lock();
+    seen.lines.iter().any(|line| line.contains(what))
+}
+
 #[test]
 fn the_host_introduces_itself() {
     let parent = Parent::new();
@@ -24,14 +30,7 @@ fn the_host_introduces_itself() {
     });
     let chart = chart(&child.local, "a", 1);
     run_until_live(&child, &chart, collect);
-    let has = |what: &str| {
-        parent
-            .seen
-            .lock()
-            .lines
-            .iter()
-            .any(|line| line.contains(what))
-    };
+    let has = |what: &str| heard(&parent, what);
     wait_until("labels", || has("role") && has("OVERWRITE"));
     wait_until("the interface", || has("_stream_egress_iface"));
     wait_until("the claim id", || {
@@ -132,14 +131,7 @@ fn functions_run_for_the_parent() {
     assert!(functions.register(Origin::Plugin, definition, Arc::new(Echo)));
     let chart = chart(&child.local, "a", 1);
     run_until_live(&child, &chart, collect);
-    let has = |what: &str| {
-        parent
-            .seen
-            .lock()
-            .lines
-            .iter()
-            .any(|line| line.contains(what))
-    };
+    let has = |what: &str| heard(&parent, what);
     wait_until("the function is listed", || has("\"echo\""));
     let call = |id: u128, function: &str| {
         let mut out = Vec::new();

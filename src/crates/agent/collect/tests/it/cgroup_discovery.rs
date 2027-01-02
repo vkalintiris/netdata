@@ -22,16 +22,9 @@ use nd_collect::{
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::host::write;
+use crate::host::{cgroup_fixture, write};
 
 const SECTION: &str = "plugin:cgroups";
-
-fn helper(name: &str) -> String {
-    format!(
-        "{}/tests/fixtures/cgroups/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    )
-}
 
 /// A host under a temporary directory.
 struct Host {
@@ -85,8 +78,8 @@ impl Host {
         text.lines().map(|line| line.replace(prefix, "")).collect()
     }
     fn setup(&self, options: &[(&str, &str)]) -> (Arc<Setup>, Arc<MemoryOptions>) {
-        let names = helper("cgroup-name");
-        let network = helper("cgroup-network");
+        let names = cgroup_fixture("cgroup-name");
+        let network = cgroup_fixture("cgroup-network");
         let given = [
             (
                 "use unified cgroups",
@@ -138,7 +131,7 @@ fn rows(value: &Value) -> Vec<Vec<String>> {
 type Charts = BTreeMap<String, (String, BTreeMap<String, String>)>;
 
 fn like_c(name: &str) {
-    let path = helper(&format!("{name}.json"));
+    let path = cgroup_fixture(&format!("{name}.json"));
     let fixture: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let unified = fixture["version"] == 2;
     let kubernetes = fixture["kubernetes"] == true;

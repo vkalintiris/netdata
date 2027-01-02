@@ -82,14 +82,7 @@ fn a_child() {
 fn apps_plugin() {
     let log = include_str!("../fixtures/apps-plugin.lines");
     let daemon = Daemon::new();
-    let mut session = Session::plugin(
-        daemon.hosts.clone(),
-        daemon.localhost.clone(),
-        "apps.plugin",
-        1,
-        Noted::default(),
-    );
-    session.set_clock(daemon.clock());
+    let mut session = daemon.plugin_named("apps.plugin");
     replay(&daemon, &mut session, log);
     let start = first_second(log);
     let expected = include_str!("../fixtures/apps-plugin.json");
@@ -111,14 +104,7 @@ fn apps_plugin() {
 fn times_and_resets() {
     let log = include_str!("../fixtures/plugin-times.lines");
     let daemon = Daemon::new();
-    let mut session = Session::plugin(
-        daemon.hosts.clone(),
-        daemon.localhost.clone(),
-        "times.plugin",
-        1,
-        Noted::default(),
-    );
-    session.set_clock(daemon.clock());
+    let mut session = daemon.plugin_named("times.plugin");
     replay(&daemon, &mut session, log);
     let start = first_second(log);
     assert_like_c(

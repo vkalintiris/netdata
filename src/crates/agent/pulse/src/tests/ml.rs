@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn machine_learning_charts_of_a_host() {
+fn the_charts_of_a_host_are_kept_until_it_is_removed() {
     let (hosts, local, child) = hosts();
     attach(&hosts);
     let mut charts = MlCharts::default();

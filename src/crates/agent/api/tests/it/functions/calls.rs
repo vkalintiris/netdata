@@ -9,7 +9,7 @@ use nd_http::{ContentType, Request, Response, StaticFiles};
 use serde_json::{Value, json};
 
 use super::{Fixture, SIGN_IN, refusal};
-use crate::support::{AGENT, anonymous};
+use crate::support::{AGENT, anonymous, web_server};
 
 #[test]
 fn a_function_gets_the_command_the_payload_and_who_asks() {
@@ -208,18 +208,7 @@ fn functions_that_hang_hold_no_thread() {
     use std::net::TcpStream;
 
     let site = Fixture::new();
-    let config = nd_http::Config {
-        bind_to: "127.0.0.1:0=dashboard".into(),
-        ..nd_http::Config::default()
-    };
-    let guard = site.runtime.enter();
-    let server = nd_http::Server::bind(config, Arc::new(Web(site.site.clone()))).unwrap();
-    let address = server.listeners()[0].address.unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = site.runtime.spawn(server.run(async {
-        let _ = stopped.await;
-    }));
-    drop(guard);
+    let (address, stop) = web_server(&site.runtime, Web(site.site.clone()));
 
     let ask = |function: &str| {
         let mut stream = TcpStream::connect(address).unwrap();
@@ -255,8 +244,7 @@ fn functions_that_hang_hold_no_thread() {
         .filter(|t| slow(t))
         .map(|t| t.finished.unwrap().code);
     assert!(codes.eq([499; 50]));
-    stop.send(()).unwrap();
-    site.runtime.block_on(served).unwrap();
+    stop();
 }
 
 /// Who runs a function asks for more time than any plugin may have.

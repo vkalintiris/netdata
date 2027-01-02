@@ -30,7 +30,7 @@ fn web_figures_stay_between_requests() {
 }
 
 #[test]
-fn queries_and_network() {
+fn queries_and_traffic_are_counted_by_source() {
     let mut daemon = daemon(false);
     let counters = daemon.pulse.counters().clone();
     daemon.collect(0, &Figures::default(), None);
@@ -58,7 +58,7 @@ fn queries_and_network() {
 }
 
 #[test]
-fn durations_between_two_looks() {
+fn a_look_at_durations_begins_new_ones() {
     let counters = Counters::default();
     for ms in [3, 1, 2] {
         counters.cloud_acknowledged(Duration::from_millis(ms));

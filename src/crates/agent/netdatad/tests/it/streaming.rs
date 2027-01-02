@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 
-use nd_test::{LIMIT, wait_for};
+use nd_test::{LIMIT, wait_for, wait_until};
 
 use crate::{
     agent::{Agent, PLUGIN},
@@ -121,11 +121,10 @@ fn an_ephemeral_child_that_came_back_as_it_was_is_not_expired() {
             (stored >= least).then_some(stored)
         })
     };
+    let has_samples = || parent.samples_of("child").len() > 3;
     let sending = child.start();
     let first = last_connected(1);
-    wait_for("samples", || {
-        (parent.samples_of("child").len() > 3).then_some(())
-    });
+    wait_until("samples", has_samples);
     sending.stop();
     let sending = child.start();
     last_connected(first + 1);
@@ -133,9 +132,7 @@ fn an_ephemeral_child_that_came_back_as_it_was_is_not_expired() {
     receiving.stop();
 
     let receiving = parent.start();
-    wait_for("the history of the child", || {
-        (parent.samples_of("child").len() > 3).then_some(())
-    });
+    wait_until("the history of the child", has_samples);
     receiving.stop();
 
     db.execute(

@@ -20,15 +20,15 @@ use serde_json::Value;
 use uuid::Uuid;
 
 /// Seconds since the epoch of the first sample, and of the question.
-pub const THEN: Seconds = 1_700_000_000;
+const THEN: Seconds = 1_700_000_000;
 pub const NOW: Seconds = THEN + 100;
 
 pub const PARENT: &str = "11111111-1111-1111-1111-111111111111";
-pub const CHILD: &str = "22222222-2222-2222-2222-222222222222";
-pub const VNODE: &str = "33333333-3333-3333-3333-333333333333";
-pub const GONE: &str = "44444444-4444-4444-4444-444444444444";
+const CHILD: &str = "22222222-2222-2222-2222-222222222222";
+const VNODE: &str = "33333333-3333-3333-3333-333333333333";
+const GONE: &str = "44444444-4444-4444-4444-444444444444";
 /// The agent that the parent sends to; it has no host here.
-pub const ABOVE: &str = "55555555-5555-5555-5555-555555555555";
+const ABOVE: &str = "55555555-5555-5555-5555-555555555555";
 
 pub fn guid(text: &str) -> Uuid {
     Uuid::parse_str(text).unwrap()
@@ -63,10 +63,10 @@ impl Hooks for Model {
 }
 
 #[derive(Default)]
-pub struct Canned {
-    pub outbound: HashMap<Uuid, send::Status>,
-    pub inbound: HashMap<Uuid, receive::Status>,
-    pub path: HashMap<Uuid, Vec<PathEntry>>,
+struct Canned {
+    outbound: HashMap<Uuid, send::Status>,
+    inbound: HashMap<Uuid, receive::Status>,
+    path: HashMap<Uuid, Vec<PathEntry>>,
 }
 
 impl Streams for Canned {
@@ -106,7 +106,7 @@ impl Facts for Known {
     }
 }
 
-pub fn sent(state: send::State, hops: i16) -> send::Status {
+fn sent(state: send::State, hops: i16) -> send::Status {
     send::Status {
         state,
         since: THEN + 10,
@@ -193,13 +193,9 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
-        Self::with(|_| {})
-    }
-
-    pub fn with(change: impl FnOnce(&mut Canned)) -> Self {
         let receiving = Arc::new(Mutex::new(Vec::new()));
         let seen = receiving.clone();
-        let world = nd_model_test::World::with(THEN, |contexts| {
+        let world = nd_model_test::World::with(THEN, |_, contexts| {
             Arc::new(Model {
                 contexts,
                 receiving: seen,
@@ -259,16 +255,15 @@ impl World {
         catalogue.tick(NOW + 1, Cloud::Unclaimed);
 
         let mut canned = Canned::default();
-        let at = |id| guid(id);
         for (host, hops) in [(PARENT, 1), (CHILD, 2), (VNODE, 2)] {
             canned
                 .outbound
-                .insert(at(host), sent(send::State::Running, hops));
+                .insert(guid(host), sent(send::State::Running, hops));
         }
         let mut left = sent(send::State::Disabled, 2);
         left.reason = HandshakeReason::RECEIVER_LEFT;
         left.ends = None;
-        canned.outbound.insert(at(GONE), left);
+        canned.outbound.insert(guid(GONE), left);
         let connected = receive::Connected {
             since: THEN + 5,
             ends: None,
@@ -294,18 +289,18 @@ impl World {
                 status.refused.invalid_time = 4;
                 status.refused.clock_back = 3;
             }
-            canned.inbound.insert(at(host), status);
+            canned.inbound.insert(guid(host), status);
         }
         let us = entry("parent", PARENT, 1);
         let above = entry("above", ABOVE, 2);
-        canned
-            .path
-            .insert(at(PARENT), vec![entry("parent", PARENT, 0), above.clone()]);
         canned.path.insert(
-            at(CHILD),
+            guid(PARENT),
+            vec![entry("parent", PARENT, 0), above.clone()],
+        );
+        canned.path.insert(
+            guid(CHILD),
             vec![entry("child", CHILD, 0), us.clone(), above.clone()],
         );
-        change(&mut canned);
 
         let agent = Arc::new(Introspection {
             hosts,

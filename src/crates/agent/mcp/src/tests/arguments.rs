@@ -4,26 +4,14 @@
 use serde_json::{Value, json};
 
 use super::world::World;
-use crate::Hooks;
-
-fn ask(world: &World, message: &Value) -> Value {
-    let answer = world
-        .server
-        .message(
-            &world.anonymous(),
-            message.to_string().as_bytes(),
-            &Hooks::default(),
-        )
-        .unwrap();
-    serde_json::from_str(&answer).unwrap()
-}
 
 fn call(world: &World, tool: &str, arguments: &Value) -> Value {
-    ask(
-        world,
-        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments}}),
-    )
+    world.call(&world.anonymous(), tool, arguments.clone())
+}
+
+/// Whether the request or its tool says no.
+fn is_refusal(answer: &Value) -> bool {
+    answer["error"].is_object() || answer["result"]["isError"] == true
 }
 
 /// The result of a call that the tool has taken.
@@ -401,7 +389,7 @@ fn what_c_does_not_take_is_refused_and_what_it_clamps_is_clamped() {
         ("aggregation", json!(["sum"])),
     ] {
         let answer = call(&world, "query_metrics", &query(name, value));
-        let refused = answer["error"].is_object() || answer["result"]["isError"] == true;
+        let refused = is_refusal(&answer);
         assert!(refused && answer.to_string().contains(name), "{answer}");
     }
     for (group, options) in [
@@ -422,10 +410,7 @@ fn what_c_does_not_take_is_refused_and_what_it_clamps_is_clamped() {
             answer.to_string().contains("time_group_options"),
             "{group} {options}: {answer}"
         );
-        assert!(
-            answer["error"].is_object() || answer["result"]["isError"] == true,
-            "{group} {options}: {answer}"
-        );
+        assert!(is_refusal(&answer), "{group} {options}: {answer}");
     }
     // options that the grouping does not read do not matter
     taken(

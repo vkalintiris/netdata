@@ -29,9 +29,22 @@ jobs:
         with:
           since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
           output_renamed_files_as_deleted_and_added: true
+          # Below src/crates, and what its tests and programs read elsewhere.
           files: |
             .github/workflows/rust-tests.yml
             src/crates/**
+            packaging/cmake/Modules/NetdataEBPFCORE.cmake
+            src/aclk/aclk-schemas
+            src/collectors/apps.plugin/apps_groups.conf
+            src/collectors/debugfs.plugin/libsensors/vendored
+            src/collectors/ebpf.plugin/ebpf.d.conf
+            src/collectors/ebpf.plugin/ebpf.d/**
+            src/collectors/log2journal/log2journal.d/**
+            src/collectors/log2journal/tests.d/**
+            src/collectors/statsd.plugin/*.conf
+            src/health/schema.d/**
+            src/plugins.d/*.json
+            tests/health-engine/scenarios/**
           files_ignore: |
             **/*.md
             src/crates/**/metadata.yaml
@@ -47,6 +60,7 @@ jobs:
             src/crates/Cargo.toml
             src/crates/Cargo.lock
             src/crates/.cargo/**
+            src/crates/agent/test/**
             src/crates/journal/**
             src/crates/netdata-plugin/**
             src/crates/netflow-plugin/**
@@ -72,7 +86,7 @@ jobs:
 
   tests:
     name: Rust workspace tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Later ones have links to one program in place of /usr/bin/true, and a test needs the file.
     needs:
       - file-check
     timeout-minutes: 60
@@ -80,6 +94,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_TERM_COLOR: always
+      ND_TEST_ALL: 1 # A test that misses something of the machine fails. Otherwise it is left out.
     steps:
       - name: Skip Check
         id: skip
@@ -88,6 +103,23 @@ jobs:
       - name: Checkout
         if: needs.file-check.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Get what single tests need
+        if: needs.file-check.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          # The eBPF programs, in the version that the build takes.
+          module=packaging/cmake/Modules/NetdataEBPFCORE.cmake
+          url="$(sed -n 's/^ *URL \(https:.*\)$/\1/p' "${module}")"
+          sum="$(sed -n 's/^ *URL_HASH SHA256=\(.*\)$/\1/p' "${module}")"
+          headers="${RUNNER_TEMP}/ebpf-co-re"
+          mkdir "${headers}"
+          curl -sSfL --retry 3 -o "${headers}.tar.xz" "${url}"
+          echo "${sum}  ${headers}.tar.xz" | sha256sum -c
+          tar -xf "${headers}.tar.xz" -C "${headers}" --strip-components=1
+          echo "NETDATA_EBPF_CORE_HEADERS=${headers}" >> "${GITHUB_ENV}"
       - name: Install MSRV toolchain # Tests run on the oldest Rust the workspace promises to build with.
         if: needs.file-check.outputs.run == 'true'
         run: |
@@ -104,6 +136,14 @@ jobs:
         run: |
           cargo --version
           cargo test --locked --workspace --exclude netflow-plugin --exclude netipc
+      - name: Cargo test, the exporting to MongoDB
+        if: needs.file-check.outputs.run == 'true'
+        working-directory: src/crates
+        run: cargo test --locked -p nd-exporting --features mongodb
+      - name: Cargo test, the generated messages of Cloud
+        if: needs.file-check.outputs.run == 'true'
+        working-directory: src/crates
+        run: cargo test --locked -p nd-cloud-proto --test generated -- --ignored
       - name: Test NetFlow
         if: needs.file-check.outputs.netflow == 'true'
         working-directory: src/crates
@@ -121,6 +161,7 @@ jobs:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       DISABLE_TELEMETRY: 1
+      ND_TEST_ALL: 1
       # Left out: crates for other systems. netipc: as on Linux. netflow-plugin: a step of its own.
       NOT_ON_MACOS: >-
         apps-jvm cgroup-network debugfs-plugin ebpf-plugin ebpf-shm freeipmi-plugin hwmon local-listeners

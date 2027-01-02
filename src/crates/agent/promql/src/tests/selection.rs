@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // From netdata-promql/src/tests/selection.rs at 5e09cda807.
 //! The search for series.
-use super::{query::*, random::Random, request::*};
+use nd_test::Random;
+
+use super::{query::*, request::*};
 use crate::agent::{Reading, labels::NAME, usage::SelectionUsage};
 use crate::fake::{Fake, HostState, LabelState};
 use netdata_promql_engine::storage::{
@@ -967,24 +969,24 @@ fn a_search_finds_what_a_check_of_all_series_finds() {
             let keys = keys.into_iter().filter(|_| random.below(2) == 0);
             let keys: Vec<_> = keys.collect();
             keys.into_iter()
-                .map(|key| (key, random.pick(&words)))
+                .map(|key| (key, random.one_of(&words)))
                 .collect()
         };
         for guid in ["a", "b"] {
-            let host = fake.host(guid).set_name(random.pick(&words));
+            let host = fake.host(guid).set_name(random.one_of(&words));
             host.set_labels(&labels(&mut random));
             for _ in 0..random.below(4) {
-                let context = host.context(random.pick(&ids));
+                let context = host.context(random.one_of(&ids));
                 for _ in 0..random.below(3) {
-                    let chart = context.instance(random.pick(&ids));
+                    let chart = context.instance(random.one_of(&ids));
                     chart.set_labels(&labels(&mut random));
                     chart
-                        .set_name(random.pick(&words))
-                        .set_units(random.pick(&words));
+                        .set_name(random.one_of(&words))
+                        .set_units(random.one_of(&words));
                     for _ in 0..random.below(3) {
                         chart
-                            .stored_metric(random.pick(&ids))
-                            .set_name(random.pick(&words));
+                            .stored_metric(random.one_of(&ids))
+                            .set_name(random.one_of(&words));
                     }
                 }
             }
@@ -1011,11 +1013,14 @@ fn a_search_finds_what_a_check_of_all_series_finds() {
             ];
             let mut parts = Vec::new();
             for _ in 0..random.below(4) {
-                let (name, kind) = (random.pick(&names), random.pick(&["=", "!=", "=~", "!~"]));
+                let (name, kind) = (
+                    random.one_of(&names),
+                    random.one_of(&["=", "!=", "=~", "!~"]),
+                );
                 let value = if kind.contains('~') {
-                    random.pick(&["", "a", ".*", ".+", "a.b", "a|b", "_+"])
+                    random.one_of(&["", "a", ".*", ".+", "a.b", "a|b", "_+"])
                 } else {
-                    random.pick(&words)
+                    random.one_of(&words)
                 };
                 parts.push(format!("{name}{kind}\"{value}\""));
             }

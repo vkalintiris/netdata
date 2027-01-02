@@ -3,13 +3,13 @@
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufReader, Write},
     net::TcpListener,
     os::unix::process::ExitStatusExt,
 };
 
 use nd_cli::Answer;
-use nd_test::{LIMIT, wait_until};
+use nd_test::{HttpRequest, LIMIT, wait_until};
 use nix::sys::signal::Signal;
 
 use crate::agent::Agent;
@@ -127,35 +127,16 @@ fn the_guid_stays_and_a_damaged_one_comes_back_from_the_status_file() {
 /// Answers one request if one has come, and gives what it said.
 fn one_report(listener: &TcpListener) -> Option<String> {
     listener.set_nonblocking(true).unwrap();
-    let (mut stream, _) = listener.accept().ok()?;
+    let (stream, _) = listener.accept().ok()?;
     stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(LIMIT)).unwrap();
-    let mut request = Vec::new();
-    let mut buffer = [0; 8192];
-    loop {
-        let text = String::from_utf8_lossy(&request).into_owned();
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let length = head
-                .lines()
-                .find_map(|l| {
-                    l.to_ascii_lowercase()
-                        .strip_prefix("content-length: ")?
-                        .parse()
-                        .ok()
-                })
-                .unwrap_or(0usize);
-            if body.len() >= length {
-                break;
-            }
-        }
-        let n = stream.read(&mut buffer).unwrap();
-        assert!(n > 0, "the report ended early");
-        request.extend_from_slice(&buffer[..n]);
-    }
-    stream
+    let mut client = BufReader::new(stream);
+    let HttpRequest { head, body } = HttpRequest::read(&mut client).expect("a whole report");
+    client
+        .get_mut()
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .unwrap();
-    Some(String::from_utf8(request).unwrap())
+    Some(head + &String::from_utf8(body).unwrap())
 }
 
 #[test]

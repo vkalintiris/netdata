@@ -323,27 +323,37 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn samples_in_tier_0_on_disk_keep_a_dimension_of_a_daemon_in_memory() {
-        let dir = tempfile::tempdir().unwrap();
+    fn engine(dir: &Path, tiers: usize) -> Engine {
         let config = EngineConfig {
             direct_io: false,
-            ..EngineConfig::new(dir.path(), vec![TierConfig::default(); 2])
+            ..EngineConfig::new(dir, vec![TierConfig::default(); tiers])
         };
-        let engine = Arc::new(Engine::open(config).unwrap());
-        let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Ram, 1024, 1));
-        let storage = Storage {
-            mode: DbMode::Ram,
+        Engine::open(config).unwrap()
+    }
+
+    /// That of a daemon in memory, whose engine has two tiers.
+    fn storage(mode: DbMode, memory: Arc<dyn Tier>, engine: Option<Arc<Engine>>) -> Storage {
+        let on_disk = engine.as_deref().map(|engine| (engine, &[1, 60][..]));
+        Storage {
+            mode,
             history: 1024,
             backfill: Backfill::New,
-            tiers: tiers(Some(memory), Some((&engine, &[1, 60]))).collect(),
-            engine: Some(engine.clone()),
+            tiers: tiers(Some(memory), on_disk).collect(),
+            engine,
             disk_quota: 0,
             leaves_memory: false,
             listener: Listener::default(),
             groupings: Vec::new(),
             rings: Mutex::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn samples_in_tier_0_on_disk_keep_a_dimension_of_a_daemon_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(engine(dir.path(), 2));
+        let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Ram, 1024, 1));
+        let storage = storage(DbMode::Ram, memory, Some(engine.clone()));
         let id = Uuid::from_u128(7);
         let answer = || storage.retained(dir.path()).retention(id);
         assert_eq!(answer(), DimensionRetention::Gone);
@@ -355,18 +365,7 @@ mod tests {
     fn what_no_engine_knows_depends_on_the_files() {
         let dir = tempfile::tempdir().unwrap();
         let memory: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
-        let storage = Storage {
-            mode: DbMode::Alloc,
-            history: 100,
-            backfill: Backfill::New,
-            tiers: tiers(Some(memory.clone()), None).collect(),
-            engine: None,
-            disk_quota: 0,
-            leaves_memory: false,
-            listener: Listener::default(),
-            groupings: Vec::new(),
-            rings: Mutex::default(),
-        };
+        let storage = storage(DbMode::Alloc, memory.clone(), None);
         let id = Uuid::from_u128(7);
         let answer = |id| storage.retained(dir.path()).retention(id);
         assert_eq!(answer(id), DimensionRetention::NoEngine);
@@ -464,11 +463,7 @@ mod tests {
     #[test]
     fn memory_takes_the_place_of_the_finest_tier_on_disk() {
         let dir = tempfile::tempdir().unwrap();
-        let config = EngineConfig {
-            direct_io: false,
-            ..EngineConfig::new(dir.path(), vec![TierConfig::default(); 3])
-        };
-        let engine = Engine::open(config).unwrap();
+        let engine = engine(dir.path(), 3);
         let of = |memory| -> Vec<(DbMode, u32)> {
             tiers(memory, Some((&engine, &[1, 60, 3600])))
                 .map(|tier| (tier.engine.mode(), tier.grouping))

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use nd_statsd::{Apps, Flush, Gaps, Options, Statsd};
+use nd_statsd::{Apps, Gaps, Options, Statsd};
 
 use crate::{chart, values};
 
@@ -97,7 +97,7 @@ fn tags_redefine_the_chart() {
 }
 
 #[test]
-fn hostile_input() {
+fn bad_input_stops_nothing() {
     let mut s = statsd(Options::default());
     for data in [
         &b""[..],
@@ -116,8 +116,8 @@ fn hostile_input() {
     s.flush(2);
 }
 
-/// The first flush of `names` metrics that one dimension takes by a pattern, and the processor time of it in microseconds.
-fn flush_of_a_pattern_dimension(names: usize) -> (Flush, u64) {
+/// `names` metrics that one dimension takes by a pattern, before their first flush.
+fn with_a_pattern_dimension(names: usize) -> Statsd {
     let dir = tempfile::tempdir().unwrap();
     let conf = "[app]\nname = a\nmetrics = app.*\nprivate charts = no\n\
                 [c]\ndimension = app.1 first\ndimension = pattern 'app.*' ''\n";
@@ -130,20 +130,13 @@ fn flush_of_a_pattern_dimension(names: usize) -> (Flush, u64) {
     let mut statsd = Statsd::new(options, apps);
     let lines: String = (0..names).map(|i| format!("app.{i}:{i}|c\n")).collect();
     statsd.process(lines.as_bytes(), 1);
-
-    let used = || {
-        let (user, system) = nd_sys::thread_processor_time().unwrap();
-        user + system
-    };
-    let start = used();
-    let flush = statsd.flush(1);
-    (flush, used() - start)
+    statsd
 }
 
 #[test]
 fn a_pattern_dimension_takes_many_new_metrics() {
     const NAMES: usize = 4000;
-    let (flush, _) = flush_of_a_pattern_dimension(NAMES);
+    let flush = with_a_pattern_dimension(NAMES).flush(1);
     let chart = &flush.charts.first().unwrap();
     // `app.1` feeds two dimensions, which get the value type and a number as a suffix
     assert_eq!(chart.values.len(), NAMES + 1);
@@ -158,13 +151,15 @@ fn a_pattern_dimension_takes_many_new_metrics() {
     assert!(ids.contains("app.1_last1") && ids.contains("app.1_last2"));
 }
 
-/// The flush holds what receiving needs. In processor time, which a busy machine does not stretch; Windows counts it in
-/// steps that are too long.
+/// The flush holds what receiving needs.
 #[cfg(unix)]
 #[test]
 fn the_time_of_a_flush_grows_with_the_metrics_not_with_their_square() {
-    let (_, small) = flush_of_a_pattern_dimension(4000);
-    let (_, large) = flush_of_a_pattern_dimension(32_000);
+    let time_of = |names| {
+        let mut statsd = with_a_pattern_dimension(names);
+        nd_test::processor_time(|| drop(statsd.flush(1)))
+    };
+    let (small, large) = (time_of(4000), time_of(32_000));
     // 8 times as many: about 8 times as long, and 64 times when it grows with the square
-    assert!(large < 24 * small, "{small} us -> {large} us");
+    assert!(large < 24 * small, "{small:?} -> {large:?}");
 }

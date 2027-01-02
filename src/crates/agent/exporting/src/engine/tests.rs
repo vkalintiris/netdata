@@ -7,17 +7,12 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::config::{Config, Section};
+use crate::config::Config;
+use crate::tests::section;
 
 fn instance(connector: &str, options: &[(&str, &str)]) -> Instance {
-    let options = [("enabled", "yes")].iter().chain(options);
-    let section = Section {
-        name: format!("{connector}:x"),
-        options: options
-            .map(|(n, v)| (n.to_string(), v.to_string()))
-            .collect(),
-    };
-    let config = Config::from_sections(&[section], "h");
+    let options = [&[("enabled", "yes")], options].concat();
+    let config = Config::from_sections(&[section(&format!("{connector}:x"), &options)], "h");
     config.instances.into_iter().next().expect("one instance")
 }
 
@@ -55,10 +50,7 @@ async fn reply(stream: &mut (impl AsyncWrite + Unpin), status: &str) {
 
 /// Reads one request and returns its body, which is one line.
 async fn request(stream: &mut (impl AsyncRead + Unpin)) -> String {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await.expect("headers"));
-    }
+    head(stream).await;
     let mut body = Vec::new();
     while !body.ends_with(b"\n") {
         body.push(stream.read_u8().await.expect("body"));
@@ -75,23 +67,27 @@ async fn accept(listener: &TcpListener) -> TcpStream {
         .0
 }
 
-/// An instance that posts to the returned listener.
-async fn http(options: &[(&str, &str)]) -> (TcpListener, Arc<Queue>) {
+/// An instance of `connector` that sends to the returned listener.
+async fn listening(connector: &str, options: &[(&str, &str)]) -> (TcpListener, Arc<Queue>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let destination = listener.local_addr().expect("address").to_string();
     let options = [&[("destination", destination.as_str())], options].concat();
-    let queue = Arc::new(Queue::new(instance("graphite:http", &options)));
+    let queue = Arc::new(Queue::new(instance(connector, &options)));
     (listener, queue)
+}
+
+/// The headers of a request, with the empty line that ends them.
+async fn head(stream: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("headers"));
+    }
+    head
 }
 
 #[tokio::test]
 async fn each_batch_of_a_backlog_is_reported() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let destination = listener.local_addr().expect("address").to_string();
-    let queue = Arc::new(Queue::new(instance(
-        "graphite",
-        &[("destination", &destination)],
-    )));
+    let (_listener, queue) = listening("graphite", &[]).await;
     let (environment, mut reports) = environment();
     queue.push(batch("one\n"));
     queue.push(batch("two\n"));
@@ -104,12 +100,7 @@ async fn each_batch_of_a_backlog_is_reported() {
 
 #[tokio::test]
 async fn an_exporter_that_panics_is_started_again() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let destination = listener.local_addr().expect("address").to_string();
-    let queue = Arc::new(Queue::new(instance(
-        "graphite",
-        &[("destination", &destination)],
-    )));
+    let (listener, queue) = listening("graphite", &[]).await;
     let (mut environment, mut reports) = environment();
     let report = environment.report.clone();
     let panicked = std::sync::atomic::AtomicBool::new(false);
@@ -135,7 +126,7 @@ async fn an_exporter_that_panics_is_started_again() {
 
 #[tokio::test]
 async fn a_backlog_survives_a_server_of_one_request_per_connection() {
-    let (listener, queue) = http(&[]).await;
+    let (listener, queue) = listening("graphite:http", &[]).await;
     let (environment, mut reports) = environment();
     for body in ["one\n", "two\n", "three\n"] {
         queue.push(batch(body));
@@ -161,7 +152,7 @@ async fn a_backlog_survives_a_server_of_one_request_per_connection() {
 
 #[tokio::test]
 async fn a_batch_answered_with_an_error_is_kept() {
-    let (listener, queue) = http(&[]).await;
+    let (listener, queue) = listening("graphite:http", &[]).await;
     let (environment, mut reports) = environment();
     let task = tokio::spawn(sender(queue.clone(), environment));
 
@@ -190,7 +181,7 @@ async fn a_batch_answered_with_an_error_is_kept() {
 /// The C daemon counts these as sent (`simple_connector_send_buffer()`), and they are gone.
 #[tokio::test]
 async fn what_is_never_accepted_counts_as_lost_and_not_as_sent() {
-    let (listener, queue) = http(&[("buffer on failures", "2")]).await;
+    let (listener, queue) = listening("graphite:http", &[("buffer on failures", "2")]).await;
     let (environment, mut reports) = environment();
     let task = tokio::spawn(sender(queue.clone(), environment));
     let mut lost = Vec::new();
@@ -216,7 +207,7 @@ async fn what_is_never_accepted_counts_as_lost_and_not_as_sent() {
 
 #[tokio::test]
 async fn every_reply_slower_than_the_limit_gives_each_batch_once() {
-    let (listener, queue) = http(&[("timeout ms", "200")]).await;
+    let (listener, queue) = listening("graphite:http", &[("timeout ms", "200")]).await;
     let (environment, mut reports) = environment();
     let task = tokio::spawn(sender(queue.clone(), environment));
 
@@ -247,7 +238,7 @@ async fn every_reply_slower_than_the_limit_gives_each_batch_once() {
 
 #[tokio::test]
 async fn a_batch_that_is_refused_for_good_is_dropped() {
-    let (listener, queue) = http(&[]).await;
+    let (listener, queue) = listening("graphite:http", &[]).await;
     let (environment, mut reports) = environment();
     for body in ["one\n", "two\n", "three\n"] {
         queue.push(batch(body));
@@ -281,7 +272,7 @@ async fn a_batch_that_is_refused_for_good_is_dropped() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_refusal_before_the_body_is_read_counts() {
-    let (listener, queue) = http(&[]).await;
+    let (listener, queue) = listening("graphite:http", &[]).await;
     let (environment, mut reports) = environment();
     // far more than the socket buffers hold
     let body = "metric 1 2\n".repeat(1_000_000);
@@ -289,10 +280,7 @@ async fn a_refusal_before_the_body_is_read_counts() {
     let task = tokio::spawn(sender(queue.clone(), environment));
 
     let mut stream = accept(&listener).await;
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await.expect("headers"));
-    }
+    head(&mut stream).await;
     reply(&mut stream, "401 Unauthorized").await;
     drop(stream);
 
@@ -303,7 +291,7 @@ async fn a_refusal_before_the_body_is_read_counts() {
 
 #[tokio::test]
 async fn a_batch_that_may_be_taken_later_is_kept() {
-    let (listener, queue) = http(&[]).await;
+    let (listener, queue) = listening("graphite:http", &[]).await;
     let (environment, mut reports) = environment();
     let task = tokio::spawn(sender(queue.clone(), environment));
     let statuses = ["408 Request Timeout", "429 Too Many Requests", "503 Busy"];
@@ -322,12 +310,7 @@ async fn a_batch_that_may_be_taken_later_is_kept() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_write_that_ends_part_way_resumes_at_a_line() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let destination = listener.local_addr().expect("address").to_string();
-    let queue = Arc::new(Queue::new(instance(
-        "graphite",
-        &[("destination", &destination), ("timeout ms", "500")],
-    )));
+    let (listener, queue) = listening("graphite", &[("timeout ms", "500")]).await;
     let (environment, mut reports) = environment();
     // far more than the socket buffers hold
     let body: String = (0..1_000_000)
@@ -408,12 +391,7 @@ async fn batches_wait_for_the_server_up_to_the_limit() {
 
 #[tokio::test]
 async fn a_server_that_closes_is_connected_again() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let destination = listener.local_addr().expect("address").to_string();
-    let queue = Arc::new(Queue::new(instance(
-        "graphite",
-        &[("destination", &destination)],
-    )));
+    let (listener, queue) = listening("graphite", &[]).await;
     let (environment, mut reports) = environment();
     let task = tokio::spawn(sender(queue.clone(), environment));
 
@@ -449,16 +427,9 @@ async fn https_with_credentials_and_a_certificate_of_its_own() {
         )
         .expect("certificate");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let destination = listener.local_addr().expect("address").to_string();
-    let queue = Arc::new(Queue::new(instance(
-        "json:https",
-        &[
-            ("destination", &destination),
-            ("username", "user"),
-            ("password", "p@ss"),
-        ],
-    )));
+    let credentials = [("username", "user"), ("password", "p@ss")];
+    let (listener, queue) = listening("json:https", &credentials).await;
+    let destination = listener.local_addr().expect("address");
     let (environment, mut reports) = environment();
     let task = tokio::spawn(sender(queue.clone(), environment));
 

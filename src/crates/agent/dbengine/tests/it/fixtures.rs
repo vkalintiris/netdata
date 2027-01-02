@@ -85,8 +85,12 @@ pub fn options(tier: usize) -> Options {
 }
 
 pub fn run(dir: &TierDir, tier: usize) -> (Recovered, MetricTable) {
+    run_with(dir, options(tier))
+}
+
+pub fn run_with(dir: &TierDir, options: Options) -> (Recovered, MetricTable) {
     let mut table = MetricTable::default();
-    let state = recover(dir, options(tier), &mut table).unwrap();
+    let state = recover(dir, options, &mut table).unwrap();
     (state, table)
 }
 

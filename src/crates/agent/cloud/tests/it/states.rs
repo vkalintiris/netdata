@@ -6,9 +6,9 @@ use std::time::Duration;
 use nd_cloud::Cloud;
 use nd_cloud::proto::Topic;
 use nd_cloud_test::{FakeCloud, field_number};
-use nd_test::{LIMIT, this_test};
+use nd_test::{LIMIT, Log, this_test};
 
-use super::log::{Log, with_log};
+use super::log::with_log;
 use super::*;
 
 /// What the handle tells of the connection now.
@@ -36,10 +36,9 @@ struct Walk {
 impl Walk {
     fn new(fake: &FakeCloud, log: Log) -> Self {
         let daemon = daemon(fake, |_| {});
-        let (cloud, seen) = (daemon.cloud.clone(), log.clone());
-        *daemon.agent.asked.lock().unwrap() = Some(Box::new(move || {
-            seen.add(format!("SEEN {}", shown(&cloud)))
-        }));
+        let cloud = daemon.cloud.clone();
+        *daemon.agent.asked.lock().unwrap() =
+            Some(Box::new(move || tracing::info!("SEEN {}", shown(&cloud))));
         Self {
             log,
             daemon,
@@ -57,7 +56,7 @@ impl Walk {
                 while let Some(line) = lines.get(self.read) {
                     self.read += 1;
                     let step = if let Some((_, status)) = line.split_once(STATUS) {
-                        let status = status.split("[msg_id=").next().unwrap_or_default();
+                        let status = status.split(" msg_id=").next().unwrap_or_default();
                         format!("status: {status}")
                     } else if line.contains("ACLK CONNECTED") {
                         "CONNECTED".into()
@@ -65,7 +64,7 @@ impl Walk {
                         "DISCONNECTED".into()
                     } else if line.contains("panicked, it is started again") {
                         "panicked".into()
-                    } else if let Some(seen) = line.strip_prefix("SEEN ") {
+                    } else if let Some((_, seen)) = line.split_once("SEEN ") {
                         seen.into()
                     } else {
                         continue;

@@ -2,9 +2,8 @@
 //! The program as a process: its pipes, its exit status and the configuration that it shows.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
 
-use crate::{program, run, source, start};
+use crate::{run, source, start};
 
 #[test]
 fn each_entry_is_sent_before_the_next_line_is_read() {
@@ -45,10 +44,12 @@ fn a_reader_that_goes_away_ends_the_program_silently() {
 #[test]
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn messages_that_cannot_be_written_stop_nothing() {
+    use std::process::{Command, Stdio};
+
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let full = full.expect("/dev/full");
     // a warning of the configuration, one of a key, and a line that does not match
-    let mut child = Command::new(program())
+    let mut child = Command::new(crate::program())
         .args(["^(?<_m>y)$", "--rewrite=A=/a/b/nonsense"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -4,7 +4,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use nd_base::ChartType;
-use nd_collect::{Cx, Instance, Recorded, Tick};
+use nd_collect::{Instance, Recorded};
 
 use super::*;
 
@@ -36,16 +36,9 @@ fn charts_are_those_of_c() {
     let retention = tables.stats(&storage::RETENTION);
     for tier in ["0", "1", "2"] {
         let instance = Instance::new(tier).label("tier", tier);
-        retention.charts(instance).update(
-            &Cx {
-                tick: Tick {
-                    update_every: 1,
-                    ..cx(&daemon.recorder, 0).tick
-                },
-                sink: &*daemon.recorder,
-            },
-            &sample,
-        );
+        retention
+            .charts(instance)
+            .update(&cx(&daemon.recorder, 0), &sample);
     }
 
     let mine: HashMap<String, Recorded> = daemon
@@ -54,7 +47,7 @@ fn charts_are_those_of_c() {
         .into_iter()
         .map(|(id, chart)| (id.replace(CHILD, "GUID"), chart))
         .collect();
-    let mut compared = 0;
+    assert!(!C_CHARTS.is_empty());
     for line in C_CHARTS.lines() {
         let c: Vec<&str> = line.split('\t').collect();
         let [
@@ -110,9 +103,7 @@ fn charts_are_those_of_c() {
             let (name, value) = label.split_once('=').unwrap();
             assert_eq!(chart.label(name), Some(value), "{id}");
         }
-        compared += 1;
     }
-    assert_eq!(compared, C_CHARTS.lines().count());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 
-use nd_cloud_test::{Broker, HttpProxy};
+use nd_cloud_test::HttpProxy;
 use nd_mqtt::proxy::{Credentials, Kind, Proxy};
 use nd_mqtt::{Client, ClientConfig, ConnectParams};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -82,9 +82,7 @@ async fn each_kind_of_proxy_is_asked_in_its_way() {
         let http = proxy(Kind::Http, answering.port);
         let mut params = params(&server);
         params.proxy = Some(&http);
-        let (connection, _broker) =
-            tokio::join!(connect(&client, &params), Broker::session(&server));
-        connection.unwrap();
+        let _session = open_with(&client, &server, &params).await;
         // base64 of "u:p w"
         assert_eq!(
             answering.requests(),
@@ -104,9 +102,7 @@ async fn each_kind_of_proxy_is_asked_in_its_way() {
                 proxy: Some(&socks),
                 ..params
             };
-            let (connection, _broker) =
-                tokio::join!(connect(&client, &params), Broker::session(&server));
-            connection.unwrap();
+            let _session = open_with(&client, &server, &params).await;
             let mut expected = vec![5, 2, 0, 2];
             expected.extend([1, 1, b'u', 3, b'p', b' ', b'w', 5, 1, 0]);
             expected.extend(address);

@@ -6,7 +6,7 @@ use nd_base::Algorithm;
 use super::*;
 
 #[test]
-fn processor_by_kind_of_thread() {
+fn the_time_of_a_kind_of_thread_never_goes_back() {
     let mut daemon = daemon(false);
     daemon.collect(0, &Figures::default(), None);
     assert_eq!(daemon.value("netdata.thread_cpu_collectors", "user"), 10);
@@ -33,7 +33,7 @@ fn processor_by_kind_of_thread() {
 }
 
 #[test]
-fn names_of_threads() {
+fn a_thread_belongs_to_the_subsystem_of_its_name() {
     let expected = [
         ("DBENGINE", "storage"),
         ("METASYNC", "metadata"),

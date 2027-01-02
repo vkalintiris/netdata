@@ -65,10 +65,7 @@ async fn the_will_and_the_hello_say_who_is_there() {
             .await;
         assert_eq!(got, topic(name, id));
     }
-    let hello = decode(
-        "UpdateAgentConnection",
-        &fake.publication("agent-connection").await,
-    );
+    let hello = agent_connection(&mut fake).await;
     assert_eq!(hello["reachable"], true);
     assert_eq!(hello["claimId"], id.to_string());
     assert_eq!(hello["sessionId"], will["sessionId"]);
@@ -116,7 +113,7 @@ async fn the_state_shows_the_session() {
     );
     assert_eq!(state["next-connection-attempt-utc"], Value::Null);
     // the members of `aclk-state json` of that C Agent
-    let members: Vec<&str> = "aclk-available aclk-version protocols-supported agent-claimed \
+    let mut members: Vec<&str> = "aclk-available aclk-version protocols-supported agent-claimed \
         claimed-id cloud-url aclk_proxy publish_latency_us online used-cloud-protocol mqtt-version \
         received-app-layer-msgs received-mqtt-pubacks pending-mqtt-pubacks \
         timed-out-mqtt-pubacks-since-start server-receive-maximum reconnect-count \
@@ -130,7 +127,6 @@ async fn the_state_shows_the_session() {
         .keys()
         .map(String::as_str)
         .collect();
-    let mut members = members;
     got.sort_unstable();
     members.sort_unstable();
     assert_eq!(got, members);
@@ -226,10 +222,7 @@ async fn commands_of_cloud_reach_the_agent() {
 async fn the_end_says_goodbye() {
     let (mut fake, mut daemon, _) = connected().await;
     daemon.stop().await;
-    let bye = decode(
-        "UpdateAgentConnection",
-        &fake.publication("agent-connection").await,
-    );
+    let bye = agent_connection(&mut fake).await;
     assert_ne!(bye["reachable"], true);
     fake.expect("DISCONNECT", |s| {
         matches!(s, Seen::Disconnect).then_some(())

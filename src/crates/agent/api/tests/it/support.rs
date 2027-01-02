@@ -2,6 +2,7 @@
 //! What several subjects need: requests as the web server makes them, the nodes that a site knows, and the parts of a
 //! daemon that a test does not have.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use nd_api::data::AlertInfo;
@@ -13,6 +14,29 @@ use nd_http::{Acl, Auth, Request, Response, Role, StaticFiles};
 use nd_model::Chart;
 use nd_text::JsonWriter;
 use uuid::Uuid;
+
+/// A web server on a port of its own that gives its requests to `handler`, and what stops it.
+pub fn web_server<H: nd_http::Handler>(
+    runtime: &tokio::runtime::Runtime,
+    handler: H,
+) -> (SocketAddr, impl FnOnce()) {
+    let config = nd_http::Config {
+        bind_to: "127.0.0.1:0=dashboard".into(),
+        ..nd_http::Config::default()
+    };
+    let guard = runtime.enter();
+    let server = nd_http::Server::bind(config, Arc::new(handler)).unwrap();
+    let address = server.listeners()[0].address.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = runtime.spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+    drop(guard);
+    (address, move || {
+        stop.send(()).unwrap();
+        runtime.block_on(served).unwrap();
+    })
+}
 
 /// The machine GUID of the host that [`agent`] makes.
 pub const AGENT: Uuid = Uuid::from_u128(0xe391e888_05c2_4aac_87f4_3ac26686f301);

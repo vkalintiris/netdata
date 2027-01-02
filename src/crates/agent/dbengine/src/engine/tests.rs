@@ -15,7 +15,7 @@ use std::path::Path;
 
 use nd_base::{SnFlags, StoragePoint};
 use nd_storage::{Collector, Sample};
-use nd_test::{in_time, wait_until};
+use nd_test::{Random, in_time, wait_until};
 
 use super::*;
 
@@ -116,25 +116,4 @@ fn many_open_pages(
 
 fn of_tier(engine: &Engine) -> IoStatistics {
     engine.statistics().tiers[0]
-}
-
-/// [`nd_test::Random`] with signed ranges, which have both ends.
-struct Random(nd_test::Random);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(nd_test::Random::new(seed))
-    }
-
-    fn number(&mut self) -> u64 {
-        self.0.number()
-    }
-
-    fn within(&mut self, low: i64, high: i64) -> i64 {
-        low + self.0.of(0..(high - low + 1) as u64) as i64
-    }
-
-    fn one_of<T: Copy>(&mut self, list: &[T]) -> T {
-        list[self.0.of(0..list.len() as u64) as usize]
-    }
 }

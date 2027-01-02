@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::sync::Arc;
 
-use nd_base::{Algorithm, Microseconds, Seconds, SnFlags};
+use nd_base::{Algorithm, DbMode, Microseconds, Seconds, SnFlags};
+use nd_memdb::{MemTier, MemoryMode};
 use parking_lot::Mutex;
 
 use super::*;
-use crate::{Collected, DimensionFlags, DimensionSpec};
+use crate::{
+    Collected, DimensionFlags, DimensionSpec, Host, HostSpec, HostTier, Hosts,
+    testing::{LOCAL, host_spec, settings},
+};
 use world::{Event, Shape, World, spec};
 
 mod chart_life;
@@ -32,6 +36,23 @@ fn sample(chart: &Arc<Chart>, dimension: &Dimension, second: Seconds, value: imp
     let mut update = chart.begin_update(at(second)).unwrap();
     update.set(dimension, value).unwrap();
     assert!(update.finish(Timing::Now));
+}
+/// A host whose samples are only in memory, 100 of each dimension.
+fn host_in_memory() -> (Arc<Hosts>, Arc<Host>, Arc<MemTier>) {
+    let hosts = Hosts::new(settings(), Arc::new(()));
+    let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
+    let spec = HostSpec {
+        mode: DbMode::Alloc,
+        history: 100,
+        tiers: [HostTier {
+            engine: engine.clone(),
+            grouping: 1,
+        }]
+        .into(),
+        ..host_spec(LOCAL, "here", &[])
+    };
+    let host = hosts.define_localhost(&spec, START).unwrap();
+    (hosts, host, engine)
 }
 fn is_gap(point: &(Seconds, f64)) -> bool {
     point.1.is_nan()
@@ -117,6 +138,16 @@ fn calls(recorder: &Recorder) -> Vec<(&'static str, bool)> {
     std::mem::take(&mut *recorder.calls.lock())
 }
 
+/// Of each sample that the engine got, whether it says that it is not anomalous.
+fn stored_as_ordinary(world: &World) -> Vec<bool> {
+    let log = world.log.lock();
+    let flags = log.iter().map(|(_, _, event)| match event {
+        Event::Stored(sample) => sample.flags.contains(SnFlags::NOT_ANOMALOUS),
+        other => panic!("{other:?}"),
+    });
+    flags.collect()
+}
+
 #[test]
 fn hooks_of_samples_run_in_order_and_only_some_under_the_lock() {
     let (world, dimension, recorder) = recorded();
@@ -168,21 +199,13 @@ fn hooks_of_points_run_in_order_and_only_some_under_the_lock() {
             ]
         );
     }
-    let log = world.log.lock();
-    let flags = log.iter().map(|(_, _, event)| match event {
-        Event::Stored(sample) => sample.flags.contains(SnFlags::NOT_ANOMALOUS),
-        other => panic!("{other:?}"),
-    });
     // the child said that it is not anomalous, and our hook that it is
-    assert_eq!(flags.collect::<Vec<_>>(), [true, false]);
+    assert_eq!(stored_as_ordinary(&world), [true, false]);
 }
 
 #[test]
 fn what_a_sender_judged_stays_when_nothing_judges_here() {
-    struct Unjudged;
-    impl Hooks for Unjudged {}
-    let mut world = World::new(Shape::default(), Arc::new(Unjudged));
-    let dimension = world.add(spec(Algorithm::Absolute));
+    let (world, dimension) = world(Algorithm::Absolute);
     // a sender without machine learning, or one whose values are anomalous
     let sent = [SnFlags::NONE, SnFlags::NOT_ANOMALOUS];
     for (second, flags) in (START..).zip(sent) {
@@ -193,12 +216,7 @@ fn what_a_sender_judged_stays_when_nothing_judges_here() {
         points.store(&dimension, 1.into(), 1.0, flags).unwrap();
         points.finish();
     }
-    let log = world.log.lock();
-    let flags = log.iter().map(|(_, _, event)| match event {
-        Event::Stored(sample) => sample.flags.contains(SnFlags::NOT_ANOMALOUS),
-        other => panic!("{other:?}"),
-    });
-    assert_eq!(flags.collect::<Vec<_>>(), [false, true]);
+    assert_eq!(stored_as_ordinary(&world), [false, true]);
 }
 
 #[test]
@@ -348,7 +366,7 @@ fn a_measured_time_does_not_hide_that_the_clock_stepped_back() {
 }
 
 #[test]
-fn counters_that_go_back() {
+fn a_counter_that_goes_back_was_reset_or_has_32_bits() {
     let run = |ignore_resets, before: i64, after: i64| {
         let mut world = World::new(Shape::default(), Arc::new(()));
         let dimension = world.add(DimensionSpec {

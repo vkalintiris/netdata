@@ -170,7 +170,7 @@ impl Handler for App {
 
 pub(crate) struct Fixture {
     runtime: tokio::runtime::Runtime,
-    pub(crate) dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     pub(crate) tcp: SocketAddr,
     pub(crate) forced: SocketAddr,
     #[cfg(unix)]
@@ -238,7 +238,7 @@ pub(crate) fn start_app(protected: bool, change: impl FnOnce(&mut Config)) -> Fi
     drop(_guard);
     Fixture {
         runtime,
-        dir,
+        _dir: dir,
         tcp,
         forced,
         #[cfg(unix)]

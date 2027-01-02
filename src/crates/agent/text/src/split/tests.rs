@@ -57,7 +57,7 @@ fn the_iterator_gives_the_words_of_the_splitter() {
     for _ in 0..20_000 {
         let mut line = Vec::new();
         for _ in 0..random.of(0..40) {
-            line.extend_from_slice(parts[random.of(0..parts.len() as u64) as usize]);
+            line.extend_from_slice(random.one_of(&parts));
         }
         for (delimiters, words) in [
             (Delimiters::Whitespace, Words::whitespace(&line)),

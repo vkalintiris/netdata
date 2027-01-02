@@ -4,7 +4,6 @@
 use serde_json::{Value, json};
 
 use super::world::World;
-use crate::Hooks;
 
 #[test]
 fn every_tool_that_is_listed_is_known() {
@@ -19,14 +18,7 @@ fn every_tool_that_is_listed_is_known() {
     for name in names {
         let message =
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}});
-        let answer = world
-            .server
-            .message(
-                &world.admin(),
-                message.to_string().as_bytes(),
-                &Hooks::default(),
-            )
-            .unwrap();
+        let answer = world.ask(&world.admin(), &message).to_string();
         assert!(!answer.contains("Unknown tool"), "{answer}");
     }
 }
@@ -44,12 +36,8 @@ fn a_caller_without_rights_is_refused_by_the_tools() {
         "list_raised_alerts",
         "execute_function",
     ] {
-        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": name, "arguments": {"nodes": ["child-a"], "node": "agent", "function": "fx-table"}}});
-        let answer = world
-            .server
-            .message(&nobody, message.to_string().as_bytes(), &Hooks::default())
-            .unwrap();
+        let arguments = json!({"nodes": ["child-a"], "node": "agent", "function": "fx-table"});
+        let answer = world.call(&nobody, name, arguments).to_string();
         assert!(answer.contains("not allowed"), "{name}: {answer}");
     }
     assert!(world.alerts.list.lock().unwrap().is_empty());
@@ -59,18 +47,8 @@ fn a_caller_without_rights_is_refused_by_the_tools() {
 #[test]
 fn what_is_asked_of_alerts_is_what_c_asks() {
     let world = World::new();
-    let call = |name: &str, arguments: Value| {
-        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": name, "arguments": arguments}});
-        world
-            .server
-            .message(
-                &world.anonymous(),
-                message.to_string().as_bytes(),
-                &Hooks::default(),
-            )
-            .unwrap()
-    };
+    let call =
+        |name: &str, arguments: Value| world.call(&world.anonymous(), name, arguments).to_string();
     let answer = call(
         "list_raised_alerts",
         json!({"nodes": ["child-a", "child-b"], "metrics": ["disk.io"], "alerts": "disk*", "after": -5}),
@@ -123,17 +101,7 @@ fn a_baseline_is_read_and_one_that_is_not_given_comes_before_the_window() {
     let world = World::new();
     let now = world.now.load(std::sync::atomic::Ordering::Relaxed);
     let find = |arguments: Value| {
-        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "find_correlated_metrics", "arguments": arguments}});
-        let answer = world
-            .server
-            .message(
-                &world.anonymous(),
-                message.to_string().as_bytes(),
-                &Hooks::default(),
-            )
-            .unwrap();
-        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let answer = world.call(&world.anonymous(), "find_correlated_metrics", arguments);
         let text = answer["result"]["content"][0]["text"]
             .as_str()
             .unwrap()

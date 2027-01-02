@@ -6,17 +6,15 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use nd_base::{Algorithm, DbMode, Seconds, SnFlags};
-use nd_memdb::{MemTier, MemoryMode};
-use nd_storage::Tier;
+use nd_base::{Algorithm, Seconds, SnFlags};
 
 use super::{
-    START, at, is_gap,
+    START, at, host_in_memory, is_gap,
     world::{Shape, World, spec},
 };
 use crate::{
     collect::{Anomalies, Now, Timing},
-    testing::{LOCAL, host_spec, settings},
+    testing::{a_chart, dimension},
     *,
 };
 
@@ -214,7 +212,7 @@ fn higher_tiers_go_on_after_a_child_was_ahead() {
 }
 
 #[test]
-fn one_line_for_a_step_and_one_for_the_next() {
+fn a_step_is_told_once_for_all_charts_and_the_next_again() {
     let (world, first) = of_type(Algorithm::Absolute, &[1]);
     let other = world
         .chart
@@ -231,17 +229,9 @@ fn one_line_for_a_step_and_one_for_the_next() {
             1,
         )
         .unwrap();
-    let dimension = other
-        .define_dimension(
-            &DimensionSpec {
-                id: "d",
-                ..DimensionSpec::default()
-            },
-            1,
-        )
-        .unwrap();
+    let second = other.define_dimension(&dimension("d"), 1).unwrap();
     let both = |wall: Seconds, boot: Seconds| {
-        for (chart, dimension) in [(&world.chart, &first), (&other, &dimension)] {
+        for (chart, dimension) in [(&world.chart, &first), (&other, &second)] {
             let now = Now {
                 since_boot: boot,
                 ..at(wall)
@@ -262,7 +252,7 @@ fn one_line_for_a_step_and_one_for_the_next() {
 }
 
 #[test]
-fn set_back_and_forward_again() {
+fn a_clock_that_is_right_again_stores_after_what_was_there() {
     let (world, dimension) = of_type(Algorithm::Absolute, &[1]);
     for n in 0..5 {
         assert!(send(&world, &dimension, START + n, 1, Timing::Now));
@@ -281,28 +271,10 @@ fn set_back_and_forward_again() {
 }
 
 fn chart_in_memory() -> (Arc<Hosts>, Arc<Chart>) {
-    let hosts = Hosts::new(settings(), Arc::new(()));
-    let engine: Arc<dyn Tier> = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
-    let host = hosts
-        .define_localhost(
-            &HostSpec {
-                mode: DbMode::Alloc,
-                history: 100,
-                tiers: [HostTier {
-                    engine,
-                    grouping: 1,
-                }]
-                .into(),
-                ..host_spec(LOCAL, "here", &[])
-            },
-            START,
-        )
-        .unwrap();
+    let (hosts, host, _) = host_in_memory();
     let spec = ChartSpec {
-        type_id: "a",
-        id: "b",
         update_every: 1,
-        ..ChartSpec::default()
+        ..a_chart()
     };
     let chart = host.define_chart(&spec, START).unwrap();
     (hosts, chart)
@@ -312,11 +284,7 @@ fn chart_in_memory() -> (Arc<Hosts>, Arc<Chart>) {
 #[test]
 fn a_ring_in_memory_shows_what_came_after_the_step() {
     let (_hosts, chart) = chart_in_memory();
-    let dimension = DimensionSpec {
-        id: "d",
-        ..DimensionSpec::default()
-    };
-    let dimension = chart.define_dimension(&dimension, START).unwrap();
+    let dimension = chart.define_dimension(&dimension("d"), START).unwrap();
     for wall in (START..START + 10).chain(START - HOUR..START - HOUR + 3) {
         let mut update = chart.begin_update(at(wall)).unwrap();
         update.set(&dimension, 5).unwrap();
@@ -333,13 +301,7 @@ fn a_ring_in_memory_shows_what_came_after_the_step() {
 #[test]
 fn a_ring_that_ended_before_the_step_is_kept() {
     let (_hosts, chart) = chart_in_memory();
-    let define = |id| {
-        let spec = DimensionSpec {
-            id,
-            ..DimensionSpec::default()
-        };
-        chart.define_dimension(&spec, START).unwrap()
-    };
+    let define = |id| chart.define_dimension(&dimension(id), START).unwrap();
     let (ahead, ended) = (define("ahead"), define("ended"));
     let point = |dimension: &Dimension, wall: Seconds, end: Seconds| {
         let points = chart.begin_points(at(wall), 1, end, end, Anomalies::Here);

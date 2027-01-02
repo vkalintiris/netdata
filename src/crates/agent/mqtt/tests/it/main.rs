@@ -67,7 +67,14 @@ async fn connect(client: &Client, params: &ConnectParams<'_>) -> Result<Connecti
 }
 
 async fn open(client: &Client, server: &Server) -> (Connection, Broker) {
-    let params = params(server);
-    let (connection, (broker, _)) = tokio::join!(connect(client, &params), Broker::session(server));
+    open_with(client, server, &params(server)).await
+}
+
+async fn open_with(
+    client: &Client,
+    server: &Server,
+    params: &ConnectParams<'_>,
+) -> (Connection, Broker) {
+    let (connection, (broker, _)) = tokio::join!(connect(client, params), Broker::session(server));
     (connection.unwrap(), broker)
 }

@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
-use nd_stream_proto::{Capabilities, conf::StreamConf, handshake::HandshakeReason as Reason};
+use nd_stream_proto::{Capabilities, handshake::HandshakeReason as Reason};
 use nd_test::{wait_until, write_files};
 
 use super::super::settings::Times;
 use super::parent::{KEY, Options, Parent, RawChild};
-use super::{CHART, RAW, ROOM, assert_same, fill, is_live, run};
+use super::{RAW, ROOM, assert_same, fill, is_live, run};
 use crate::send::tests::child::{self, Child, chart, conf, wall};
 
 fn with_compression(name: Option<&str>) -> Options {
@@ -65,6 +65,13 @@ fn history_then_live_with_every_compression() {
     }
 }
 
+/// The parent ends its connection with the child of this crate.
+fn cut(parent: &Parent) {
+    let host = parent.host(child::LOCAL).unwrap();
+    let reason = Reason::SIGNALED_TO_STOP;
+    assert!(parent.receivers.disconnect(&host, reason, nd_test::LIMIT));
+}
+
 #[test]
 fn nothing_is_lost_when_connections_break() {
     let parent = Parent::new(Options::default());
@@ -75,13 +82,7 @@ fn nothing_is_lost_when_connections_break() {
     }
     for round in 0..15 {
         run(&charts, || is_live(&parent, &child));
-        let host = parent.host(child::LOCAL).unwrap();
-        let limit = nd_test::LIMIT;
-        assert!(
-            parent
-                .receivers
-                .disconnect(&host, Reason::SIGNALED_TO_STOP, limit)
-        );
+        cut(&parent);
         // the child may be back already, as it does not wait after a connection that lasted
         // a gap in the live stream, long or short
         let mut more = round * 10;
@@ -124,12 +125,7 @@ fn history_that_does_not_come_ends_the_connection() {
         ..Options::default()
     });
     let mut child = RawChild::accepted(&parent, RAW);
-    let now = wall();
-    child.send(&format!(
-        "{CHART}CHART_DEFINITION_END {} {now} {now}\n",
-        now - 500
-    ));
-    child.expect("REPLAY_CHART \"app.x\" ");
+    child.define_chart(wall());
     let host = parent.host(RAW).unwrap();
     let receiving = parent.receivers.receiving(&host);
     assert_eq!((receiving.now, receiving.started), (1, 1));
@@ -144,14 +140,7 @@ fn a_connection_that_ends_inside_a_second_loses_nothing() {
     let parent = Parent::new(Options::default());
     let now = wall() / 10 * 10;
     let mut child = RawChild::accepted(&parent, RAW);
-    let end = |child: &mut RawChild| {
-        child.send(&format!(
-            "{CHART}CHART_DEFINITION_END {} {now} {now}\n",
-            now - 100
-        ));
-        child.expect("REPLAY_CHART \"app.x\" ")
-    };
-    end(&mut child);
+    child.define_chart(now);
     child.send(&format!(
         "RBEGIN 'app.x' {} {} {now}\nRSET 'd' 5 ''\nRBEGIN 'app.x' {} {} {now}\nRSET 'd' 6",
         now - 51,
@@ -168,7 +157,7 @@ fn a_connection_that_ends_inside_a_second_loses_nothing() {
     drop(child);
     wait_until("it is gone", || !parent.endings().is_empty());
     let mut child = RawChild::accepted(&parent, RAW);
-    let asked = end(&mut child);
+    let asked = child.define_chart(now);
     let last = stored().unwrap();
     assert!(asked.contains(&format!(" {last} ")), "{asked} after {last}");
     assert!(last < now - 48);
@@ -196,13 +185,7 @@ fn a_parent_passes_its_children_on() {
     let all_live = || is_live(&middle, &child) && is_live(&top, &child);
     run(&charts, all_live);
     for broken in [&middle, &top] {
-        let host = broken.host(child::LOCAL).unwrap();
-        let limit = nd_test::LIMIT;
-        assert!(
-            broken
-                .receivers
-                .disconnect(&host, Reason::SIGNALED_TO_STOP, limit)
-        );
+        cut(broken);
         run(&charts, all_live);
     }
     assert_same(&middle, &child, &charts);
@@ -258,8 +241,7 @@ fn encrypted() {
         }),
         ..Options::default()
     });
-    let settings: StreamConf = conf(&format!("{}:SSL", parent.address));
-    let child = Child::new(settings);
+    let child = Child::new(conf(&format!("{}:SSL", parent.address)));
     let charts = [chart(&child.local, "a", 2)];
     fill(&charts[0], 9000);
     run(&charts, || is_live(&parent, &child));

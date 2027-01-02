@@ -6,10 +6,17 @@
 //! - [`alone!`], [`this_test!`], [`the_test!`]: a process for one test.
 //! - [`Running`]: a child that does not outlive the test.
 //! - [`write_files`]: a tree of files, such as a pretended `/proc`.
+//! - [`HttpRequest`]: for a pretended server.
+//! - [`Log`], [`on_each_line`]: what is logged.
+//! - [`processor_time`]: whether work grows with the square of its input.
 //! - [`Random`]: numbers that are the same in each run.
 //! - [`has`]: for what is not on every machine.
 
 mod again;
+mod http;
+mod log;
+#[cfg(unix)]
+mod processor;
 mod random;
 mod running;
 mod wait;
@@ -17,6 +24,10 @@ mod wait;
 use std::path::Path;
 
 pub use again::{ThisTest, part};
+pub use http::HttpRequest;
+pub use log::{Log, on_each_line};
+#[cfg(unix)]
+pub use processor::processor_time;
 pub use random::Random;
 pub use running::Running;
 pub use wait::{LIMIT, in_time, wait_for, wait_for_async, wait_until, wait_until_async};

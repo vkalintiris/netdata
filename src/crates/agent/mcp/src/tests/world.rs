@@ -26,7 +26,7 @@ use nd_text::JsonWriter;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Alerts, AlertsQuestion, Client, Deps, Server, TransitionsQuestion};
+use crate::{Alerts, AlertsQuestion, Client, Deps, Hooks, Server, TransitionsQuestion};
 
 /// Everything the daemon knows that this crate does not ask about.
 struct Quiet;
@@ -246,6 +246,12 @@ fn number(value: &Value, key: &str) -> i64 {
     value[key].as_i64().unwrap_or_default()
 }
 
+/// The message that calls a tool.
+pub(crate) fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}})
+}
+
 pub(crate) struct World {
     pub server: Arc<Server>,
     pub alerts: Arc<Noted>,
@@ -461,6 +467,19 @@ impl World {
             access: access::ALL,
             ..Auth::default()
         })
+    }
+
+    /// What the server answers to a request.
+    pub fn ask(&self, client: &Client, message: &Value) -> Value {
+        let message = message.to_string();
+        let answer = self
+            .server
+            .message(client, message.as_bytes(), &Hooks::default());
+        serde_json::from_str(&answer.unwrap()).unwrap()
+    }
+
+    pub fn call(&self, client: &Client, tool: &str, arguments: Value) -> Value {
+        self.ask(client, &tool_call(1, tool, arguments))
     }
 
     pub fn client(&self, auth: Auth) -> Client {
