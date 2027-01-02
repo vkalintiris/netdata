@@ -218,6 +218,7 @@ fn this_mac_answers() {
     match Rig::start(&MODULE, Path::new(""), []) {
         Ok(mut rig) => {
             rig.collect().unwrap();
+            // the counters of the GPU need time to move between two samples
             std::thread::sleep(Duration::from_millis(200));
             rig.after(1).unwrap();
             assert!(rig.recorder.chart("macos.gpu_utilization").is_some());

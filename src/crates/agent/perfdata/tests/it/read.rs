@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-mod support;
-
+use crate::blocks::*;
 use nd_perfdata::{Block, CounterType, Error, Names, Parent};
-use support::*;
 
 /// Disks with a rate, an average with its base and a 64-bit size, then an object without instances.
 fn disks() -> Vec<u8> {

@@ -101,7 +101,7 @@ mod tests {
     const SECTION: &str = "plugin:macos:powermetrics";
 
     #[test]
-    fn one_state_is_set() {
+    fn one_state_is_set_and_a_virtual_machine_is_refused() {
         let options = [(SECTION, "sample every", "1500")];
         let mut rig = match Rig::start(&MODULE, Path::new(""), options) {
             Ok(rig) => rig,

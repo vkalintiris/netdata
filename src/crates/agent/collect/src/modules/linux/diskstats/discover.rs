@@ -282,7 +282,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn templates() {
+    fn the_parts_of_a_path_template_are_filled_in_order() {
         assert_eq!(
             fill("/sys/dev/block/%lu:%lu/%s", &["8", "1", "partition"]),
             PathBuf::from("/sys/dev/block/8:1/partition")

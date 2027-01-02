@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stands for the helper of names in tests. It answers from $HELPER_DIR or $NETDATA_HOST_PREFIX/helper, names, lines of
-# id <TAB> attempt or * <TAB> exit code or hang <TAB> record
+# id <TAB> attempt or * <TAB> exit code, hang or wait <TAB> record. "hang" sleeps; "wait" ends well, without a record, once
+# the file "release" is there
 dir="${HELPER_DIR:-$NETDATA_HOST_PREFIX/helper}"
 printf 'name %s %s\n' "$1" "$2" >>"$dir/calls"
 attempt=$(grep -cxF -- "name $1 $2" "$dir/calls")
@@ -9,6 +10,7 @@ ID="$1" N="$attempt" awk -F '\t' '
     BEGIN { code = 1 }
     $1 == ENVIRON["ID"] && ($2 == "*" || $2 == ENVIRON["N"]) {
         if ($3 == "hang") code = 100
+        else if ($3 == "wait") code = 101
         else { code = $3; if ($4 != "") print $4 }
         exit
     }
@@ -16,4 +18,10 @@ ID="$1" N="$attempt" awk -F '\t' '
 ' "$dir/names" 2>/dev/null
 code=$?
 [ "$code" = 100 ] && exec sleep 30
+if [ "$code" = 101 ]; then
+    # gives up after a time, so that a test that failed leaves nothing behind
+    n=0
+    while [ ! -e "$dir/release" ] && [ "$n" -lt 3000 ]; do sleep 0.02; n=$((n + 1)); done
+    exit 0
+fi
 exit "$code"

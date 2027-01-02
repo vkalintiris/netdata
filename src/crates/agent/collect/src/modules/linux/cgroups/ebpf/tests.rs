@@ -212,7 +212,7 @@ fn page_cache_counts_each_interval_once() {
 }
 
 #[test]
-fn directory_cache() {
+fn the_directory_cache_counts_of_a_process_that_moves_go_to_the_new_cgroup() {
     let (plugin, tree) = (Plugin::new(), Tree::new(2));
     let mut reader = Reader::of(plugin.segment());
     let mut of = |row: Process| {

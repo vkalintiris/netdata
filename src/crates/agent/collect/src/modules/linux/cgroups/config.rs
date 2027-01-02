@@ -128,3 +128,13 @@ pub(super) fn read(env: &Env) -> Config {
         services,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_time_for_a_name_fits_in_32_bits() {
+        let given = [-1, 0, 120, 2_147_483, 2_147_484, i64::MAX];
+        let expected = [0, 0, 120_000, 2_147_483_000, 2_147_483_647, 2_147_483_647];
+        assert_eq!(given.map(super::name_timeout_ms), expected);
+    }
+}

@@ -107,14 +107,16 @@ fn an_answer_that_takes_too_long_is_given_up_and_the_next_question_gets_another_
     let (_release, hold) = mpsc::channel();
     let source = Arc::new(Hanging(Mutex::new(Some(hold))));
     let env = Setup::bare(MemoryOptions::new([]), "".into(), 1).env(&objects::MODULE);
-    let mut fsrm = Fsrm::new(&env, source, 10);
+    let mut fsrm = Fsrm::new(&env, source.clone(), 10);
 
     assert!(fsrm.ask(Duration::ZERO).is_none());
+    // the first thread has the question that hangs, so the second one cannot get it
+    nd_test::wait_until("the first question", || nd_base::lock(&source.0).is_none());
     assert!(fsrm.ask(Duration::from_millis(1)).is_none());
     fsrm.longest_answer = Duration::ZERO;
     let given_up = fsrm.ask(Duration::ZERO).unwrap().unwrap_err();
     assert_eq!(given_up.kind(), io::ErrorKind::TimedOut);
-    assert!(fsrm.ask(Duration::from_secs(60)).unwrap().is_ok());
+    assert!(fsrm.ask(nd_test::LIMIT).unwrap().is_ok());
 }
 
 #[test]

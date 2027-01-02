@@ -534,10 +534,4 @@ mod tests {
         assert_eq!(received(&by_type, 2), 8);
         assert_eq!((count(&by_type, 2), count(&by_type, 9)), (5, 0));
     }
-
-    #[test]
-    fn counters_add_up_without_a_limit_of_32_bits() {
-        assert_eq!(total(&[u64::from(u32::MAX), 2]), u64::from(u32::MAX) + 2);
-        assert_eq!(total(&[]), 0);
-    }
 }

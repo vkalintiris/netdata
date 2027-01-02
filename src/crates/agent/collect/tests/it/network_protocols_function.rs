@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
 //! The Function `network-protocols`. The samples and the table are those of the unit tests of the C daemon
 //! (`proc_net_protocols_unittest()` and `proc_net_protocols_function_unittest()`).
 
@@ -322,12 +321,10 @@ fn registered_and_sampled() {
         runtime.block_on(functions.call(&ours, request, &()))
     };
     assert_eq!(call("network-protocols info").status, 200);
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    let mut reply = call("network-protocols");
-    while reply.status != 200 && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-        reply = call("network-protocols");
-    }
+    let reply = nd_test::wait_for("the first sample", || {
+        let reply = call("network-protocols");
+        (reply.status == 200).then_some(reply)
+    });
     let table: Value = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(table["data"][0][6].as_f64(), Some(4.0));
     assert!(running.stop(Duration::from_secs(5)).is_empty());

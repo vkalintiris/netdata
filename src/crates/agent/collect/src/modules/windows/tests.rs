@@ -3,8 +3,10 @@
 
 use std::path::Path;
 
+use nd_collect_framework::Algorithm;
+
 use super::*;
-use crate::MemoryOptions;
+use crate::{MemoryOptions, Recorded, RecordedDimension};
 
 /// Never started, see [`rig`].
 struct NoMachine;
@@ -23,6 +25,22 @@ pub(super) fn rig<'a>(
 ) -> Rig {
     let module = windows_module::<NoMachine>(name);
     Rig::start_with(&module, Path::new(""), options, start).unwrap()
+}
+
+/// The dimensions of a chart as one text, as the recordings of the charts of C have them: ` id=value*multiplier/divisor`,
+/// with a `+` for a counter.
+pub(super) fn dimensions_text(id: &str, chart: &Recorded) -> String {
+    let text = |dimension: &RecordedDimension| {
+        let rate = match dimension.algorithm {
+            Algorithm::Absolute => "",
+            Algorithm::Incremental => "+",
+            other => panic!("{id}: {other:?}"),
+        };
+        let value = dimension.value.expect(id);
+        let (name, multiplier, divisor) = (&dimension.id, dimension.multiplier, dimension.divisor);
+        format!(" {name}={value}*{multiplier}/{divisor}{rate}")
+    };
+    chart.dimensions.iter().map(text).collect()
 }
 
 /// The modules of C in their order: the option, whether it is on by default, and its `update every`.

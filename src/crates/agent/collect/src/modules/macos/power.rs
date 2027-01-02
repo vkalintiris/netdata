@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn the_power_sources_of_this_host() {
+    fn the_power_sources_of_this_host_can_be_read() {
         let host = tempfile::tempdir().unwrap();
         let mut rig = Rig::start(&MODULE, host.path(), []).unwrap();
         rig.collect().unwrap();

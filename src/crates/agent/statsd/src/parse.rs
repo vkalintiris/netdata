@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn forms() {
+    fn every_form_of_a_line_is_read() {
         assert_eq!(all("a:1|c"), [["a", "1", "c", "", ""]]);
         assert_eq!(all("a"), [["a", "", "", "", ""]]);
         assert_eq!(all(" a = 1 | ms "), [["a", "1", "ms", "", ""]]);
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_pairs() {
+    fn a_tag_without_a_name_or_a_value_is_left_out() {
         let pairs: Vec<_> = tags(b"env, units=a b , name:x,:y, family:").collect();
         assert_eq!(
             pairs,

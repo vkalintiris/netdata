@@ -97,9 +97,7 @@ impl Fixture {
 }
 
 fn write(root: &TempDir, path: &str, text: &str) {
-    let path = root.path().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
+    nd_test::write_files(root.path(), &[(path, text)]);
 }
 
 fn all(values: &[i64]) -> Vec<Option<i64>> {
@@ -191,13 +189,6 @@ fn a_cgroup_that_is_gone_takes_its_charts_and_its_row() {
     assert!(f.chart("db", "cpu").is_none());
     assert!(f.chart("web", "cpu").is_some());
     assert_eq!(f.rows(), 1);
-}
-
-#[test]
-fn the_time_for_a_name_fits_in_32_bits() {
-    let given = [-1, 0, 120, 2_147_483, 2_147_484, i64::MAX];
-    let expected = [0, 0, 120_000, 2_147_483_000, 2_147_483_647, 2_147_483_647];
-    assert_eq!(given.map(super::config::name_timeout_ms), expected);
 }
 
 #[test]

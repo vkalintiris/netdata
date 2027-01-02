@@ -163,7 +163,7 @@ mod tests {
     /// Two samples of a real server, which `Get-Counter` showed as 80 ms for the one query between them.
     #[test]
     fn a_query_takes_the_time_that_windows_shows() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perfdata/tests/recorded");
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perfdata/tests/fixtures");
         let file = |name: &str| std::fs::read(folder.join(name)).unwrap();
         let mut rig = Rig::start(&MODULE, Path::new(""), []).unwrap();
         for block in ["adfs.1.perf", "adfs.2.perf"] {

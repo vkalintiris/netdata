@@ -190,7 +190,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_goes_up() {
+    fn a_path_that_goes_above_the_namespace_is_joined_to_it() {
         for path in ["/..", "/../a", "..", "../a/b", "//../x"] {
             assert!(is_namespace_relative(path.as_bytes()), "{path}");
         }

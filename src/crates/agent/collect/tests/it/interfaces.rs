@@ -1,91 +1,186 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
-//! The four modules over files made here. The expected charts are those that the C daemon shows for the same files
-//! (`tools/compare_charts.py`).
+//! Network interfaces, wired and wireless, over files made here: containers, the Function, and charts that the C daemon
+//! shows for the same files (`tools/compare_charts.py`).
 
 use std::{fs, path::Path};
 
-use nd_collect::modules::linux::ContainerInterface;
-use nd_collect::{Failure, Label, ModuleDef, Rig, modules};
+use nd_collect::{Label, Rig, modules::linux::ContainerInterface, register_network_interfaces};
+use nd_functions::{Functions, Limits};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-fn module(name: &str) -> &'static ModuleDef {
-    modules::ALL.iter().find(|m| m.name == name).unwrap()
-}
+use crate::host::{host, module, write};
 
-fn host(files: &[(&str, &str)]) -> TempDir {
-    let dir = TempDir::new().unwrap();
-    for (path, text) in files {
-        write(dir.path(), path, text);
+fn list(host: &Path, names: &[&str]) {
+    let mut text = String::from("Inter-|\n face |\n");
+    for name in names {
+        text += &format!("{name}: 1000000 2000 3 4 5 6 7 8 500000 1000 11 12 13 14 15 16\n");
     }
-    dir
+    write(host, "proc/1/net/dev", &text);
 }
 
-fn write(host: &Path, path: &str, text: &str) {
-    let path = host.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
-#[test]
-fn file_nr() {
-    let host = host(&[("proc/sys/fs/file-nr", "3072\t72\t400000\n")]);
-    let mut rig = Rig::start(module("/proc/sys/fs/file-nr"), host.path(), []).unwrap();
-    rig.collect().unwrap();
-    let used = rig.recorder.chart("system.file_nr_used").unwrap();
-    assert_eq!(used.value("used"), Some(3000));
-    let utilization = rig.recorder.chart("system.file_nr_utilization").unwrap();
-    assert_eq!(utilization.value("utilization"), Some(7500));
-
-    write(host.path(), "proc/sys/fs/file-nr", "");
-    assert!(matches!(rig.after(1), Err(Failure::Skip(_))));
-}
-
-#[test]
-fn loadavg_has_a_slower_chart() {
-    let host = host(&[
-        ("proc/loadavg", "0.50 1.25 2.00 3/456 7890\n"),
-        ("proc/sys/kernel/pid_max", "4194304\n"),
-    ]);
-    let mut rig = Rig::start(module("/proc/loadavg"), host.path(), []).unwrap();
-    rig.collect().unwrap();
-    for _ in 0..9 {
-        rig.after(1).unwrap();
+fn attributes(host: &Path, name: &str, values: &[(&str, &str)]) {
+    for (file, value) in values {
+        write(host, &format!("sys/class/net/{name}/{file}"), value);
     }
-    let load = rig.recorder.chart("system.load").unwrap();
-    assert_eq!((load.updates, load.update_every), (2, 5));
-    assert_eq!(load.value("load5"), Some(1250));
-    let active = rig.recorder.chart("system.active_processes").unwrap();
-    assert_eq!((active.updates, active.update_every), (10, 1));
-    assert_eq!(active.value("active"), Some(456));
-    assert_eq!(active.variables["pidmax"], 4_194_304.0);
+}
 
-    let path = host.path().join("proc/loadavg");
-    assert_eq!(
-        rig.options.section("plugin:proc:/proc/loadavg"),
-        [
-            ("filename to monitor", path.to_str().unwrap()),
-            ("enable load average", "yes"),
-            ("enable total processes", "yes"),
-        ]
-        .map(|(name, value)| (name.into(), value.into()))
-    );
-    write(host.path(), "proc/loadavg", "0.50\n");
-    assert!(matches!(rig.after(1), Err(Failure::Disable(_))));
+fn table(rig: &Rig) -> Value {
+    let table = rig
+        .setup
+        .shared
+        .network_interfaces
+        .table("box", 1, 1_700_000_000);
+    serde_json::from_slice(&table).unwrap()
 }
 
 #[test]
-fn a_file_that_is_missing_stops_the_module_at_the_start() {
-    let host = host(&[]);
-    // some modules need no file, and modules with a loop of their own do not run in a rig
-    for name in [
-        "/proc/net/dev",
-        "/proc/loadavg",
-        "/proc/sys/fs/file-nr",
-        "/proc/net/wireless",
+fn the_function_shows_what_was_charted() {
+    let host = TempDir::new().unwrap();
+    list(host.path(), &["lo", "eth0", "veth1"]);
+    let up = [
+        ("speed", "1000"),
+        ("duplex", "full"),
+        ("operstate", "up"),
+        ("carrier", "1"),
+        ("mtu", "1500"),
+    ];
+    attributes(host.path(), "eth0", &up);
+    attributes(host.path(), "veth1", &up);
+    write(host.path(), "sys/devices/virtual/net/veth1/mtu", "1500");
+    let mut rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
+    assert_eq!(table(&rig)["data"], json!([]));
+    rig.collect().unwrap();
+
+    let first = table(&rig);
+    for (member, value) in [
+        ("hostname", json!("box")),
+        ("status", json!(200)),
+        ("type", json!("table")),
+        ("update_every", json!(1)),
+        ("expires", json!(1_700_000_001)),
+        ("default_sort_column", json!("Total")),
+        (
+            "default_charts",
+            json!([["Traffic", "Interface"], ["Traffic", "Type"]]),
+        ),
     ] {
-        assert!(Rig::start(module(name), host.path(), []).is_err());
+        assert_eq!(first[member], value, "{member}");
     }
+    assert_eq!(first["columns"].as_object().unwrap().len(), 17);
+    assert_eq!(first["columns"]["In"]["units"], "Mbit");
+    assert_eq!(first["columns"]["In"]["summary"], "sum");
+    // a recorder keeps the collected values times the factors, so these are not rates
+    assert_eq!(first["columns"]["In"]["max"], 8000.0 / 1000.0);
+    assert_eq!(
+        first["data"],
+        json!([[
+            "eth0",
+            "physical",
+            "host",
+            "up",
+            "up",
+            "full",
+            1000,
+            1500,
+            8,
+            4,
+            12,
+            2,
+            1,
+            0.008,
+            4,
+            12,
+            {"severity": "warning"}
+        ]])
+    );
+
+    // the virtual one comes after its delay; in a container it is seen from there
+    let labels = vec![Label {
+        name: "image".into(),
+        value: "web".into(),
+        kubernetes: false,
+    }];
+    let container =
+        ContainerInterface::new("eth9".into(), "cgroup_web".into(), String::new(), labels);
+    rig.setup.shared.interfaces.assign("veth1", container);
+    rig.after(1).unwrap();
+    let row = &table(&rig)["data"][1];
+    assert_eq!(
+        row.as_array().unwrap()[..3],
+        [json!("veth1"), json!("virtual"), json!("cgroup")]
+    );
+    assert_eq!(row[8], 4.0);
+    assert_eq!(row[9], 8.0);
+    assert_eq!(row[14], 12.0);
+
+    // a link that is down has no speed, and what cannot be read is unknown
+    attributes(host.path(), "eth0", &[("carrier", "0"), ("speed", "0")]);
+    fs::remove_file(host.path().join("sys/class/net/eth0/duplex")).unwrap();
+    rig.after(1).unwrap();
+    let row = &table(&rig)["data"][0];
+    assert_eq!(
+        (&row[3], &row[5], &row[6]),
+        (&json!("down"), &json!("unknown"), &Value::Null)
+    );
+
+    list(host.path(), &["lo"]);
+    rig.after(1).unwrap();
+    assert_eq!(table(&rig)["data"], json!([]));
+}
+
+#[test]
+fn a_container_that_is_told_again_keeps_its_charts() {
+    let host = TempDir::new().unwrap();
+    list(host.path(), &["veth1"]);
+    let mut rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
+    let container = |type_id: &str, image: &str| {
+        let labels = vec![Label {
+            name: "image".into(),
+            value: image.into(),
+            kubernetes: false,
+        }];
+        ContainerInterface::new("eth0".into(), type_id.into(), String::new(), labels)
+    };
+    let interfaces = |rig: &Rig, told| rig.setup.shared.interfaces.assign("veth1", told);
+    let first = container("cgroup_a", "one");
+    interfaces(&rig, first.clone());
+    rig.collect().unwrap();
+    assert!(!first.traffic().0.is_nan());
+
+    let again = container("cgroup_a", "two");
+    interfaces(&rig, again.clone());
+    rig.after(1).unwrap();
+    let net = rig.recorder.chart("cgroup_a.net_eth0").unwrap();
+    assert_eq!((net.updates, net.obsolete), (2, false));
+    assert_eq!(net.label("image"), Some("two"));
+    assert!(first.traffic().0.is_nan());
+    assert!(!again.traffic().0.is_nan());
+
+    // another container has to wait for this one to go
+    interfaces(&rig, container("cgroup_b", "three"));
+    rig.after(1).unwrap();
+    assert!(!rig.recorder.chart("cgroup_a.net_eth0").unwrap().obsolete);
+    assert!(rig.recorder.chart("cgroup_b.net_eth0").is_none());
+    rig.setup.shared.interfaces.release([("veth1", &again)]);
+    rig.after(1).unwrap();
+    assert!(rig.recorder.chart("cgroup_a.net_eth0").unwrap().obsolete);
+    assert!(!rig.recorder.chart("cgroup_b.net_eth0").unwrap().obsolete);
+    assert!(again.traffic().0.is_nan());
+}
+
+#[test]
+fn the_function_can_be_registered() {
+    let host = TempDir::new().unwrap();
+    list(host.path(), &[]);
+    let rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
+    let functions = Functions::new(Limits::default());
+    let of_host = functions.host(());
+    assert!(register_network_interfaces(
+        &of_host,
+        &rig.setup,
+        "box".into()
+    ));
 }
 
 const WIRELESS: &str = "\
@@ -161,7 +256,7 @@ fn network() -> TempDir {
 }
 
 #[test]
-fn network_interfaces() {
+fn charts_of_the_interfaces_of_a_host() {
     let host = network();
     let mut rig = Rig::start(module("/proc/net/dev"), host.path(), []).unwrap();
     rig.collect().unwrap();

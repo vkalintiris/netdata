@@ -9,7 +9,7 @@ use nd_collect::{
 };
 
 #[test]
-fn common_charts_are_well_formed() {
+fn charts_of_every_system_have_their_ids_and_plugins() {
     const MODULE: ModuleDef = ModuleDef::new(
         "test.plugin",
         "test",

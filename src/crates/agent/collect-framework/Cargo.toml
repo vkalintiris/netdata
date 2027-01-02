@@ -22,4 +22,5 @@ tracing = { workspace = true }
 nix = { workspace = true, features = ["feature", "poll", "signal", "time"] }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

@@ -7,7 +7,7 @@ use nd_collect_framework::{
 };
 
 use super::*;
-use crate::modules::windows::Rig;
+use crate::modules::windows::{Rig, tests::dimensions_text};
 
 fn start() -> Rig {
     Rig::start(&MODULE, Path::new(""), []).unwrap()
@@ -103,18 +103,7 @@ fn charts_are_those_of_c() {
             "{context} {} {} [{}]",
             chart.family, chart.priority, chart.units
         );
-        for dimension in &chart.dimensions {
-            let rate = match dimension.algorithm {
-                Algorithm::Absolute => "",
-                Algorithm::Incremental => "+",
-                other => panic!("{id}: {other:?}"),
-            };
-            let value = dimension.value.expect(&id);
-            is += &format!(
-                " {}={value}*{}/{}{rate}",
-                dimension.id, dimension.multiplier, dimension.divisor
-            );
-        }
+        is += &dimensions_text(&id, chart);
         is += &format!(" | {}", chart.title);
         assert_eq!(is, about, "{id}");
 

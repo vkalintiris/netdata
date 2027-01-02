@@ -1,30 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
 //! The modules of the network protocols over files made here. The collected values are those that the C daemon shows for
 //! files of this shape (`tools/compare_charts.py` with the path options).
 
-use std::{fs, path::Path};
-
-use nd_collect::{Failure, ModuleDef, Rig, modules};
+use nd_collect::{Failure, Rig};
 use tempfile::TempDir;
 
-fn module(name: &str) -> &'static ModuleDef {
-    modules::ALL.iter().find(|m| m.name == name).unwrap()
-}
-
-fn write(host: &Path, path: &str, text: &str) {
-    let path = host.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
-fn host(files: &[(&str, &str)]) -> TempDir {
-    let dir = TempDir::new().unwrap();
-    for (path, text) in files {
-        write(dir.path(), path, text);
-    }
-    dir
-}
+use crate::host::{host, module, write};
 
 fn started<'a>(
     name: &str,

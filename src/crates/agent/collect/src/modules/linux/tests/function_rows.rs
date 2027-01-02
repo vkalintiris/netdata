@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rows of a module for its Function go when the module ends, and only those.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
-use super::{cgroups, diskspace, diskstats};
+use crate::modules::linux::{cgroups, diskspace, diskstats};
 use crate::{
     Body, Cx, Env, Failure, MemoryOptions, Module, ModuleDef, Reading, Recorder, Running, Setup,
     Start, modules, network_interfaces::Row, start,
@@ -98,8 +95,14 @@ fn definition(name: &str) -> &'static ModuleDef {
     modules::ALL.iter().find(|def| def.name == name).unwrap()
 }
 
+/// The module and its threads are over. The rows are not watched for this: read one after the other while they are being
+/// published, they can look as if one was already taken away.
+fn ended(running: &Running) -> bool {
+    running.is_over()
+}
+
 /// Runs the module `name` of the daemon until `done`, with a start of the test in place of its own. Returns what has rows after the stop.
-fn rows_after(name: &str, start_it: Start, done: impl Fn(&Setup, &Running) -> bool) -> [bool; 4] {
+fn rows_after(name: &str, start_it: Start, done: impl Fn(&Running) -> bool) -> [bool; 4] {
     let setup = Setup::bare(MemoryOptions::new([]), "/nonexistent".into(), 1);
     let def = definition(name);
     let def = ModuleDef {
@@ -108,12 +111,9 @@ fn rows_after(name: &str, start_it: Start, done: impl Fn(&Setup, &Running) -> bo
         ..*def
     };
     let running = start(&[def], &setup, Recorder::new());
-    let until = Instant::now() + Duration::from_secs(30);
-    while !done(&setup, &running) {
-        assert!(Instant::now() < until, "{name} did not get there");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(running.stop(Duration::from_secs(30)).is_empty());
+    let what = format!("{name} to get there");
+    nd_test::wait_until(&what, || done(&running));
+    assert!(running.stop(nd_test::LIMIT).is_empty());
     rows(&setup)
 }
 
@@ -134,9 +134,8 @@ fn each_module_takes_its_own_rows_away_when_it_ends() {
         for name in with_rows {
             scope.spawn(move || {
                 let others = WITH_ROWS.map(|other| other != name);
-                let gone = |setup: &Setup, _: &Running| rows(setup) == others;
                 let start_it = Start::Module(module::<1>);
-                assert_eq!(rows_after(name, start_it, gone), others, "{name}");
+                assert_eq!(rows_after(name, start_it, ended), others, "{name}");
             });
         }
     });
@@ -145,8 +144,7 @@ fn each_module_takes_its_own_rows_away_when_it_ends() {
 #[test]
 fn rows_go_however_a_module_ends_and_stay_at_the_stop() {
     const OTHERS: [bool; 4] = [false, true, true, true];
-    let ran_twice = |_: &Setup, running: &Running| running.jobs().iter().any(|j| j.runs() >= 2);
-    let gone = |setup: &Setup, _: &Running| rows(setup) == OTHERS;
+    let ran_twice = |running: &Running| running.jobs().iter().any(|j| j.runs() >= 2);
     let name = WITH_ROWS[0];
     std::thread::scope(|scope| {
         scope.spawn(move || {
@@ -159,7 +157,7 @@ fn rows_go_however_a_module_ends_and_stay_at_the_stop() {
             Start::Loop(looping::<true>),
         ];
         for start_it in ends {
-            scope.spawn(move || assert_eq!(rows_after(name, start_it, gone), OTHERS));
+            scope.spawn(move || assert_eq!(rows_after(name, start_it, ended), OTHERS));
         }
     });
 }

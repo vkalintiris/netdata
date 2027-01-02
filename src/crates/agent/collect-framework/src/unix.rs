@@ -54,11 +54,3 @@ pub fn page_size() -> u64 {
         .and_then(|size| u64::try_from(size).ok())
         .unwrap_or(4096)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_page() {
-        assert!(super::page_size().is_power_of_two());
-    }
-}

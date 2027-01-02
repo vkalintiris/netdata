@@ -545,8 +545,8 @@ mod tests {
         }
         let helper = host.path().join("helper");
         std::fs::create_dir_all(&helper).unwrap();
-        // the helper of this one does not answer before it is killed
-        let names = "/quick.scope\t*\t0\tquick_name\n/quick.scope/slow.scope\t*\thang\t\n";
+        // the helper of this one does not answer before the test lets it
+        let names = "/quick.scope\t*\t0\tquick_name\n/quick.scope/slow.scope\t*\twait\t\n";
         std::fs::write(helper.join("names"), names).unwrap();
         let fixtures = format!("{}/tests/fixtures/cgroups", env!("CARGO_MANIFEST_DIR"));
         let name = format!("{fixtures}/cgroup-name");
@@ -554,7 +554,6 @@ mod tests {
         let section = "plugin:cgroups";
         let options = MemoryOptions::new([
             (section, "use unified cgroups", "yes"),
-            (section, "cgroup-name timeout", "3"),
             (section, "script to get cgroup names", name.as_str()),
             (
                 section,
@@ -576,18 +575,15 @@ mod tests {
             let scanned = scope.spawn(move || discovery.scan());
             // one that is named is published while the helper of the next still runs; none appears under the name of
             // its path
-            let start = Instant::now();
-            loop {
+            nd_test::wait_until("the names that are ready", || {
                 let names = enabled(&registry.snapshot());
-                if names == ["a", "quick_name"] {
-                    break;
-                }
-                assert!(names.is_empty() || names == ["a"], "{names:?}");
-                assert!(start.elapsed() < Duration::from_secs(3));
-                std::thread::sleep(Duration::from_millis(10));
-            }
+                let ready = names == ["a", "quick_name"];
+                assert!(ready || names.is_empty() || names == ["a"], "{names:?}");
+                ready
+            });
             assert!(!scanned.is_finished());
             assert!(!registry.wait_after(0, Duration::ZERO));
+            std::fs::write(helper.join("release"), "").unwrap();
             let last = scanned.join().unwrap();
             assert_eq!(
                 enabled(&last),

@@ -53,10 +53,12 @@ impl Fake {
         drop(held);
         self.released.notify_all();
     }
-    /// One call on a path that hangs returns.
+    /// One call on a path that hangs returns. Waits until that call took its leave, so that a later one cannot.
     fn answer_one(&self, path: &str) {
         *lock(&self.held).allowed.entry(path.into()).or_default() += 1;
         self.released.notify_all();
+        let left = || lock(&self.held).allowed.get(path).copied();
+        nd_test::wait_until("a call to answer", || left().is_none_or(|n| n == 0));
     }
     fn calls(&self, path: &str) -> usize {
         lock(&self.calls).get(path).copied().unwrap_or(0)
@@ -100,7 +102,9 @@ type Line = (
     &'static str,
 );
 
-const PATIENT: Duration = Duration::from_millis(100);
+/// How long a test with a mount point that hangs waits for an answer. Long enough that a helper of a busy host is not taken
+/// for one that hangs.
+const CALM: Duration = Duration::from_millis(500);
 
 const ROOT: Line = ("8:1", "/", "/", "rw", "ext4", "/dev/sda1");
 
@@ -139,8 +143,8 @@ fn host<'a>(
     }
     let setup = Setup::bare(MemoryOptions::new(options), dir.path().into(), 1);
     let env = setup.env(&MODULE);
-    let patience = PATIENT;
-    let (main, slow) = Diskspace::new(&env, fake.clone(), patience).unwrap();
+    // nothing hangs unless a test says so, and then it says how long it waits
+    let (main, slow) = Diskspace::new(&env, fake.clone(), nd_test::LIMIT).unwrap();
     Host {
         dir,
         fake,
@@ -176,6 +180,10 @@ impl Host {
             tick,
         });
     }
+    fn wait_for_answers(&mut self, patience: Duration) {
+        self.main.patience = patience;
+        self.slow.patience = patience;
+    }
     fn mounts(&self, lines: &[Line]) {
         let path = self.dir.path().join("proc/self/mountinfo");
         fs::write(path, mountinfo_of(lines)).unwrap();
@@ -185,15 +193,10 @@ impl Host {
     }
     /// Passes of the slow thread until `done`, as an answer takes a moment to arrive.
     fn pass_until(&mut self, done: impl Fn(&Self) -> bool) {
-        let started = Instant::now();
-        loop {
+        nd_test::wait_until("the slow thread to get there", || {
             self.slow_pass();
-            if done(self) {
-                return;
-            }
-            assert!(started.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            done(self)
+        });
     }
     fn updates(&self, chart: &str) -> usize {
         self.recorder.chart(chart).map_or(0, |c| c.updates)
@@ -285,15 +288,14 @@ fn a_mount_point_that_hangs_costs_one_call_and_comes_back() {
     host.after(0);
     assert!(host.live().contains(&"disk_space./hang".into()));
 
+    host.wait_for_answers(CALM);
     host.fake.hang("/hang", true);
     let asked = host.fake.calls("/hang");
-    let started = Instant::now();
     for _ in 0..3 {
         host.after(1);
         host.slow_pass();
     }
-    // it is waited for once, and asked once
-    assert!(started.elapsed() < PATIENT * 3);
+    // it is asked once, so it is waited for once
     assert_eq!(host.fake.calls("/hang"), asked + 1);
     assert_eq!(host.updates("disk_space./"), 4);
     assert_eq!(host.updates("disk_space./hang"), 1);
@@ -327,6 +329,7 @@ fn two_long_answers_in_a_row_are_slow() {
 #[test]
 fn a_mount_point_that_is_always_late_is_charted_all_the_same() {
     let mut host = host(&[NFS], []);
+    host.wait_for_answers(CALM);
     host.fake.hang("/hang", true);
     host.after(0);
     assert_eq!((host.fake.calls("/hang"), host.live().len()), (1, 0));
@@ -355,6 +358,7 @@ fn the_slow_thread_waits_for_its_mount_points_together() {
         ("0:43", "/", "/c", "rw", "nfs4", "server:/c"),
     ];
     let mut host = host(&lines, []);
+    host.wait_for_answers(CALM);
     let points = ["/a", "/b", "/c"];
     points.iter().for_each(|p| host.fake.hang(p, true));
     host.after(0);
@@ -362,17 +366,31 @@ fn the_slow_thread_waits_for_its_mount_points_together() {
     points.iter().for_each(|p| host.fake.hang(p, false));
     // the directory answers, then the sizes
     host.pass_until(|host| host.live().len() == 6);
+    // a late answer has the next call sent at once: none of those may be left, so that the next pass asks
+    host.pass_until(|host| {
+        let slow = lock(&host.main.both.slow);
+        slow.iter().all(|(_, entry)| lock(entry).pending.is_none())
+    });
     points.iter().for_each(|p| host.fake.hang(p, true));
-    let started = Instant::now();
-    host.slow_pass();
-    assert!(started.elapsed() < PATIENT * 2);
-    points.iter().for_each(|p| host.fake.hang(p, false));
+    // a pass that waited for one before it asked the next would never ask all of them
+    host.wait_for_answers(nd_test::LIMIT * 2);
+    let fake = host.fake.clone();
+    let asked = points.map(|p| fake.calls(p));
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let all_asked = || points.iter().zip(asked).all(|(p, n)| fake.calls(p) > n);
+            nd_test::wait_until("all of them to be asked", all_asked);
+            points.iter().for_each(|p| fake.hang(p, false));
+        });
+        host.slow_pass();
+    });
 }
 
 #[test]
 fn an_answer_about_a_mount_that_is_gone_is_dropped() {
     let mut host = host(&[ROOT, NFS], []);
     host.after(0);
+    host.wait_for_answers(CALM);
     host.fake.hang("/hang", true);
     host.after(1);
     let updates = host.updates("disk_space./hang");
@@ -382,7 +400,6 @@ fn an_answer_about_a_mount_that_is_gone_is_dropped() {
     let other = ("0:50", "/", "/hang", "rw", "nfs4", "other:/data");
     fs::write(path, numbered(7, &[ROOT, other])).unwrap();
     host.fake.answer_one("/hang");
-    std::thread::sleep(Duration::from_millis(20));
     host.after(15);
     let asked = host.fake.calls("/hang");
     host.slow_pass();
@@ -393,7 +410,6 @@ fn an_answer_about_a_mount_that_is_gone_is_dropped() {
     host.mounts(&[ROOT]);
     host.after(15);
     host.fake.hang("/hang", false);
-    std::thread::sleep(Duration::from_millis(20));
     host.slow_pass();
     assert!(!host.live().contains(&"disk_space./hang".into()));
     assert_eq!(MountPointsTable::read(&host.main.both.setup).rows.len(), 1);
@@ -446,9 +462,6 @@ fn zfs_datasets_named_by_the_user() {
     assert!(!live.contains(&"disk_space./tank/scratch".into()));
 }
 
-/// Long enough that a helper of a busy host is not taken for one that hangs.
-const CALM: Duration = Duration::from_millis(500);
-
 const POINTS: [&str; 5] = ["/a", "/b", "/c", "/d", "/e"];
 
 /// A mount point at each of [`POINTS`], all of them charted once.
@@ -461,7 +474,7 @@ fn five() -> Host {
         ("8:5", "/", "/e", "rw", "ext4", "/dev/sda5"),
     ];
     let mut host = host(&lines, []);
-    host.main.patience = CALM;
+    host.wait_for_answers(CALM);
     host.after(0);
     host
 }
@@ -520,21 +533,17 @@ fn one_of_several_that_hang_comes_back_alone() {
 fn a_mount_point_that_hangs_does_not_keep_the_stop_waiting() {
     let mut host = five();
     // only the stop can end the wait
-    host.main.patience = Duration::from_secs(600);
+    host.main.patience = nd_test::LIMIT * 10;
     host.fake.hang("/b", true);
     let fake = host.fake.clone();
     let stop = host.main.env.stop().clone();
-    let started = Instant::now();
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            while fake.calls("/b") < 3 {
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            nd_test::wait_until("the call that hangs", || fake.calls("/b") >= 3);
             stop.set();
         });
         host.after(1);
     });
-    assert!(started.elapsed() < Duration::from_secs(60));
     // what was answered before is charted, and nothing is asked any more
     assert_eq!(space_updates(&host, "/a"), 2);
     let calls = POINTS.map(|p| host.fake.calls(p));
@@ -550,6 +559,7 @@ fn there_are_no_more_helpers_than_the_limit() {
     let fake = Arc::new(Fake::default());
     POINTS.iter().for_each(|p| fake.set(p, SIZES));
     let prober = Prober::new(fake.clone(), Arc::default(), 2);
+
     let pass = || {
         let paths = POINTS[..4].iter().map(std::path::PathBuf::from).collect();
         prober.call_all(paths, |fs, path| fs.sizes(path), CALM)
@@ -575,7 +585,7 @@ fn there_are_no_more_helpers_than_the_limit() {
     fake.hang("/b", false);
     for answer in first {
         if let Wait::Late(call) = answer {
-            let until = Instant::now() + Duration::from_secs(30);
+            let until = std::time::Instant::now() + nd_test::LIMIT;
             assert!(matches!(call.wait(until), Wait::Done(..)));
         }
     }

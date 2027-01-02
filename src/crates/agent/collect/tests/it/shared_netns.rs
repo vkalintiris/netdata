@@ -1,35 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
 //! Containers that share a network namespace: discovery and `/proc/net/dev` over the same host, in the orders in which
 //! they can see the changes.
 
 use std::{fs, path::Path, sync::Arc};
 
 use nd_collect::{
-    ModuleDef, Rig,
-    modules::{
-        self,
-        linux::{
-            ContainerInterface,
-            cgroups::{Discovery, MODULE, Snapshot},
-        },
+    Rig,
+    modules::linux::{
+        ContainerInterface,
+        cgroups::{Discovery, MODULE, Snapshot},
     },
 };
 use tempfile::TempDir;
 
+use crate::host::{module, write};
+
 const SECTION: &str = "plugin:cgroups";
-
-fn net_dev() -> &'static ModuleDef {
-    modules::ALL
-        .iter()
-        .find(|m| m.name == "/proc/net/dev")
-        .unwrap()
-}
-
-fn write(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
 
 /// The directory of one container. `run` tells apart two that have the same name.
 fn id(name: &str, run: u32) -> String {
@@ -57,8 +43,8 @@ impl Host {
                 links += &format!("{id}\th1\teth0\n");
             }
         }
-        write(&at("helper/names"), &names);
-        write(&at("helper/network"), &links);
+        write(dir.path(), "helper/names", &names);
+        write(dir.path(), "helper/network", &links);
         interfaces(dir.path(), &["h1"]);
         let helper = |name: &str| {
             format!(
@@ -76,7 +62,7 @@ impl Host {
                 network.as_str(),
             ),
         ];
-        let rig = Rig::start(net_dev(), dir.path(), options).unwrap();
+        let rig = Rig::start(module("/proc/net/dev"), dir.path(), options).unwrap();
         let discovery = Discovery::new(&rig.setup.env(&MODULE), false);
         Self {
             dir,
@@ -147,7 +133,7 @@ fn interfaces(host: &Path, names: &[&str]) {
     for name in names {
         text += &format!("{name}: 1000000 2000 3 4 5 6 7 8 500000 1000 11 12 13 14 15 16\n");
     }
-    write(&host.join("proc/1/net/dev"), &text);
+    write(host, "proc/1/net/dev", &text);
 }
 
 #[test]

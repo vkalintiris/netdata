@@ -2,12 +2,12 @@
 use std::path::Path;
 
 use nd_collect_framework::{
-    Algorithm, ChartType,
+    ChartType,
     perf::{CounterType, FakeObject},
 };
 
 use super::*;
-use crate::modules::windows::Rig;
+use crate::modules::windows::{Rig, tests::dimensions_text};
 
 fn start() -> Rig {
     Rig::start(&MODULE, Path::new(""), []).unwrap()
@@ -87,18 +87,7 @@ fn charts_are_those_of_c() {
             other => panic!("{id}: {other:?}"),
         };
         let mut is = format!("{} {kind} [{}]", chart.priority, chart.units);
-        for dimension in &chart.dimensions {
-            let rate = match dimension.algorithm {
-                Algorithm::Absolute => "",
-                Algorithm::Incremental => "+",
-                other => panic!("{id}: {other:?}"),
-            };
-            let value = dimension.value.expect(&id);
-            is += &format!(
-                " {}={value}*{}/{}{rate}",
-                dimension.id, dimension.multiplier, dimension.divisor
-            );
-        }
+        is += &dimensions_text(&id, chart);
         is += &format!(" | {}", chart.title);
         assert_eq!(is, about, "{id}");
 
@@ -133,7 +122,7 @@ fn charts_are_those_of_c() {
 /// Two samples of a disk that a machine reads from, while `Get-Counter` showed these numbers.
 #[test]
 fn the_storage_of_a_real_machine_is_as_windows_shows_it() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perfdata/tests/recorded");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perfdata/tests/fixtures");
     let file = |name: &str| std::fs::read(folder.join(name)).unwrap();
     let mut rig = start();
     for block in ["hyperv-storage.1.perf", "hyperv-storage.2.perf"] {

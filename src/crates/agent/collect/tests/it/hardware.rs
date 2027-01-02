@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
 //! Filesystems, NFS and hardware over trees made here. The expected charts are those that the C daemon shows for such
 //! trees (`tools/compare_charts.py` with their path options).
 
 use std::{fs, os::unix::fs::symlink, path::Path};
 
-use nd_collect::{Failure, ModuleDef, Recorded, Rig, modules};
+use nd_collect::{Failure, Recorded, Rig};
 use tempfile::TempDir;
 
-fn module(name: &str) -> &'static ModuleDef {
-    modules::ALL.iter().find(|m| m.name == name).unwrap()
-}
-
-fn write(host: &Path, path: &str, text: &str) {
-    let path = host.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
+use crate::host::{module, write};
 
 fn write_all(host: &Path, dir: &str, files: &[(&str, &str)]) {
     for (file, text) in files {

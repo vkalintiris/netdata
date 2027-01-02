@@ -2,10 +2,8 @@
 
 //! The counter types, through blocks of two readings.
 
-mod support;
-
+use crate::blocks::*;
 use nd_perfdata::{Block, CounterType as Type, Sample};
-use support::*;
 
 /// A reading of `kind`, made by the reader from a block and then given the numbers of the case.
 fn sample(kind: Type, value: u64, base: Option<u64>, time: i64) -> Sample {

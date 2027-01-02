@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Both services, asked by the clients of `netipc`, over a tree of directories that stands for that of the kernel.
 
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, time::Duration};
 
 use netipc::{
     protocol::{
@@ -22,7 +18,7 @@ use crate::{MemoryOptions, Recorder, Setup, modules::linux::cgroups::MODULE};
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const PROFILES: u32 = PROFILE_BASELINE | PROFILE_SHM_HYBRID | PROFILE_SHM_FUTEX;
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = nd_test::LIMIT;
 
 fn host(cgroups: &[&str]) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -105,12 +101,8 @@ impl Drop for Served {
     }
 }
 
-fn connect(mut refresh: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !refresh() {
-        assert!(start.elapsed() < PATIENCE, "no server");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+fn connect(refresh: impl FnMut() -> bool) {
+    nd_test::wait_until("the server", refresh);
 }
 
 /// `(name, path under the tree, options, enabled)` of each.
@@ -138,7 +130,7 @@ fn fnv(bytes: &[u8]) -> u32 {
 }
 
 #[test]
-fn the_snapshot() {
+fn the_snapshot_lists_every_cgroup() {
     let served = Served::new(host(&["/system.slice/a.service", "/x.scope", "/y.slice"]));
     fs::remove_file(
         served
@@ -188,7 +180,7 @@ fn ask(
 }
 
 #[test]
-fn the_lookup() {
+fn a_lookup_answers_for_the_path_of_a_cgroup() {
     let served = Served::new(host(&["/system.slice/a.service", "/x.scope"]));
     let mut client = served.lookup_client();
     connect(|| {

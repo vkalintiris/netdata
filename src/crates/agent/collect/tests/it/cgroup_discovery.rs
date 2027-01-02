@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
 //! Discovery over trees of directories that stand for those of the kernel, with helpers that answer from a table.
 //!
 //! The fixtures `tests/fixtures/cgroups/*.json` hold what the C daemon did with the same trees, tables and options: it ran
@@ -11,7 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use nd_collect::{
@@ -23,6 +22,8 @@ use nd_collect::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+use crate::host::write;
+
 const SECTION: &str = "plugin:cgroups";
 
 fn helper(name: &str) -> String {
@@ -30,11 +31,6 @@ fn helper(name: &str) -> String {
         "{}/tests/fixtures/cgroups/{name}",
         env!("CARGO_MANIFEST_DIR")
     )
-}
-
-fn write(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
 }
 
 /// A host under a temporary directory.
@@ -80,7 +76,7 @@ impl Host {
     /// The table of one helper, one line of tab separated fields each.
     fn answers(&self, helper: &str, lines: &[Vec<String>]) {
         let text: String = lines.iter().map(|line| line.join("\t") + "\n").collect();
-        write(&self.path().join("helper").join(helper), &text);
+        write(self.path(), &format!("helper/{helper}"), &text);
     }
     /// How the helpers were run, without the directory of the host.
     fn calls(&self) -> Vec<String> {
@@ -159,9 +155,9 @@ fn like_c(name: &str) {
     for (pid, (id, comm)) in (100..).zip(fixture["procs"].as_object().unwrap()) {
         let base = &host.bases()[0];
         let procs = base.join(id.trim_start_matches('/')).join("cgroup.procs");
-        write(&procs, &format!("{pid}\n"));
+        fs::write(&procs, format!("{pid}\n")).unwrap();
         let comm = format!("{}\n", text(comm));
-        write(&host.path().join(format!("proc/{pid}/comm")), &comm);
+        write(host.path(), &format!("proc/{pid}/comm"), &comm);
     }
     host.answers("names", &rows(&fixture["names"]));
     host.answers("network", &rows(&fixture["network"]));
@@ -478,7 +474,7 @@ fn a_controller_of_version_1_that_is_missing() {
 fn options_and_mounts() {
     let host = Host::new(true, &[]);
     let mountinfo = "30 23 0:26 / /sys/fs/cg rw - cgroup2 cgroup2 rw,nsdelegate\n";
-    write(&host.path().join("proc/self/mountinfo"), mountinfo);
+    write(host.path(), "proc/self/mountinfo", mountinfo);
     fs::create_dir_all(host.path().join("sys/fs/cg")).unwrap();
     let (setup, options) = host.setup(&[("check for new cgroups every", "0")]);
     let discovery = Discovery::new(&setup.env(&MODULE), false);
@@ -486,7 +482,7 @@ fn options_and_mounts() {
     let mut discovery = discovery;
     let expected = Hierarchy::Unified(Some(host.path().join("sys/fs/cg")));
     assert_eq!(discovery.scan().hierarchy, expected);
-    // every option of C, registered in its order
+    // every option of C is registered
     let names: Vec<_> = options
         .section(SECTION)
         .into_iter()
@@ -520,7 +516,7 @@ fn the_thread_and_its_schedule() {
     let recorder = Recorder::new();
     let running = nd_collect::start(&[MODULE], &setup, recorder.clone());
     let registry = &setup.shared.cgroups;
-    let patience = Duration::from_secs(10);
+    let patience = nd_test::LIMIT;
 
     // at once, and not after the first interval
     assert!(registry.wait_after(0, patience));
@@ -536,15 +532,10 @@ fn the_thread_and_its_schedule() {
     assert!(registry.wait_after(generation, patience));
     assert_eq!(registry.scans(), (2, 1));
 
-    let start = Instant::now();
-    let chart = loop {
-        let chart = recorder.chart("netdata.collector_cgroups_discovery_scans");
-        match chart {
-            Some(chart) if chart.value("discovery_scans_opportunistic") == Some(1) => break chart,
-            _ => assert!(start.elapsed() < patience, "no chart"),
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let chart = nd_test::wait_for("the chart of the scans", || {
+        let chart = recorder.chart("netdata.collector_cgroups_discovery_scans")?;
+        (chart.value("discovery_scans_opportunistic") == Some(1)).then_some(chart)
+    });
     assert_eq!(chart.context, "netdata.collector.cgroups.discovery.scans");
     assert_eq!(
         (chart.plugin.as_str(), chart.priority),
@@ -559,11 +550,7 @@ fn a_helper_that_hangs_does_not_hold_the_stop() {
     host.answers("names", &[line(&["/x.scope", "*", "hang", ""])]);
     let (setup, _) = host.setup(&[]);
     let running = nd_collect::start(&[MODULE], &setup, Recorder::new());
-    let start = Instant::now();
-    while host.calls().is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no helper");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    nd_test::wait_until("the helper", || !host.calls().is_empty());
+    // less than the helper sleeps: a stop that does not end it leaves the thread busy
     assert_eq!(running.stop(Duration::from_secs(10)), Vec::<String>::new());
-    assert!(start.elapsed() < Duration::from_secs(10));
 }

@@ -23,9 +23,7 @@ const FAKE: ModuleDef = proc_module(
 );
 
 fn write(host: &Path, path: &str, text: &str) {
-    let path = host.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
+    nd_test::write_files(host, &[(path, text)]);
 }
 
 fn link(host: &Path, at: &str, to: &str) {

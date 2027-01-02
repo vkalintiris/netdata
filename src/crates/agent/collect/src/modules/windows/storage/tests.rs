@@ -105,12 +105,13 @@ fn disks() -> Rig {
 
 /// Collects until it is as wanted; the helper threads need a moment.
 fn until(rig: &mut Rig, mut is_done: impl FnMut(&Rig) -> bool) {
-    let start = Instant::now();
-    while !is_done(rig) {
-        assert!(start.elapsed() < Duration::from_secs(20), "it never came");
-        std::thread::sleep(Duration::from_millis(5));
-        rig.collect().unwrap();
-    }
+    nd_test::wait_until("what the helpers find", || {
+        let done = is_done(rig);
+        if !done {
+            rig.collect().unwrap();
+        }
+        done
+    });
 }
 
 #[test]

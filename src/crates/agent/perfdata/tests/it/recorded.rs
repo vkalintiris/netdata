@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What real machines gave. A recording in `tests/recorded/` is `NAME.json`, two data blocks as the registry gave them,
+//! What real machines gave. A recording in `tests/fixtures/` is `NAME.json`, two data blocks as the registry gave them,
 //! and a table of names; the JSON names those three files and the objects. Names of computers and users must be replaced
 //! in all of them before they are added.
 //!
@@ -9,22 +9,21 @@
 //! single ones may not. A counter fails when more than half of its values differ, which is how a wrong type, width or
 //! formula shows.
 
-mod support;
-
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
+use crate::blocks::*;
 use nd_perfdata::{Block, CounterType, Formula, Names, Object as ReadObject, Row};
 use serde_json::{Value, json};
-use support::*;
 
 /// Windows gives values of these objects under the wrong counters; see the head of the crate.
 const NOT_COMPARABLE: [&str; 1] = ["SMB Server Shares"];
 
 #[test]
 fn recordings_agree_with_get_counter() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut recordings = 0;
     for entry in fs::read_dir(&folder).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "json") {
@@ -37,7 +36,9 @@ fn recordings_agree_with_get_counter() {
         let blocks = [0, 1].map(|i| file(&recording["samples"][i]));
         let wrong = differences(&recording, &names, &blocks);
         assert!(wrong.is_empty(), "{}: {wrong:#?}", path.display());
+        recordings += 1;
     }
+    assert!(recordings > 0, "no recording in {}", folder.display());
 }
 
 /// The rows of an object under the names that `Get-Counter` gives to instances: lower case, some characters

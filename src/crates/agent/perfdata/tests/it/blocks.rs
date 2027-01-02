@@ -2,8 +2,6 @@
 
 //! Builds data blocks and name tables as Windows lays them out.
 
-#![allow(dead_code)]
-
 use nd_perfdata::{CounterType, Names};
 
 pub const TICKS: i64 = 1_000;

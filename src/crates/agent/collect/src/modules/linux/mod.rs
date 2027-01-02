@@ -32,7 +32,9 @@ mod power_supply;
 mod pressure;
 mod reboot_required;
 #[cfg(test)]
-mod rows_tests;
+mod tests {
+    mod function_rows;
+}
 mod sctp;
 mod shared;
 mod sockstat;

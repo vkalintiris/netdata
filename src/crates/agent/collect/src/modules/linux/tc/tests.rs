@@ -159,18 +159,6 @@ fn broken_lines_and_blocks_are_harmless() {
     assert!(run.recorder.charts().is_empty());
 }
 
-#[test]
-fn many_classes() {
-    let classes: Vec<_> = (0..5000).map(|at| format!("1:{:x}", at + 2)).collect();
-    let classes: Vec<_> = classes.iter().map(|id| (id.as_str(), 5)).collect();
-    let mut run = Run::new(&[]);
-    let started = std::time::Instant::now();
-    run.feed(&block(&classes));
-    run.feed(&block(&classes));
-    assert_eq!(run.dims("tc.x").len(), 5000);
-    assert!(started.elapsed() < Duration::from_secs(20));
-}
-
 /// The helper is run through the shell, again when it ends, and not again when it says that it cannot work.
 #[test]
 fn the_helper_is_a_program() {
@@ -196,14 +184,11 @@ fn the_helper_is_a_program() {
     let recorder = Recorder::new();
     assert!(matches!(MODULE.start, Start::Loop(_)));
     let running = crate::start(&[MODULE], &setup, recorder.clone());
-    let until = std::time::Instant::now() + Duration::from_secs(20);
-    let runs = || std::fs::read_to_string(path.join("runs")).unwrap_or_default();
-    while runs().lines().count() < 2 && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(running.stop(Duration::from_secs(5)).is_empty());
-    assert_eq!(runs(), "1\n1\n");
+    // the second run says that it cannot work, and the module ends
+    nd_test::wait_until("the end of the module", || running.is_over());
+    assert!(running.stop(nd_test::LIMIT).is_empty());
+    let runs = std::fs::read_to_string(path.join("runs")).unwrap();
+    assert_eq!(runs, "1\n1\n");
     assert_eq!(recorder.chart("tc.eth0").unwrap().updates, 2);
 }
 

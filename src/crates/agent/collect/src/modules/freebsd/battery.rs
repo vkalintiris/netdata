@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_the_kernel_says() {
+    fn a_battery_is_there_with_its_charge_or_gone() {
         assert_eq!(battery(0, -1), Battery::Gone);
         assert_eq!(battery(0, 50), Battery::Gone);
         assert_eq!(battery(2, -1), Battery::There(None));
