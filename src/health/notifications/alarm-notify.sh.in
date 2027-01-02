@@ -478,7 +478,7 @@ SYSLOG_FACILITY=
 
 # email configs
 EMAIL_SENDER=
-EMAIL_CHARSET=$(locale charmap 2>/dev/null)
+EMAIL_CHARSET=
 EMAIL_THREADING=
 EMAIL_PLAINTEXT_ONLY=
 
@@ -533,9 +533,8 @@ fi
 OPSGENIE_API_URL=${OPSGENIE_API_URL:-"https://api.opsgenie.com"}
 TELEGRAM_API_URL=${TELEGRAM_API_URL:-"https://api.telegram.org"}
 
-# If we didn't autodetect the character set for e-mail and it wasn't
-# set by the user, we need to set it to a reasonable default.  UTF-8
-# should be correct for almost all modern UNIX systems.
+# The alert texts are UTF-8. The locale can't tell us the character set,
+# because this script runs with LC_ALL=C.
 if [ -z ${EMAIL_CHARSET} ]; then
   EMAIL_CHARSET="UTF-8"
 fi
@@ -1350,7 +1349,7 @@ send_pd() {
                 },
                 "routing_key": "${PD_SERVICE_KEY}",
                 "event_action": "${t}",
-                "dedup_key": "${unique_id}"
+                "dedup_key": "${NETDATA_REGISTRY_UNIQUE_ID}-${child_machine_guid:-${args_host}}-${alarm_id}"
               }
 EOF
         )"
@@ -2227,7 +2226,7 @@ EOF
 send_syslog() {
   local facility=${SYSLOG_FACILITY:-"local6"} level='info' targets="${1}"
   local priority='' message='' server='' port='' prefix=''
-  local temp1='' temp2=''
+  local temp1='' temp2='' options=''
 
   [ "${SEND_SYSLOG}" = "YES" ] || return 1
 
@@ -2245,6 +2244,7 @@ send_syslog() {
     prefix=''
     temp1=''
     temp2=''
+    options="${logger_options}"
 
     prefix=$(echo ${target} | cut -d '/' -f 2)
     temp1=$(echo ${target} | cut -d '/' -f 1)
@@ -2281,13 +2281,13 @@ send_syslog() {
     message="${prefix} ${status} on ${host} at ${date}: ${chart} ${value_string}"
 
     if [ ${server} ]; then
-      logger_options="${logger_options} -n ${server}"
+      options="${options} -n ${server}"
       if [ ${port} ]; then
-        logger_options="${logger_options} -P ${port}"
+        options="${options} -P ${port}"
       fi
     fi
 
-    ${logger} -p ${priority} ${logger_options} "${message}"
+    ${logger} -p ${priority} ${options} "${message}"
   done
 
   return $?
@@ -2979,7 +2979,7 @@ SENT_SYSLOG=$?
 # send the email
 
 IFS='' read -r -d '' email_plaintext_part <<EOF
-Content-Type: text/plain; encoding=${EMAIL_CHARSET}
+Content-Type: text/plain; charset=${EMAIL_CHARSET}
 Content-Disposition: inline
 Content-Transfer-Encoding: 8bit
 
@@ -3178,7 +3178,7 @@ if [ -n "$edit_command_line" ]; then
 fi
 
 IFS='' read -r -d '' email_html_part <<EOF
-Content-Type: text/html; encoding=${EMAIL_CHARSET}
+Content-Type: text/html; charset=${EMAIL_CHARSET}
 Content-Disposition: inline
 Content-Transfer-Encoding: 8bit
 

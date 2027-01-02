@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"cmp"
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"slices"
 	"strings"
@@ -26,11 +27,15 @@ type blockerGroup struct {
 	blockedSessions int             // in the sample with the most
 	blockingTime    time.Duration
 	longestWait     time.Duration
+	waitedFor       waitCategories
 	samples         int
 
 	blockers blockerLines
 	queries  tally[string] // of blockers that are sessions
-	older    bool          // has rows without FieldRootBlocker
+	// idleQueries has every query that an idle blocker ran last, also those that are not in queries any more, because
+	// they can come back. Hashes are enough, and much smaller than the texts.
+	idleQueries map[uint64]bool
+	older       bool // has rows without FieldRootBlocker
 
 	lastSample        string // ID of the one added last
 	lastSampleBlocked int
@@ -61,6 +66,8 @@ func (b *blockerGroups) add(row *sessionhistory.StoredSession, selected time.Dur
 			last:     row.Time,
 			byBar:    make([]time.Duration, b.bars.count),
 			blockers: make(blockerLines),
+
+			waitedFor: make(waitCategories),
 		}
 		b.groups[id] = group
 	}
@@ -85,17 +92,41 @@ func (g *blockerGroup) add(row *sessionhistory.StoredSession, selected time.Dura
 		g.byBar[part.bar] += time.Duration(blocked) * part.time
 	}
 	g.longestWait = max(g.longestWait, row.LongestWait)
+	g.waitedFor.addStored(row.WaitedFor)
 	g.first, g.last = earlier(g.first, row.Time), later(g.last, row.Time)
 	g.older = g.older || row.RootBlocker == ""
 	g.blockers.add(row, selected)
 	if row.Head == sessionhistory.HeadSession && row.Query != "" {
 		g.queries.add(row.Query, time.Duration(blocked)*selected, g.samples, mainValueLimit, strings.Compare)
+		if row.Session.Idle() {
+			if g.idleQueries == nil {
+				g.idleQueries = make(map[uint64]bool)
+			}
+			g.idleQueries[hashQuery(row.Query)] = true
+		}
 	}
 }
 
-// note says why the time of the group is not the one that the view by blocker shows. The timeframe ends at end.
-func (g *blockerGroup) note(end time.Time) string {
+var querySeed = maphash.MakeSeed()
+
+func hashQuery(query string) uint64 { return maphash.String(querySeed, query) }
+
+// mainQuery returns the query of the blockers that caused the most waiting, if it is known.
+func (g *blockerGroup) mainQuery() string {
+	if ranked := g.queries.ranked(strings.Compare); len(ranked) > 0 {
+		return ranked[0]
+	}
+	return ""
+}
+
+// note explains the main query of idle blockers, and why the time of the group is not the one that the view by blocker
+// shows. The timeframe ends at end.
+func (g *blockerGroup) note(end time.Time, mainQuery string) string {
 	var notes []string
+	if g.idleQueries[hashQuery(mainQuery)] {
+		notes = append(notes, "For idle blockers, Main Query is the last one that they ran, which may not be the one "+
+			"that took the locks")
+	}
 	var blockers time.Duration
 	single := 0
 	for _, line := range g.blockers {
@@ -213,20 +244,18 @@ func (r *blockerGroupReport) rows() []*blockerGroupRow {
 		rows = append(rows, row)
 	}
 	for _, group := range r.listed {
-		row := &blockerGroupRow{
+		mainQuery := group.mainQuery()
+		add(&blockerGroupRow{
 			id:          group.id,
 			name:        blockerGroupName(group.id),
 			group:       group,
 			first:       group.first,
 			last:        group.last,
 			blockedTime: group.blockedTime,
+			mainQuery:   mainQuery,
 			seenIn:      fmt.Sprintf("%d of %d samples", group.samples, r.samples),
-			note:        group.note(r.end),
-		}
-		if ranked := group.queries.ranked(strings.Compare); len(ranked) > 0 {
-			row.mainQuery = ranked[0]
-		}
-		add(row)
+			note:        group.note(r.end, mainQuery),
+		})
 	}
 	if r.other > 0 {
 		add(&blockerGroupRow{
@@ -394,6 +423,8 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			"Reports of SQL Server count as samples too.",
 	)
 	seenIn.Sortable, seenIn.Filter = false, funcapi.FieldFilterNone // a text with numbers
+	note := noteColumnMeta("Whether Main Query is only the last one of idle blockers. Also gaps in sampling, missing " +
+		"blockers, and why the single blockers add up to less.")
 
 	visible := []valueColumn[*blockerGroupRow]{
 		column(textColumnMeta(view.name, view.help), func(row *blockerGroupRow) any { return row.name }),
@@ -425,6 +456,7 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			countColumnMeta("Most Blocked", "Highest number of sessions that waited for these blockers at one time"),
 			group(func(g *blockerGroup) any { return g.blockedSessions }),
 		),
+		column(waitedForColumnMeta(), group(func(g *blockerGroup) any { return optional(g.waitedFor.String()) })),
 		column(
 			durationColumnMeta(
 				"Longest Wait",
@@ -440,6 +472,7 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			),
 			func(row *blockerGroupRow) any { return optional(row.mainQuery) },
 		),
+		column(note, func(row *blockerGroupRow) any { return optional(row.note) }),
 		column(seenIn, func(row *blockerGroupRow) any { return optional(row.seenIn) }),
 		column(
 			timeColumnMeta("First Seen", "First sample in the timeframe in which these blockers blocked others"),
@@ -449,13 +482,8 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			timeColumnMeta("Last Seen", "Last sample in the timeframe in which these blockers blocked others"),
 			func(row *blockerGroupRow) any { return optionalTime(row.last) },
 		),
-		column(
-			textColumnMeta("Note", "Gaps in sampling, missing blockers, and why the single blockers add up to less"),
-			func(row *blockerGroupRow) any { return optional(row.note) },
-		),
 	}
 	visible[0].Sticky = true
-	visible[len(visible)-1].Wrap = true
 	for i := range visible {
 		visible[i].Visible = true
 	}

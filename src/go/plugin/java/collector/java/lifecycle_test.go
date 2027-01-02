@@ -365,11 +365,14 @@ func send(t *testing.T, f *fakehost.Host, pid int) int {
 // addOther adds the JVM of the second application.
 func addOther(f *fakehost.Host) { f.Proc.Add(fakeproc.JVM(otherPID, fakehost.Account, otherJAR)) }
 
+// requireFreePort waits for the receiver to close. The table can show the end of the monitoring earlier.
 func requireFreePort(t *testing.T, f *fakehost.Host) {
 	t.Helper()
-	listener, err := f.Listen("tcp4", "127.0.0.1:338")
-	require.NoError(t, err, "the port is free")
-	require.NoError(t, listener.Close())
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		listener, err := f.Listen("tcp4", "127.0.0.1:338")
+		require.NoError(c, err, "the port is free")
+		require.NoError(c, listener.Close())
+	}, waitLimit, 5*time.Millisecond)
 }
 
 func TestFunctionWorksWithoutLoadingJob(t *testing.T) {
@@ -850,7 +853,9 @@ func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	commands()
 	p.waitForStatus(testApplication, "Waiting for data")
 	require.Equal(t, before, opened.Load())
-	require.Len(t, f.Checked(), checked, "the JVM has the agent")
+	for _, req := range f.Checked()[checked:] {
+		require.False(t, req.Running, "the JVM has the agent, only its next start matters")
+	}
 	require.Len(t, f.Attached(), 1)
 }
 
