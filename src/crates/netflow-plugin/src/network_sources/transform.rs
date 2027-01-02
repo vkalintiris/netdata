@@ -23,9 +23,9 @@ pub(super) fn run_transform(payload: Value, transform: &CompiledTransform) -> Re
     let input: JaqVal =
         serde_json::from_value(payload).context("failed to convert JSON payload to jaq value")?;
     let ctx = Ctx::<data::JustLut<JaqVal>>::new(&transform.filter.lut, Vars::new([]));
-    let mut output = transform.filter.id.run((ctx, input)).map(unwrap_valr);
+    let output = transform.filter.id.run((ctx, input)).map(unwrap_valr);
     let mut rows = Vec::new();
-    while let Some(next) = output.next() {
+    for next in output {
         let value = next.map_err(|err| {
             anyhow::anyhow!(
                 "failed to execute transform '{}': {}",

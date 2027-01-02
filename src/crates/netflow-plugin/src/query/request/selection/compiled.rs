@@ -32,7 +32,7 @@ struct IpSelectionMatcher {
 impl CompiledSelections {
     pub(crate) fn compile(selections: &HashMap<String, Vec<String>>) -> Result<Self, String> {
         let mut selected_fields = selections.iter().collect::<Vec<_>>();
-        selected_fields.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        selected_fields.sort_unstable_by_key(|(field, _)| *field);
 
         let mut fields = Vec::with_capacity(selected_fields.len());
         let mut prefilter_pairs = Vec::new();

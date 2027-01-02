@@ -161,10 +161,10 @@ fn compare_facet_payload_rows(a: &FacetPayloadRow<'_>, b: &FacetPayloadRow<'_>) 
         (Some(left), Some(right)) => left
             .cmp(&right)
             .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.value.cmp(&b.value)),
+            .then_with(|| a.value.cmp(b.value)),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
-        (None, None) => a.name.cmp(&b.name).then_with(|| a.value.cmp(&b.value)),
+        (None, None) => a.name.cmp(&b.name).then_with(|| a.value.cmp(b.value)),
     }
 }
 

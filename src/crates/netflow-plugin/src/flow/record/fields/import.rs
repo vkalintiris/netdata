@@ -45,7 +45,7 @@ impl FlowRecord {
         let get_string = |k: &str| fields.get(k).cloned().unwrap_or_default();
         let get_static = |k: &str| {
             let s = get_str(k);
-            intern_field_name(s).unwrap_or_else(|| match s {
+            intern_field_name(s).unwrap_or(match s {
                 "v5" => "v5",
                 "v7" => "v7",
                 "v9" => "v9",

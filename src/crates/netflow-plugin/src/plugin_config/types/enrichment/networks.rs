@@ -29,6 +29,10 @@ pub(crate) struct NetworkAttributesConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "read from the configuration only; a box would change each user"
+)]
 pub(crate) enum NetworkAttributesValue {
     Name(String),
     Attributes(NetworkAttributesConfig),

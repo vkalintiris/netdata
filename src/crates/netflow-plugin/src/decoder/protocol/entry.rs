@@ -49,6 +49,10 @@ pub(crate) fn decode_sflow(
     batch
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs for each packet; the arguments are the decoder state that it borrows"
+)]
 pub(crate) fn decode_netflow_result(
     result: ParseResult,
     sampling: &mut SamplingState,

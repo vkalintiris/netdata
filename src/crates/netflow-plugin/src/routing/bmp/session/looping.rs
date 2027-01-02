@@ -2,6 +2,10 @@ use super::super::*;
 use super::decision::{BmpSessionDecision, bmp_session_decision};
 use super::message::process_bmp_message;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "entry of a session task, which takes all that it owns"
+)]
 pub(in crate::routing::bmp) async fn handle_bmp_connection(
     stream: tokio::net::TcpStream,
     remote_addr: SocketAddr,

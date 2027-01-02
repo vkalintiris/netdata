@@ -765,6 +765,7 @@ fn configure_service_for_layer(service: &mut IngestService, layer: ResourceLayer
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "the knobs of one benchmark loop")]
 fn run_paced_plugin_loop(
     service: &mut IngestService,
     record_batches: &[Vec<crate::flow::FlowRecord>],

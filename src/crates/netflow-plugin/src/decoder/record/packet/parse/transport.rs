@@ -41,11 +41,9 @@ pub(crate) fn parse_transport_record(
                 rec.set_icmpv4_code(data[1]);
             }
         }
-        58 => {
-            if data.len() >= 2 {
-                rec.set_icmpv6_type(data[0]);
-                rec.set_icmpv6_code(data[1]);
-            }
+        58 if data.len() >= 2 => {
+            rec.set_icmpv6_type(data[0]);
+            rec.set_icmpv6_code(data[1]);
         }
         _ => {}
     }

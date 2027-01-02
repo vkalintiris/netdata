@@ -163,6 +163,10 @@ pub(crate) fn reverse_ipfix_timestamp_to_usec(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs for each record; each argument is one optional time field of the wire"
+)]
 pub(crate) fn resolve_ipfix_time_usec(
     seconds: Option<u64>,
     millis: Option<u64>,

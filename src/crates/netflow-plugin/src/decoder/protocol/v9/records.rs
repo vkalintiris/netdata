@@ -1,5 +1,9 @@
 use super::super::*;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs for each packet; the arguments are the decoder state that it borrows"
+)]
 pub(crate) fn append_v9_records(
     source: SocketAddr,
     out: &mut Vec<DecodedFlow>,
@@ -25,6 +29,10 @@ pub(crate) fn append_v9_records(
             .and_then(|flowsets| flowsets.get(flowset_index))
             .copied()
             .unwrap_or(false);
+        #[expect(
+            clippy::single_match,
+            reason = "`if let` would indent the whole record loop again for no gain"
+        )]
         match flowset.body {
             V9FlowSetBody::Data(data) => {
                 for record in data.fields {

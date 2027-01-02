@@ -300,7 +300,7 @@ impl FlowQueryService {
                     }
                     drop(entry_guard);
 
-                    for (_position, data_offset) in data_offsets.iter().copied().enumerate() {
+                    for data_offset in data_offsets.iter().copied() {
                         let data_guard = journal.data_ref(data_offset).with_context(|| {
                             format!("failed to read payload object from {}", file_path.display())
                         })?;

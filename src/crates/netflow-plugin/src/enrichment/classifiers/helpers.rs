@@ -69,12 +69,10 @@ pub(crate) fn format_with_percent_placeholders(
                     out.push('%');
                     continue;
                 }
-                Some(_) => {
-                    if arg_idx < args.len() {
-                        arg_idx += 1;
-                    }
+                Some(_) if arg_idx < args.len() => {
+                    arg_idx += 1;
                 }
-                None => {}
+                _ => {}
             }
         }
         out.push(ch);

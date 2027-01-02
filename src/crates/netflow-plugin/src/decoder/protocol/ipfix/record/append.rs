@@ -16,6 +16,10 @@ pub(crate) fn append_ipfix_records(
 
     for flowset in packet.flowsets {
         account_ipfix_flowset(&flowset.body, stats);
+        #[expect(
+            clippy::single_match,
+            reason = "`if let` would indent the whole record loop again for no gain"
+        )]
         match flowset.body {
             IPFixFlowSetBody::Data(data) => {
                 for record in data.fields {

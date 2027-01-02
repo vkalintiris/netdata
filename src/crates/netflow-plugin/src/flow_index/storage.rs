@@ -99,11 +99,7 @@ impl DenseFlowStorage {
     }
 
     fn flow_count(&self) -> usize {
-        if self.arity == 0 {
-            0
-        } else {
-            self.values.len() / self.arity
-        }
+        self.values.len().checked_div(self.arity).unwrap_or(0)
     }
 
     fn push_row(&mut self, field_ids: &[FieldId]) -> Result<(), FlowIndexError> {

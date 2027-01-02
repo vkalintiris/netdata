@@ -546,19 +546,18 @@ async fn wait_for_route_asn(
     .ok()
 }
 
+type RibUpdates = mpsc::Receiver<std::result::Result<RibUpdate, tonic::Status>>;
+
 #[derive(Debug)]
 struct TestRisService {
     dump_routes: Vec<Route>,
-    observe_rx: Arc<Mutex<Option<mpsc::Receiver<std::result::Result<RibUpdate, tonic::Status>>>>>,
+    observe_rx: Arc<Mutex<Option<RibUpdates>>>,
     dump_requests: Arc<Mutex<Vec<DumpRibRequest>>>,
     observe_requests: Arc<Mutex<Vec<ObserveRibRequest>>>,
 }
 
 impl TestRisService {
-    fn new(
-        dump_routes: Vec<Route>,
-        observe_rx: Option<mpsc::Receiver<std::result::Result<RibUpdate, tonic::Status>>>,
-    ) -> Self {
+    fn new(dump_routes: Vec<Route>, observe_rx: Option<RibUpdates>) -> Self {
         Self {
             dump_routes,
             observe_rx: Arc::new(Mutex::new(observe_rx)),

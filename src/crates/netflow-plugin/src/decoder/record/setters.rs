@@ -15,14 +15,12 @@ use transport::set_record_transport_field;
 /// Set a field on FlowRecord by canonical name (string dispatch).
 /// Used by V9/IPFIX template-driven decode where field names come from template mapping.
 pub(crate) fn set_record_field(rec: &mut FlowRecord, key: &str, value: &str) {
-    if set_record_exporter_field(rec, key, value)
+    // The first setter that knows the key ends the chain.
+    let _ = set_record_exporter_field(rec, key, value)
         || set_record_counter_field(rec, key, value)
         || set_record_network_field(rec, key, value)
         || set_record_interface_field(rec, key, value)
-        || set_record_transport_field(rec, key, value)
-    {
-        return;
-    }
+        || set_record_transport_field(rec, key, value);
 }
 
 /// Like set_record_field, but bypasses its first-non-zero-wins rule for IN_IF/OUT_IF:

@@ -50,8 +50,9 @@ const MAX_FACET_STATE_PAYLOAD_LEN: usize = 128 * 1024 * 1024;
 const MAX_FACET_STATE_FILE_LEN: usize = FACET_STATE_HEADER_LEN + MAX_FACET_STATE_PAYLOAD_LEN;
 pub(crate) const FACET_AUTOCOMPLETE_LIMIT: usize = 256;
 #[cfg(test)]
-static FACET_BEFORE_DISK_WRITE_HOOK: Mutex<Option<Arc<dyn Fn(&Path) + Send + Sync>>> =
-    Mutex::new(None);
+type BeforeDiskWriteHook = Arc<dyn Fn(&Path) + Send + Sync>;
+#[cfg(test)]
+static FACET_BEFORE_DISK_WRITE_HOOK: Mutex<Option<BeforeDiskWriteHook>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, allocative::Allocative)]
 pub(crate) struct FacetPublishedField {
@@ -1270,10 +1271,7 @@ fn apply_new_active_value_to_published(
     spec: FacetFieldSpec,
     value: FacetStoreValueRef<'_>,
 ) {
-    let entry = published
-        .fields
-        .entry(spec.name.to_string())
-        .or_insert_with(FacetPublishedField::default);
+    let entry = published.fields.entry(spec.name.to_string()).or_default();
 
     entry.total_values = entry.total_values.saturating_add(1);
     if entry.total_values > FACET_STATIC_VALUE_LIMIT {
@@ -3212,7 +3210,7 @@ mod tests {
         const LEGACY_FACET_STATE_VERSION: u32 = 5;
 
         assert_eq!(LEGACY_FACET_STATE_VERSION, 5);
-        assert!(LEGACY_FACET_STATE_VERSION < FACET_STATE_VERSION);
+        const { assert!(LEGACY_FACET_STATE_VERSION < FACET_STATE_VERSION) };
 
         let tmp = tempfile::tempdir().expect("create temp dir");
         let file_info = write_archived_fragment_journal(tmp.path(), &[42, 70_000]);
@@ -4175,7 +4173,7 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        fields.sort_by(|left, right| right.4.cmp(&left.4));
+        fields.sort_by_key(|field| std::cmp::Reverse(field.4));
 
         for (field, kind, len, estimated, allocative_bytes) in fields.into_iter().take(20) {
             eprintln!(

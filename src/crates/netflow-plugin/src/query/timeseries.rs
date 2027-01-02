@@ -55,9 +55,7 @@ pub(crate) fn metrics_chart_from_top_groups(
                 .join(", ")
         })
         .collect();
-    let units: Vec<String> = std::iter::repeat(rate_units.to_string())
-        .take(top_rows.len())
-        .collect();
+    let units: Vec<String> = std::iter::repeat_n(rate_units.to_string(), top_rows.len()).collect();
     let labels: Vec<String> = std::iter::once(String::from("time"))
         .chain(names.iter().cloned())
         .collect();

@@ -440,7 +440,7 @@ impl<const N: usize> DenseBitSet<N> {
     }
 
     fn estimated_heap_bytes(&self) -> usize {
-        self.bits.as_raw_slice().len() * size_of::<usize>()
+        std::mem::size_of_val(self.bits.as_raw_slice())
     }
 }
 

@@ -71,6 +71,8 @@ pub(super) async fn stop_observe_task(
             );
         }
     }
+    // `try_update` needs Rust 1.95; `expect` would be unmet before the deprecation.
+    #[allow(deprecated, reason = "renamed after the oldest supported Rust")]
     let _ = metrics.bioris_observe_streams_active.fetch_update(
         Ordering::Relaxed,
         Ordering::Relaxed,
@@ -78,6 +80,10 @@ pub(super) async fn stop_observe_task(
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "entry of a task, which takes all that it owns"
+)]
 async fn run_observe_loop(
     instance: RoutingDynamicBiorisRisInstanceConfig,
     target: ObserveTarget,

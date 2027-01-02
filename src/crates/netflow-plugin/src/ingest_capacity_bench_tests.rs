@@ -360,6 +360,10 @@ struct CapacityPeakMatrixReport {
     cases: Vec<CapacityPeakCaseReport>,
 }
 
+#[expect(
+    clippy::assertions_on_constants,
+    reason = "must fail when it runs; a const assertion would break each debug build of the tests"
+)]
 fn require_release_capacity_build() {
     assert!(
         !cfg!(debug_assertions),

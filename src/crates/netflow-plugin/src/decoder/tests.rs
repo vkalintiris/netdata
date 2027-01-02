@@ -4430,7 +4430,7 @@ fn expected_full_flow(
 }
 
 fn sort_projected_flows(rows: &mut Vec<FlowFields>, keys: &[&str]) {
-    rows.sort_by(|a, b| projection_signature(a, keys).cmp(&projection_signature(b, keys)));
+    rows.sort_by_key(|row| projection_signature(row, keys));
 }
 
 fn projection_signature(row: &FlowFields, keys: &[&str]) -> String {
@@ -4441,7 +4441,7 @@ fn projection_signature(row: &FlowFields, keys: &[&str]) -> String {
 }
 
 fn sort_full_rows(rows: &mut Vec<FlowFields>) {
-    rows.sort_by(|a, b| full_row_signature(a).cmp(&full_row_signature(b)));
+    rows.sort_by_key(full_row_signature);
 }
 
 fn full_row_signature(row: &FlowFields) -> String {

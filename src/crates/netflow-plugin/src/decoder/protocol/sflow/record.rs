@@ -1,5 +1,9 @@
 use super::*;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs for each sample; the arguments are the context of one datagram"
+)]
 pub(crate) fn build_sflow_flow(
     source: SocketAddr,
     exporter_ip_override: Option<IpAddr>,

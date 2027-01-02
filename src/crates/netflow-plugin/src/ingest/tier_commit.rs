@@ -778,12 +778,13 @@ mod tests {
     }
 
     fn flow_record(seed: u32) -> FlowRecord {
-        let mut rec = FlowRecord::default();
-        rec.protocol = 6;
-        rec.src_as = seed;
-        rec.bytes = 1;
-        rec.packets = 1;
-        rec
+        FlowRecord {
+            protocol: 6,
+            src_as: seed,
+            bytes: 1,
+            packets: 1,
+            ..Default::default()
+        }
     }
 
     fn p99_usec(samples: Vec<u64>) -> u64 {

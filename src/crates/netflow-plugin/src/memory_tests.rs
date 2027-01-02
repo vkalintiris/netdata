@@ -226,7 +226,7 @@ async fn run_memory_stress_profile(total_flows: usize) -> anyhow::Result<MemoryS
     })
 }
 
-fn start_ingest_fixture() -> anyhow::Result<(
+type IngestFixture = (
     TempDir,
     plugin_config::PluginConfig,
     Arc<ingest::IngestMetrics>,
@@ -234,7 +234,9 @@ fn start_ingest_fixture() -> anyhow::Result<(
     Arc<std::sync::RwLock<tiering::TierFlowIndexStore>>,
     Arc<facet_runtime::FacetRuntime>,
     ingest::IngestService,
-)> {
+);
+
+fn start_ingest_fixture() -> anyhow::Result<IngestFixture> {
     let tmp = tempfile::tempdir()?;
     let mut cfg = plugin_config::PluginConfig::default();
     cfg.journal.journal_dir = tmp.path().join("flows").to_string_lossy().to_string();

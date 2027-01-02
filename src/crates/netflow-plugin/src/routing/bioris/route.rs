@@ -39,7 +39,7 @@ pub(super) fn route_to_update(
 }
 
 pub(super) fn route_withdraw_keys(route: &Route, afisafi: AfiSafi) -> Option<(IpNet, Vec<String>)> {
-    let prefix = proto_prefix_to_ipnet(route.pfx.clone()?)?;
+    let prefix = proto_prefix_to_ipnet(route.pfx?)?;
     let mut path_ids: HashSet<u32> = HashSet::new();
     for path in &route.paths {
         if let Some(bgp_path) = &path.bgp_path {

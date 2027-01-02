@@ -2,6 +2,10 @@ use super::context::ResolvedFlowContext;
 use super::*;
 
 impl FlowEnricher {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "runs for each flow; the arguments are the fields of one record"
+    )]
     pub(super) fn resolve_flow_context(
         &self,
         exporter_ip: IpAddr,

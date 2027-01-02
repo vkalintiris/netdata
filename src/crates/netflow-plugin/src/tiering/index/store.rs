@@ -16,6 +16,7 @@ use crate::flow_index::{FlowIndex, FlowIndexMemoryBreakdown};
 use crate::ingest::JournalEncodeBuffer;
 use crate::tiering::FlowMetrics;
 use anyhow::{Context, Result, anyhow};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
@@ -68,11 +69,8 @@ impl TierFlowIndexStore {
         }
 
         let hour_start_usec = bucket_start_usec(timestamp_usec, HOUR_BUCKET_USEC);
-        if !self.indexes.contains_key(&hour_start_usec) {
-            self.indexes.insert(
-                hour_start_usec,
-                build_rollup_flow_index().expect("rollup schema should be valid"),
-            );
+        if let Entry::Vacant(slot) = self.indexes.entry(hour_start_usec) {
+            slot.insert(build_rollup_flow_index().expect("rollup schema should be valid"));
             self.generation = self.generation.saturating_add(1);
         }
 

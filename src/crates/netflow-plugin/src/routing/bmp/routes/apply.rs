@@ -1,5 +1,9 @@
 use super::*;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments are the context of one BMP peer message"
+)]
 pub(crate) fn apply_update(
     peer: &DynamicRoutingPeerKey,
     peer_as: u32,

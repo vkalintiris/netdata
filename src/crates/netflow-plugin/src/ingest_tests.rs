@@ -664,11 +664,13 @@ fn refresh_open_tier_state_publishes_complete_counts_under_concurrent_reads() {
     let snapshot_usec = timestamp_usec + 10_000_000;
 
     for i in 0..FLOW_COUNT {
-        let mut record = crate::flow::FlowRecord::default();
-        record.protocol = 6;
-        record.src_as = 64_000 + i as u32;
-        record.bytes = (i as u64) + 1;
-        record.packets = 1;
+        let record = crate::flow::FlowRecord {
+            protocol: 6,
+            src_as: 64_000 + i as u32,
+            bytes: (i as u64) + 1,
+            packets: 1,
+            ..Default::default()
+        };
         service.observe_tiers_record(timestamp_usec + i as u64, &record);
     }
 
@@ -750,18 +752,22 @@ fn prune_unused_tier_flow_indexes_removes_inactive_hours_and_keeps_open_hour() {
     let old_ts = hour + 1;
     let open_ts = 2 * hour + 1;
 
-    let mut old_record = crate::flow::FlowRecord::default();
-    old_record.protocol = 6;
-    old_record.src_as = 64_001;
-    old_record.bytes = 100;
-    old_record.packets = 1;
+    let old_record = crate::flow::FlowRecord {
+        protocol: 6,
+        src_as: 64_001,
+        bytes: 100,
+        packets: 1,
+        ..Default::default()
+    };
     service.observe_tiers_record(old_ts, &old_record);
 
-    let mut open_record = crate::flow::FlowRecord::default();
-    open_record.protocol = 17;
-    open_record.src_as = 64_002;
-    open_record.bytes = 200;
-    open_record.packets = 2;
+    let open_record = crate::flow::FlowRecord {
+        protocol: 17,
+        src_as: 64_002,
+        bytes: 200,
+        packets: 2,
+        ..Default::default()
+    };
     service.observe_tiers_record(open_ts, &open_record);
 
     let (old_ref, open_ref) = {

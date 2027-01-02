@@ -129,6 +129,7 @@ impl IngestMetrics {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn udp_listener_socket_inodes(&self) -> Vec<u64> {
         match self.udp_listener_socket_inodes.read() {
             Ok(current) => current.clone(),

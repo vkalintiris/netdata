@@ -99,6 +99,10 @@ impl FlowEnricher {
     }
 
     #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "runs for each flow; the field names are static arguments"
+    )]
     fn write_field_interface(
         &self,
         fields: &mut FlowFields,

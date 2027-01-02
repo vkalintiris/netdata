@@ -24,6 +24,10 @@ use tokio::process::Command as TokioCommand;
 use tokio_util::codec::Encoder;
 
 #[test]
+#[expect(
+    clippy::identity_op,
+    reason = "the zero shows the type field of the route distinguisher"
+)]
 fn parse_rd_text_accepts_akvorado_formats() {
     assert_eq!(parse_rd_text("0").expect("parse rd 0"), 0);
     assert_eq!(
@@ -54,6 +58,10 @@ fn parse_rd_text_rejects_invalid_inputs() {
 }
 
 #[test]
+#[expect(
+    clippy::identity_op,
+    reason = "the zero shows the type field of the route distinguisher"
+)]
 fn parse_configured_rds_mixes_numeric_and_text() {
     let parsed = parse_configured_rds(&[
         RouteDistinguisherConfig::Numeric(0),

@@ -70,6 +70,10 @@ impl ProjectedGroupAccumulator {
         self.fields.find_field_value(field_index, value)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "runs for each row of a query; the arguments are borrowed query state"
+    )]
     pub(crate) fn accumulate_projected(
         &mut self,
         group_by: &[String],

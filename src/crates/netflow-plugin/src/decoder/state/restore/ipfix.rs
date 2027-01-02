@@ -82,10 +82,10 @@ pub(super) fn build_ipfix_restore_packet(
 
     let mut flowsets = Vec::new();
     for (header_id, body) in [
-        (!data.is_empty()).then(|| (2, IPFixFlowSetBody::Templates(data))),
-        (!options.is_empty()).then(|| (3, IPFixFlowSetBody::OptionsTemplates(options))),
-        (!v9_data.is_empty()).then(|| (0, IPFixFlowSetBody::V9Templates(v9_data))),
-        (!v9_options.is_empty()).then(|| (1, IPFixFlowSetBody::V9OptionsTemplates(v9_options))),
+        (!data.is_empty()).then_some((2, IPFixFlowSetBody::Templates(data))),
+        (!options.is_empty()).then_some((3, IPFixFlowSetBody::OptionsTemplates(options))),
+        (!v9_data.is_empty()).then_some((0, IPFixFlowSetBody::V9Templates(v9_data))),
+        (!v9_options.is_empty()).then_some((1, IPFixFlowSetBody::V9OptionsTemplates(v9_options))),
     ]
     .into_iter()
     .flatten()

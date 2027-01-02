@@ -61,9 +61,9 @@ impl<T> PrefixMap<T> {
     /// invisible to it (earlier matches still resolve) until this runs again.
     pub(crate) fn finalize(&mut self) {
         self.v4_entries
-            .sort_by(|a, b| b.prefix.prefix_len().cmp(&a.prefix.prefix_len()));
+            .sort_by_key(|entry| std::cmp::Reverse(entry.prefix.prefix_len()));
         self.v6_entries
-            .sort_by(|a, b| b.prefix.prefix_len().cmp(&a.prefix.prefix_len()));
+            .sort_by_key(|entry| std::cmp::Reverse(entry.prefix.prefix_len()));
 
         let mut lookup_index = IpnetTrie::new();
         for (index, entry) in self.v4_entries.iter().enumerate() {

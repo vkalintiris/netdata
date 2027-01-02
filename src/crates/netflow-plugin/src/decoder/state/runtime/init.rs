@@ -114,6 +114,10 @@ impl FlowDecoders {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument for each decoder setting of the configuration"
+    )]
     pub(crate) fn with_protocols_decap_timestamp_and_packet_limit(
         enable_v5: bool,
         enable_v7: bool,

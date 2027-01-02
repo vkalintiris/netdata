@@ -112,30 +112,6 @@ pub(crate) fn apply_v9_special_mappings_record(rec: &mut FlowRecord, field: V9Fi
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn append_mpls_label_record_formats_multiple_labels_without_dropping_existing_ones() {
-        let mut record = FlowRecord::default();
-
-        append_mpls_label_record(&mut record, "0x0004e250");
-        append_mpls_label_record(&mut record, "0x00800020");
-
-        assert_eq!(record.mpls_labels, "20005,524290");
-    }
-
-    #[test]
-    fn append_mpls_label_record_ignores_zero_label_values() {
-        let mut record = FlowRecord::default();
-
-        append_mpls_label_record(&mut record, "0");
-
-        assert!(record.mpls_labels.is_empty());
-    }
-}
-
 pub(crate) fn apply_ipfix_special_mappings_record(
     rec: &mut FlowRecord,
     field: &IPFixField,
@@ -181,5 +157,29 @@ pub(crate) fn apply_ipfix_special_mappings_record(
             append_mpls_label_record(rec, value);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_mpls_label_record_formats_multiple_labels_without_dropping_existing_ones() {
+        let mut record = FlowRecord::default();
+
+        append_mpls_label_record(&mut record, "0x0004e250");
+        append_mpls_label_record(&mut record, "0x00800020");
+
+        assert_eq!(record.mpls_labels, "20005,524290");
+    }
+
+    #[test]
+    fn append_mpls_label_record_ignores_zero_label_values() {
+        let mut record = FlowRecord::default();
+
+        append_mpls_label_record(&mut record, "0");
+
+        assert!(record.mpls_labels.is_empty());
     }
 }

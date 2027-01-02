@@ -1296,11 +1296,7 @@ fn readable_timestamp_counts(path: &Path) -> BTreeMap<u64, usize> {
         let mut reader = JournalReader::default();
         reader.set_location(Location::Head);
         let mut decompress_buf = Vec::new();
-        loop {
-            match reader.step(&journal, Direction::Forward) {
-                Ok(true) => {}
-                Ok(false) | Err(_) => break,
-            }
+        while let Ok(true) = reader.step(&journal, Direction::Forward) {
             let mut data_offsets = Vec::<NonZeroU64>::new();
             if reader
                 .entry_data_offsets(&journal, &mut data_offsets)
@@ -3406,7 +3402,7 @@ async fn replay_payloads_udp(listen: &str, payloads: &[Vec<u8>]) {
         .expect("bind udp sender");
     for payload in payloads {
         sender
-            .send_to(&payload, listen)
+            .send_to(payload, listen)
             .await
             .expect("send fixture datagram");
     }

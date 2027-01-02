@@ -1564,24 +1564,30 @@ fn open_tier_facet_vocabularies_are_non_contextual_for_stored_as_name_values() {
     let mut store = crate::tiering::TierFlowIndexStore::default();
     let timestamp_usec = 120_000_000;
 
-    let mut first = crate::decoder::FlowRecord::default();
-    first.protocol = 6;
-    first.src_as_name = "AS15169 GOOGLE".to_string();
-    first.bytes = 100;
-    first.packets = 1;
+    let first = crate::decoder::FlowRecord {
+        protocol: 6,
+        src_as_name: "AS15169 GOOGLE".to_string(),
+        bytes: 100,
+        packets: 1,
+        ..Default::default()
+    };
 
-    let mut second = crate::decoder::FlowRecord::default();
-    second.protocol = 17;
-    second.src_as_name = "AS15169 GOOGLE".to_string();
-    second.bytes = 200;
-    second.packets = 2;
+    let second = crate::decoder::FlowRecord {
+        protocol: 17,
+        src_as_name: "AS15169 GOOGLE".to_string(),
+        bytes: 200,
+        packets: 2,
+        ..Default::default()
+    };
 
-    let mut third = crate::decoder::FlowRecord::default();
-    third.protocol = 6;
-    third.src_as = 0;
-    third.src_as_name = "AS0 Unknown ASN".to_string();
-    third.bytes = 300;
-    third.packets = 3;
+    let third = crate::decoder::FlowRecord {
+        protocol: 6,
+        src_as: 0,
+        src_as_name: "AS0 Unknown ASN".to_string(),
+        bytes: 300,
+        packets: 3,
+        ..Default::default()
+    };
 
     let rows = vec![
         crate::tiering::OpenTierRow {
@@ -1673,16 +1679,20 @@ fn open_tier_timeseries_helpers_match_materialized_record_path() {
     let mut store = crate::tiering::TierFlowIndexStore::default();
     let group_by = vec!["PROTOCOL".to_string()];
 
-    let mut first = crate::decoder::FlowRecord::default();
-    first.protocol = 6;
-    first.bytes = 10;
-    first.packets = 1;
+    let mut first = crate::decoder::FlowRecord {
+        protocol: 6,
+        bytes: 10,
+        packets: 1,
+        ..Default::default()
+    };
     first.set_sampling_rate(100);
 
-    let mut second = crate::decoder::FlowRecord::default();
-    second.protocol = 17;
-    second.bytes = 20;
-    second.packets = 2;
+    let mut second = crate::decoder::FlowRecord {
+        protocol: 17,
+        bytes: 20,
+        packets: 2,
+        ..Default::default()
+    };
     second.set_sampling_rate(1);
 
     let rows = vec![
@@ -2661,7 +2671,7 @@ fn projected_timeseries_plan_reads_only_the_selected_pass_two_metric() {
 }
 
 fn synthetic_rollup_record(group: usize, timestamp_usec: u64) -> super::QueryFlowRecord {
-    let protocol = if group % 2 == 0 { "6" } else { "17" };
+    let protocol = if group.is_multiple_of(2) { "6" } else { "17" };
     let src_as = 64_512 + (group % 4_096);
     let dst_as = 65_000 + (group % 4_096);
     let in_if = 10 + (group % 128);
@@ -2670,15 +2680,20 @@ fn synthetic_rollup_record(group: usize, timestamp_usec: u64) -> super::QueryFlo
     let site = format!("site-{}", group % 8);
     let region = format!("region-{}", group % 4);
     let tenant = format!("tenant-{}", group % 16);
-    let src_country = if group % 3 == 0 { "US" } else { "DE" };
-    let dst_country = if group % 5 == 0 { "GB" } else { "FR" };
+    let src_country = if group.is_multiple_of(3) { "US" } else { "DE" };
+    let dst_country = if group.is_multiple_of(5) { "GB" } else { "FR" };
 
     super::QueryFlowRecord {
         timestamp_usec,
         fields: BTreeMap::from([
             (
                 "DIRECTION".to_string(),
-                if group % 2 == 0 { "ingress" } else { "egress" }.to_string(),
+                if group.is_multiple_of(2) {
+                    "ingress"
+                } else {
+                    "egress"
+                }
+                .to_string(),
             ),
             ("PROTOCOL".to_string(), protocol.to_string()),
             ("ETYPE".to_string(), "2048".to_string()),

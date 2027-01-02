@@ -80,9 +80,7 @@ pub(in super::super) fn split_once_top_level<'a>(
     let mut brace_depth = 0_i32;
     let mut in_string = false;
     let mut escaped = false;
-    let mut chars = input.char_indices().peekable();
-
-    while let Some((i, ch)) = chars.next() {
+    for (i, ch) in input.char_indices() {
         if in_string {
             if escaped {
                 escaped = false;

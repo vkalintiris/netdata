@@ -483,8 +483,10 @@ memory_diagnostics:
 "#;
 
     let charts: ChartsConfig = serde_yaml::from_str(yaml).expect("yaml should parse");
-    let mut cfg = PluginConfig::default();
-    cfg.charts = charts;
+    let cfg = PluginConfig {
+        charts,
+        ..Default::default()
+    };
 
     assert!(cfg.charts.memory_diagnostics.enabled);
     assert_eq!(

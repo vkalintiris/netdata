@@ -212,7 +212,7 @@ mod tests {
             };
             for group in groups {
                 for (field, value) in group {
-                    apply_test_field(&mut rec, &mut state, field.clone(), value.clone());
+                    apply_test_field(&mut rec, &mut state, *field, value.clone());
                 }
             }
             state.apply_session_reverse_counters();

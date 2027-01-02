@@ -1,18 +1,10 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChartsConfig {
     #[serde(default)]
     pub(crate) memory_diagnostics: MemoryDiagnosticsConfig,
-}
-
-impl Default for ChartsConfig {
-    fn default() -> Self {
-        Self {
-            memory_diagnostics: MemoryDiagnosticsConfig::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

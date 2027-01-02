@@ -1,11 +1,9 @@
 use super::*;
 
 pub(crate) fn align_down(timestamp: u32, step: u32) -> u32 {
-    if step == 0 {
-        timestamp
-    } else {
-        (timestamp / step) * step
-    }
+    timestamp
+        .checked_div(step)
+        .map_or(timestamp, |steps| steps * step)
 }
 
 pub(crate) fn align_up(timestamp: u32, step: u32) -> u32 {

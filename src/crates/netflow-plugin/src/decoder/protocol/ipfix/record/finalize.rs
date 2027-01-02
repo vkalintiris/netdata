@@ -46,6 +46,10 @@ fn build_reverse_ipfix_flow(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runs for each decoded record; the arguments are the state of one packet"
+)]
 pub(crate) fn finalize_ipfix_record(
     mut rec: FlowRecord,
     mut state: IPFixRecordBuildState,

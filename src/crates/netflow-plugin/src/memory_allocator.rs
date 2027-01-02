@@ -13,8 +13,11 @@ pub(crate) struct AllocatorTrimResult {
     pub(crate) after: AllocatorMemorySample,
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const DEFAULT_TRIM_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
+#[cfg(target_os = "linux")]
 const PR_SET_THP_DISABLE: libc::c_int = 41;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const NETFLOW_GLIBC_ARENA_MAX: libc::c_int = 1;
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -64,7 +67,7 @@ fn allocator_memory_from_mallinfo(raw: libc::mallinfo) -> AllocatorMemorySample 
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe fn mallinfo2_symbol() -> Option<Mallinfo2Fn> {
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, b"mallinfo2\0".as_ptr().cast()) };
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mallinfo2".as_ptr().cast()) };
     if symbol.is_null() {
         return None;
     }
@@ -79,7 +82,7 @@ pub(crate) fn current_allocator_memory() -> AllocatorMemorySample {
             return allocator_memory_from_mallinfo2(mallinfo2());
         }
 
-        return allocator_memory_from_mallinfo(libc::mallinfo());
+        allocator_memory_from_mallinfo(libc::mallinfo())
     }
 
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
@@ -103,7 +106,7 @@ pub(crate) fn trim_allocator_if_worthwhile() -> Option<AllocatorTrimResult> {
         }
 
         let after = current_allocator_memory();
-        return Some(AllocatorTrimResult { before, after });
+        Some(AllocatorTrimResult { before, after })
     }
 
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
@@ -112,26 +115,22 @@ pub(crate) fn trim_allocator_if_worthwhile() -> Option<AllocatorTrimResult> {
     }
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(crate) fn limit_glibc_arenas_for_process() -> Option<libc::c_int> {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         if libc::mallopt(libc::M_ARENA_MAX, NETFLOW_GLIBC_ARENA_MAX) == 1 {
-            return Some(NETFLOW_GLIBC_ARENA_MAX);
+            Some(NETFLOW_GLIBC_ARENA_MAX)
+        } else {
+            None
         }
-
-        return None;
-    }
-
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    {
-        None
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn disable_transparent_huge_pages_for_process() -> bool {
     #[cfg(target_os = "linux")]
     unsafe {
-        return libc::prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0;
+        libc::prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0
     }
 
     #[cfg(not(target_os = "linux"))]

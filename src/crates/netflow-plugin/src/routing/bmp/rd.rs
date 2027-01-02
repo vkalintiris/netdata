@@ -56,6 +56,10 @@ fn parse_rd_parts(rd_type: Option<u8>, left: &str, right: &str, input: &str) -> 
     }
 
     if asn <= u32::from(u16::MAX) && rd_type != Some(2) {
+        #[expect(
+            clippy::identity_op,
+            reason = "the zero shows the type field of the route distinguisher"
+        )]
         return Ok(((0_u64) << 48) | ((asn as u64) << 32) | u64::from(index_u32));
     }
 

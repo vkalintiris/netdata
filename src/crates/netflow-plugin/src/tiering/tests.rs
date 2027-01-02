@@ -16,15 +16,17 @@ fn accumulator_flushes_closed_bucket() {
     let mut store = TierFlowIndexStore::default();
     let ts = 120_000_000;
 
-    let mut rec = FlowRecord::default();
-    rec.protocol = 6;
-    rec.src_addr = Some("10.0.0.1".parse().unwrap());
-    rec.dst_addr = Some("10.0.0.2".parse().unwrap());
-    rec.src_port = 12345;
-    rec.dst_port = 443;
-    rec.bytes = 100;
-    rec.packets = 2;
-    rec.flows = 1;
+    let rec = FlowRecord {
+        protocol: 6,
+        src_addr: Some("10.0.0.1".parse().unwrap()),
+        dst_addr: Some("10.0.0.2".parse().unwrap()),
+        src_port: 12345,
+        dst_port: 443,
+        bytes: 100,
+        packets: 2,
+        flows: 1,
+        ..Default::default()
+    };
 
     let flow_ref = store
         .get_or_insert_record_flow(ts, &rec)
@@ -36,10 +38,10 @@ fn accumulator_flushes_closed_bucket() {
     let fields = materialize_row_fields(&store, &rows[0]);
     assert_eq!(fields.get("PROTOCOL").map(String::as_str), Some("6"));
     assert_eq!(fields.get("BYTES").map(String::as_str), Some("100"));
-    assert!(fields.get("SRC_ADDR").is_none());
-    assert!(fields.get("DST_ADDR").is_none());
-    assert!(fields.get("SRC_PORT").is_none());
-    assert!(fields.get("DST_PORT").is_none());
+    assert!(!fields.contains_key("SRC_ADDR"));
+    assert!(!fields.contains_key("DST_ADDR"));
+    assert!(!fields.contains_key("SRC_PORT"));
+    assert!(!fields.contains_key("DST_PORT"));
 }
 
 #[test]
@@ -52,9 +54,11 @@ fn metrics_defaults_to_zero() {
 
 #[test]
 fn metrics_from_record_matches_from_fields() {
-    let mut rec = FlowRecord::default();
-    rec.bytes = 12345;
-    rec.packets = 67;
+    let rec = FlowRecord {
+        bytes: 12345,
+        packets: 67,
+        ..Default::default()
+    };
 
     let fields = rec.to_fields();
     let m_fields = FlowMetrics::from_fields(&fields);
@@ -66,11 +70,13 @@ fn metrics_from_record_matches_from_fields() {
 #[test]
 fn rollup_dimensions_round_trip() {
     let mut store = TierFlowIndexStore::default();
-    let mut rec = FlowRecord::default();
-    rec.flow_version = "v9";
-    rec.exporter_ip = Some("192.0.2.10".parse().unwrap());
-    rec.exporter_port = 12345;
-    rec.protocol = 6;
+    let mut rec = FlowRecord {
+        flow_version: "v9",
+        exporter_ip: Some("192.0.2.10".parse().unwrap()),
+        exporter_port: 12345,
+        protocol: 6,
+        ..Default::default()
+    };
     rec.set_etype(2048);
     rec.src_as = 64512;
     rec.dst_as = 15169;
@@ -104,7 +110,7 @@ fn rollup_dimensions_round_trip() {
     assert_eq!(fields.get("SRC_COUNTRY").map(String::as_str), Some("US"));
     assert_eq!(fields.get("DST_COUNTRY").map(String::as_str), Some("DE"));
     assert_eq!(fields.get("DIRECTION").map(String::as_str), Some("ingress"));
-    assert!(fields.get("SAMPLING_RATE").is_none());
+    assert!(!fields.contains_key("SAMPLING_RATE"));
 }
 
 #[test]
@@ -145,15 +151,19 @@ fn indexed_field_lookup_matches_rollup_materialization_semantics() {
 fn tier_flow_index_store_cardinality_counts_hours_and_flows() {
     let mut store = TierFlowIndexStore::default();
 
-    let mut tcp = FlowRecord::default();
-    tcp.protocol = 6;
-    tcp.src_port = 12345;
-    tcp.dst_port = 443;
+    let tcp = FlowRecord {
+        protocol: 6,
+        src_port: 12345,
+        dst_port: 443,
+        ..Default::default()
+    };
 
-    let mut udp = FlowRecord::default();
-    udp.protocol = 17;
-    udp.src_port = 5353;
-    udp.dst_port = 5353;
+    let udp = FlowRecord {
+        protocol: 17,
+        src_port: 5353,
+        dst_port: 5353,
+        ..Default::default()
+    };
 
     store
         .get_or_insert_record_flow(120_000_000, &tcp)
@@ -176,10 +186,12 @@ fn same_dimensions_aggregate() {
     let mut store = TierFlowIndexStore::default();
     let ts = 120_000_000;
 
-    let mut rec = FlowRecord::default();
-    rec.protocol = 6;
-    rec.bytes = 100;
-    rec.packets = 2;
+    let mut rec = FlowRecord {
+        protocol: 6,
+        bytes: 100,
+        packets: 2,
+        ..Default::default()
+    };
 
     let flow_ref = store
         .get_or_insert_record_flow(ts, &rec)
@@ -207,15 +219,19 @@ fn different_dimensions_separate() {
     let mut store = TierFlowIndexStore::default();
     let ts = 120_000_000;
 
-    let mut rec1 = FlowRecord::default();
-    rec1.protocol = 6;
-    rec1.bytes = 100;
-    rec1.packets = 2;
+    let rec1 = FlowRecord {
+        protocol: 6,
+        bytes: 100,
+        packets: 2,
+        ..Default::default()
+    };
 
-    let mut rec2 = FlowRecord::default();
-    rec2.protocol = 17;
-    rec2.bytes = 200;
-    rec2.packets = 3;
+    let rec2 = FlowRecord {
+        protocol: 17,
+        bytes: 200,
+        packets: 3,
+        ..Default::default()
+    };
 
     let flow_ref_1 = store
         .get_or_insert_record_flow(ts, &rec1)
@@ -239,10 +255,12 @@ fn two_identical_accumulators(
     let mut left = TierAccumulator::new(TierKind::Minute1);
     let mut right = TierAccumulator::new(TierKind::Minute1);
     for &(ts, protocol, bytes) in observations {
-        let mut rec = FlowRecord::default();
-        rec.protocol = protocol;
-        rec.bytes = bytes;
-        rec.packets = 1;
+        let rec = FlowRecord {
+            protocol,
+            bytes,
+            packets: 1,
+            ..Default::default()
+        };
         let flow_ref = store
             .get_or_insert_record_flow(ts, &rec)
             .expect("intern flow");
@@ -331,17 +349,21 @@ fn snapshot_open_rows_into_clears_destination_and_reuses_capacity() {
     let minute = 60_000_000_u64;
     let now = minute + 10_000_000;
 
-    let mut tcp = FlowRecord::default();
-    tcp.protocol = 6;
-    tcp.bytes = 100;
+    let tcp = FlowRecord {
+        protocol: 6,
+        bytes: 100,
+        ..Default::default()
+    };
     let tcp_ref = store
         .get_or_insert_record_flow(minute + 1, &tcp)
         .expect("intern tcp flow");
     acc.observe_flow(minute + 1, tcp_ref, FlowMetrics::from_record(&tcp));
 
-    let mut udp = FlowRecord::default();
-    udp.protocol = 17;
-    udp.bytes = 200;
+    let udp = FlowRecord {
+        protocol: 17,
+        bytes: 200,
+        ..Default::default()
+    };
     let udp_ref = store
         .get_or_insert_record_flow(minute + 2, &udp)
         .expect("intern udp flow");
@@ -380,9 +402,11 @@ fn snapshot_open_rows_into_handles_empty_closed_and_zero_capacity_destinations()
     assert!(rows.is_empty());
     assert_eq!(rows.capacity(), 0);
 
-    let mut closed = FlowRecord::default();
-    closed.protocol = 6;
-    closed.bytes = 100;
+    let closed = FlowRecord {
+        protocol: 6,
+        bytes: 100,
+        ..Default::default()
+    };
     let closed_ref = store
         .get_or_insert_record_flow(minute + 1, &closed)
         .expect("intern closed flow");
@@ -391,9 +415,11 @@ fn snapshot_open_rows_into_handles_empty_closed_and_zero_capacity_destinations()
     acc.snapshot_open_rows_into(2 * minute, &mut rows);
     assert!(rows.is_empty(), "closed buckets must not be snapshotted");
 
-    let mut open = FlowRecord::default();
-    open.protocol = 17;
-    open.bytes = 200;
+    let open = FlowRecord {
+        protocol: 17,
+        bytes: 200,
+        ..Default::default()
+    };
     let open_ref = store
         .get_or_insert_record_flow(2 * minute + 1, &open)
         .expect("intern open flow");
@@ -412,9 +438,11 @@ fn open_row_count_matches_snapshot_semantics() {
     let minute = 60_000_000_u64;
 
     for timestamp_usec in [minute + 1, 2 * minute + 1] {
-        let mut record = FlowRecord::default();
-        record.protocol = 6;
-        record.src_as = timestamp_usec as u32;
+        let record = FlowRecord {
+            protocol: 6,
+            src_as: timestamp_usec as u32,
+            ..Default::default()
+        };
         let flow_ref = store
             .get_or_insert_record_flow(timestamp_usec, &record)
             .expect("intern flow");
@@ -446,8 +474,10 @@ fn extend_active_hours_preserves_existing_hours_and_adds_accumulator_hours() {
             (first_hour + 1, 17_u8),
             (second_hour + 1, 1_u8),
         ] {
-            let mut rec = FlowRecord::default();
-            rec.protocol = protocol;
+            let rec = FlowRecord {
+                protocol,
+                ..Default::default()
+            };
             let flow_ref = store
                 .get_or_insert_record_flow(timestamp, &rec)
                 .expect("intern flow");
@@ -495,11 +525,13 @@ fn recycled_container_capacity_is_reused_without_allocation() {
 
     // Fill one bucket with many unique flows to grow the container.
     for i in 0..512_u32 {
-        let mut rec = FlowRecord::default();
-        rec.protocol = 6;
-        rec.src_as = 64_000 + i;
-        rec.bytes = 1;
-        rec.packets = 1;
+        let rec = FlowRecord {
+            protocol: 6,
+            src_as: 64_000 + i,
+            bytes: 1,
+            packets: 1,
+            ..Default::default()
+        };
         let flow_ref = store
             .get_or_insert_record_flow(minute + 1, &rec)
             .expect("intern flow");
@@ -526,10 +558,12 @@ fn recycled_container_capacity_is_reused_without_allocation() {
 
     // The next opened bucket must consume the recycled container and start at
     // the previous high-water capacity.
-    let mut rec = FlowRecord::default();
-    rec.protocol = 17;
-    rec.bytes = 1;
-    rec.packets = 1;
+    let rec = FlowRecord {
+        protocol: 17,
+        bytes: 1,
+        packets: 1,
+        ..Default::default()
+    };
     let flow_ref = store
         .get_or_insert_record_flow(2 * minute + 1, &rec)
         .expect("intern flow");

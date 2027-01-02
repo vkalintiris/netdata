@@ -101,9 +101,7 @@ impl IngestService {
         source: std::net::SocketAddr,
         payload: &[u8],
     ) -> Option<DecoderPacketContext> {
-        let Some(context) = FlowDecoders::decoder_packet_context(source, payload) else {
-            return None;
-        };
+        let context = FlowDecoders::decoder_packet_context(source, payload)?;
 
         if !self
             .decoders
