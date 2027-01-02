@@ -6,12 +6,13 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nd_api::{Host, Mcp};
 use nd_http::route::McpTransport;
 use nd_http::{Config, Handler, Limits, Load, Request, Response, Server as Web, access};
 use nd_http::{Protocol, Session};
+use nd_test::{LIMIT, wait_until};
 use serde_json::{Value, json};
 
 use super::World;
@@ -48,8 +49,9 @@ impl Handler for Front {
 struct Fixture {
     address: SocketAddr,
     load: Load,
-    runtime: tokio::runtime::Runtime,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    // dropped with the fixture, which ends the server and what is left of its connections
+    _runtime: tokio::runtime::Runtime,
+    _stop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Fixture {
@@ -83,16 +85,14 @@ impl Fixture {
         Self {
             address,
             load,
-            runtime,
-            stop: Some(stop),
+            _runtime: runtime,
+            _stop: stop,
         }
     }
 
     fn send(&self, head: &str, body: &str) -> TcpStream {
         let mut stream = TcpStream::connect(self.address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
         write!(
             stream,
             "{head} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
@@ -105,9 +105,7 @@ impl Fixture {
     /// A WebSocket of MCP on which `messages` were sent.
     fn websocket(&self, messages: &[Value]) -> TcpStream {
         let mut stream = TcpStream::connect(self.address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
         write!(
             stream,
             "GET /mcp HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
@@ -139,29 +137,10 @@ impl Fixture {
     }
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        // the connections that are left have nothing to finish
-        self.runtime
-            .block_on(async { tokio::time::sleep(Duration::from_millis(20)).await });
-    }
-}
-
 fn read(mut stream: TcpStream) -> String {
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply).unwrap();
     String::from_utf8(reply).unwrap()
-}
-
-fn until(what: &str, done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 fn call(id: u64, name: &str, arguments: Value) -> Value {
@@ -184,13 +163,14 @@ fn a_websocket_is_read_no_further_than_it_may_wait_and_leaving_ends_it_all() {
     let fixture = Fixture::new(&world, Limits::default());
     let messages: Vec<Value> = (0..40).map(|id| run_function(id, "fx-hang")).collect();
     let client = fixture.websocket(&messages);
-    until("the calls", || hanging.calls() >= 8);
+    wait_until("the calls", || hanging.calls() >= 8);
+    // nothing says that no more will be read: a short wait can only miss a fault
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(hanging.calls(), 8);
     drop(client);
-    until("the cancellations", || hanging.cancelled() >= 8);
+    wait_until("the cancellations", || hanging.cancelled() >= 8);
     // nothing that was still unread runs on
-    until("the rest", || hanging.cancelled() == hanging.calls());
+    wait_until("the rest", || hanging.cancelled() == hanging.calls());
 }
 
 /// Who opens a port to MCP alone wants every tool there, as in C.
@@ -246,9 +226,9 @@ fn functions_that_hang_hold_no_thread_and_end_when_the_client_leaves() {
     let ping = json!({"jsonrpc": "2.0", "id": "p", "method": "ping"});
     let batch = json!([ping, run_function(63, "fx-hang"), ping]);
     waiting.push(web.post("/sse", &batch));
-    until("the calls", || hanging.calls() == 64);
+    wait_until("the calls", || hanging.calls() == 64);
 
-    let started = Instant::now();
+    // each is answered while the others hang: otherwise the read would never end
     for message in [
         ping.clone(),
         call(1, "list_nodes", json!({})),
@@ -259,11 +239,10 @@ fn functions_that_hang_hold_no_thread_and_end_when_the_client_leaves() {
         assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
         assert!(reply.contains(r#""result""#), "{reply}");
     }
-    assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(hanging.cancelled(), 0);
 
     drop(waiting);
-    until("the cancellations", || hanging.cancelled() == 64);
+    wait_until("the cancellations", || hanging.cancelled() == 64);
 }
 
 #[test]
@@ -272,7 +251,7 @@ fn a_function_that_answers_later_is_framed_as_any_answer() {
     let hanging = world.register_hanging("fx-hang");
     let web = Fixture::new(&world, Limits::default());
     let stream = web.post("/sse", &run_function(7, "fx-hang"));
-    until("the call", || hanging.calls() == 1);
+    wait_until("the call", || hanging.calls() == 1);
     for responder in hanging.waiting.lock().unwrap().drain(..) {
         responder.respond(nd_functions::Reply::json(
             200,
@@ -328,7 +307,7 @@ fn large_answers_are_refused_when_there_is_no_memory_for_them() {
 
     // who never reads takes the place of the one answer that may go beyond it
     let silent = web.send("GET /big", "");
-    until("the other answer", || {
+    wait_until("the other answer", || {
         web.load.figures().answer_bytes >= 4 * MIB
     });
     for message in &asked {
@@ -367,7 +346,7 @@ fn lists_of_tools_that_nobody_reads_are_refused_when_the_memory_is_full() {
     assert!(size > 2 * MIB, "{size}");
 
     let silent = web.post("/mcp", &batch);
-    until("the answer that may go beyond the limit", || {
+    wait_until("the answer that may go beyond the limit", || {
         web.load.figures().answer_bytes > MIB
     });
     for _ in 0..3 {

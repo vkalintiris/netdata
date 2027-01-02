@@ -9,8 +9,6 @@ mod request;
 pub mod result;
 mod rows;
 mod summary;
-#[cfg(test)]
-mod tests;
 mod text;
 mod wrap1;
 mod wrap2;

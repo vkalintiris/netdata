@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The API of alerts over a whole daemon.
+//! The API of alerts over a whole daemon (`daemon.rs`), which `scenario.rs` feeds, against recordings of C.
 
-#![allow(clippy::unwrap_used)]
+mod daemon;
+mod rules;
+mod scenario;
 
-mod alerts_support;
-
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use alerts_support::scenario::lines;
-use alerts_support::*;
+use nd_model_test::{Cases, differences};
 use serde_json::Value;
 
+use daemon::{Daemon, Played};
+use scenario::lines;
+
 const CHILD: &str = "cccccccc-0000-4000-8000-000000000001";
-const AGENT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+pub const AGENT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 
 /// `{T}` and `{C}` in a request: the ids of a transition of `fx_value` on `fx.crit`, and of its configuration.
-fn with_ids(url: &str, agent: &Agent) -> String {
+fn with_ids(url: &str, agent: &Daemon) -> String {
     if !url.contains("{T}") && !url.contains("{C}") {
         return url.into();
     }
@@ -105,25 +104,11 @@ fn comparable(value: &Value) -> Value {
     }
 }
 
-/// Where two values differ first.
-fn difference(c: &Value, ours: &Value, at: &str) -> Option<String> {
-    match (c, ours) {
-        (Value::Object(c), Value::Object(ours)) => c
-            .keys()
-            .chain(ours.keys().filter(|key| !c.contains_key(*key)))
-            .find_map(|key| match (c.get(key), ours.get(key)) {
-                (Some(c), Some(ours)) => difference(c, ours, &format!("{at}.{key}")),
-                (c, ours) => Some(format!("{at}.{key}: C {c:?}, ours {ours:?}")),
-            }),
-        (Value::Array(c), Value::Array(ours)) if c.len() == ours.len() => c
-            .iter()
-            .zip(ours)
-            .enumerate()
-            .find_map(|(i, (c, ours))| difference(c, ours, &format!("{at}[{i}]"))),
-        (Value::Array(c), Value::Array(ours)) => {
-            Some(format!("{at}: C has {}, we have {}", c.len(), ours.len()))
-        }
-        _ => (c != ours).then(|| format!("{at}: C {c}, ours {ours}")),
+/// Where our answer is not that of C.
+fn wrong(c: &Value, ours: &str) -> Vec<String> {
+    match serde_json::from_str::<Value>(ours) {
+        Ok(ours) => differences(&comparable(c), &comparable(&ours), |_, _, _| false),
+        Err(error) => vec![format!("{error}: {ours}")],
     }
 }
 
@@ -132,23 +117,11 @@ fn difference(c: &Value, ours: &Value, at: &str) -> Option<String> {
 #[test]
 fn answers_as_c_did() {
     let dir = tempfile::tempdir().unwrap();
-    // with the drive, where the test was built on another system
-    let config = std::path::absolute(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/alerts_support/config"
-    ))
-    .unwrap();
-    let setup = Setup {
-        config,
-        state: dir.path().join("state"),
-        stock: false,
-        hostname: "fxagent".into(),
-        guid: AGENT.into(),
-    };
-    let start = Real.us() / 1_000_000 - 100;
-    let time = Arc::new(Played(AtomicU64::new(start * 1_000_000)));
-    let agent = Agent::new(&setup, time.clone());
-    let token = std::fs::read_to_string(setup.state.join("netdata.api.key")).unwrap();
+    let state = dir.path().join("state");
+    let start = nd_base::now_s() as u64 - 100;
+    let time = Played::at(start * 1_000_000);
+    let agent = Daemon::new(&state, time.clone());
+    let token = std::fs::read_to_string(state.join("netdata.api.key")).unwrap();
     let token = Some(token.trim());
 
     let mut plugin = agent.plugin();
@@ -156,8 +129,7 @@ fn answers_as_c_did() {
     let mut rounds = nd_health::Rounds::default();
     let mut reply = Vec::new();
     for t in 0..=90u64 {
-        time.0
-            .store((start + t) * 1_000_000 + 1000, Ordering::Relaxed);
+        time.set((start + t) * 1_000_000 + 1000);
         for line in lines(t as i64, t == 0, None) {
             plugin.feed(line.as_bytes(), &mut reply).unwrap();
         }
@@ -180,27 +152,26 @@ fn answers_as_c_did() {
     }
 
     let recorded: Vec<Value> =
-        serde_json::from_str(include_str!("alerts_support/recorded.json")).unwrap();
-    let mut wrong = Vec::new();
+        serde_json::from_str(include_str!("../../fixtures/alerts/recorded.json")).unwrap();
+    let mut cases = Cases::default();
     for case in &recorded {
         let url = with_ids(case["url"].as_str().unwrap(), &agent);
         let managed = url.contains("/manage/");
         let (code, body) = agent.get(&url, token.filter(|_| managed));
         let found = if i64::from(code) != case["code"].as_i64().unwrap() {
-            Some(format!("status {code}: {body}"))
+            vec![format!("status {code}: {body}")]
         } else if let Some(json) = case.get("json") {
-            match serde_json::from_str::<Value>(&body) {
-                Ok(ours) => difference(&comparable(json), &comparable(&ours), "$"),
-                Err(error) => Some(format!("{error}: {body}")),
-            }
+            wrong(json, &body)
+        } else if case["text"] != body.as_str() {
+            vec![body]
         } else {
-            (case["text"] != body.as_str()).then_some(body)
+            Vec::new()
         };
-        wrong.extend(found.map(|found| format!("{url}: {found}")));
+        cases.add(&url, found);
     }
     // the tools of MCP about alerts, by the same rules
     let of_mcp: Vec<Value> =
-        serde_json::from_str(include_str!("alerts_support/recorded_mcp.json")).unwrap();
+        serde_json::from_str(include_str!("../../fixtures/alerts/recorded_mcp.json")).unwrap();
     for case in &of_mcp {
         let tool = case["tool"].as_str().unwrap();
         let mut args = case["args"].clone();
@@ -213,23 +184,15 @@ fn answers_as_c_did() {
         }
         let (code, body) = agent.tool(tool, &args);
         let found = if i64::from(code) != case["code"].as_i64().unwrap() {
-            Some(format!("status {code}: {body}"))
+            vec![format!("status {code}: {body}")]
         } else {
-            match serde_json::from_str::<Value>(&body) {
-                Ok(ours) => difference(&comparable(&case["json"]), &comparable(&ours), "$"),
-                Err(error) => Some(format!("{error}: {body}")),
-            }
+            wrong(&case["json"], &body)
         };
-        wrong.extend(found.map(|found| format!("{tool} {args}: {found}")));
+        cases.add(&format!("{tool} {args}"), found);
     }
     let bogus = serde_json::json!({"cursor": "bogus"});
     let (code, body) = agent.tool("list_alert_transitions", &bogus);
     assert_eq!((code, body.as_str()), (400, "Invalid cursor value"));
     agent.stop();
-    assert!(
-        wrong.is_empty(),
-        "{} of {}: {wrong:#?}",
-        wrong.len(),
-        recorded.len() + of_mcp.len()
-    );
+    cases.end();
 }

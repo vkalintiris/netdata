@@ -6,7 +6,8 @@ use nd_http::route::McpTransport;
 use nd_http::{ContentType, Method, Request, Response};
 use serde_json::Value;
 
-use super::cases;
+use super::known_differences::transport_is_compared;
+use super::recorded::cases;
 use super::world::World;
 
 fn method(name: &str) -> Option<Method> {
@@ -24,12 +25,12 @@ fn http_answers_are_those_of_c() {
     let world = World::new();
     for case in cases(include_str!("fixtures/transports.json")) {
         let label = case["label"].as_str().unwrap();
-        // `OPTIONS` is the web server's, and C never answered a `GET` of `/sse` with a body
+        // `OPTIONS` is the web server's
         let Some(method) = method(case["method"].as_str().unwrap()) else {
             continue;
         };
         let status = case["status"].as_u64().unwrap() as u16;
-        if status == 0 || label.starts_with("key") || label.starts_with("host") || label == "gzip" {
+        if !transport_is_compared(label, status) {
             continue;
         }
         let path = case["path"].as_str().unwrap();

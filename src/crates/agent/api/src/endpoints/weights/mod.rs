@@ -389,38 +389,7 @@ fn tiers(metrics: &[MetricInput]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use nd_http::Auth;
-    use serde_json::json;
-
     use super::*;
-    use crate::testing::World;
-
-    #[test]
-    fn answers_of_weights_are_not_cached() {
-        let spec = json!({"now": 1_800_000_000, "agent": {"guid": "11111111-2222-3333-4444-555555555555",
-            "hostname": "agent"}, "hosts": []});
-        let world = World::new(&spec);
-        let auth = Auth::default();
-        let now = 1_800_000_000;
-        let (caller, _) = world.caller("/api/v3/weights", now, &auth);
-        let operation = MetricWeights {
-            data: world.data.clone(),
-            shape: WeightsShape::Multinode,
-            transactions: Transactions::new(),
-        };
-        for query in [
-            "method=value&after=1799999000&before=1799999600",
-            "method=value",
-        ] {
-            let tiers = world.data.tier_count();
-            let request =
-                WeightsRequest::parse(WeightsShape::Multinode, &Params::new(query), tiers, now);
-            let reply = operation.run(&caller, &request).unwrap();
-            let mut response = nd_http::Response::default();
-            reply.write(&mut response);
-            assert!(!response.cacheable, "{query}");
-        }
-    }
 
     #[test]
     fn the_option_of_a_tier_without_a_tier_means_the_first() {

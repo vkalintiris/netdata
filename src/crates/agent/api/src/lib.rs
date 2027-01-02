@@ -60,7 +60,7 @@
 //!
 //! # Tests
 //!
-//! Test an endpoint with a `Request::default()` whose fields you set, as `tests/site.rs` does. Then compare it with a C
+//! Test an endpoint with a `Request::default()` whose fields you set, as `tests/it/site/` does. Then compare it with a C
 //! daemon: serve it in `examples/serve.rs`, and give the same requests to `examples/compare.rs`.
 
 #![forbid(unsafe_code)]
@@ -75,8 +75,6 @@ mod error;
 mod files;
 mod host;
 mod limits;
-#[cfg(test)]
-mod metric_tests;
 pub mod names;
 mod params;
 mod queries;
@@ -84,8 +82,6 @@ mod reply;
 mod router;
 pub mod selection;
 mod table;
-#[cfg(test)]
-mod testing;
 mod transactions;
 mod watch;
 

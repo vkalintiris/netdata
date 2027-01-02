@@ -2,10 +2,12 @@
 //! `execute_function` against C: the recorded answers and what the plugin was asked, and the cases of C's unit test
 //! (`mcp-tools-execute-function-unittest.c`).
 
+use nd_model_test::Cases;
 use serde_json::{Value, json};
 
+use super::known_differences::{as_result, differs_on_purpose, mend_examples};
+use super::recorded::{cases, request, wrong};
 use super::world::{Asked, World};
-use super::{as_result, cases, differences, differs_on_purpose, mend_examples, request};
 use crate::{Client, Hooks};
 
 /// The words of a line of the plugins protocol, quoted or not.
@@ -54,7 +56,7 @@ fn calls_of_c(log: &str) -> Vec<Asked> {
 fn answers_and_calls_are_those_of_c() {
     let world = World::new();
     let client = world.anonymous();
-    let mut failed = Vec::new();
+    let mut compared = Cases::default();
     for case in cases(include_str!("fixtures/exec.json")) {
         let label = case["label"].as_str().unwrap();
         world.asked.lock().unwrap().clear();
@@ -66,8 +68,7 @@ fn answers_and_calls_are_those_of_c() {
         let mut c: Value = serde_json::from_str(case["reply"].as_str().unwrap()).unwrap();
         as_result(&mut c, &request(&case));
         mend_examples(&mut c);
-        let mut out = Vec::new();
-        differences("", &ours, &c, &mut out);
+        let mut out = wrong(&c, &ours);
         let asked = world.asked.lock().unwrap().clone();
         let asked_of_c = calls_of_c(case["calls"].as_str().unwrap());
         if asked != asked_of_c {
@@ -76,17 +77,9 @@ fn answers_and_calls_are_those_of_c() {
         if differs_on_purpose(label) {
             continue;
         }
-        if !out.is_empty() {
-            out.truncate(4);
-            failed.push(format!("{label}\n    {}", out.join("\n    ")));
-        }
+        compared.add(label, out);
     }
-    assert!(
-        failed.is_empty(),
-        "{} differ:\n{}",
-        failed.len(),
-        failed.join("\n")
-    );
+    compared.end();
 }
 
 fn run(world: &World, client: &Client, arguments: Value) -> Value {

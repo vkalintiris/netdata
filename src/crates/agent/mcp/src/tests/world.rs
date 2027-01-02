@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The daemon that the recordings of C were made with, rebuilt: its nodes and samples over the memory engine, and the
-//! functions of its plugin. Alerts are a fake that notes what it is asked. After `testing.rs` of `nd-api`.
+//! functions of its plugin. Alerts are a fake that notes what it is asked. Hosts, charts and samples are those of
+//! `fixtures/spec.json`.
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nd_api::data::AlertInfo;
@@ -13,22 +14,12 @@ use nd_api::endpoints::{
 };
 use nd_api::selection::{AlertValue, Health, QueryData};
 use nd_api::{ApiError, BearerTokens, Caller, Cloud, Host, Hosts, Transactions};
-use nd_base::{Algorithm, ChartType, DbMode, SnFlags};
-use nd_contexts::{
-    Backend, Catalogue, ChartRow, ContextRecord, DimensionRow, Identity, Settings, Span, Stored,
-    Unreadable, model,
-};
 use nd_functions::{
     Access, Definition, Functions, HostFunctions, Invocation, Limits, Origin, Provider, Reply,
     Responder, ResultFormat,
 };
 use nd_http::{Auth, AuthMethod, Role, Transport, access};
-use nd_memdb::{MemTier, MemoryMode};
-use nd_model::collect::{Anomalies, Now};
-use nd_model::{
-    Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, HostSpec, HostTier, LabelSource,
-    Labels,
-};
+use nd_model::Chart;
 use nd_query::Smoothing;
 use nd_system_info::{BuildInfo, BuildInputs, Directories};
 use nd_text::JsonWriter;
@@ -36,61 +27,6 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{Alerts, AlertsQuestion, Client, Deps, Server, TransitionsQuestion};
-
-#[derive(Default)]
-struct Subsystems(OnceLock<Arc<Catalogue<Chart>>>);
-
-impl Hooks for Subsystems {
-    fn known_dimension(&self, chart: &Chart, id: &str) -> Option<Uuid> {
-        model::known_dimension(chart, id)
-    }
-    fn chart_changed(&self, chart: &Arc<Chart>) {
-        model::chart_changed(chart);
-    }
-    fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
-        model::dimension_changed(chart, dimension);
-    }
-}
-
-/// A database without rows.
-struct Database(Arc<MemTier>);
-
-fn tiers(engine: &Arc<MemTier>) -> Box<[HostTier]> {
-    Box::new([HostTier {
-        engine: engine.clone(),
-        grouping: 1,
-    }])
-}
-
-impl Backend for Database {
-    fn read_contexts(&self, _: &Uuid, _: &mut dyn FnMut(ContextRecord)) -> Result<(), Unreadable> {
-        Ok(())
-    }
-    fn read_charts(&self, _: &Uuid, _: &mut dyn FnMut(ChartRow<'_>)) -> Result<(), Unreadable> {
-        Ok(())
-    }
-    fn read_dimensions(
-        &self,
-        _: &Uuid,
-        _: &mut dyn FnMut(DimensionRow<'_>),
-    ) -> Result<(), Unreadable> {
-        Ok(())
-    }
-    fn read_labels(&self, _: &Uuid) -> Result<Labels, Unreadable> {
-        Ok(Labels::default())
-    }
-    fn stored(&self, _: &Uuid, metric: &Uuid) -> Option<Stored> {
-        model::stored(&tiers(&self.0), metric)
-    }
-    fn forget_samples(&self, _: &Uuid, _: &Uuid) {}
-    fn store_context(&self, _: &Uuid, _: &ContextRecord) {}
-    fn delete_context(&self, _: &Uuid, _: &str) {}
-    fn delete_metric(&self, _: &Uuid) {}
-    fn send_updates(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
-    fn send_snapshot(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
-    fn host_surveyed(&self, _: &Uuid) {}
-    fn host_retention_changed(&self, _: &Uuid, _: Option<Span>) {}
-}
 
 /// Everything the daemon knows that this crate does not ask about.
 struct Quiet;
@@ -310,86 +246,6 @@ fn number(value: &Value, key: &str) -> i64 {
     value[key].as_i64().unwrap_or_default()
 }
 
-fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    value[key].as_array().map_or(&[], Vec::as_slice)
-}
-
-fn add_chart(host: &Arc<nd_model::Host>, chart: &Value, now: i64) {
-    let (type_id, id) = text(chart, "id").split_once('.').unwrap();
-    let update_every = number(chart, "update_every") as u32;
-    let spec = ChartSpec {
-        type_id,
-        id,
-        name: text(chart, "name").split_once('.').unwrap().1,
-        title: text(chart, "title"),
-        units: text(chart, "units"),
-        family: text(chart, "family"),
-        context: text(chart, "context"),
-        plugin: chart["plugin"].as_str().unwrap_or("fixture"),
-        module: chart["module"].as_str().unwrap_or("mod"),
-        priority: number(chart, "priority") as i32,
-        update_every,
-        chart_type: match text(chart, "type") {
-            "area" => ChartType::Area,
-            "stacked" => ChartType::Stacked,
-            _ => ChartType::Line,
-        },
-        obsolete: false,
-        hidden: false,
-        store_first: false,
-    };
-    let defined = host.define_chart(&spec, now).unwrap();
-    defined.change_labels(|labels| {
-        for pair in list(chart, "labels") {
-            let [key, value] = [&pair[0], &pair[1]].map(|v| v.as_str().unwrap_or_default());
-            labels.set(key, value, LabelSource::AUTO);
-        }
-    });
-    let dimensions: Vec<_> = list(chart, "dimensions")
-        .iter()
-        .map(|d| {
-            let spec = DimensionSpec {
-                id: text(d, "id"),
-                name: text(d, "name"),
-                algorithm: match text(d, "algorithm") {
-                    "incremental" => Algorithm::Incremental,
-                    _ => Algorithm::Absolute,
-                },
-                hidden: d["hidden"] == true,
-                ..DimensionSpec::default()
-            };
-            defined.define_dimension(&spec, now).unwrap()
-        })
-        .collect();
-
-    let anomalous: Vec<(u64, u64)> = list(chart, "anomalous")
-        .iter()
-        .map(|a| (a[0].as_u64().unwrap(), a[1].as_u64().unwrap()))
-        .collect();
-    let clock = Now {
-        wall: now as u64 * 1_000_000,
-        since_boot: 1,
-    };
-    for (row, values) in list(chart, "rows").iter().enumerate() {
-        let end = number(chart, "first") + row as i64 * i64::from(update_every);
-        let mut points = defined
-            .begin_points(clock, update_every, end, end, Anomalies::Child)
-            .unwrap();
-        for (column, dimension) in dimensions.iter().enumerate() {
-            let value = values[column].as_f64().unwrap_or(f64::NAN);
-            let flags = if anomalous.contains(&(row as u64, column as u64)) {
-                SnFlags::NONE
-            } else {
-                SnFlags::NOT_ANOMALOUS
-            };
-            let collected = Collected::Integer(value as i64);
-            points.store(dimension, collected, value, flags).unwrap();
-        }
-        points.finish();
-    }
-    model::collect_stored(&defined, dimensions.iter().map(|d| &**d));
-}
-
 pub(crate) struct World {
     pub server: Arc<Server>,
     pub alerts: Arc<Noted>,
@@ -406,66 +262,20 @@ impl World {
     pub fn new() -> Self {
         let spec: Value = serde_json::from_str(include_str!("fixtures/spec.json")).unwrap();
         let now = number(&spec, "now");
-        let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
-        let hooks = Arc::new(Subsystems::default());
-        let catalogue = hooks
-            .0
-            .get_or_init(|| {
-                let database = Box::new(Database(engine.clone()));
-                Arc::new(Catalogue::new(Settings::default(), database, now))
+        let nd_model_test::World { hosts, contexts } = nd_model_test::World::recorded(&spec);
+        let children = spec["hosts"].as_array().into_iter().flatten();
+        let known = std::iter::once(&spec["agent"])
+            .chain(children)
+            .enumerate()
+            .map(|(at, host)| {
+                Arc::new(Host {
+                    machine_guid: text(host, "guid").parse().unwrap(),
+                    node_id: None,
+                    hostname: text(host, "hostname").to_string(),
+                    local: at == 0,
+                })
             })
-            .clone();
-        let hosts = nd_model::Hosts::new(nd_model::Settings::default(), hooks.clone());
-        let define = |host: &Value, local: bool| {
-            let spec = HostSpec {
-                machine_guid: text(host, "guid"),
-                hostname: text(host, "hostname"),
-                registry_hostname: "",
-                os: "linux",
-                timezone: "UTC",
-                abbreviated_timezone: "UTC",
-                utc_offset: 0,
-                program_name: "netdata",
-                program_version: "v2",
-                update_every: 1,
-                ephemeral: false,
-                system: Arc::default(),
-                mode: DbMode::Alloc,
-                history: 3600,
-                tiers: tiers(&engine),
-            };
-            let defined = if local {
-                hosts.define_localhost(&spec, now).unwrap()
-            } else {
-                Arc::clone(&hosts.define_host(&spec, now).unwrap())
-            };
-            let identity = Identity {
-                hostname: text(host, "hostname").into(),
-                node_id: None,
-            };
-            model::attach_host(
-                &defined,
-                catalogue.add_host(defined.machine_guid, identity, false),
-            );
-            let node = Arc::new(Host {
-                machine_guid: defined.machine_guid,
-                node_id: None,
-                hostname: text(host, "hostname").to_string(),
-                local,
-            });
-            (defined, node)
-        };
-        let mut known = vec![define(&spec["agent"], true).1];
-        for host in list(&spec, "hosts") {
-            let (defined, node) = define(host, false);
-            known.push(node);
-            for chart in list(host, "charts") {
-                add_chart(&defined, chart, now);
-            }
-        }
-        catalogue.tick(now, nd_contexts::Cloud::Unclaimed);
-        while catalogue.work() {}
-        catalogue.tick(now + 1, nd_contexts::Cloud::Unclaimed);
+            .collect();
 
         let asked: Arc<Mutex<Vec<Asked>>> = Arc::default();
         let functions = Arc::new(Functions::new(Limits::default()));
@@ -510,7 +320,7 @@ impl World {
         });
         let data = Arc::new(QueryData {
             hosts: hosts.clone(),
-            contexts: catalogue.clone(),
+            contexts: contexts.clone(),
             agents: nodes.clone(),
             health: Arc::new(Quiet),
             smoothing: Smoothing::default(),
@@ -523,7 +333,7 @@ impl World {
         let quiet = Arc::new(Quiet);
         let view = Arc::new(AgentView {
             hosts,
-            contexts: catalogue,
+            contexts,
             build: Arc::new(BuildInfo::new(BuildInputs {
                 version: String::new(),
                 configure: String::new(),

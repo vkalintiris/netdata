@@ -48,9 +48,11 @@ nd-config = { workspace = true }
 nd-dbengine = { workspace = true }
 nd-ingest = { workspace = true }
 nd-memdb = { workspace = true }
+nd-model-test = { workspace = true }
 nd-plugin-proto = { workspace = true }
 nd-promql = { workspace = true, features = ["fake"] }
 nd-promql-store = { workspace = true }
 nd-sqlite = { workspace = true }
+nd-test = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }

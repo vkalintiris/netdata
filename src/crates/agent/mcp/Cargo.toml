@@ -26,8 +26,8 @@ tokio = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-nd-contexts = { workspace = true }
-nd-memdb = { workspace = true }
 nd-model = { workspace = true }
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 tempfile = { workspace = true }
 nd-system-info = { workspace = true }

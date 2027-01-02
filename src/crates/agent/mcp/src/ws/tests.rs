@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
-
+use nd_test::{LIMIT, wait_until};
 use serde_json::{Value, json};
+use std::sync::mpsc::{Receiver, channel};
 
 use super::*;
 use crate::tests::World;
@@ -20,7 +19,7 @@ fn connect(world: &World) -> (Connection, Receiver<String>, Say) {
 }
 
 fn next(hears: &Receiver<String>) -> Value {
-    let text = hears.recv_timeout(Duration::from_secs(20)).unwrap();
+    let text = hears.recv_timeout(LIMIT).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
@@ -54,21 +53,13 @@ fn hang(id: u64) -> String {
     .to_string()
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < Duration::from_secs(10), "{what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 #[test]
 fn a_cancelled_call_ends_the_function_and_is_not_answered() {
     let world = World::new();
     let hanging = world.register_hanging("fx-hang");
     let (mut connection, hears, say) = connect(&world);
     connection.take(&hang(1), &say);
-    until("the call", || hanging.calls() == 1);
+    wait_until("the call", || hanging.calls() == 1);
     // the frames that follow are read and answered meanwhile
     connection.take(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, &say);
     assert_eq!(next(&hears)["id"], 2);
@@ -76,7 +67,7 @@ fn a_cancelled_call_ends_the_function_and_is_not_answered() {
         r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
         &say,
     );
-    until("the cancellation", || hanging.cancelled() == 1);
+    wait_until("the cancellation", || hanging.cancelled() == 1);
     connection.take(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, &say);
     assert_eq!(next(&hears)["id"], 3);
 }
@@ -91,15 +82,15 @@ fn a_connection_with_enough_that_waits_takes_no_more() {
         connection.take(&hang(id), &say);
     }
     assert!(connection.full());
-    until("the calls", || hanging.calls() == MOST_WAITING);
+    wait_until("the calls", || hanging.calls() == MOST_WAITING);
     // one that ends makes room
     connection.take(
         r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}"#,
         &say,
     );
-    until("room", || !connection.full());
+    wait_until("room", || !connection.full());
     connection.on_disconnect();
-    until("the cancellations", || hanging.cancelled() == MOST_WAITING);
+    wait_until("the cancellations", || hanging.cancelled() == MOST_WAITING);
     assert!(hears.try_recv().is_err());
 }
 
@@ -117,7 +108,7 @@ fn large_messages_that_wait_fill_a_connection_sooner() {
     assert!(!connection.full());
     connection.take(&large(2), &say);
     assert!(connection.full());
-    until("the calls", || hanging.calls() == 2);
+    wait_until("the calls", || hanging.calls() == 2);
 }
 
 /// Text of a few bytes a value takes many times as much memory once parsed.
