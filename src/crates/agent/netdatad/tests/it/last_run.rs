@@ -81,6 +81,7 @@ fn a_stop_by_a_command_is_told() {
 #[test]
 fn a_stop_with_the_system_is_told() {
     let agent = Agent::new();
+    // written among the plugins, which disturbs nothing: it does not end in `.plugin`
     agent.program("systemctl", "echo stopping\nexit 1");
     let path = format!("{}:/usr/bin:/bin", agent.at("plugins").display());
     let running = agent.start_by(agent.in_foreground().env("PATH", path));

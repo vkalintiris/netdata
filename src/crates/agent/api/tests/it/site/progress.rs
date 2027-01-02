@@ -19,7 +19,6 @@ fn progress_of_a_running_and_a_finished_request() {
     let url = format!("/api/v3/progress?transaction={}", slow.transaction.simple());
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        // the client leaves
         let client = nd_test::SetAtEnd(&stop);
         let worker = scope.spawn(|| {
             let gone = || stop.load(Ordering::Relaxed);
@@ -40,6 +39,7 @@ fn progress_of_a_running_and_a_finished_request() {
         site.site.transactions.expect(slow.transaction, 8);
         site.site.transactions.step(slow.transaction, 2);
         assert_eq!(site.json(&url).1["progress"], 25);
+        // the client leaves
         drop(client);
         worker.join().unwrap();
     });

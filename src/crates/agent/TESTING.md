@@ -76,7 +76,7 @@ The head of each `lib.rs` lists all that it has.
 
 | Crate | What it offers | Use it for |
 |---|---|---|
-| [`nd-test`](test/src/lib.rs) | waiting, a process for one test, a child that ends with the test, files from a table, a script to run (`write_program`), what is logged (`Log`, `on_each_line`), the requests that a pretended server gets (`HttpRequest`), random numbers, `has` | every crate |
+| [`nd-test`](test/src/lib.rs) | waiting, threads, processes, files and scripts, what is logged, random numbers | every crate |
 | [`nd-model-test`](model-test/src/lib.rs) | hosts, charts, stored samples, contexts; comparison with answers of C | what reads or writes metrics |
 | [`nd-cloud-test`](cloud-test/src/lib.rs) | a pretended Cloud, an MQTT broker, a TLS server, a proxy, all on the loopback interface | what connects to Cloud or speaks TLS |
 | [`nd-plugin-test`](../plugins/nd-plugin-test/src/lib.rs) | the part of the daemon that reads plugins (`TestDaemon`); charts without their module (`Bench`) | plugins |
@@ -119,8 +119,8 @@ failure what did not come. The limit is a minute and only ends a test that hangs
 
 A fault must make the test fail, not hang. So every wait has this limit: `in_time` and `in_time_async` for work that could hang,
 `end_of` for a thread, `Running::end` and `Running::output` for a program. If threads go on until the test is done, `SetAtEnd`
-tells them so also when the test panics. A script that only sleeps until the test ends it must sleep longer than the test waits,
-or it ends by itself and the test passes without us.
+tells them so also when the test panics. A script that only sleeps until the test ends it sleeps for 180 seconds: if it ended by
+itself while the test still waits, often two times a minute, the test would pass without us.
 
 - **"Nothing happens"** cannot be waited for. Cause something that comes later, wait for that, and look then.
 - A short fixed wait is allowed only if it can miss a fault but never fail without one. A comment says so.

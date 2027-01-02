@@ -377,7 +377,7 @@ fn serve_session(session: impl Session + 'static, limits: Limits, memory: &Arc<M
 /// else can happen.
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// What a client does with its connection. It ends, or the test would wait for ever.
+/// What a client does with its connection. Fails if it takes longer than `limit`.
 async fn within<T>(limit: Duration, work: impl Future<Output = std::io::Result<T>>) -> T {
     let done = tokio::time::timeout(limit, work).await;
     done.expect("the server to go on").unwrap()

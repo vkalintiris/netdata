@@ -12,6 +12,7 @@ use std::{
 use nd_base::{DbMode, Seconds, SnFlags, StoragePoint};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_storage::{Collector, Metric, Priority, Sample, Tier};
+use nd_test::SetAtEnd;
 use uuid::Uuid;
 
 fn collect(engine: &MemTier, metric: &Arc<dyn Metric>) -> Box<dyn Collector> {
@@ -179,6 +180,7 @@ fn readers_never_see_a_torn_ring() {
 
     check();
     thread::scope(|scope| {
+        let _end = SetAtEnd(&done);
         for _ in 0..4 {
             scope.spawn(|| {
                 reading.wait();
@@ -191,9 +193,6 @@ fn readers_never_see_a_torn_ring() {
             });
         }
         reading.wait();
-        // the readers end also when it panics
-        let stored = scope.spawn(|| store(full + 1..=LAST)).join();
-        done.store(true, Ordering::Relaxed);
-        stored.unwrap();
+        store(full + 1..=LAST);
     });
 }

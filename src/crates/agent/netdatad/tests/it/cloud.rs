@@ -80,8 +80,9 @@ impl Line {
         serde_json::from_str(&text.await).unwrap()
     }
 
-    /// What Cloud hears of an alert that is raised, after it asked: a snapshot, or an event if it asked before the alert was
-    /// noted for it. The API shows the alert earlier; then both know of none, and there is nothing to compare.
+    /// Waits until Cloud hears of an alert that is raised. Usually a snapshot tells it. But the API shows an alert a moment before
+    /// it is noted for Cloud: if Cloud asks in between, no snapshot is due, and the alert comes as an event.
+    /// What came before is dropped, as by `expect`.
     async fn hears_of(&mut self, alert: &str) {
         self.fake
             .expect(alert, |seen| {

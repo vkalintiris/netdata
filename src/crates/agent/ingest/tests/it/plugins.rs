@@ -295,7 +295,7 @@ async fn a_plugin_that_does_not_read_keeps_a_bounded_queue() {
     let daemon = Daemon::new();
     let kept = Arc::new(Mutex::new(None));
     let (_directory, supervisor) =
-        supervised(&daemon, "#!/bin/sh\nexec sleep 60\n", Keeps(kept.clone()));
+        supervised(&daemon, "#!/bin/sh\nexec sleep 180\n", Keeps(kept.clone()));
     wait_until_async("the run", || kept.lock().unwrap().is_some()).await;
     let remote = kept.lock().unwrap().clone().unwrap();
     let link = remote.link();

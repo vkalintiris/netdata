@@ -49,7 +49,7 @@ fn a_script_ends_with_a_code() {
         ("kill -PIPE $$", 0),
         ("kill -KILL $$", -1),
         // what stays in the background is not waited for
-        ("sleep 30 & exit 0", 0),
+        ("sleep 180 & exit 0", 0),
     ] {
         let mut script = processes.start(line.as_bytes()).expect("a script");
         assert_eq!(wait(&mut *script), code, "{line}");

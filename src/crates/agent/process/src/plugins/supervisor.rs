@@ -397,7 +397,7 @@ mod tests {
                     if !pids.lock().unwrap().is_empty() {
                         return;
                     }
-                    let child = spawner.spawn(&Command::shell("exec sleep 60")).unwrap();
+                    let child = spawner.spawn(&Command::shell("exec sleep 180")).unwrap();
                     pids.lock().unwrap().push(child.id());
                     panic!("a panic of the task, on purpose");
                 }

@@ -119,7 +119,7 @@ impl Bench {
     fn fill_file(&self, noise: &mut u128) {
         let created = || self.engine().statistics().tiers[0].files_created;
         let before = created();
-        while created() == before {
+        wait_until("a new file", || {
             *noise += 1;
             let mut collector = self.collect(0, *noise, 1);
             for i in 0..1000 {
@@ -128,7 +128,8 @@ impl Bench {
             }
             drop(collector);
             self.engine().flush();
-        }
+            created() != before
+        });
     }
 
     /// The samples of a range as charts read them.
@@ -644,6 +645,7 @@ fn who_asks_during_rotation_does_not_bring_back_what_goes() {
         let before = deleted();
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            let _end = SetAtEnd(&done);
             for reader in 0..3 {
                 let (bench, done) = (&bench, &done);
                 scope.spawn(move || {
@@ -661,10 +663,12 @@ fn who_asks_during_rotation_does_not_bring_back_what_goes() {
                     }
                 });
             }
-            while deleted() == before && round > 6 {
-                bench.fill_file(&mut noise);
+            if round > 6 {
+                wait_until("a file to go", || {
+                    bench.fill_file(&mut noise);
+                    deleted() != before
+                });
             }
-            done.store(true, Relaxed);
         });
         bench.set_clock(ahead + YEAR);
         if round <= 6 {

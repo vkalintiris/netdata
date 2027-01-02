@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The ini engine on files: loading, reloading, typed values, the connectors of exporting.conf, stream.conf.
+//! Options that moved are tested with the daemon: `netdatad/tests/fixtures/netdata_conf/legacy.conf`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ fn file(dir: &Path, name: &str, contents: &str) -> PathBuf {
 }
 
 #[test]
-fn reading_and_reloading() {
+fn a_value_that_was_read_stays_when_the_file_is_loaded_again() {
     let dir = tempfile::tempdir().unwrap();
     let file = file(
         dir.path(),
@@ -90,7 +91,7 @@ fn values_of_the_command_line_are_respelled() {
 }
 
 #[test]
-fn exporting_connectors() {
+fn sections_of_exporting_conf_are_connectors() {
     let dir = tempfile::tempdir().unwrap();
     let file = file(
         dir.path(),

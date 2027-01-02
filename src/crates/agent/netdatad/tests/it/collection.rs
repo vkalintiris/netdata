@@ -107,12 +107,13 @@ fn the_allocator_has_a_chart_when_pulse_is_extended() {
     let agent = Agent::new();
     agent.configure("[pulse]\n extended = yes\n glibc mallinfo update every = 2s\n");
     let running = agent.start();
-    let chart = wait_for("the chart", || {
+    let chart = wait_for("the chart with its dimensions", || {
         let chart = agent.json("/api/v1/chart?chart=netdata.glibc_mallinfo2");
-        chart["dimensions"].is_object().then_some(chart)
+        // it gets them one after the other
+        let has_all = chart["dimensions"].as_object()?.len() == 4;
+        has_all.then_some(chart)
     });
     assert_eq!(chart["update_every"], 2);
-    assert_eq!(chart["dimensions"].as_object().unwrap().len(), 4);
     wait_until("used memory", || {
         let path = "/api/v1/data?chart=netdata.glibc_mallinfo2&points=1&format=json&after=-4";
         let used = agent.json(path)["data"][0][3].as_f64();

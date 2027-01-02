@@ -328,7 +328,9 @@ async fn a_write_that_ends_part_way_resumes_at_a_line() {
     let stats = reported(&mut reports).await;
     assert_eq!(stats.failures, 1);
     let mut head = String::new();
-    first.read_to_string(&mut head).await.expect("first part");
+    in_time_async("the first part", first.read_to_string(&mut head))
+        .await
+        .expect("text");
     let whole = head.rfind('\n').map_or(0, |at| at + 1);
     assert!(whole > 0 && whole < body.len());
     assert_eq!(stats.sent_bytes, whole as u64);
@@ -337,7 +339,9 @@ async fn a_write_that_ends_part_way_resumes_at_a_line() {
     queue.push(batch("last\n"));
     let mut second = accept(&listener).await;
     let mut tail = vec![0; body.len() - whole + "last\n".len()];
-    second.read_exact(&mut tail).await.expect("the rest");
+    in_time_async("the rest", second.read_exact(&mut tail))
+        .await
+        .expect("data");
     let tail = String::from_utf8(tail).expect("text");
     assert!(format!("{}{tail}", &head[..whole]) == format!("{body}last\n"));
     task.abort();
@@ -436,7 +440,9 @@ async fn https_with_credentials_and_a_certificate_of_its_own() {
 
     queue.push(batch("[]"));
     let stream = accept(&listener).await;
-    let mut stream = acceptor.accept(stream).await.expect("handshake");
+    let mut stream = in_time_async("the handshake", acceptor.accept(stream))
+        .await
+        .expect("TLS");
     let expected = format!(
         "POST /api/put HTTP/1.1\r\nHost: {destination}\r\nAuthorization: Basic dXNlcjpwQHNz\r\n\
          Content-Type: application/json\r\nContent-Length: 2\r\n\r\n[]"

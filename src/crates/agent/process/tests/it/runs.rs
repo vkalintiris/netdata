@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use nd_process::{Command, Limits, Pool, RunError, Signal};
-use nd_test::{LIMIT, wait_until_async};
+use nd_test::{LIMIT, in_time_async, wait_until_async};
 
 use crate::support::{alive, exists, limits, spawner};
 
@@ -20,7 +20,9 @@ async fn told_before_the_deadline(script: &str, prepare: impl Fn(&mut Command)) 
         ..limits()
     };
     loop {
-        let result = spawner().run(command.clone(), short).await;
+        let spawner = spawner();
+        let run = spawner.run(command.clone(), short);
+        let result = in_time_async("the end of the run", run).await;
         assert!(matches!(result, Err(RunError::Deadline)));
         let told = std::fs::read_to_string(&file).unwrap_or_default();
         if let Ok(pid) = told.trim().parse() {
@@ -57,7 +59,7 @@ async fn a_failure_keeps_its_output_and_code() {
 
 #[tokio::test]
 async fn at_the_deadline_a_program_is_killed_and_reaped() {
-    let pid = told_before_the_deadline("trap '' TERM; echo $$ >F; sleep 60", |_| {}).await;
+    let pid = told_before_the_deadline("trap '' TERM; echo $$ >F; sleep 180", |_| {}).await;
     assert!(!exists(pid));
 }
 
@@ -72,7 +74,7 @@ async fn a_process_that_left_the_group_does_not_hold_up_the_deadline() {
     } else {
         "setsid"
     };
-    let script = format!("{NEW_GROUP} sh -c 'echo $$ >F; exec sleep 5' & sleep 0.2");
+    let script = format!("{NEW_GROUP} sh -c 'echo $$ >F; exec sleep 180' & sleep 0.2");
     let escaped = told_before_the_deadline(&script, |_| {}).await;
     // ours: end it, a group of its own is out of reach of the spawner
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(escaped), Signal::SIGKILL);
