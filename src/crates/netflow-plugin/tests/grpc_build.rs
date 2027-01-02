@@ -42,7 +42,7 @@ fn vendored_proto_files_are_up_to_date() {
 
     tonic_prost_build::configure()
         .out_dir(tmp_dir.path())
-        .compile_protos(&proto_files, &[proto_root.clone()])
+        .compile_protos(&proto_files, std::slice::from_ref(&proto_root))
         .expect("protobuf compilation failed");
 
     let generated_files = ["bio.net.rs", "bio.route.rs", "bio.ris.rs"];

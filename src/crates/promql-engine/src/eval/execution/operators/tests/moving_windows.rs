@@ -1067,7 +1067,7 @@ fn single_windows_credit_each_live_member_once() {
     }
 
     fn mixed(index: usize) -> Sample {
-        if index % 2 == 0 {
+        if index.is_multiple_of(2) {
             single_window_float(index)
         } else {
             native(index)

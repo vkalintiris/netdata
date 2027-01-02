@@ -103,7 +103,7 @@ impl Seconds {
     ///
     /// Useful for checking if bucket durations align.
     pub fn is_multiple_of(self, other: Self) -> bool {
-        other.0 != 0 && self.0 % other.0 == 0
+        other.0 != 0 && self.0.is_multiple_of(other.0)
     }
 }
 
@@ -157,7 +157,7 @@ impl Microseconds {
     ///
     /// Useful for checking if bucket durations align.
     pub fn is_multiple_of(self, other: Self) -> bool {
-        other.0 != 0 && self.0 % other.0 == 0
+        other.0 != 0 && self.0.is_multiple_of(other.0)
     }
 }
 

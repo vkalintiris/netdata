@@ -147,7 +147,12 @@ fn test_filter_field_name_matches_all_values() {
 
     let priority_field = FieldName::new("PRIORITY").unwrap();
     let file_index = indexer
-        .index(&file, None, &[priority_field.clone()], Seconds(3600))
+        .index(
+            &file,
+            None,
+            std::slice::from_ref(&priority_field),
+            Seconds(3600),
+        )
         .unwrap();
 
     // Create filter that matches any PRIORITY field

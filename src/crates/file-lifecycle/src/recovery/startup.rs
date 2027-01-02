@@ -477,7 +477,7 @@ async fn download_and_install<S: Storage>(
     tracing::debug!(key = %key, path = %dest.display(), "startup sync: installed catalog");
     // Coarse progress for large restores (a per-catalog line at info would flood).
     let n = installed.fetch_add(1, Ordering::Relaxed) + 1;
-    if n % 100 == 0 {
+    if n.is_multiple_of(100) {
         tracing::info!("startup sync: {n}/{total} catalog(s) installed");
     }
     Ok(())

@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn dispatch_bad_request() {
         let mut resp = [0u8; 8];
-        assert!(dispatch_increment(&[0u8; 4], &mut resp, |v| Some(v)).is_none());
+        assert!(dispatch_increment(&[0u8; 4], &mut resp, Some).is_none());
     }
 
     #[test]

@@ -61,7 +61,7 @@ fn data_hash_buckets_for_max_file_size(max_file_size: u64) -> usize {
 /// Validates that an offset is properly aligned for journal objects.
 /// Journal objects must be 8-byte aligned.
 pub(super) fn validate_offset_alignment(offset: NonZeroU64) -> Result<()> {
-    if offset.get() % OBJECT_ALIGNMENT != 0 {
+    if !offset.get().is_multiple_of(OBJECT_ALIGNMENT) {
         return Err(JournalError::MisalignedOffset(offset.get()));
     }
     Ok(())
@@ -206,8 +206,9 @@ where
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Compression {
+    #[default]
     None,
     Xz,
     Lz4,
@@ -222,12 +223,6 @@ impl Compression {
             Compression::Lz4 => HeaderIncompatibleFlags::CompressedLz4 as u32,
             Compression::Zstd => HeaderIncompatibleFlags::CompressedZstd as u32,
         }
-    }
-}
-
-impl Default for Compression {
-    fn default() -> Self {
-        Compression::None
     }
 }
 

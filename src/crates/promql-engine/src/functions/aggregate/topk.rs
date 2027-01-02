@@ -856,7 +856,7 @@ mod emission_tests {
             float_samples: (!histogram).then(|| OwnedSamples::new(account, 1)),
             source_time_ms: -123,
             source_start_time_ms: -456,
-            drop_name: index % 2 == 0,
+            drop_name: index.is_multiple_of(2),
         }
     }
 
@@ -1066,7 +1066,7 @@ mod emission_tests {
                         fixture::raw(&representative.labels)
                     );
                     assert_eq!(sample.ordinal, index);
-                    assert_eq!(sample.drop_name, index % 2 == 0);
+                    assert_eq!(sample.drop_name, index.is_multiple_of(2));
                     assert_eq!(
                         (sample.source_time_ms, sample.source_start_time_ms),
                         (clock, 0)

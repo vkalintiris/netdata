@@ -86,7 +86,7 @@ pub(super) fn validate_lookup_dir(
         let base = dir_start + i * LOOKUP_DIR_ENTRY_SIZE;
         let off = u32_at(buf, base) as usize;
         let len = u32_at(buf, base + 4) as usize;
-        if off % ALIGNMENT != 0 {
+        if !off.is_multiple_of(ALIGNMENT) {
             return Err(NipcError::BadAlignment);
         }
         if let Some(exact) = exact_len {
@@ -141,12 +141,12 @@ pub(super) fn overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize
     a_start < b_end && b_start < a_end
 }
 
-pub(super) fn checked_subslice<'a>(
-    buf: &'a [u8],
+pub(super) fn checked_subslice(
+    buf: &[u8],
     base: usize,
     offset: usize,
     len: usize,
-) -> Result<&'a [u8], NipcError> {
+) -> Result<&[u8], NipcError> {
     let start = base.checked_add(offset).ok_or(NipcError::OutOfBounds)?;
     let end = start.checked_add(len).ok_or(NipcError::OutOfBounds)?;
     buf.get(start..end).ok_or(NipcError::OutOfBounds)
@@ -462,12 +462,12 @@ pub(super) fn finish_lookup_response(
         .ok_or(NipcError::Overflow)
 }
 
-pub(super) fn response_raw_item<'a>(
-    payload: &'a [u8],
+pub(super) fn response_raw_item(
+    payload: &[u8],
     hdr_size: usize,
     item_count: u32,
     index: u32,
-) -> Result<&'a [u8], NipcError> {
+) -> Result<&[u8], NipcError> {
     if index >= item_count {
         return Err(NipcError::OutOfBounds);
     }

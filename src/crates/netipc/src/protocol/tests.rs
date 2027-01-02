@@ -679,7 +679,7 @@ fn cgroups_resp_item_missing_nul() {
     let total = b.finish();
 
     // Find item data and corrupt the name's NUL terminator
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -708,7 +708,7 @@ fn cgroups_resp_item_string_oob() {
     let total = b.finish();
 
     // Corrupt name_length to huge value
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -989,7 +989,7 @@ fn cgroups_resp_item_bad_layout_version() {
     let total = b.finish();
 
     // Corrupt item layout_version
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1011,7 +1011,7 @@ fn cgroups_resp_item_name_off_below_header() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1032,7 +1032,7 @@ fn cgroups_resp_item_path_off_below_header() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1054,7 +1054,7 @@ fn cgroups_resp_item_path_missing_nul() {
     let total = b.finish();
 
     // Corrupt path NUL
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1080,7 +1080,7 @@ fn cgroups_resp_item_overlap_rejected() {
     b.add(1, 0, 1, b"hello", b"/path").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1603,7 +1603,7 @@ fn cgroups_item_bad_layout_version() {
     let total = b.finish();
 
     // Find item start
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1626,7 +1626,7 @@ fn cgroups_item_bad_flags() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1652,7 +1652,7 @@ fn cgroups_item_name_off_too_small() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1678,7 +1678,7 @@ fn cgroups_item_path_missing_nul() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1708,7 +1708,7 @@ fn cgroups_item_path_off_too_small() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()
@@ -1734,7 +1734,7 @@ fn cgroups_item_path_string_oob() {
     b.add(1, 0, 1, b"test", b"/test").unwrap();
     let total = b.finish();
 
-    let dir_end = CGROUPS_RESP_HDR_SIZE + 1 * CGROUPS_DIR_ENTRY_SIZE;
+    let dir_end = CGROUPS_RESP_HDR_SIZE + CGROUPS_DIR_ENTRY_SIZE;
     let item_off = u32::from_ne_bytes(
         buf[CGROUPS_RESP_HDR_SIZE..CGROUPS_RESP_HDR_SIZE + 4]
             .try_into()

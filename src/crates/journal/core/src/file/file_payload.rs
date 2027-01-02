@@ -206,11 +206,11 @@ impl<M: MemoryMap> JournalFile<M> {
         Ok(())
     }
 
-    fn data_slice_from_window<'w>(
-        wm: &'w mut WindowManager<M>,
+    fn data_slice_from_window(
+        wm: &mut WindowManager<M>,
         offset: NonZeroU64,
         size_needed: u64,
-    ) -> Result<&'w [u8]> {
+    ) -> Result<&[u8]> {
         if wm.active_window_contains(offset.get(), size_needed) {
             return Ok(wm.active_slice(offset.get(), size_needed));
         }

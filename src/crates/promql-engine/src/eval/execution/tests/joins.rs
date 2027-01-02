@@ -248,7 +248,9 @@ fn ordered_binary_consumers_check_complete_results_before_bounded_reads() {
     assert_eq!(complete, 80);
     assert!(
         growth
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|rows| { rows[3].0 <= rows[1].0 * 6 && rows[3].1 <= rows[1].1 * 8 }),
         "ordered binary consumers must avoid repeated all-row reads: {growth:?}"
     );

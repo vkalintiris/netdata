@@ -442,7 +442,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
     // series, the same step fails. Delayed cleanup merges each value lane (4345-4398).
     // Expected values: Prometheus v0.315.0 through the conformance oracle.
     fn alternate_a(index: usize) -> Sample {
-        let value = if index % 2 == 0 {
+        let value = if index.is_multiple_of(2) {
             index as f64 + 1.0
         } else {
             f64::from_bits(STALE_NAN_BITS)
@@ -455,7 +455,7 @@ fn series_with_equal_output_labels_at_different_steps_form_one_series() {
     }
 
     fn alternate_b(index: usize) -> Sample {
-        let value = if index % 2 == 0 {
+        let value = if index.is_multiple_of(2) {
             -(index as f64 + 3.0)
         } else {
             f64::from_bits(STALE_NAN_BITS)
@@ -668,7 +668,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
     // Delayed removal skips 2512 and merges at the end (4316-4398).
     // Expected values: Prometheus v0.315.0 through the conformance oracle.
     fn alternate_a(index: usize) -> Sample {
-        let value = if index % 2 == 0 {
+        let value = if index.is_multiple_of(2) {
             index as f64 + 1.0
         } else {
             f64::from_bits(STALE_NAN_BITS)
@@ -681,7 +681,7 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
     }
 
     fn alternate_b(index: usize) -> Sample {
-        let value = if index % 2 == 0 {
+        let value = if index.is_multiple_of(2) {
             -(index as f64 + 3.0)
         } else {
             f64::from_bits(STALE_NAN_BITS)

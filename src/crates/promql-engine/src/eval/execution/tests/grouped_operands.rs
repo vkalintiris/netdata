@@ -111,7 +111,9 @@ fn composed_float_map_join_avoids_repeated_all_row_reads() {
     }
     assert!(
         observations
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .all(|pair| pair[1].0 <= pair[0].0 * 6 && pair[1].1 <= pair[0].1 * 8),
         "composed joins must avoid repeated all-row reads: {observations:?}"
     );
@@ -222,7 +224,9 @@ fn grouped_float_joins_keep_results_without_repeated_all_row_reads() {
     }
     assert!(
         growth
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .all(|pair| pair[1].0 <= pair[0].0 * 6 && pair[1].1 <= pair[0].1 * 8),
         "grouped joins must avoid repeated all-row reads: {growth:?}"
     );
@@ -336,7 +340,9 @@ fn local_grouped_operands_check_complete_results_before_bounded_work() {
     }
     assert!(
         growth
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|rows| rows[3].0 <= rows[1].0 * 8 && rows[3].1 <= rows[1].1 * 8),
         "local grouped joins must avoid repeated complete operand reductions: {growth:?}"
     );
@@ -442,7 +448,9 @@ fn selection_grouped_inputs_check_complete_results_before_bounded_work() {
     }
     assert!(
         growth
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|rows| rows[3].0 <= rows[1].0 * 8 && rows[3].1 <= rows[1].1 * 8),
         "selection grouped inputs must avoid repeated complete reductions: {growth:?}"
     );
@@ -536,7 +544,9 @@ fn quantile_grouped_inputs_check_complete_results_before_bounded_work() {
     }
     assert!(
         growth
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|rows| rows[3].0 <= rows[1].0 * 8 && rows[3].1 <= rows[1].1 * 8),
         "quantile grouped inputs must avoid repeated complete reductions: {growth:?}"
     );

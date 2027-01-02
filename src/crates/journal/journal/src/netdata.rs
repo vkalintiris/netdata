@@ -653,7 +653,7 @@ where
         match FileReader::open_with_options(path, self.config.reader_options) {
             Ok(reader) => Ok(Some(reader)),
             Err(err) => {
-                combined.record_file_error(path, &err.into());
+                combined.record_file_error(path, &err);
                 combined.skipped_files = combined.skipped_files.saturating_add(1);
                 emit_progress_for_combined(options, combined, progress);
                 Ok(None)
@@ -1479,7 +1479,7 @@ fn delta_scan_can_stop(
     page_window.observe(realtime_usec);
     request.delta
         && request.may_stop_at_full_page()
-        && rows_matched % FULL_PAGE_CHECK_ROWS == 0
+        && rows_matched.is_multiple_of(FULL_PAGE_CHECK_ROWS)
         && page_window.is_past_page(realtime_usec, realtime_delta_usec)
 }
 
@@ -2060,9 +2060,11 @@ fn explorer_query(
         direction: file_direction(request.direction),
         limit: request.limit,
         filters: request.filters.clone(),
-        facets: analysis_enabled
-            .then(|| request.facets.clone())
-            .unwrap_or_default(),
+        facets: if analysis_enabled {
+            request.facets.clone()
+        } else {
+            Default::default()
+        },
         histogram: analysis_enabled
             .then(|| {
                 request
@@ -2251,7 +2253,7 @@ fn journal_file_order_info(
         .unwrap_or(header.head_entry_realtime);
     let msg_last_realtime_usec = metadata
         .and_then(|metadata| metadata.msg_last_realtime_usec)
-        .unwrap_or_else(|| {
+        .unwrap_or({
             if header.tail_entry_realtime == 0 {
                 file_last_modified_usec
             } else {

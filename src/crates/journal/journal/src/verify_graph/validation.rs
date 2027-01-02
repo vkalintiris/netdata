@@ -445,7 +445,7 @@ impl<'a> GraphVerifier<'a> {
         if offset == 0 {
             return Ok(());
         }
-        if offset % 8 != 0 {
+        if !offset.is_multiple_of(8) {
             return Err(format!("{label} offset {offset} is not aligned"));
         }
         if offset < self.header.header_size || offset > self.header.tail_object_offset {

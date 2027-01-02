@@ -794,7 +794,7 @@ fn compact_writer_reader_and_stock_journalctl() {
 
 fn create_compact_test_journal(path: &PathBuf) -> JournalFile<MmapMut> {
     let repo_file =
-        crate::repository::File::from_path(&path).expect("test journal path should parse");
+        crate::repository::File::from_path(path).expect("test journal path should parse");
 
     let mut journal_file = JournalFile::create(
         &repo_file,
@@ -863,7 +863,7 @@ fn assert_stock_journalctl_compact_read_and_verify(path: &PathBuf) {
 fn assert_stock_journalctl_compact_read(path: &PathBuf) {
     let output = Command::new("journalctl")
         .arg("--file")
-        .arg(&path)
+        .arg(path)
         .arg("--output=json")
         .arg("--no-pager")
         .output()
@@ -888,7 +888,7 @@ fn assert_stock_journalctl_compact_verify(path: &PathBuf) {
     let output = Command::new("journalctl")
         .arg("--verify")
         .arg("--file")
-        .arg(&path)
+        .arg(path)
         .arg("--no-pager")
         .output()
         .expect("run journalctl compact verify");

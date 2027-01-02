@@ -335,7 +335,7 @@ async fn same_timestamp_rows_paginate_without_dup_or_skip() {
                 .as_bytes(),
         )
         .unwrap();
-        let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+        let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
         let d = v["data"].as_array().unwrap();
         if d.is_empty() {
             break;
@@ -375,7 +375,7 @@ async fn files_request_returns_inventory_with_upload_state() {
 
     let h = make_handler(tr);
     let req: OtelLogsRequest = serde_json::from_slice(br#"{"files": true}"#).unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
 
     assert_eq!(v["status"], 200);
     let tenants = v["tenants"].as_array().unwrap();
@@ -477,7 +477,7 @@ async fn files_request_includes_wal_and_catalog_entries() {
 
     let h = make_handler(tr);
     let req: OtelLogsRequest = serde_json::from_slice(br#"{"files": true}"#).unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
 
     let t = &v["tenants"][0];
     assert_eq!(t["tenant"], "default");
@@ -905,7 +905,7 @@ async fn backward_pagination_pages_without_overlap_or_gap() {
         format!(r#"{{"info":false,"tenant":"tenant-a",{win},"last":3}}"#).as_bytes(),
     )
     .unwrap();
-    let v1 = serde_json::to_value(&h.on_call(make_ctx("t1"), p1).await.unwrap()).unwrap();
+    let v1 = serde_json::to_value(h.on_call(make_ctx("t1"), p1).await.unwrap()).unwrap();
     let d1 = v1["data"].as_array().unwrap();
     assert_eq!(d1.len(), 3);
     assert_eq!(v1["items"]["returned"], 3);
@@ -922,7 +922,7 @@ async fn backward_pagination_pages_without_overlap_or_gap() {
             .as_bytes(),
     )
     .unwrap();
-    let v2 = serde_json::to_value(&h.on_call(make_ctx("t1"), p2).await.unwrap()).unwrap();
+    let v2 = serde_json::to_value(h.on_call(make_ctx("t1"), p2).await.unwrap()).unwrap();
     let d2 = v2["data"].as_array().unwrap();
     assert_eq!(d2.len(), 3);
     assert_eq!(v2["items"]["after"], 0); // nothing older remains
@@ -952,7 +952,7 @@ async fn forward_pagination_returns_newer_rows_newest_first() {
             .as_bytes(),
     )
     .unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
     let d = v["data"].as_array().unwrap();
     assert_eq!(d.len(), 3);
     assert_eq!(row_ts_cursor(&d[0]).0, ts_us(min_s, 5));
@@ -981,7 +981,7 @@ async fn histogram_click_numeric_anchor_navigates_to_time() {
         b = min_s + 60
     );
     let req: OtelLogsRequest = serde_json::from_slice(payload.as_bytes()).unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
 
     // No deserialize error; rows up to and including +3s (pos 0..3),
     // newest-first.
@@ -1055,14 +1055,14 @@ async fn tenant_scoping_isolates_unions_nothing_and_defaults() {
             format!(r#"{{"info":false,"tenant":"{tenant}",{win}}}"#).as_bytes(),
         )
         .unwrap();
-        let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+        let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
         assert_eq!(matched(&v), 6, "tenant {tenant} must see only its own rows");
     }
 
     // Omitted tenant resolves to the literal "default" tenant.
     let req: OtelLogsRequest =
         serde_json::from_slice(format!(r#"{{"info":false,{win}}}"#).as_bytes()).unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
     assert_eq!(matched(&v), 6, "omitted tenant must read 'default' only");
 
     // Unknown tenant: empty grid-aligned stub, not an error.
@@ -1070,7 +1070,7 @@ async fn tenant_scoping_isolates_unions_nothing_and_defaults() {
         format!(r#"{{"info":false,"tenant":"no-such-tenant",{win}}}"#).as_bytes(),
     )
     .unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
     assert_eq!(v["status"], 200);
     assert_eq!(matched(&v), 0);
 
@@ -1078,7 +1078,7 @@ async fn tenant_scoping_isolates_unions_nothing_and_defaults() {
     let req: OtelLogsRequest =
         serde_json::from_slice(format!(r#"{{"info":false,"tenant":"",{win}}}"#).as_bytes())
             .unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
     assert_eq!(matched(&v), 6);
 }
 
@@ -1236,7 +1236,7 @@ async fn remote_only_sfst_is_fetched_and_served() {
     let progress = otel_bridge::function::ProgressState::new();
     let ctx =
         FunctionCallContext::new("t1".to_string(), progress.clone(), CancellationToken::new());
-    let v = serde_json::to_value(&h.on_call(ctx, req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(ctx, req).await.unwrap()).unwrap();
     assert_eq!(
         v["items"]["matched"], 6,
         "evicted remote SFST should be fetched and queried: {v:#}"
@@ -1372,7 +1372,7 @@ async fn remote_fetch_failure_degrades() {
         .as_bytes(),
     )
     .unwrap();
-    let v = serde_json::to_value(&h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
+    let v = serde_json::to_value(h.on_call(make_ctx("t1"), req).await.unwrap()).unwrap();
     assert_eq!(
         v["items"]["matched"], 0,
         "unreadable remote source is omitted: {v:#}"

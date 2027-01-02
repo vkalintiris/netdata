@@ -2,6 +2,7 @@
 name = "netdata-plugin-error"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Common error types for Netdata plugin crates"
 
 [lints]

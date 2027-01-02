@@ -168,7 +168,7 @@ impl Reader {
         // (we don't know the boundaries without reading), but alignment
         // is necessary, and a dev-time assert catches the obvious misuse.
         debug_assert!(
-            start == HEADER_SIZE as u64 || start % FRAME_ALIGNMENT as u64 == 0,
+            start == HEADER_SIZE as u64 || start.is_multiple_of(FRAME_ALIGNMENT as u64),
             "start offset {start} is not frame-aligned"
         );
 

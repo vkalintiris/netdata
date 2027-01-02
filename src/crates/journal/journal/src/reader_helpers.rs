@@ -98,7 +98,7 @@ pub(super) fn enumerate_file_fields_indexed(file: &JournalFile<Mmap>) -> Result<
 
     for field in file.fields() {
         let field = field?;
-        if let Ok(name) = std::str::from_utf8(field.payload.as_ref()) {
+        if let Ok(name) = std::str::from_utf8(field.payload) {
             fields.insert(name.to_string());
         }
     }

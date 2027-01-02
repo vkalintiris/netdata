@@ -260,7 +260,7 @@ mod tests {
                 let timestamp_secs = bucket_index * 60 + offset_in_bucket * 10;
                 (
                     Microseconds(timestamp_secs * 1_000_000),
-                    std::num::NonZeroU64::new(i as u64 + 1).unwrap(),
+                    std::num::NonZeroU64::new(i + 1).unwrap(),
                 )
             })
             .collect();

@@ -428,7 +428,7 @@ impl JournalWriter {
         let seal = journal_file
             .seal_options
             .as_ref()
-            .map(|opts| crate::seal::SealState::new(opts))
+            .map(crate::seal::SealState::new)
             .transpose()?;
 
         let mut writer = Self {
@@ -857,8 +857,7 @@ impl JournalWriter {
     fn finish_entry_items(&mut self, trusted_unique_payloads: bool) {
         debug_assert!(!self.entry_items.is_empty());
         if !self.entry_items_are_sorted() {
-            self.entry_items
-                .sort_unstable_by(|a, b| a.offset.cmp(&b.offset));
+            self.entry_items.sort_unstable_by_key(|a| a.offset);
         }
         if !trusted_unique_payloads {
             self.entry_items.dedup_by(|a, b| a.offset == b.offset);

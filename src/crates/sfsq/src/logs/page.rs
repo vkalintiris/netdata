@@ -487,10 +487,10 @@ fn scan_tails(
 /// file first; forward: oldest first) into the stable `Vec` the readers
 /// borrow. The bytes were mapped once by [`run`](super::engine::run);
 /// this only orders them.
-fn sort_mapped_sfsts<'a>(
-    mut candidates: Vec<(&'a SfstCandidate, Mapped)>,
+fn sort_mapped_sfsts(
+    mut candidates: Vec<(&SfstCandidate, Mapped)>,
     direction: Direction,
-) -> Vec<(Mapped, &'a SfstCandidate)> {
+) -> Vec<(Mapped, &SfstCandidate)> {
     match direction {
         Direction::Backward => {
             candidates.sort_by_key(|(c, _)| std::cmp::Reverse(c.summary.max_timestamp_s));

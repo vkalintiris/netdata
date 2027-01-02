@@ -240,7 +240,7 @@ fn decode_native_path_key(key: &str) -> std::result::Result<Option<PathBuf>, &'s
             return Err("invalid native path key length");
         }
         let mut bytes = Vec::with_capacity(encoded.len() / 2);
-        for pair in encoded.as_bytes().chunks_exact(2) {
+        for pair in encoded.as_bytes().as_chunks::<2>().0 {
             let high = char::from(pair[0])
                 .to_digit(16)
                 .ok_or("invalid native path key")?;
@@ -529,97 +529,6 @@ fn parse_machine_id_namespace(dirname: &str) -> (Option<Uuid>, Option<String>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{File, Source, Status};
-    use std::path::PathBuf;
-
-    #[test]
-    fn from_path_parses_native_absolute_paths() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir
-            .path()
-            .join("00112233445566778899aabbccddeeff")
-            .join("system.journal");
-        let file = File::from_path(&path).expect("native absolute path parses");
-
-        assert_eq!(file.path(), path.to_str().expect("utf8 path"));
-        assert_eq!(
-            file.origin()
-                .machine_id
-                .expect("machine id")
-                .simple()
-                .to_string(),
-            "00112233445566778899aabbccddeeff"
-        );
-        assert_eq!(file.origin().source, Source::System);
-        assert_eq!(file.status(), &Status::Active);
-    }
-
-    #[test]
-    fn disposed_timestamps_are_microseconds() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        // systemd names disposed files with CLOCK_REALTIME microseconds.
-        let micros = dir
-            .path()
-            .join("system@00060a1b2c3d4e5f-0000000000000001.journal~");
-        let file = File::from_path(&micros).expect("disposed path parses");
-        assert_eq!(
-            file.status(),
-            &Status::Disposed {
-                timestamp: 0x0006_0a1b_2c3d_4e5f,
-                number: 1
-            }
-        );
-
-        // Earlier releases wrote nanoseconds; read them as microseconds so
-        // age retention and ordering treat old and new files alike.
-        let nanos = dir
-            .path()
-            .join("system@178a1b2c3d4e5f60-0000000000000002.journal~");
-        let file = File::from_path(&nanos).expect("legacy disposed path parses");
-        assert_eq!(
-            file.status(),
-            &Status::Disposed {
-                timestamp: 0x178a_1b2c_3d4e_5f60 / 1000,
-                number: 2
-            }
-        );
-    }
-
-    #[test]
-    fn from_path_rejects_relative_paths() {
-        assert!(File::from_path(&PathBuf::from("system.journal")).is_none());
-    }
-
-    #[test]
-    fn from_raw_path_accepts_native_absolute_paths() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("raw-byte-names.journal");
-        let file = File::from_raw_path(&path).expect("raw native absolute path parses");
-
-        assert_eq!(file.path(), path.to_str().expect("utf8 path"));
-        assert_eq!(
-            file.origin().source,
-            Source::Unknown("raw-byte-names".to_string())
-        );
-        assert_eq!(file.status(), &Status::Active);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn from_raw_path_rejects_nul() {
-        use std::os::unix::ffi::OsStrExt;
-        for bytes in [
-            b"/invalid\0.journal".as_slice(),
-            b"/invalid\xff\0.journal".as_slice(),
-        ] {
-            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
-            assert!(File::from_raw_path(path).is_none());
-        }
-    }
-}
-
 impl Ord for File {
     fn cmp(&self, other: &Self) -> Ordering {
         // First compare by status, then by path for stability
@@ -725,4 +634,95 @@ pub(crate) fn scan_journal_tree(path: &str) -> Result<JournalScan> {
         resolved,
         unreadable,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{File, Source, Status};
+    use std::path::PathBuf;
+
+    #[test]
+    fn from_path_parses_native_absolute_paths() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir
+            .path()
+            .join("00112233445566778899aabbccddeeff")
+            .join("system.journal");
+        let file = File::from_path(&path).expect("native absolute path parses");
+
+        assert_eq!(file.path(), path.to_str().expect("utf8 path"));
+        assert_eq!(
+            file.origin()
+                .machine_id
+                .expect("machine id")
+                .simple()
+                .to_string(),
+            "00112233445566778899aabbccddeeff"
+        );
+        assert_eq!(file.origin().source, Source::System);
+        assert_eq!(file.status(), &Status::Active);
+    }
+
+    #[test]
+    fn disposed_timestamps_are_microseconds() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // systemd names disposed files with CLOCK_REALTIME microseconds.
+        let micros = dir
+            .path()
+            .join("system@00060a1b2c3d4e5f-0000000000000001.journal~");
+        let file = File::from_path(&micros).expect("disposed path parses");
+        assert_eq!(
+            file.status(),
+            &Status::Disposed {
+                timestamp: 0x0006_0a1b_2c3d_4e5f,
+                number: 1
+            }
+        );
+
+        // Earlier releases wrote nanoseconds; read them as microseconds so
+        // age retention and ordering treat old and new files alike.
+        let nanos = dir
+            .path()
+            .join("system@178a1b2c3d4e5f60-0000000000000002.journal~");
+        let file = File::from_path(&nanos).expect("legacy disposed path parses");
+        assert_eq!(
+            file.status(),
+            &Status::Disposed {
+                timestamp: 0x178a_1b2c_3d4e_5f60 / 1000,
+                number: 2
+            }
+        );
+    }
+
+    #[test]
+    fn from_path_rejects_relative_paths() {
+        assert!(File::from_path(&PathBuf::from("system.journal")).is_none());
+    }
+
+    #[test]
+    fn from_raw_path_accepts_native_absolute_paths() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("raw-byte-names.journal");
+        let file = File::from_raw_path(&path).expect("raw native absolute path parses");
+
+        assert_eq!(file.path(), path.to_str().expect("utf8 path"));
+        assert_eq!(
+            file.origin().source,
+            Source::Unknown("raw-byte-names".to_string())
+        );
+        assert_eq!(file.status(), &Status::Active);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_raw_path_rejects_nul() {
+        use std::os::unix::ffi::OsStrExt;
+        for bytes in [
+            b"/invalid\0.journal".as_slice(),
+            b"/invalid\xff\0.journal".as_slice(),
+        ] {
+            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
+            assert!(File::from_raw_path(path).is_none());
+        }
+    }
 }

@@ -5339,7 +5339,7 @@ impl<'q> Graph<'q> {
                 sink,
             );
         }
-        let annotation_result = Self::finish_annotations(
+        Self::finish_annotations(
             chains,
             &mut resources,
             completed_body || result.is_ok(),
@@ -5349,7 +5349,7 @@ impl<'q> Graph<'q> {
         );
         match result {
             Err(error) => Err(error),
-            Ok(()) => Ok(annotation_result),
+            Ok(()) => Ok(()),
         }
     }
 }

@@ -247,7 +247,7 @@ pub fn parse_timestamp(
 /// Parse a u64 timestamp from a raw `field=value` payload.
 pub fn parse_timestamp_payload(field_name: &[u8], payload: &[u8]) -> crate::Result<u64> {
     let value_bytes = FieldValuePair::strip_field_prefix(field_name, payload)
-        .ok_or_else(|| crate::IndexError::InvalidFieldPrefix)?;
+        .ok_or(crate::IndexError::InvalidFieldPrefix)?;
 
     let timestamp_str =
         std::str::from_utf8(value_bytes).map_err(|_| crate::IndexError::NonUtf8Payload)?;
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn test_field_name_ordering() {
-        let mut fields = vec![
+        let mut fields = [
             FieldName::new("PRIORITY").unwrap(),
             FieldName::new("_HOSTNAME").unwrap(),
             FieldName::new("SYSLOG_IDENTIFIER").unwrap(),
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn test_field_value_pair_ordering() {
-        let mut pairs = vec![
+        let mut pairs = [
             FieldValuePair::parse("PRIORITY=error").unwrap(),
             FieldValuePair::parse("PRIORITY=debug").unwrap(),
             FieldValuePair::parse("_HOSTNAME=server2").unwrap(),

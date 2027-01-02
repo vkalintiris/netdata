@@ -593,10 +593,10 @@ where
             }
 
             attempt += 1;
-            if let Some(max) = self.max_retries {
-                if attempt >= max {
-                    return Err(Error::ConnectionClosed);
-                }
+            if let Some(max) = self.max_retries
+                && attempt >= max
+            {
+                return Err(Error::ConnectionClosed);
             }
             tokio::time::sleep(self.retry_interval).await;
         }
@@ -611,10 +611,10 @@ where
                 Ok(stream) => return Ok(stream),
                 Err(e) => {
                     attempt += 1;
-                    if let Some(max) = self.max_retries {
-                        if attempt >= max {
-                            return Err(Error::Io(e));
-                        }
+                    if let Some(max) = self.max_retries
+                        && attempt >= max
+                    {
+                        return Err(Error::Io(e));
                     }
                     tokio::time::sleep(self.retry_interval).await;
                 }

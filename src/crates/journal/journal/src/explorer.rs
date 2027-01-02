@@ -18,32 +18,23 @@ const UNSET_VALUE: &[u8] = b"-";
 const EXPLORER_UNSAMPLED_VALUE: &[u8] = b"[unsampled]";
 const EXPLORER_ESTIMATED_VALUE: &[u8] = b"[estimated]";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExplorerFieldMode {
     AllValues,
+    #[default]
     FirstValue,
     /// Costs more than `FirstValue`, because every row is read to its end.
     LastValue,
 }
 
-impl Default for ExplorerFieldMode {
-    fn default() -> Self {
-        Self::FirstValue
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+#[derive(Default)]
 pub enum ExplorerStrategy {
+    #[default]
     Traversal,
     Index,
     Compare,
-}
-
-impl Default for ExplorerStrategy {
-    fn default() -> Self {
-        Self::Traversal
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1206,9 +1197,7 @@ impl FileReader {
             ExplorerStrategy::Traversal => {
                 self.explore_traversal(query, row_payload_mode, control.as_deref_mut())
             }
-            ExplorerStrategy::Index => {
-                self.explore_indexed(query, row_payload_mode, control.as_deref_mut())
-            }
+            ExplorerStrategy::Index => self.explore_indexed(query, row_payload_mode, control),
             ExplorerStrategy::Compare => self.explore_compare(query, row_payload_mode),
         }
     }
@@ -2694,7 +2683,7 @@ fn classify_data_for_accumulator(
         row,
         data_offset,
         accumulator,
-        column_fields.as_mut().map(|fields| &mut **fields),
+        column_fields.as_deref_mut(),
         stats,
     )? {
         return Ok(class);
@@ -2976,7 +2965,7 @@ fn should_stop_when_rows_full(
         return false;
     }
     let every = query.stop_when_rows_full_check_every.max(1);
-    if rows_matched == 0 || rows_matched % every != 0 {
+    if rows_matched == 0 || !rows_matched.is_multiple_of(every) {
         return false;
     }
     let page_end = rows[query.limit - 1].realtime_usec;

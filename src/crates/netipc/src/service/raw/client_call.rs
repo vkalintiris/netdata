@@ -432,10 +432,10 @@ impl RawClient {
     pub(super) fn max_receive_message_bytes(&self) -> usize {
         let mut max_payload = self.transport_config.max_response_payload_bytes as usize;
         #[cfg(unix)]
-        if let Some(ref session) = self.session {
-            if session.max_response_payload_bytes > 0 {
-                max_payload = session.max_response_payload_bytes as usize;
-            }
+        if let Some(ref session) = self.session
+            && session.max_response_payload_bytes > 0
+        {
+            max_payload = session.max_response_payload_bytes as usize;
         }
         #[cfg(windows)]
         if let Some(ref session) = self.session {

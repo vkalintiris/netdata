@@ -5886,50 +5886,50 @@ fn test_client_call_string_reverse_success() {
 fn test_dispatch_single_helper_paths() {
     let mut response_buf = [0u8; 128];
 
-    assert!(matches!(
+    assert!(
         dispatch_single(
             METHOD_INCREMENT,
             None,
             METHOD_INCREMENT,
             &[0; 8],
             &mut response_buf,
-        ),
-        Err(_)
-    ));
+        )
+        .is_err()
+    );
 
-    assert!(matches!(
+    assert!(
         dispatch_single(
             METHOD_STRING_REVERSE,
             None,
             METHOD_STRING_REVERSE,
             &[0; 8],
             &mut response_buf,
-        ),
-        Err(_)
-    ));
+        )
+        .is_err()
+    );
 
-    assert!(matches!(
+    assert!(
         dispatch_single(
             METHOD_CGROUPS_SNAPSHOT,
             None,
             METHOD_CGROUPS_SNAPSHOT,
             &[1, 0, 0, 0],
             &mut response_buf,
-        ),
-        Err(_)
-    ));
+        )
+        .is_err()
+    );
 
     let snapshot_handler = snapshot_dispatch(Arc::new(|_, _| true), 0);
-    assert!(matches!(
+    assert!(
         dispatch_single(
             METHOD_CGROUPS_SNAPSHOT,
             Some(&snapshot_handler),
             METHOD_CGROUPS_SNAPSHOT,
             &[1, 0, 0, 0],
             &mut [],
-        ),
-        Err(_)
-    ));
+        )
+        .is_err()
+    );
 
     let reverse_handler = string_reverse_dispatch_handler();
     let mut invalid_utf8_req = [0u8; 16];
@@ -5946,33 +5946,30 @@ fn test_dispatch_single_helper_paths() {
         string_reverse_decode(&response_buf[..n]).expect("decode empty-string reverse response");
     assert_eq!(view.as_str(), "");
 
-    assert!(matches!(
+    assert!(
         dispatch_single(
             METHOD_STRING_REVERSE,
             Some(&reverse_handler),
             METHOD_INCREMENT,
             &invalid_utf8_req[..invalid_len],
             &mut response_buf,
-        ),
-        Err(_)
-    ));
+        )
+        .is_err()
+    );
 
     let snapshot_fail_handler = snapshot_dispatch(Arc::new(|_, _| false), 1);
-    assert!(matches!(
+    assert!(
         dispatch_single(
             METHOD_CGROUPS_SNAPSHOT,
             Some(&snapshot_fail_handler),
             METHOD_CGROUPS_SNAPSHOT,
             &[1, 0, 0, 0],
             &mut response_buf,
-        ),
-        Err(_)
-    ));
+        )
+        .is_err()
+    );
 
-    assert!(matches!(
-        dispatch_single(0xFFFF, None, 0xFFFF, &[], &mut response_buf),
-        Err(_)
-    ));
+    assert!(dispatch_single(0xFFFF, None, 0xFFFF, &[], &mut response_buf).is_err());
 
     assert!(
         snapshot_max_items(4096, 0) > 0,

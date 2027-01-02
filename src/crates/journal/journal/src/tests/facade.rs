@@ -735,7 +735,7 @@ fn directory_reader_unique_state_survives_cache_pressure() {
     journal_file.sync().expect("sync cache-pressure journal");
 
     let mut reader =
-        DirectoryReader::open(&dir.path().join("journals")).expect("open cache-pressure directory");
+        DirectoryReader::open(dir.path().join("journals")).expect("open cache-pressure directory");
     reader
         .query_unique_state("ACTIVE")
         .expect("query active unique state");
@@ -776,7 +776,7 @@ fn directory_reader_unique_cache_invalidates_after_live_append() {
     journal_file.sync().expect("sync initial entry");
 
     let mut reader =
-        DirectoryReader::open(&dir.path().join("journals")).expect("open live directory");
+        DirectoryReader::open(dir.path().join("journals")).expect("open live directory");
     let values = reader.query_unique("HOST").expect("initial unique query");
     assert_eq!(values, vec![b"host-a".to_vec()]);
     assert_eq!(reader.unique_cache_builds_for_tests(), 1);
@@ -1256,7 +1256,7 @@ fn assert_lossy_raw_name_is_not_invented(entry: &Entry, lossy_name: &str) {
 }
 
 fn assert_export_preserves_raw_byte_name(entry: &Entry, invalid_utf8_name: &[u8]) {
-    let export = export_entry_bytes(&entry);
+    let export = export_entry_bytes(entry);
     // A non-UTF-8 name makes the payload non-text, so it uses the binary form.
     let mut expected_export = invalid_utf8_name.to_vec();
     expected_export.push(b'\n');
@@ -1271,7 +1271,7 @@ fn assert_export_preserves_raw_byte_name(entry: &Entry, invalid_utf8_name: &[u8]
 }
 
 fn assert_json_omits_lossy_raw_name(entry: &Entry, lossy_name: &str) {
-    let serde_json::Value::Object(json) = json_entry(&entry) else {
+    let serde_json::Value::Object(json) = json_entry(entry) else {
         panic!("entry JSON should be an object");
     };
     assert!(

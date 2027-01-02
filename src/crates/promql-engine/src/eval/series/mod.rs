@@ -478,7 +478,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         let mut previous = self.previous();
         while let Some((time_ms, release)) =
             self.read_next(bounds, previous, row, |point, row| {
-                Ok((point.time_ms, visit(&point, row)?))
+                Ok((point.time_ms, visit(point, row)?))
             })?
         {
             if let Some(time) = release {

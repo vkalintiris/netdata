@@ -958,10 +958,10 @@ fn repeats_series(
         !LabelProjection::DropReserved.keeps(&label.name)
     }
 
-    fn views<'a>(
-        row: &'a TypedRow,
+    fn views(
+        row: &TypedRow,
         keeps: impl Fn(&OwnedLabel) -> bool,
-    ) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+    ) -> impl Iterator<Item = (&[u8], &[u8])> {
         let labels = row.labels.0.iter().filter(move |label| keeps(label));
         labels.map(|label| (&label.name[..], &label.value[..]))
     }

@@ -10,7 +10,7 @@ pub const RECOMMENDED_SECPAR: u32 = 1536;
 pub const RECOMMENDED_SEEDLEN: usize = 12;
 
 fn is_valid_secpar(secpar: u32) -> bool {
-    secpar % 16 == 0 && secpar >= 16 && secpar <= 16384
+    secpar.is_multiple_of(16) && (16..=16384).contains(&secpar)
 }
 
 /// Return the size of the master-secret key for a given secpar.

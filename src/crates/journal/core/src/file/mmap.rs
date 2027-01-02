@@ -966,8 +966,7 @@ mod tests {
             let mmap_size = size as usize;
             MOCK_CONTROLLER.with(|ctrl| {
                 if ctrl.should_fail() {
-                    return Err(JournalError::Io(std::io::Error::new(
-                        std::io::ErrorKind::Other,
+                    return Err(JournalError::Io(std::io::Error::other(
                         "simulated mmap failure",
                     )));
                 }

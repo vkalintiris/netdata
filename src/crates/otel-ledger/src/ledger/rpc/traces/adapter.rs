@@ -57,7 +57,7 @@ fn parse_hex_id<const N: usize>(what: &str, s: &str) -> Result<[u8; N], String> 
         ));
     }
     let mut bytes = [0u8; N];
-    for (i, chunk) in s.as_bytes().chunks_exact(2).enumerate() {
+    for (i, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         // Infallible: both bytes were checked hex above.
         bytes[i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
     }

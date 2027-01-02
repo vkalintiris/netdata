@@ -109,13 +109,13 @@ impl<'a> GraphVerifier<'a> {
                 header.header_size
             ));
         }
-        if header.header_size % 8 != 0 {
+        if !header.header_size.is_multiple_of(8) {
             return Err(format!("header_size {} is not aligned", header.header_size));
         }
         if header.arena_size > self.source.len() - header.header_size {
             return Err("header_size + arena_size exceeds file size".to_string());
         }
-        if !matches!(header.state, 0 | 1 | 2) {
+        if !matches!(header.state, 0..=2) {
             return Err(format!("invalid journal state {}", header.state));
         }
         if header.compatible_flags & !COMPATIBLE_SUPPORTED_MASK != 0 {

@@ -254,7 +254,10 @@ impl IndexedSnapshot {
     }
     fn check_object(&self, offset: NonZeroU64, kind: u8) -> Result<()> {
         let n = offset.get();
-        if n < self.header.header_size || n > number(self.header.tail_object_offset) || n % 8 != 0 {
+        if n < self.header.header_size
+            || n > number(self.header.tail_object_offset)
+            || !n.is_multiple_of(8)
+        {
             return Err(corrupt("object outside captured bounds"));
         }
         let object = self.file.object_header_ref(offset)?;

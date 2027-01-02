@@ -172,7 +172,7 @@ fn a_raw_sum_retains_one_groups_buckets_when_all_members_carry() {
             };
             assert_eq!(sum.as_ref().count, (64 * N) as f64);
         }
-        observations.statistics.samples.peak_samples as u64
+        observations.statistics.samples.peak_samples
     }
 
     // One group may own its running sum, compensation and arithmetic temporaries.

@@ -243,12 +243,11 @@ fn raw_writer_backward_monotonic_is_clamped_and_verifies() {
     let mut journal =
         SdJournalOpenFiles(&[path.to_str().expect("utf8 path")], 0).expect("open files");
     assert_eq!(SdJournalNext(&mut journal).expect("first entry"), 1);
-    let (first_monotonic, _boot_id) =
-        SdJournalGetMonotonicUsec(&mut journal).expect("first monotonic");
+    let (first_monotonic, _boot_id) = SdJournalGetMonotonicUsec(&journal).expect("first monotonic");
     assert_eq!(first_monotonic, 10);
     assert_eq!(SdJournalNext(&mut journal).expect("second entry"), 1);
     let (second_monotonic, _boot_id) =
-        SdJournalGetMonotonicUsec(&mut journal).expect("second monotonic");
+        SdJournalGetMonotonicUsec(&journal).expect("second monotonic");
     assert_eq!(second_monotonic, 11);
 }
 
@@ -271,7 +270,7 @@ fn raw_writer_explicit_zero_monotonic_pass_through() {
     let mut journal =
         SdJournalOpenFiles(&[path.to_str().expect("utf8 path")], 0).expect("open files");
     assert_eq!(SdJournalNext(&mut journal).expect("next"), 1);
-    let (monotonic, _boot_id) = SdJournalGetMonotonicUsec(&mut journal).expect("monotonic");
+    let (monotonic, _boot_id) = SdJournalGetMonotonicUsec(&journal).expect("monotonic");
     assert_eq!(monotonic, 0);
 }
 

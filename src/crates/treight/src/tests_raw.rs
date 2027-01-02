@@ -901,7 +901,7 @@ fn test_heap_bytes() {
     assert_eq!(data.len(), 0);
 
     let (_bm, data) = make_bitmap(8, &[0]);
-    assert!(data.len() > 0);
+    assert!(!data.is_empty());
 }
 
 // In-place patchers: insert/remove are the crate's only tree-byte

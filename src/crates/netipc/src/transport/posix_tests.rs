@@ -1012,15 +1012,15 @@ fn test_batch() {
     assert_eq!(rhdr.item_count, 3);
 
     // Verify items
-    let (ip0, len0) = protocol::batch_item_get(&rpayload, 3, 0).expect("item0");
+    let (ip0, len0) = protocol::batch_item_get(rpayload, 3, 0).expect("item0");
     assert_eq!(len0, 2);
     assert_eq!(ip0, &item0);
 
-    let (ip1, len1) = protocol::batch_item_get(&rpayload, 3, 1).expect("item1");
+    let (ip1, len1) = protocol::batch_item_get(rpayload, 3, 1).expect("item1");
     assert_eq!(len1, 3);
     assert_eq!(ip1, &item1);
 
-    let (ip2, len2) = protocol::batch_item_get(&rpayload, 3, 2).expect("item2");
+    let (ip2, len2) = protocol::batch_item_get(rpayload, 3, 2).expect("item2");
     assert_eq!(len2, 1);
     assert_eq!(ip2, &item2);
 

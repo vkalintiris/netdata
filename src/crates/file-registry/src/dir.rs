@@ -205,7 +205,7 @@ pub fn scan_max_sequence_recursive(base: &Path, ext: &'static str) -> io::Result
         Err(e) => return Err(e),
     };
     for entry in entries.flatten() {
-        if entry.file_type().map_or(false, |ft| ft.is_dir()) {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             let dir = FileDir::new(&entry.path(), ext);
             max_seq = max_seq.max(dir.scan_max_sequence()?);
         }

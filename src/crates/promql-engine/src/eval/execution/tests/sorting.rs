@@ -175,7 +175,9 @@ fn nested_sort_range_avoids_repeated_permutation_prefixes() {
     }
     assert!(
         observations
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .all(|pair| pair[1].0 <= pair[0].0 * 8 && pair[1].1 <= pair[0].1 * 8),
         "nested sorts must avoid repeated permutation prefixes: {observations:?}"
     );

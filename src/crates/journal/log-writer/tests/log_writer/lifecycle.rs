@@ -163,7 +163,7 @@ fn a_kill_inside_an_entry_does_not_stop_the_next_writer() {
         ("object after the last one", |bytes| {
             let tail = u64::from_le_bytes(bytes[136..144].try_into().unwrap()) as usize;
             let size = u64::from_le_bytes(bytes[tail + 8..tail + 16].try_into().unwrap());
-            let next = tail + (size as usize + 7) / 8 * 8;
+            let next = tail + (size as usize).div_ceil(8) * 8;
             bytes[next..next + 8].copy_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
             bytes[next + 8..next + 16].copy_from_slice(&80u64.to_le_bytes());
         }),

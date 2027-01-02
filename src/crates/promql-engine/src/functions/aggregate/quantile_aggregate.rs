@@ -452,7 +452,7 @@ mod tests {
                 let mut sorted = values.clone();
                 let value = quantile(0.5, &mut sorted, &QueryAccounting::default());
                 // Of two NaNs around the rank, the upper one is the result.
-                let ends = [(count - 1) / 2, ((count + 1) / 2).min(count - 1)].map(|at| sorted[at]);
+                let ends = [(count - 1) / 2, count.div_ceil(2).min(count - 1)].map(|at| sorted[at]);
                 if ends.iter().all(|end| end.is_nan()) {
                     assert_eq!(value.to_bits(), ends[1].to_bits());
                     pairs += usize::from(ends[0].to_bits() != ends[1].to_bits());

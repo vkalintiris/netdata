@@ -105,7 +105,11 @@ fn native_group_maps_check_complete_results_before_bounded_source_reads() {
     }
     // Complete values and ownership precede the read-growth assertion.
     assert!(
-        growth.chunks_exact(4).all(|group| group[3] <= 3 * group[2]),
+        growth
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|group| group[3] <= 3 * group[2]),
         "native field maps must avoid unrelated group rereads: {growth:?}"
     );
 }

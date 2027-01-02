@@ -494,9 +494,7 @@ impl DirectoryReader {
             self.candidates = vec![None; self.files.len()];
             return;
         }
-        for candidate in &mut self.candidates {
-            *candidate = None;
-        }
+        self.candidates.fill(None);
     }
 
     pub fn get_entry(&mut self) -> Result<Entry> {

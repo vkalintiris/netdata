@@ -40,9 +40,7 @@ fn registered_float_maps_preserve_vector_shapes_and_nan_membership() {
                     &control,
                 );
                 if invalid_arity {
-                    let error = compiled
-                        .err()
-                        .expect("clamp requires additional parameters");
+                    let error = compiled.expect_err("clamp requires additional parameters");
                     assert!(matches!(&error, CompileError::Parse(_)));
                     drop(error);
                     continue;
@@ -214,7 +212,9 @@ fn completed_float_map_join_avoids_repeated_operand_reads() {
     }
     assert!(
         observations
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .all(|pair| pair[1].0 <= pair[0].0 * 6 && pair[1].1 <= pair[0].1 * 8),
         "completed float-map joins must avoid repeated full operand reads: {observations:?}"
     );
@@ -491,7 +491,9 @@ fn completed_sort_emission_avoids_repeated_sorted_operands() {
     }
     assert!(
         observations
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .all(|pair| pair[1].0 <= pair[0].0 * 6 && pair[1].1 <= pair[0].1 * 8),
         "completed sorted delivery must avoid repeated full operand reads: {observations:?}"
     );

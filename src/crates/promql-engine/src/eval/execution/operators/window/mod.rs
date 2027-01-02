@@ -841,6 +841,27 @@ fn source_starts(operator: WindowOperator) -> bool {
     }
 }
 
+pub(super) fn window_function(operator: WindowOperator) -> RangeFunction {
+    match operator {
+        WindowOperator::Rolling(RollingOperator::Numeric(kind))
+        | WindowOperator::Select(kind)
+        | WindowOperator::Transitions { kind, .. } => RangeFunction::Fold(kind),
+        WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) => {
+            RangeFunction::Rate(RateFunction::Extrapolated(kind))
+        }
+        WindowOperator::Instant { counter, .. } => {
+            RangeFunction::Rate(RateFunction::Instant { counter })
+        }
+        WindowOperator::Count => RangeFunction::Fold(FoldKind::Count),
+        WindowOperator::Present => RangeFunction::Fold(FoldKind::Present),
+        WindowOperator::Last => RangeFunction::Fold(FoldKind::Last),
+        WindowOperator::Rolling(RollingOperator::Extended { .. })
+        | WindowOperator::SmoothedSelector => {
+            unreachable!("extended or smoothed input needs its boundary reducer")
+        }
+    }
+}
+
 #[cfg(test)]
 mod expiry_tests {
     use super::*;
@@ -896,26 +917,5 @@ mod expiry_tests {
         assert_eq!(credits.settle(), (u64::MAX, Some(2)));
         assert_eq!(credits.settle(), (5, Some(1)));
         assert_eq!(credits.settle(), (0, Some(0)));
-    }
-}
-
-pub(super) fn window_function(operator: WindowOperator) -> RangeFunction {
-    match operator {
-        WindowOperator::Rolling(RollingOperator::Numeric(kind))
-        | WindowOperator::Select(kind)
-        | WindowOperator::Transitions { kind, .. } => RangeFunction::Fold(kind),
-        WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) => {
-            RangeFunction::Rate(RateFunction::Extrapolated(kind))
-        }
-        WindowOperator::Instant { counter, .. } => {
-            RangeFunction::Rate(RateFunction::Instant { counter })
-        }
-        WindowOperator::Count => RangeFunction::Fold(FoldKind::Count),
-        WindowOperator::Present => RangeFunction::Fold(FoldKind::Present),
-        WindowOperator::Last => RangeFunction::Fold(FoldKind::Last),
-        WindowOperator::Rolling(RollingOperator::Extended { .. })
-        | WindowOperator::SmoothedSelector => {
-            unreachable!("extended or smoothed input needs its boundary reducer")
-        }
     }
 }

@@ -231,10 +231,10 @@ pub fn generate(p: &SynthTraceParams) -> Vec<Span> {
         if !is_last_of_trace || m_us < 2 {
             continue;
         }
-        if p.orphan_every > 0 && (t + 1) % p.orphan_every == 0 {
+        if p.orphan_every > 0 && (t + 1).is_multiple_of(p.orphan_every) {
             // A parent id that exists nowhere in the corpus.
             span.parent_span_id = u64::MAX.to_be_bytes().to_vec();
-        } else if p.extra_root_every > 0 && (t + 1) % p.extra_root_every == 0 {
+        } else if p.extra_root_every > 0 && (t + 1).is_multiple_of(p.extra_root_every) {
             span.parent_span_id = Vec::new(); // second root
         }
     }

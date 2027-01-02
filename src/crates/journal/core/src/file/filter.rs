@@ -415,23 +415,12 @@ pub(crate) enum FilterSource {
     Operation(LogicalOp),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct JournalFilter {
     level0: Vec<FilterExpr>,
     level1: Vec<FilterExpr>,
     current_matches: Vec<Vec<u8>>,
     source: Vec<FilterSource>,
-}
-
-impl Default for JournalFilter {
-    fn default() -> Self {
-        Self {
-            level0: Vec::new(),
-            level1: Vec::new(),
-            current_matches: Vec::new(),
-            source: Vec::new(),
-        }
-    }
 }
 
 impl JournalFilter {

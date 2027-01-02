@@ -139,7 +139,7 @@ pub struct JournalHeader {
 
 impl JournalHeader {
     fn declared_arena_end(&self) -> Result<u64> {
-        if self.header_size < 208 || self.header_size % 8 != 0 {
+        if self.header_size < 208 || !self.header_size.is_multiple_of(8) {
             return Err(JournalError::ObjectExceedsFileBounds);
         }
         self.header_size
@@ -291,7 +291,7 @@ impl JournalHeader {
 
     fn validate_arena_object(&self, offset: u64, size: u64, end: u64) -> Result<()> {
         if offset < self.header_size
-            || offset % 8 != 0
+            || !offset.is_multiple_of(8)
             || offset > self.tail_object_offset.map_or(0, NonZeroU64::get)
             || offset > end
             || size > end - offset

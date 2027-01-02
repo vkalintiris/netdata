@@ -301,7 +301,7 @@ fn a_selector_visits_the_series_that_it_matches() {
     );
     assert!(!one.matches(&[]) && two.matches(&[]));
     assert_eq!(count(&[]), 3);
-    assert_eq!(count(&[one.clone()]), 1);
+    assert_eq!(count(std::slice::from_ref(&one)), 1);
     assert_eq!(count(&[one.clone(), one, two]), 4);
 }
 

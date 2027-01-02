@@ -165,13 +165,14 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReaderBounds {
     /// Systemd-style mutable reader bounds.
     ///
     /// The reader keeps a cached file size and refreshes it only when a read
     /// would go beyond the cached end of file, matching libsystemd's active
     /// journal behavior without a metadata syscall on every object read.
+    #[default]
     Live,
     /// Immutable reader bounds.
     ///
@@ -182,12 +183,6 @@ pub enum ReaderBounds {
 }
 
 pub const DEFAULT_READER_WINDOW_SIZE: u64 = 32 * 1024 * 1024;
-
-impl Default for ReaderBounds {
-    fn default() -> Self {
-        Self::Live
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReaderOptions {
@@ -821,7 +816,7 @@ impl FileReader {
             match offset.and_then(|offset| row.load_entry(fields.file, offset)) {
                 Ok(_) => Ok(StepStatus::Valid),
                 Err(err) if damage.is_some() && err.is_damaged_object() => {
-                    if let Some(damage) = damage.as_deref_mut() {
+                    if let Some(damage) = damage {
                         damage.passed = damage.passed.saturating_add(1);
                     }
                     fields.reader.recover_or_pass_entry(

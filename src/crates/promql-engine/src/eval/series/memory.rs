@@ -517,7 +517,7 @@ impl SeriesSource for TypedMemoryVector {
 
     fn window_companion(&self) -> Option<SampleRef<'_>> {
         let point = self.point(self.replay.checked_sub(1)?);
-        Some(point.companion()?)
+        point.companion()
     }
 
     fn window_next(

@@ -149,7 +149,7 @@ impl<'a> CgroupsResponseView<'a> {
             let off = u32::from_ne_bytes(buf[base..base + 4].try_into().unwrap());
             let len = u32::from_ne_bytes(buf[base + 4..base + 8].try_into().unwrap());
 
-            if (off as usize) % ALIGNMENT != 0 {
+            if !(off as usize).is_multiple_of(ALIGNMENT) {
                 return Err(NipcError::BadAlignment);
             }
             if (off as u64) + (len as u64) > packed_area_len as u64 {
@@ -485,10 +485,7 @@ where
     let min_required = (max_items as usize)
         .checked_mul(CGROUPS_DIR_ENTRY_SIZE)
         .and_then(|d| d.checked_add(CGROUPS_RESP_HDR_SIZE));
-    let min_required = match min_required {
-        Some(v) => v,
-        None => return None,
-    };
+    let min_required = min_required?;
     if resp.len() < min_required {
         return None;
     }

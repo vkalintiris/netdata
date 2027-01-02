@@ -101,7 +101,7 @@ impl<'a> GraphVerifier<'a> {
         if self.strict && (offset > arena_end || obj.size > arena_end - offset) {
             return Err(format!("object at offset {offset} exceeds declared arena"));
         }
-        if offset % 8 != 0 {
+        if !offset.is_multiple_of(8) {
             return Err(format!("object offset {offset} is not aligned"));
         }
         Ok(())
@@ -460,7 +460,7 @@ impl<'a> GraphVerifier<'a> {
         if obj.size < ENTRY_OBJECT_HEADER_SIZE {
             return Err(format!("ENTRY object at offset {offset} is too small"));
         }
-        if (obj.size - ENTRY_OBJECT_HEADER_SIZE) % item_size != 0 {
+        if !(obj.size - ENTRY_OBJECT_HEADER_SIZE).is_multiple_of(item_size) {
             return Err(format!(
                 "ENTRY object at offset {offset} has unaligned items"
             ));
@@ -568,7 +568,7 @@ impl<'a> GraphVerifier<'a> {
         if obj.size < OBJECT_HEADER_SIZE + HASH_ITEM_SIZE {
             return Err(format!("hash table at offset {offset} is too small"));
         }
-        if (obj.size - OBJECT_HEADER_SIZE) % HASH_ITEM_SIZE != 0 {
+        if !(obj.size - OBJECT_HEADER_SIZE).is_multiple_of(HASH_ITEM_SIZE) {
             return Err(format!("hash table at offset {offset} has unaligned items"));
         }
         let (table_offset, table_size) = if obj.typ == OBJECT_TYPE_DATA_HASH_TABLE {
@@ -621,7 +621,7 @@ impl<'a> GraphVerifier<'a> {
                 "ENTRY_ARRAY object at offset {offset} is too small"
             ));
         }
-        if (obj.size - OFFSET_ARRAY_OBJECT_HEADER_SIZE) % item_size != 0 {
+        if !(obj.size - OFFSET_ARRAY_OBJECT_HEADER_SIZE).is_multiple_of(item_size) {
             return Err(format!(
                 "ENTRY_ARRAY object at offset {offset} has unaligned items"
             ));

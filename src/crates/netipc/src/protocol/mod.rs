@@ -340,7 +340,7 @@ pub fn batch_dir_decode(
         let offset = u32::from_ne_bytes(buf[base..base + 4].try_into().unwrap());
         let length = u32::from_ne_bytes(buf[base + 4..base + 8].try_into().unwrap());
 
-        if (offset as usize) % ALIGNMENT != 0 {
+        if !(offset as usize).is_multiple_of(ALIGNMENT) {
             return Err(NipcError::BadAlignment);
         }
         if (offset as u64) + (length as u64) > packed_area_len as u64 {
@@ -368,7 +368,7 @@ pub fn batch_dir_validate(
         let base = i * 8;
         let offset = u32::from_ne_bytes(buf[base..base + 4].try_into().unwrap());
         let length = u32::from_ne_bytes(buf[base + 4..base + 8].try_into().unwrap());
-        if (offset as usize) % ALIGNMENT != 0 {
+        if !(offset as usize).is_multiple_of(ALIGNMENT) {
             return Err(NipcError::BadAlignment);
         }
         if (offset as u64) + (length as u64) > packed_area_len as u64 {
@@ -406,7 +406,7 @@ pub fn batch_item_get(
     let packed_area_start = dir_aligned;
     let packed_area_len = payload.len() - packed_area_start;
 
-    if (off as usize) % ALIGNMENT != 0 {
+    if !(off as usize).is_multiple_of(ALIGNMENT) {
         return Err(NipcError::BadAlignment);
     }
     if (off as u64) + (len as u64) > packed_area_len as u64 {
