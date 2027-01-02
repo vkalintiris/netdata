@@ -105,7 +105,7 @@ For a collector inside the daemon:
 2. Read the head of `collect/src/lib.rs` for what is different inside the daemon (`proc_module`, `freebsd_module`, `macos_module`).
 3. Put the file into `collect/src/modules/linux/`, `freebsd/` or `macos/`, or into `common/` when several use it. Add it to `ALL` in
    the `mod.rs` of each system that has it.
-4. Test it with `Rig` and files in a temporary directory, as the tests in the modules do. Try it on this machine with
+4. Test it with `Rig` and files in a temporary directory, as `collect/tests/it/system.rs` does. Try it on this machine with
    `cargo run -p nd-collect --example record -- 5`.
 5. A new module or option changes `netdata.conf`: see step 4 of "An option of `netdata.conf`".
 6. Describe the charts for users in the `metadata.yaml` of the C plugin whose name they have (`src/collectors/`).
@@ -251,6 +251,6 @@ root. Before you commit, for each crate that you changed:
 ```sh
 cd src/crates
 cargo test -p nd-ingest
-cargo clippy -p nd-ingest --all-targets
+cargo clippy -p nd-ingest --all-targets -- -D warnings
 cargo fmt --check
 ```

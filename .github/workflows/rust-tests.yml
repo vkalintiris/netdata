@@ -42,11 +42,14 @@ jobs:
             src/collectors/log2journal/log2journal.d/**
             src/collectors/log2journal/tests.d/**
             src/collectors/statsd.plugin/*.conf
+            src/go/tools/functions-validation/fixtures/topology-v1/tracing.json
+            src/health/alert-rules.md
             src/health/schema.d/**
             src/plugins.d/*.json
             tests/health-engine/scenarios/**
           files_ignore: |
-            **/*.md
+            src/crates/**/*.md
+            src/collectors/**/*.md
             src/crates/**/metadata.yaml
       - name: Check NetFlow and its workspace dependencies
         id: netflow

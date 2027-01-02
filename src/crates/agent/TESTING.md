@@ -18,7 +18,7 @@ The name of a package stands in its `Cargo.toml`: the crate `agent/query` is `nd
 
 ```sh
 cargo test -p nd-query
-cargo clippy -p nd-query --all-targets
+cargo clippy -p nd-query --all-targets -- -D warnings
 cargo fmt --check
 ```
 
@@ -92,6 +92,9 @@ std::fs::write(&file, "  CPU0 CPU2\nLOC: 4 5  Local timer interrupts\n").unwrap(
 rig.after(1).unwrap();
 ```
 
+This is a unit test. Integration tests of collectors use `host`, `module` and `collected` of
+[`collect/tests/it/host.rs`](collect/tests/it/host.rs).
+
 The daemon, from [`netdatad/tests/it/collection.rs`](netdatad/tests/it/collection.rs):
 
 ```rust
@@ -122,7 +125,9 @@ failure what did not come. The limit is a minute and only ends a test that hangs
 - If you take out an assertion of speed, something else must still fail when the code waits where it must not: for example, let the test
   do so many things that waiting for each of them takes longer than `nd_test::LIMIT`.
 - If the code takes the time as an argument, pass it. A task without sockets and processes can have the paused clock of tokio:
-  `#[tokio::test(start_paused = true)]`.
+  `#[tokio::test(start_paused = true)]`. This needs the feature `test-util` of tokio in `[dev-dependencies]`.
+- To show that a limit does **not** fire, let the test wait longer than the limit, with the paused clock where that is possible.
+  Otherwise give the limit some seconds, so that the work inside it succeeds on a busy machine.
 - Let the system choose a port: bind to port 0 and ask the one who listens. A port that was free a moment ago may be taken.
 
 ## Tests that need a process of their own
@@ -149,14 +154,17 @@ part, use `nd_test::this_test!().as_part("name")` and ask `nd_test::part()`. An 
 Files, protocols and answers must stay compatible with the agent in C. So many fixtures are what the C daemon wrote or answered,
 and our code must give the same. Do not change such a file to make a test pass.
 
-- The comment at the head of the test or of its `fixture.rs` says which revision of C it was, and what it was given.
+- A new recording says at the head of the test or of its `fixture.rs` which revision of C made it, and what C was given. Not all
+  older ones name it.
 - JSON is compared with `differences` and `Cases` of `nd-model-test`. `differences` names each place that differs, and `Cases`
-  shows all cases that fail, and fails if there was none. From [`promql-store/tests/it/c_answers.rs`](promql-store/tests/it/c_answers.rs):
+  collects them. Its `end` fails with all cases that differ, and also if there was none. Without `end` nothing fails. From [`promql-store/tests/it/c_answers.rs`](promql-store/tests/it/c_answers.rs):
 
   ```rust
   let mut wrong = differences(body, &got, is_near);
   ...
   cases.add(url, wrong);
+  ...
+  cases.end();
   ```
 
 - The last argument of `differences` accepts what may differ: times, rounding, and what we do otherwise on purpose. List the
@@ -203,7 +211,7 @@ run it, so it needs a line here. To see those of a crate: `cargo test -p nd-mode
 | `nd-cloud-proto`: the generated code is that of the `.proto` files | `git submodule update --init src/aclk/aclk-schemas` in the root of the repository, install `protoc`, then `cargo test -p nd-cloud-proto --test generated -- --ignored`. CI does it on Linux |
 | `journal-log-writer`: a full file system | the command below |
 | `systemd-cat-native`, `macos-logs-plugin`: the log of a Mac | on a Mac, as an administrator: `cargo test -p systemd-cat-native -- --ignored`, `cargo test -p macos-logs-plugin the_store_filters_as_we_do -- --ignored`, and the same with `readings_that_end_early_leave_no_thread` |
-| `netflow-plugin`: measurements, and databases of providers | see [its README](../netflow-plugin/README.md) and the comments at the tests |
+| `netflow-plugin`: measurements, databases of providers, and a run against GoBGP | see [its README](../netflow-plugin/README.md) and the comments at the tests |
 
 The full file system is a small one in memory, which only this command sees. It needs no root where users may make namespaces:
 
@@ -222,7 +230,8 @@ cargo test --release -p nd-collect cost_of_an_update -- --ignored --nocapture
 ```
 
 Those in `benches/` use only the public interface. Others stand as ignored tests with the reason "a measurement", in `nd-api`,
-`nd-collect`, `nd-health`, `nd-model`, `apps-plugin` and `macos-logs-plugin`. Run them in the same way.
+`nd-collect`, `nd-health`, `nd-model`, `apps-plugin` and `macos-logs-plugin`. Run them in the same way. That of `apps-plugin` is for Windows, those of
+`macos-logs-plugin` need a Mac and an administrator.
 
 ## Options of crates
 
