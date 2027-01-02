@@ -706,7 +706,7 @@
     },
     "baseline_after": {
      "title": "Baseline start time",
-     "description": "Start time for the baseline period to compare against. If not specified, automatically set to 4x the query window before the query period.",
+     "description": "Start time for the baseline period to compare against. If not specified, automatically set to 4x the query window before the query period. The baseline is resized to 1x, 2x, 4x, 8x... the query window, keeping its end, so it may start earlier or later than requested.",
      "anyOf": [
       {
        "type": "number",

@@ -153,8 +153,9 @@ pub(super) fn conform(tool: &Value, arguments: &mut Params) -> Result<(), McpErr
         let (Some(kind), Some(value)) = (Kind::of(schema), arguments.get_mut(name)) else {
             continue;
         };
-        // an empty text where no text is wanted says as little as `null`
-        if value.is_null() || kind != Kind::Text && value.as_str() == Some("") {
+        // an empty text where no text is wanted says as little as `null`; as a time it asks for the default
+        let empty = value.as_str() == Some("") && !matches!(kind, Kind::Text | Kind::Time);
+        if value.is_null() || empty {
             *value = Value::Null;
             continue;
         }

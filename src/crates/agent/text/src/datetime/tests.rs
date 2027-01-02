@@ -17,7 +17,7 @@ fn times_and_dates_are_printed_as_c_prints_them() {
 }
 
 #[test]
-fn rfc3339_is_read_as_c_reads_it() {
+fn rfc3339_is_read_if_the_date_exists() {
     let cases: &[(&str, Option<(u64, usize)>)] = &[
         ("2024-05-06T07:08:09Z", Some((1_714_979_289_000_000, 20))),
         (
@@ -28,7 +28,14 @@ fn rfc3339_is_read_as_c_reads_it() {
             "2024-5-6T7:8:9.1-02:00 tail",
             Some((1_714_986_489_100_000, 22)),
         ),
-        ("2024-02-31T23:59:61Z", Some((1_709_424_001_000_000, 20))),
+        ("2024-02-29T23:59:61Z", Some((1_709_251_201_000_000, 20))),
+        // C makes a day in March of the first, and adds the offset of the last ones
+        ("2024-02-31T23:59:59Z", None),
+        ("2023-02-29T00:00:00Z", None),
+        ("2100-02-29T00:00:00Z", None),
+        ("2024-04-31T00:00:00Z", None),
+        ("2024-05-06T07:08:09+24:00", None),
+        ("2024-05-06T07:08:09-01:60", None),
         ("1969-12-31T23:59:59Z", Some((u64::MAX - 999_999, 20))),
         ("2024-05-06 07:08:09Z", None),
         ("2024-05-06T07:08:09", None),

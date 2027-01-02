@@ -80,6 +80,15 @@ fn field(s: &[u8], i: &mut usize, min: i64, max: i64, width: usize) -> Option<i6
     (min..=max).contains(&n).then_some(n)
 }
 
+fn days_of(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// `rfc3339_parse_ut()`: microseconds since the epoch and the number of bytes used; text may follow. A zone
 /// (`Z` or `±hh:mm`) is required.
 pub fn parse_rfc3339(text: impl AsRef<[u8]>) -> Option<(u64, usize)> {
@@ -92,7 +101,7 @@ pub fn parse_rfc3339(text: impl AsRef<[u8]>) -> Option<(u64, usize)> {
     literal(&mut i, b'-')?;
     let month = field(s, &mut i, 1, 12, 2)?;
     literal(&mut i, b'-')?;
-    let day = field(s, &mut i, 1, 31, 2)?;
+    let day = field(s, &mut i, 1, days_of(year, month), 2)?;
     literal(&mut i, b'T')?;
     let hour = field(s, &mut i, 0, 23, 2)?;
     literal(&mut i, b':')?;
@@ -135,6 +144,9 @@ pub fn parse_rfc3339(text: impl AsRef<[u8]>) -> Option<(u64, usize)> {
                 return None;
             }
             let minutes = digit(4)? * 10 + digit(5)?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
             offset = hours * 3600 + minutes * 60;
             if sign == b'-' {
                 offset = -offset;

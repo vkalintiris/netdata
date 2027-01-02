@@ -65,24 +65,9 @@ fn question(run: &Run<'_>, arguments: &Params, find: Find) -> Result<Question, M
     };
     let mut query = Request::new(method, after, before, run.now);
     if matches!(find, Find::Correlated) {
-        let read = |name: &str| {
-            let mut one = Params::new();
-            if let Some(value) = arguments.get(name) {
-                one.insert("after".into(), value.clone());
-            }
-            params::window(&one, (0, 0), true).map(|(after, _)| after)
-        };
-        let given = |name: &str| params::given(arguments, name).is_some();
-        if given("baseline_after") || given("baseline_before") {
-            query.baseline_after = read("baseline_after")?;
-            query.baseline_before = read("baseline_before")?;
-        }
-        if query.baseline_after == 0 && query.baseline_before == 0 {
-            let (after, before) = params::absolute((after, before), run.now);
-            let window = before.saturating_sub(after);
-            query.baseline_before = after;
-            query.baseline_after = after.saturating_sub(window.saturating_mul(BASELINE_TIMES));
-        }
+        let window = params::absolute((after, before), run.now);
+        (query.baseline_after, query.baseline_before) =
+            params::baseline(arguments, window, BASELINE_TIMES)?;
     }
 
     let list = |name, tool| {

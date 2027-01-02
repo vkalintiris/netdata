@@ -117,7 +117,7 @@ fn a_value_that_cannot_be_read_is_named_with_its_type() {
         (
             "list_metrics",
             json!({"after": "yesterday-ish"}),
-            "'after' parameter must be a timestamp",
+            "Invalid value for parameter 'after'",
         ),
         (
             "query_metrics",

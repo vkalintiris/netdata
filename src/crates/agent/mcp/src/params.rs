@@ -173,18 +173,33 @@ pub(crate) fn timeout(params: &Params, default: u64, min: u64, max: u64) -> Resu
     })
 }
 
-/// A time: a number, RFC3339, `now`, or a duration like `-1h`.
-fn time(params: &Params, name: &str, default: i64) -> Result<i64, McpError> {
+/// A time: a number, RFC3339, `now`, or a duration like `-1h`. An empty text asks for the default. `relative_to` is
+/// what a relative time counts from, for the message.
+pub(crate) fn time(
+    params: &Params,
+    name: &str,
+    default: i64,
+    relative_to: &str,
+) -> Result<i64, McpError> {
     let read = match given(params, name) {
         None => return Ok(default),
-        Some(Value::Number(n)) => n.as_i64().or_else(|| whole(n.as_f64()?)),
+        Some(Value::String(text)) if text.is_empty() => return Ok(default),
+        Some(Value::Number(n)) => n.as_i64().or_else(|| whole(n.as_f64()?.round())),
         Some(Value::String(text)) => time_of(text),
         Some(_) => None,
     };
     read.ok_or_else(|| {
+        // "now" is an offset of zero, which is no time when it counts from another one
+        let now = if relative_to == "now" {
+            "\"now\", "
+        } else {
+            ""
+        };
         McpError::invalid_params(format!(
-            "The '{name}' parameter must be a timestamp in seconds, a number of seconds relative to now, an RFC3339 \
-             datetime, 'now', or a duration like '-1h'."
+            "Invalid value for parameter '{name}'. Use an RFC3339 datetime with a time and a timezone (e.g. \
+             \"2024-01-15T10:30:00Z\"), a Unix epoch timestamp in seconds, a number of seconds relative to \
+             {relative_to} (e.g. -3600), a duration relative to {relative_to} (e.g. \"-7d\" or \"7 days ago\"), {now}or \
+             an empty string for the default."
         ))
     })
 }
@@ -195,16 +210,91 @@ pub(crate) fn whole(number: f64) -> Option<i64> {
 }
 
 fn time_of(text: &str) -> Option<i64> {
-    if let Some((usec, used)) = nd_text::datetime::parse_rfc3339(text.as_bytes())
-        && matches!(text.as_bytes().get(used), None | Some(b' '))
+    let text = text.trim();
+    if let Some((usec, used)) = nd_text::datetime::parse_rfc3339(text)
+        && used == text.len()
     {
         return Some((usec / 1_000_000) as i64);
     }
-    if text == "now" || text.is_empty() {
+    if text.eq_ignore_ascii_case("now") {
         return Some(0);
     }
-    let number = || text.trim().parse::<f64>().ok().and_then(whole);
+    if !is_duration_or_number(text) {
+        return None;
+    }
+    let number = || text.parse::<f64>().ok().and_then(whole);
     number().or_else(|| nd_text::duration::parse(text, "s", "s"))
+}
+
+/// The reader of durations takes more than a time can be: it adds up the numbers of `2027-01-01`, a date without a time
+/// and a zone, and reads `1h off` or a lone dot as zero. Here every number has digits, and only the last one may be
+/// without a unit.
+fn is_duration_or_number(text: &str) -> bool {
+    if text.contains('\0') {
+        return false;
+    }
+    let mut rest = text.strip_prefix('-').unwrap_or(text).as_bytes();
+    let mut found = false;
+    while let Some(&first) = rest.first() {
+        if first.is_ascii_alphabetic() || first.is_ascii_whitespace() {
+            if rest.eq_ignore_ascii_case(b"off") || rest.eq_ignore_ascii_case(b"never") {
+                return false;
+            }
+            rest = rest.get(1..).unwrap_or_default();
+            continue;
+        }
+        let digits = rest.strip_prefix(b"-").or(rest.strip_prefix(b"+"));
+        let digits = digits.unwrap_or(rest);
+        let digits = digits.strip_prefix(b".").unwrap_or(digits);
+        if !digits.first().is_some_and(u8::is_ascii_digit) {
+            return false;
+        }
+        let (_, used) = nd_text::number::str2ndd(rest);
+        // a reader that takes nothing would keep us here
+        rest = rest
+            .get(used.max(1)..)
+            .unwrap_or_default()
+            .trim_ascii_start();
+        found = true;
+        if rest.first().is_some_and(|next| !next.is_ascii_alphabetic()) {
+            return false;
+        }
+    }
+    found
+}
+
+/// The baseline of a comparison as absolute times: `baseline_before` is relative to the start of `window`, which is
+/// absolute, and `baseline_after` to `baseline_before`. One that is not given ends where the window begins, and is
+/// `times` the window.
+pub(crate) fn baseline(
+    params: &Params,
+    window: (i64, i64),
+    times: i64,
+) -> Result<(i64, i64), McpError> {
+    let asked_after = time(params, "baseline_after", 0, "'baseline_before'")?;
+    let asked_before = time(params, "baseline_before", 0, "'after'")?;
+    let earlier = |from: i64, by: i64| from.saturating_sub(by.saturating_abs());
+    let relative = |t: i64| t.unsigned_abs() <= RELATIVE_MAX.unsigned_abs();
+
+    let (after, before) = window;
+    let end = if relative(asked_before) {
+        earlier(after, asked_before)
+    } else {
+        asked_before
+    };
+    let start = if asked_after == 0 {
+        earlier(end, before.saturating_sub(after).saturating_mul(times))
+    } else if relative(asked_after) {
+        earlier(end, asked_after)
+    } else {
+        asked_after
+    };
+    if start >= end {
+        return Err(McpError::invalid_params(format!(
+            "Invalid baseline: 'baseline_after' ({start}) must be earlier than 'baseline_before' ({end})."
+        )));
+    }
+    Ok((start, end))
 }
 
 /// `after` and `before`. Both relative ones are put the way round that the queries want.
@@ -213,11 +303,11 @@ pub(crate) fn window(
     default: (i64, i64),
     allow_both_zero: bool,
 ) -> Result<(i64, i64), McpError> {
-    let mut after = time(params, "after", default.0)?;
-    let mut before = time(params, "before", default.1)?;
+    let mut after = time(params, "after", default.0, "'before'")?;
+    let mut before = time(params, "before", default.1, "now")?;
     let relative = |t: i64| t.unsigned_abs() <= RELATIVE_MAX.unsigned_abs();
     if after == 0 && before == 0 && !allow_both_zero {
-        return Err(McpError::bad_request(
+        return Err(McpError::invalid_params(
             "Invalid time range: both 'after' and 'before' cannot be zero. Use negative values for relative times \
              (e.g., after=-3600, before=0 for the last hour) or specific timestamps for absolute times.",
         ));
@@ -229,7 +319,7 @@ pub(crate) fn window(
             after = -after;
         }
     } else if !relative(after) && !relative(before) && after >= before {
-        return Err(McpError::bad_request(format!(
+        return Err(McpError::invalid_params(format!(
             "Invalid time range: 'after' ({after}) must be earlier than 'before' ({before}) when both are absolute \
              timestamps."
         )));
@@ -289,8 +379,80 @@ mod tests {
     }
 
     #[test]
+    fn a_text_that_is_no_time_is_refused() {
+        let read = |text: &str| time(&params(json!({"before": text})), "before", 77, "now");
+        for text in [
+            "2027-01-01",
+            "01.01.2027",
+            "yesterday",
+            "off",
+            "1h off",
+            "never",
+            ".",
+            "-",
+            "1h -",
+            "tomorrow 1h",
+            "2027-02-31T00:00:00Z",
+            "2025-02-29T00:00:00Z",
+            "2027-01-01T00:00:00Z or so",
+            "2027-01-01T00:00:00+24:00",
+            "2027-01-01T00:00:00+01:60",
+            "2027-01-01T00:00:00",
+            "-1h\0",
+            "ago",
+            " ",
+        ] {
+            let error = read(text).expect_err(text);
+            assert!(error.message.contains("'before'"), "{}", error.message);
+        }
+        for (text, time) in [
+            ("", 77),
+            ("NOW", 0),
+            (" now ", 0),
+            ("-3600", -3600),
+            ("1705318200", 1_705_318_200),
+            ("7d", 604_800),
+            ("7 days ago", -604_800),
+            ("2h30m ago", -9000),
+            ("1d12h", 129_600),
+            ("-1.5h", -5400),
+            ("2024-02-29T00:00:00Z", 1_709_164_800),
+            ("2024-01-15T10:30:00-05:30 ", 1_705_334_400),
+        ] {
+            assert_eq!(read(text), Ok(time), "{text:?}");
+        }
+        let number = params(json!({"before": -1.5}));
+        assert_eq!(time(&number, "before", 0, "now"), Ok(-2));
+    }
+
+    #[test]
+    fn a_baseline_counts_from_the_window_and_comes_before_it() {
+        const NOW: i64 = 1_800_000_000;
+        let read = |asked: Value| baseline(&params(asked), (NOW - 100, NOW), 4);
+        assert_eq!(read(json!({})), Ok((NOW - 500, NOW - 100)));
+        assert_eq!(
+            read(json!({"baseline_before": "-1h"})),
+            Ok((NOW - 4100, NOW - 3700))
+        );
+        assert_eq!(
+            read(json!({"baseline_after": -50})),
+            Ok((NOW - 150, NOW - 100))
+        );
+        assert_eq!(
+            read(json!({"baseline_after": 50, "baseline_before": 10})),
+            Ok((NOW - 160, NOW - 110))
+        );
+        let absolute = json!({"baseline_after": NOW - 1000, "baseline_before": NOW - 900});
+        assert_eq!(read(absolute), Ok((NOW - 1000, NOW - 900)));
+        assert!(read(json!({"baseline_after": NOW - 50})).is_err());
+        assert!(read(json!({"baseline_after": "last week"})).is_err());
+    }
+
+    #[test]
     fn huge_times_do_not_overflow() {
         let asked = params(json!({"after": i64::MIN, "before": i64::MAX}));
         assert!(window(&asked, (0, 0), false).is_ok());
+        let asked = params(json!({"baseline_after": i64::MIN, "baseline_before": i64::MAX}));
+        assert!(baseline(&asked, (i64::MIN, i64::MAX), 4).is_ok());
     }
 }
