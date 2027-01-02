@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Against the C daemon. The fixtures:
 //! - `c-*.json` status files: written by a C daemon that was started, stopped by SIGTERM, killed and crashed by
 //!   SIGSEGV; its identifiers are replaced by invented ones. `c-windows.json` is of its release 2.13.2 on Windows,
@@ -10,24 +11,47 @@
 use std::fs;
 
 use nd_status_file::*;
-use nd_sys::Hardware;
 use serde_json::Value;
 
-const RUNNING: &str = include_str!("fixtures/c-running.json");
+use crate::support;
+
+const RUNNING: &str = include_str!("../fixtures/c-running.json");
 
 fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
+}
+
+/// What C was asked, and what it answered.
+fn cases(text: &str) -> Vec<Value> {
+    let cases: Vec<Value> = serde_json::from_str(text).unwrap();
+    assert!(!cases.is_empty());
+    cases
+}
+
+/// The next start of this version on the same machine, after the file `last`.
+fn start_after(last: &str, of: &Status, boot_id: [u8; 16]) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let locations = support::locations(dir.path());
+    fs::write(locations.primary.join(STATUS_FILENAME), last).unwrap();
+    let identity = Identity {
+        version: of.agent.version.clone(),
+        boot_id,
+        machine_id: of.host.id.0,
+        ..support::identity()
+    };
+    let session = Session::start(locations, identity, HostId::default());
+    (dir, session)
 }
 
 #[test]
 fn files_of_c_are_read_and_written_with_the_same_members() {
     for text in [
         RUNNING,
-        include_str!("fixtures/c-exited.json"),
-        include_str!("fixtures/c-exited-again.json"),
-        include_str!("fixtures/c-killed.json"),
-        include_str!("fixtures/c-crashed.json"),
-        include_str!("fixtures/c-windows.json"),
+        include_str!("../fixtures/c-exited.json"),
+        include_str!("../fixtures/c-exited-again.json"),
+        include_str!("../fixtures/c-killed.json"),
+        include_str!("../fixtures/c-crashed.json"),
+        include_str!("../fixtures/c-windows.json"),
     ] {
         let status = Status::parse(text.as_bytes()).unwrap();
         assert_eq!(serde_json::to_value(&status).unwrap(), json(text));
@@ -70,29 +94,10 @@ fn merge(target: &mut Value, patch: &Value) {
 #[test]
 fn exits_are_classified_and_reported_as_c_does() {
     let current = Status::parse(RUNNING.as_bytes()).unwrap();
-    for case in json(include_str!("fixtures/c-classify.json"))
-        .as_array()
-        .unwrap()
-    {
+    for case in cases(include_str!("../fixtures/c-classify.json")) {
         let mut last = json(RUNNING);
         merge(&mut last, &case["last"]);
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(STATUS_FILENAME), last.to_string()).unwrap();
-        let locations = Locations {
-            primary: dir.path().to_path_buf(),
-            fallbacks: vec![],
-            user: 0,
-        };
-        let identity = Identity {
-            version: current.agent.version.clone(),
-            install_type: String::new(),
-            sentry_available: false,
-            stack_traces: String::new(),
-            boot_id: current.host.boot.id.0,
-            machine_id: current.host.id.0,
-            hardware: Hardware::unknown(),
-        };
-        let mut session = Session::start(locations, identity, HostId::default());
+        let (_dir, mut session) = start_after(&last.to_string(), &current, current.host.boot.id.0);
         let exit = session.check_last_exit();
         let report = session.report(&exit, ReportMode::All, false, 1, 0).unwrap();
         let body: Value = serde_json::from_slice(&report.body).unwrap();
@@ -120,23 +125,7 @@ fn a_run_of_c_on_windows_that_crashed_left_no_reason() {
         (1_800_000_002, "killed hard"),
         (1_800_000_900, "abnormal power off"),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(STATUS_FILENAME), &text).unwrap();
-        let locations = Locations {
-            primary: dir.path().to_path_buf(),
-            fallbacks: vec![],
-            user: 0,
-        };
-        let identity = Identity {
-            version: last.agent.version.clone(),
-            install_type: String::new(),
-            sentry_available: false,
-            stack_traces: String::new(),
-            boot_id: boot(now),
-            machine_id: last.host.id.0,
-            hardware: Hardware::unknown(),
-        };
-        let mut session = Session::start(locations, identity, HostId::default());
+        let (_dir, mut session) = start_after(&text, &last, boot(now));
         assert_eq!(session.check_last_exit().exit.cause, cause);
         assert_eq!(session.status().agent.restarts, last.agent.restarts + 1);
         assert_eq!(session.status().agent.node_id, last.agent.node_id);
@@ -147,16 +136,13 @@ fn a_run_of_c_on_windows_that_crashed_left_no_reason() {
 #[cfg(target_os = "linux")]
 #[test]
 fn hardware_is_identified_as_c_does() {
-    for case in json(include_str!("fixtures/c-hardware.json"))
-        .as_array()
-        .unwrap()
-    {
+    for case in cases(include_str!("../fixtures/c-hardware.json")) {
         let root = tempfile::tempdir().unwrap();
-        for (name, content) in case["files"].as_object().unwrap() {
-            let path = root.path().join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content.as_str().unwrap()).unwrap();
-        }
+        let files = case["files"].as_object().unwrap().iter();
+        let files: Vec<_> = files
+            .map(|(name, content)| (name.as_str(), content.as_str().unwrap()))
+            .collect();
+        nd_test::write_files(root.path(), &files);
         let text = |name: &str| case[name].as_str().unwrap();
         let status = identified(
             root.path(),
@@ -179,24 +165,15 @@ fn hardware_is_identified_as_c_does() {
 
 #[cfg(target_os = "linux")]
 fn identified(root: &std::path::Path, system_info: SystemInfo<'_>) -> Status {
-    let locations = Locations {
-        primary: root.to_path_buf(),
-        fallbacks: vec![],
-        user: 0,
-    };
     let identity = Identity {
-        version: String::new(),
-        install_type: String::new(),
-        sentry_available: false,
-        stack_traces: String::new(),
-        boot_id: [0; 16],
-        machine_id: [0; 16],
-        hardware: Hardware::at(nd_sys::HardwarePaths {
+        hardware: nd_sys::Hardware::at(nd_sys::HardwarePaths {
             sys: vec![root.join("sys")],
             dev: root.join("dev"),
             device_tree_model: root.join("model"),
         }),
+        ..support::identity()
     };
+    let locations = support::locations(root);
     let mut session = Session::start(locations, identity, HostId::default());
     session.update(
         None,

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Real processes on Windows. The children are this test program again, which plays the part that a variable names. A child
-//! that stays holds the lock of a file, so that everybody can see whether it lives.
+//! Real processes on Windows. The children are this program again, see [`child`].
 
-#![cfg(windows)]
+mod child;
 
-use std::fs::{File, TryLockError};
-use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nd_process::plugins::{
     End, Handler, Lines, Plugin, PluginConfig, Report, Settings, Supervisor,
@@ -17,165 +14,10 @@ use nd_process::{
     Command, Exit, Grace, Limits, Output, RunError, Sent, Spawner, Stderr, StderrLimits,
     StderrLine, StderrLog, Stdin, Stdout,
 };
+use nd_test::{LIMIT, Running, wait_until_async};
 use tokio::io::AsyncReadExt as _;
 
-const PART: &str = "ND_PROCESS_TEST_PART";
-const FILE: &str = "ND_PROCESS_TEST_FILE";
-
-/// Before what a part prints, as the test program prints lines of its own.
-const MARK: &str = "SAYS ";
-
-fn say(text: &str) {
-    let mut out = std::io::stdout().lock();
-    let written = write!(out, "\n{MARK}{text}\n").and_then(|()| out.flush());
-    // the reader is gone, as for a plugin whose daemon died
-    if written.is_err() {
-        std::process::exit(9);
-    }
-}
-
-fn said(output: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(output);
-    let lines = text.lines().filter_map(|line| line.strip_prefix(MARK));
-    lines.map(str::to_owned).collect()
-}
-
-/// Keeps the lock until the end of the process.
-fn live(name: &str) {
-    let directory = PathBuf::from(std::env::var_os(FILE).unwrap());
-    let file = File::create(directory.join(name)).unwrap();
-    file.lock().unwrap();
-    std::mem::forget(file);
-}
-
-fn lives(file: &Path) -> bool {
-    File::open(file).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
-}
-
-async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ready() {
-        let waited = start.elapsed();
-        assert!(waited < Duration::from_secs(60), "waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-fn sleep() -> ! {
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-    }
-}
-
-/// The arguments with which this program plays its part.
-const AS_PART: [&str; 3] = ["--exact", "part", "--nocapture"];
-
-/// It is not waited for: what becomes of it is the question.
-#[allow(clippy::zombie_processes)]
-fn start_grandchild() {
-    std::process::Command::new(std::env::current_exe().unwrap())
-        .args(AS_PART)
-        .env(PART, "grandchild")
-        .spawn()
-        .unwrap();
-}
-
-/// Does nothing unless another test starts it as a child.
-#[test]
-fn part() {
-    let Ok(part) = std::env::var(PART) else {
-        return;
-    };
-    match part.as_str() {
-        "arguments" => {
-            let args = std::env::args().skip_while(|arg| arg != "--").skip(1);
-            args.for_each(|arg| say(&format!("{arg:?}")));
-        }
-        "environment" => {
-            for (name, value) in std::env::vars() {
-                say(&format!("{name}={value}"));
-            }
-        }
-        "code" => {
-            let code = std::env::args().next_back().unwrap();
-            std::process::exit(code.parse().unwrap());
-        }
-        "crash" => std::process::abort(),
-        "echo" => {
-            for line in std::io::stdin().lock().lines() {
-                say(&line.unwrap());
-            }
-            eprintln!("the end of stdin");
-        }
-        "much at the end" => {
-            std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
-            std::io::stdout().write_all(&vec![b'x'; 1_000_000]).unwrap();
-            std::process::exit(3);
-        }
-        "last words" => {
-            let lines: Vec<_> = std::io::stdin()
-                .lock()
-                .lines()
-                .map(Result::unwrap)
-                .collect();
-            eprintln!("{}", lines.join(" "));
-        }
-        "deaf" => {
-            start_grandchild();
-            live("deaf");
-            sleep();
-        }
-        "leaves one" => start_grandchild(),
-        "grandchild" => {
-            live("grandchild");
-            let stop = Path::new(&std::env::var_os(FILE).unwrap()).join("stop");
-            while !stop.exists() {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        "sleeps" => sleep(),
-        "daemon" => play_daemon(),
-        "plugin" => play_plugin(),
-        other => panic!("no such part: {other}"),
-    }
-    // nothing more from the test program
-    std::process::exit(0);
-}
-
-fn play_daemon() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let mut deaf = command("deaf");
-        deaf.stdin_pipe().stdout(Stdout::Pipe);
-        let _child = spawner().spawn(&deaf).unwrap();
-        live("daemon");
-        std::future::pending::<()>().await;
-    });
-}
-
-fn play_plugin() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    say(&format!("args {args:?}"));
-    std::thread::spawn(|| {
-        for line in std::io::stdin().lock().lines() {
-            say(&format!("told {}", line.unwrap()));
-        }
-        std::process::exit(0);
-    });
-    let mut out = std::io::stdout();
-    writeln!(
-        out,
-        "\nCHART test.x '' 'A title' 'things' x test.x line 1 1\nDIMENSION a '' absolute 1 1"
-    )
-    .unwrap();
-    for value in 1.. {
-        let chart = format!("BEGIN test.x\nSET a = {value}\nEND\n");
-        if out.write_all(chart.as_bytes()).is_err() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
+use child::{DIRECTORY, ENDED, command, in_directory, lives, said};
 
 #[derive(Default)]
 struct Collected(Mutex<Vec<String>>);
@@ -191,20 +33,8 @@ fn spawner() -> Spawner {
     Spawner::new(Arc::new(Collected::default()), StderrLimits::default()).unwrap()
 }
 
-fn command(part: &str) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(AS_PART).env(PART, part);
-    command
-}
-
-fn in_directory(part: &str, directory: &Path) -> Command {
-    let mut command = command(part);
-    command.env(FILE, directory);
-    command
-}
-
 const LIMITS: Limits = Limits {
-    timeout: Duration::from_secs(60),
+    timeout: LIMIT,
     max_output: 4 << 20,
 };
 
@@ -269,13 +99,17 @@ async fn the_environment_is_that_of_the_command() {
     );
 
     let mut alone = Command::new(std::env::current_exe().unwrap());
-    alone.args(AS_PART).env_clear().env(PART, "environment");
+    let (variable, part) = child::variable("environment");
+    alone
+        .args(child::arguments())
+        .env_clear()
+        .env(&variable, part);
     let mut names: Vec<_> = said(&run(alone).await.stdout)
         .iter()
         .filter_map(|line| Some(line.split_once('=')?.0.to_uppercase()))
         .collect();
     names.sort();
-    assert_eq!(names, [PART, "SYSTEMROOT"]);
+    assert_eq!(names, [&*variable, "SYSTEMROOT"]);
 }
 
 #[test]
@@ -371,7 +205,11 @@ async fn arguments_go_through_a_batch_file_and_run_nothing() {
     let odd = directory.path().join("100%PATH% & a");
     std::fs::create_dir(&odd).unwrap();
     let me = std::env::current_exe().unwrap();
-    let text = format!("@\"{}\" --exact part --nocapture -- %*\r\n", me.display());
+    let text = format!(
+        "@\"{}\" {} -- %*\r\n",
+        me.display(),
+        child::arguments().join(" ")
+    );
     let batch = script(&odd, "x.bat", &text);
     // Windows opens it without the dot, and it is a batch file still
     let batch = PathBuf::from(format!("{}.", batch.display()));
@@ -400,7 +238,8 @@ async fn arguments_go_through_a_batch_file_and_run_nothing() {
         "/?",
     ] {
         let mut command = Command::new(&batch);
-        command.env(PART, "arguments").args(["first", arg, "last"]);
+        let (variable, part) = child::variable("arguments");
+        command.env(variable, part).args(["first", arg, "last"]);
         let expected = ["first", arg, "last"].map(|arg| format!("{arg:?}"));
         assert_eq!(said(&run(command).await.stdout), expected);
     }
@@ -507,14 +346,14 @@ async fn a_deaf_child_ends_with_all_that_it_started() {
         command.stdin_pipe().stdout(Stdout::Pipe);
         let child = spawner().spawn(&command).unwrap();
         let files = ["deaf", "grandchild"].map(|name| directory.path().join(name));
-        wait_until("both", || files.iter().all(|file| lives(file))).await;
+        wait_until_async("both", || files.iter().all(|file| lives(file))).await;
         if dropped {
             drop(child);
         } else {
             let ended = child.stop(quick()).await;
             assert_eq!((ended.exit(), ended.sent), (Exit::Stopped, Sent::Term));
         }
-        wait_until("their end", || !files.iter().any(|file| lives(file))).await;
+        wait_until_async("their end", || !files.iter().any(|file| lives(file))).await;
     }
 }
 
@@ -527,9 +366,9 @@ async fn a_daemon_in_a_job_has_jobs_too() {
         .await
         .unwrap();
     let files = ["daemon", "deaf", "grandchild"].map(|name| directory.path().join(name));
-    wait_until("all three", || files.iter().all(|file| lives(file))).await;
+    wait_until_async("all three", || files.iter().all(|file| lives(file))).await;
     drop(daemon);
-    wait_until("their end", || !files.iter().any(|file| lives(file))).await;
+    wait_until_async("their end", || !files.iter().any(|file| lives(file))).await;
 }
 
 /// The test has one thread for all tasks.
@@ -544,7 +383,7 @@ async fn a_start_holds_up_no_other_task() {
         _ = spawner.start(&command) => panic!("this task waited for the start"),
         () = std::future::ready(()) => {}
     }
-    // nobody has the child
+    // nobody has the child; time in which a fault would show
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!lives(&file));
 }
@@ -561,22 +400,26 @@ async fn what_a_child_leaves_behind() {
         // it holds the stdout of the run, whose end does not wait for it
         assert!(run(command).await.ended.success());
         if stays {
-            wait_until("the grandchild", || lives(&file)).await;
+            wait_until_async("the grandchild", || lives(&file)).await;
             std::fs::write(directory.path().join("stop"), "").unwrap();
         }
-        wait_until("its end", || !lives(&file)).await;
+        wait_until_async("its end", || !lives(&file)).await;
     }
 }
 
 #[tokio::test]
 async fn limits_of_a_run() {
-    let limits = Limits {
+    let short = Limits {
         timeout: Duration::from_secs(2),
-        max_output: 100_000,
+        ..LIMITS
     };
-    let late = spawner().run(command("sleeps"), limits).await;
+    let late = spawner().run(command("sleeps"), short).await;
     assert!(matches!(late, Err(RunError::Deadline)));
-    let much = spawner().run(command("much at the end"), limits).await;
+    let small = Limits {
+        max_output: 100_000,
+        ..LIMITS
+    };
+    let much = spawner().run(command("much at the end"), small).await;
     assert!(matches!(much, Err(RunError::TooLong)));
 }
 
@@ -596,7 +439,7 @@ async fn children_that_start_at_once_do_not_hold_the_pipes_of_others() {
                     let mut all = Vec::new();
                     let mut stdout = child.stdout.take().unwrap();
                     let read = stdout.read_to_end(&mut all);
-                    tokio::time::timeout(Duration::from_secs(60), read)
+                    tokio::time::timeout(LIMIT, read)
                         .await
                         .expect("somebody holds the pipe")
                         .unwrap();
@@ -611,48 +454,47 @@ async fn children_that_start_at_once_do_not_hold_the_pipes_of_others() {
     }
 }
 
-#[tokio::test]
-async fn a_thousand_starts_leak_no_handle() {
-    let spawner = spawner();
-    let once = || async {
-        let mut command = command("code");
-        command
-            .args(["--", "0"])
-            .stdin_pipe()
-            .stderr(Stderr::Log("x".into()));
-        let output = spawner.run(command, LIMITS).await.unwrap();
-        assert!(output.ended.success());
-    };
-    for _ in 0..20 {
-        once().await;
+#[test]
+fn a_thousand_starts_leak_no_handle() {
+    async fn start(spawner: &Spawner, times: usize) -> u64 {
+        for _ in 0..times {
+            let mut command = command("code");
+            command
+                .args(["--", "0"])
+                .stdin_pipe()
+                .stderr(Stderr::Log("x".into()));
+            let output = spawner.run(command, LIMITS).await.unwrap();
+            assert!(output.ended.success());
+        }
+        nd_sys::open_files().unwrap()
     }
-    let before = nd_sys::open_files().unwrap();
-    for _ in 0..1000 {
-        once().await;
-    }
-    let after = nd_sys::open_files().unwrap();
-    eprintln!("handles: {before} before, {after} after 1000 starts");
-    // other tests run beside this one
-    assert!(after < before + 200, "{before} before, {after} after");
+    nd_test::alone!(|| {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let spawner = spawner();
+            let before = start(&spawner, 20).await;
+            let after = start(&spawner, 1000).await;
+            // the runtime may open some of its own
+            assert!(after < before + 200, "{before} before, {after} after");
+        });
+    });
 }
 
 #[tokio::test]
 async fn a_daemon_that_is_killed_leaves_no_child() {
     let directory = tempfile::tempdir().unwrap();
     // not by our own code, whose job would end them all
-    let mut daemon = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(AS_PART)
-        .env(PART, "daemon")
-        .env(FILE, directory.path())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut daemon = Running::start(
+        child::not_by_us("daemon")
+            .env(DIRECTORY, directory.path())
+            .stdout(std::process::Stdio::null()),
+    );
     let files = ["daemon", "deaf", "grandchild"].map(|name| directory.path().join(name));
-    wait_until("all three", || files.iter().all(|file| lives(file))).await;
+    wait_until_async("all three", || files.iter().all(|file| lives(file))).await;
     // `TerminateProcess`: nothing of it runs after this
     daemon.kill().unwrap();
-    daemon.wait().unwrap();
-    wait_until("the end of its children", || {
+    daemon.end();
+    wait_until_async("the end of its children", || {
         !files.iter().any(|file| lives(file))
     })
     .await;
@@ -672,7 +514,7 @@ impl PluginConfig for Options {
     }
     fn text(&self, section: &str, name: &str, default: &str) -> String {
         if (section, name) == ("plugin:test.d", "command options") {
-            return r#"part --exact --nocapture "C:\a b\""#.to_owned();
+            return format!(r#"{} "C:\a b\""#, child::arguments().join(" "));
         }
         default.to_owned()
     }
@@ -714,7 +556,10 @@ async fn a_plugin_sends_charts() {
             scan_every: Duration::from_secs(60),
             update_every: 1,
             ipmi_by_default: false,
-            environment: vec![(PART.to_owned(), "plugin".into())],
+            environment: vec![
+                child::variable("plugin"),
+                (DIRECTORY.to_owned(), directory.path().into()),
+            ],
         },
         seen.clone(),
     );
@@ -722,18 +567,15 @@ async fn a_plugin_sends_charts() {
         let lines = seen.0.lock().unwrap();
         lines.iter().filter(|have| *have == line).count()
     };
-    wait_until("charts", || count("END") >= 5).await;
-    let args = r#"SAYS args ["1", "part", "--exact", "--nocapture", "C:\\a b\\"]"#;
-    assert_eq!(count(args), 1);
+    wait_until_async("charts", || count("END") >= 5).await;
+    let mut args = vec!["1".to_owned()];
+    args.extend(child::arguments());
+    args.push(r"C:\a b\".to_owned());
+    assert_eq!(count(&format!("SAYS args {args:?}")), 1);
     assert_eq!(count("DIMENSION a '' absolute 1 1"), 1);
     assert_eq!(count("SAYS told HELLO"), 1);
 
-    let asked = Instant::now();
     supervisor.shutdown().await;
-    // it ended by itself: the time until its job is ended is three seconds
-    assert!(
-        asked.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        asked.elapsed()
-    );
+    let ended = directory.path().join(ENDED);
+    assert!(ended.exists(), "it was ended and did not end by itself");
 }

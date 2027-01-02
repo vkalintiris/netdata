@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use super::*;
 
 #[test]
-fn suffixes() {
+fn the_suffix_makes_a_file_a_plugin_and_is_not_in_its_name() {
     for (file, name) in [
         ("go.d.plugin", Some("go.d")),
         ("a_plugin", Some("a")),
@@ -20,7 +20,7 @@ fn suffixes() {
 }
 
 #[test]
-fn suffixes_on_windows() {
+fn the_suffixes_on_windows_are_those_of_programs_and_scripts() {
     for (file, name) in [
         ("go.d.plugin.exe", Some("go.d")),
         ("a_plugin.exe", Some("a")),
@@ -67,7 +67,7 @@ impl PluginConfig for Config {
 }
 
 #[test]
-fn ipmi_selection() {
+fn one_of_the_two_ipmi_plugins_runs_as_the_options_say() {
     let dir = tempfile::tempdir().unwrap();
     let other = dir.path().join("other");
     std::fs::create_dir(&other).unwrap();

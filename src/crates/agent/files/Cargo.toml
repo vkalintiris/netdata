@@ -20,4 +20,5 @@ nix = { workspace = true, features = ["dir", "fs", "poll", "socket", "user"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

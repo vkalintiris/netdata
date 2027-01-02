@@ -1,34 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Crashes of a child process on Windows, in every way that a daemon can die of, and what the next start then reads. The
-//! child is this test program again.
-#![cfg(windows)]
+//! child is a test again, in a process of its own.
 
 use std::hint::black_box;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use nd_status_file::*;
-use nd_sys::Hardware;
+use nd_test::ThisTest;
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
 
-const KIND: &str = "NETDATA_TEST_CRASH";
+use crate::support;
+
 const DIRECTORY: &str = "NETDATA_TEST_CRASH_DIR";
 
 fn start(root: &Path) -> Session {
-    for dir in ["lib", "cache"] {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-    }
+    // makes the directories
+    support::locations(root);
     let locations = Locations::new(root.join("lib"), root.join("cache"), root);
-    let identity = Identity {
-        version: "v2".into(),
-        install_type: "custom".into(),
-        sentry_available: false,
-        stack_traces: "backtrace".into(),
-        boot_id: [7; 16],
-        machine_id: [8; 16],
-        hardware: Hardware::unknown(),
-    };
-    Session::start(locations, identity, HostId::default())
+    Session::start(locations, support::identity(), HostId::default())
 }
 
 // an address that is not mapped, and aligned: a null pointer is caught before it is read
@@ -127,19 +117,15 @@ fn crash(kind: &str) {
     }
 }
 
-/// Not a test, but the child of the others.
-#[test]
-fn child() {
-    let (Some(kind), Some(root)) = (std::env::var_os(KIND), std::env::var_os(DIRECTORY)) else {
-        return;
-    };
+/// What the other process does.
+fn run_until_the_crash(kind: String) {
+    let root = std::env::var_os(DIRECTORY).unwrap();
     let mut session = start(Path::new(&root));
     let now = Runtime {
         now_ut: 1_800_000_000_000_000,
         ..Runtime::default()
     };
     assert!(session.update(Some(DaemonStatus::Running), &now));
-    let kind = kind.into_string().unwrap();
     let last_word = kind.clone();
     windows::watch_crashes(session.crash_writer(), move |_| match last_word.as_str() {
         "last word that crashes" => read_invalid(),
@@ -171,13 +157,13 @@ fn child() {
     }
 }
 
-/// How the child ended, and what the next start says about it.
-fn run(kind: &str) -> (u32, LastExit, Status) {
+/// How the other process of `test` ended, and what the next start says about it.
+fn run(test: &ThisTest, kind: &str) -> (u32, LastExit, Status) {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "child", "--nocapture", "--test-threads=1"])
-        .env(KIND, kind)
+    let output = test
+        .as_part(kind)
+        .arg("--test-threads=1")
         .env(DIRECTORY, dir.path())
         .output()
         .unwrap();
@@ -204,7 +190,11 @@ fn run(kind: &str) -> (u32, LastExit, Status) {
 
 #[test]
 fn every_crash_is_named_at_the_next_start() {
+    if let Some(kind) = nd_test::part() {
+        return run_until_the_crash(kind);
+    }
     const VIOLATION: u32 = 0xC000_0005;
+    let this_test = nd_test::this_test!();
     for (kind, code, signal, reason) in [
         (
             "bad address",
@@ -291,7 +281,7 @@ fn every_crash_is_named_at_the_next_start() {
             ExitReason::SIGABRT,
         ),
     ] {
-        let (ended, _, last) = run(kind);
+        let (ended, _, last) = run(&this_test, kind);
         let fatal = &last.fatal;
         assert_eq!(ended, code, "{kind}");
         assert_eq!(fatal.signal_code, signal, "{kind}");
@@ -311,15 +301,17 @@ fn every_crash_is_named_at_the_next_start() {
         // only with the PDB beside the program
         if trace.contains("(src/crates/") {
             let function = match kind {
-                "bad instruction" | "abort" => "crashes::crash",
-                "two aborts" => "crashes::",
-                "bad call" => "",
-                "full stack" => "crashes::recurse",
-                "protected address" => "crashes::write_constant",
-                "panic that cannot unwind" => "crashes::cannot_unwind",
-                _ => "crashes::read_invalid",
+                "bad instruction" | "abort" => "crash",
+                // not always in the function itself
+                "two aborts" | "bad call" => "",
+                "full stack" => "recurse",
+                "protected address" => "write_constant",
+                "panic that cannot unwind" => "cannot_unwind",
+                _ => "read_invalid",
             };
-            assert!(fatal.function.starts_with(function), "{kind}: {trace}");
+            let function = format!("{}::{function}", module_path!());
+            let found = kind == "bad call" || fatal.function.starts_with(&function);
+            assert!(found, "{kind}: {trace}");
         }
         if kind == "bad address" {
             assert_eq!(fatal.fault_address, "0x8");
@@ -329,7 +321,10 @@ fn every_crash_is_named_at_the_next_start() {
 
 #[test]
 fn a_panic_is_recorded_before_the_abort() {
-    let (code, exit, last) = run("panic");
+    if let Some(kind) = nd_test::part() {
+        return run_until_the_crash(kind);
+    }
+    let (code, exit, last) = run(&nd_test::this_test!(), "panic");
     assert_eq!(code, 0xC000_0409);
     assert_eq!(exit.exit.cause, "killed fatal");
     assert_eq!(last.agent.exit_reason, ExitReason::FATAL);
@@ -339,7 +334,10 @@ fn a_panic_is_recorded_before_the_abort() {
 
 #[test]
 fn an_abort_of_rust_leaves_only_that_it_was_running() {
-    let (code, exit, last) = run("abort of Rust");
+    if let Some(kind) = nd_test::part() {
+        return run_until_the_crash(kind);
+    }
+    let (code, exit, last) = run(&nd_test::this_test!(), "abort of Rust");
     assert_eq!(code, 0xC000_0409);
     assert_eq!(exit.exit.cause, "killed hard");
     assert_eq!(last.agent.exit_reason, ExitReason::NONE);

@@ -16,7 +16,7 @@ fn parse(source: Source, setting: &str) -> (SourceConfig, Vec<String>) {
 }
 
 #[test]
-fn outputs() {
+fn a_setting_names_its_output() {
     let file = |p: &str| Output::File(PathBuf::from(p));
     let service = |name| Output::Service(Service::from_name(name).unwrap());
     for (setting, output) in [
@@ -41,7 +41,7 @@ fn outputs() {
 }
 
 #[test]
-fn options() {
+fn the_options_before_the_output_are_read() {
     let (c, e) = parse(Source::Daemon, "json,level=warn,protection=5/2m@stderr");
     assert_eq!((c.format, c.level), (Format::Json, Priority::Warning));
     assert_eq!(
@@ -132,7 +132,7 @@ fn everything_goes_to_the_event_log() {
 }
 
 #[test]
-fn facilities() {
+fn facilities_are_known_by_name() {
     for (name, code) in [
         ("kern", 0),
         ("daemon", 3),

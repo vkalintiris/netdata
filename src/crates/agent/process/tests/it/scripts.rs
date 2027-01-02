@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Scripts of alerts as real processes: lines and signals of the shell of Unix. `nd-health` runs those of Windows in its
-//! `tests/windows.rs`.
-#![cfg(unix)]
+//! Scripts of alerts as real processes: lines and signals of the shell of Unix. The tests of `nd-health` run those of Windows.
 
 use nd_process::scripts::{Processes, Script, Scripts as _};
 use nd_process::{Spawner, StderrLimits, TracingLog};
-use std::{
-    fs,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use nd_test::{wait_for, wait_until};
+use std::{fs, sync::Arc, time::Duration};
+
+use crate::support::exists;
 
 fn processes(runtime: &tokio::runtime::Runtime) -> Processes {
     let log = Arc::new(TracingLog::new(|_| {}));
@@ -24,14 +21,7 @@ fn processes(runtime: &tokio::runtime::Runtime) -> Processes {
 }
 
 fn wait(script: &mut dyn Script) -> i32 {
-    let start = Instant::now();
-    loop {
-        if let Some(code) = script.result() {
-            return code;
-        }
-        assert!(start.elapsed() < Duration::from_secs(20), "no end");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for("the end of a script", || script.result())
 }
 
 #[test]
@@ -71,9 +61,12 @@ fn a_script_that_is_dropped_is_stopped() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let processes = processes(&runtime);
     let directory = tempfile::tempdir().unwrap();
-    let out = directory.path().join("out");
-    let line = format!("sleep 1; echo late >{}", out.display());
-    drop(processes.start(line.as_bytes()).expect("a script"));
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(!out.exists());
+    let file = directory.path().join("pid");
+    let line = format!("echo $$ >{}; exec sleep 60", file.display());
+    let script = processes.start(line.as_bytes()).expect("a script");
+    let pid = wait_for("the script", || {
+        fs::read_to_string(&file).ok()?.trim().parse().ok()
+    });
+    drop(script);
+    wait_until("the end of the script", || !exists(pid));
 }

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the tests of the logger share.
+//! A logger with files in a directory of the test, what stands in them, and another process that logs.
 
-// each test binary uses its own part
-#![allow(dead_code)]
-
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::thread::JoinHandle;
 
 use nd_log::{Logger, Settings, invocation_id};
+use nd_test::{Running, ThisTest};
 
 /// How a line shows an error of the system: its key, and number 1 with its text.
 #[cfg(unix)]
@@ -72,4 +73,67 @@ pub fn without_volatile(line: &str) -> String {
         }
     }
     line.trim_end().to_owned()
+}
+
+/// What a process that ended has left.
+pub struct Ended {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+    pub dir: tempfile::TempDir,
+}
+
+impl Ended {
+    /// A file in its directory.
+    pub fn text(&self, name: &str) -> String {
+        let path = self.dir.path().join(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    pub fn lines(&self, name: &str) -> Vec<String> {
+        lines(self.dir.path().join(name))
+    }
+}
+
+/// Runs `work` in another process, with a directory of its own, for what ends or changes a whole process. It is `test` once
+/// more, which does not come back from here.
+pub fn in_a_process(test: ThisTest, work: impl FnOnce(&Path)) -> Ended {
+    if let Some(dir) = nd_test::part() {
+        work(Path::new(&dir));
+        std::process::exit(0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Running::start(
+        test.as_part(dir.path().to_str().unwrap())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let stdout = read_aside(child.stdout.take().unwrap());
+    let stderr = read_aside(child.stderr.take().unwrap());
+    Ended {
+        status: child.end(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+        dir,
+    }
+}
+
+fn read_aside(mut pipe: impl Read + Send + 'static) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        pipe.read_to_end(&mut said).unwrap();
+        String::from_utf8_lossy(&said).into_owned()
+    })
+}
+
+/// A pipe as log file, with the end that reads from it.
+#[cfg(unix)]
+pub fn fifo(path: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap()
 }

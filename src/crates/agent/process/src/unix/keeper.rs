@@ -148,27 +148,20 @@ impl Drop for Keeper {
 mod tests {
     use super::*;
 
-    const NO_THREADS: &str = "ND_PROCESS_TEST_NO_THREADS";
-
     #[test]
     fn a_keeper_is_retired_at_the_limit_of_threads() {
-        if std::env::var_os(NO_THREADS).is_some() {
+        // a stack that cannot be mapped makes every new thread fail, so the test itself must not need one
+        let no_threads = |process: &mut std::process::Command| {
+            process
+                .arg("--test-threads=1")
+                .env("RUST_MIN_STACK", (1_u64 << 55).to_string());
+        };
+        nd_test::this_test!().alone(no_threads, || {
             let shell = Shell::start().unwrap();
             let pid = shell.pid;
             assert!(std::thread::Builder::new().spawn(|| ()).is_err());
             shell.retire();
             assert!(nix::sys::signal::kill(pid, None).is_err());
-            return;
-        }
-        let _turn = crate::SPAWNING.blocking_lock();
-        // a stack that cannot be mapped makes every new thread fail, in a process of its own
-        let test = "unix::keeper::tests::a_keeper_is_retired_at_the_limit_of_threads";
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--test-threads=1", "--nocapture"])
-            .env(NO_THREADS, "1")
-            .env("RUST_MIN_STACK", (1_u64 << 55).to_string())
-            .status()
-            .unwrap();
-        assert!(status.success());
+        });
     }
 }

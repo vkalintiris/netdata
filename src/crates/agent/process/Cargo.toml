@@ -31,4 +31,5 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

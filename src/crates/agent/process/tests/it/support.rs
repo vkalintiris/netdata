@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![allow(dead_code)]
+//! A spawner for the tests of Unix, and what became of a process.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nd_process::{Command, Limits, Spawner, StderrKind, StderrLimits, StderrLine, StderrLog};
+use nd_process::{
+    Command, Grace, Limits, Spawner, StderrKind, StderrLimits, StderrLine, StderrLog,
+};
+use nd_test::{LIMIT, wait_until_async};
 
 #[derive(Default)]
 pub struct Collected(pub Mutex<Vec<(String, String, StderrKind)>>);
@@ -29,8 +32,16 @@ pub fn spawner() -> Spawner {
 
 pub fn limits() -> Limits {
     Limits {
-        timeout: Duration::from_secs(20),
+        timeout: LIMIT,
         max_output: 1 << 20,
+    }
+}
+
+/// For a child that does not end when it is asked to.
+pub fn impatient() -> Grace {
+    Grace {
+        eof: Duration::from_millis(100),
+        term: Duration::from_secs(1),
     }
 }
 
@@ -73,17 +84,6 @@ pub fn alive(pid: i32) -> bool {
     state_and_parent(pid).is_some_and(|(state, _)| !state.starts_with('Z'))
 }
 
-pub async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ready() {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
 /// The pids that a script wrote into a file, once there are `count`.
 pub async fn pids(path: &std::path::Path, count: usize) -> Vec<i32> {
     let read = || -> Vec<i32> {
@@ -93,6 +93,6 @@ pub async fn pids(path: &std::path::Path, count: usize) -> Vec<i32> {
             .filter_map(|p| p.parse().ok())
             .collect()
     };
-    wait_until("pids", || read().len() >= count).await;
+    wait_until_async("the pids of a script", || read().len() >= count).await;
     read()
 }

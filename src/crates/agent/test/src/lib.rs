@@ -3,7 +3,7 @@
 //!
 //! - [`wait_until`], [`wait_for`]: for what another thread, task or process does. Never a fixed `sleep`.
 //! - [`in_time`]: for work that could hang.
-//! - [`alone!`], [`this_test!`]: a process for one test.
+//! - [`alone!`], [`this_test!`], [`the_test!`]: a process for one test.
 //! - [`Running`]: a child that does not outlive the test.
 //! - [`write_files`]: a tree of files, such as a pretended `/proc`.
 //! - [`Random`]: numbers that are the same in each run.

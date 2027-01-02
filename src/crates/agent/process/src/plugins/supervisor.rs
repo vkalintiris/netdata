@@ -411,12 +411,6 @@ mod tests {
         .await;
         assert_eq!(runs, 2);
         let pid = pids.lock().unwrap()[0];
-        for _ in 0..500 {
-            if !exists(pid) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the child of the task that panicked still runs");
+        nd_test::wait_until_async("the end of the child", || !exists(pid)).await;
     }
 }

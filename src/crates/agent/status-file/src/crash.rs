@@ -507,6 +507,7 @@ mod tests {
         std::thread::scope(|scope| {
             let handler = writer.unless_crashed(|| {
                 let handler = scope.spawn(|| drop(writer.record(&crash)));
+                // time in which a fault would show
                 std::thread::sleep(Duration::from_millis(100));
                 assert!(!file.exists(), "the crash did not wait");
                 std::fs::write(&file, "the save").unwrap();

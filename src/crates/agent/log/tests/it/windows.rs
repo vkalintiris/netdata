@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The event log of Windows, and the end of a process there. What needs the publisher `Netdata` looks whether it is
-//! registered: a machine is in one of the two states, and both have tests.
-#![cfg(windows)]
+//! The event log of Windows, and the end of a process there. A machine has the publisher `Netdata` registered or not, and
+//! both states have tests: a run on one machine leaves out those of the other state, and says so.
 
-mod common;
-
-use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
-use common::{lines, logger, settings};
-use nd_log::Settings;
+use nd_log::{Logger, Settings};
+use nd_test::{this_test, wait_for, wait_until};
 
-const CASE: &str = "ND_LOG_TEST_WINDOWS";
-const DIR: &str = "ND_LOG_TEST_DIR";
+use crate::support::{in_a_process, lines, logger, settings};
+
 const LINES: usize = 3000;
 /// About all that the queue of the logger has room for.
 const BURST: u64 = 5000;
@@ -40,62 +35,42 @@ fn is_registered() -> bool {
     publisher.unwrap().status.success()
 }
 
-/// Not a test by itself: the other process of [`run`].
-#[test]
-fn child() {
-    let (Ok(case), Ok(dir)) = (std::env::var(CASE), std::env::var(DIR)) else {
-        return;
-    };
+/// The logger of this process.
+fn installed(s: &mut Settings) -> Logger {
     let logger = logger();
-    let mut s = match case.as_str() {
-        "burst" => Settings::defaults(&dir, false, None),
-        _ => settings(Path::new(&dir), ""),
-    };
     s.flood_logs = 0;
-    logger.configure(&s);
+    logger.configure(s);
     logger.start_writers().unwrap();
     logger.install().unwrap();
-    if case == "burst" {
-        for n in 0..BURST {
-            tracing::info!(source = "aclk", "burst n{n}");
-        }
-        assert!(nd_log::flush());
-        return;
-    }
-    for n in 0..LINES {
-        tracing::info!("n{n}");
-    }
-    match case.as_str() {
-        "fatal" => nd_log::fatal!("the cause"),
-        "exit" => {
-            assert!(nd_log::flush());
-            std::process::exit(0)
-        }
-        other => panic!("{other}"),
-    }
+    logger
 }
 
-fn run(case: &str, dir: &Path) -> Output {
-    Command::new(std::env::current_exe().unwrap())
-        .args(["child", "--exact", "--nocapture"])
-        .env(CASE, case)
-        .env(DIR, dir)
-        .output()
-        .unwrap()
+/// The lines of a daemon that wrote [`LINES`] of them and then came to its end.
+fn lines_before(test: nd_test::ThisTest, end: impl FnOnce()) -> (bool, Vec<String>) {
+    let ended = in_a_process(test, |dir| {
+        installed(&mut settings(dir, ""));
+        for n in 0..LINES {
+            tracing::info!("n{n}");
+        }
+        end();
+    });
+    let log = ended.lines("daemon.log");
+    let numbers = log.iter().filter(|line| line.contains(" msg=n"));
+    assert_eq!(numbers.count(), LINES);
+    (ended.status.success(), log)
 }
 
 #[test]
-fn nothing_is_lost_at_the_end_of_the_process() {
-    for case in ["exit", "fatal"] {
-        let dir = tempfile::tempdir().unwrap();
-        let out = run(case, dir.path());
-        assert_eq!(out.status.success(), case == "exit", "{case}: {out:?}");
-        let log = lines(dir.path().join("daemon.log"));
-        let numbers = log.iter().filter(|line| line.contains(" msg=n"));
-        assert_eq!(numbers.count(), LINES, "{case}");
-        let last = log.last().unwrap();
-        assert_eq!(last.contains("the cause"), case == "fatal", "{last}");
-    }
+fn nothing_is_lost_when_the_process_exits() {
+    let (success, _) = lines_before(this_test!(), || assert!(nd_log::flush()));
+    assert!(success);
+}
+
+#[test]
+fn nothing_is_lost_after_a_fatal_error() {
+    let (success, log) = lines_before(this_test!(), || nd_log::fatal!("the cause"));
+    assert!(!success);
+    assert!(log.last().unwrap().contains("the cause"), "{log:?}");
 }
 
 fn say_one_line_to_each_log(token: &str) {
@@ -107,7 +82,7 @@ fn say_one_line_to_each_log(token: &str) {
 #[test]
 fn without_the_event_log_the_lines_are_in_files() {
     if is_registered() {
-        println!("not tested: the publisher is registered");
+        eprintln!("not tested: the publisher Netdata is registered");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -166,8 +141,7 @@ fn events(channel: &str) -> String {
 #[test]
 fn each_channel_has_its_events() {
     let _turn = the_channels();
-    if !is_registered() {
-        println!("not tested: the publisher is not registered");
+    if !nd_test::has("registered publisher Netdata", is_registered()) {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -182,16 +156,12 @@ fn each_channel_has_its_events() {
 
     let ids = [0x4302, 0x3302, 0x1309, 0x5304, 0x2302];
     for ((source, channel), id) in CHANNELS.into_iter().zip(ids) {
-        let start = Instant::now();
-        let event = loop {
+        let event = wait_for(source, || {
             let text = events(channel);
             let mut all = text.split("<Event ");
-            if let Some(event) = all.find(|event| event.contains(&format!("{token} 100"))) {
-                break event.to_owned();
-            }
-            assert!(start.elapsed() < Duration::from_secs(20), "{source}");
-            std::thread::sleep(Duration::from_millis(200));
-        };
+            all.find(|event| event.contains(&format!("{token} 100")))
+                .map(str::to_owned)
+        });
         println!("{event}");
         for part in [
             format!("<EventID>{id}</EventID>"),
@@ -239,25 +209,26 @@ fn newest(channel: &str) -> (u64, String) {
 #[test]
 fn a_burst_loses_no_event() {
     let _turn = the_channels();
-    if !is_registered() {
-        println!("not tested: the publisher is not registered");
+    if !nd_test::has("registered publisher Netdata", is_registered()) {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
     let (before, _) = newest("Aclk");
-    let out = run("burst", dir.path());
-    assert!(out.status.success(), "{out:?}");
-    let start = Instant::now();
-    let (after, last) = loop {
-        let (number, event) = newest("Aclk");
-        if number >= before + BURST || start.elapsed() > Duration::from_secs(60) {
-            break (number, event);
+    let ended = in_a_process(this_test!(), |dir| {
+        installed(&mut Settings::defaults(
+            &dir.display().to_string(),
+            false,
+            None,
+        ));
+        for n in 0..BURST {
+            tracing::info!(source = "aclk", "burst n{n}");
         }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    println!("{} events of {BURST} lines", after - before);
+        assert!(nd_log::flush());
+    });
+    assert!(ended.status.success(), "{}", ended.stderr);
+    wait_until("all events", || newest("Aclk").0 >= before + BURST);
+    let (after, last) = newest("Aclk");
     assert_eq!(after - before, BURST);
     assert!(last.contains(&format!("burst n{}", BURST - 1)), "{last}");
     // neither a line that the event log did not take, nor one that found no room in the queue
-    assert!(dir.path().read_dir().unwrap().next().is_none());
+    assert!(ended.dir.path().read_dir().unwrap().next().is_none());
 }

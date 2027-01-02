@@ -11,6 +11,8 @@ mod deeper {
             name.contains("\"tests::deeper::a_test_knows_its_name\""),
             "{name}"
         );
+        let same = crate::the_test!(a_test_knows_its_name);
+        assert_eq!(format!("{same:?}"), name);
     }
 }
 

@@ -12,14 +12,15 @@ pub fn part() -> Option<String> {
     std::env::var(PART).ok()
 }
 
-/// A test that can run again in a process of its own. Made by [`this_test!`](crate::this_test).
+/// A test that can run again in a process of its own. Made by [`this_test!`](crate::this_test), or
+/// [`the_test!`](crate::the_test) for another one.
 #[derive(Clone, Debug)]
 pub struct ThisTest {
     name: String,
 }
 
 impl ThisTest {
-    /// `function` is the path of something that was declared in the test.
+    /// `function` is the path of the test, or of something that was declared in it.
     #[doc(hidden)]
     pub fn around(function: &str) -> Self {
         let test = function
@@ -70,6 +71,14 @@ macro_rules! this_test {
         fn here() {}
         $crate::ThisTest::around(::std::any::type_name_of_val(&here))
     }};
+}
+
+/// Another test as [`ThisTest`], by its function: one that does nothing by itself, and plays parts for several tests.
+#[macro_export]
+macro_rules! the_test {
+    ($test:path) => {
+        $crate::ThisTest::around(::std::any::type_name_of_val(&$test))
+    };
 }
 
 /// Runs the rest of a test in a process where no other test runs: for what counts for a whole process, such as signals, the

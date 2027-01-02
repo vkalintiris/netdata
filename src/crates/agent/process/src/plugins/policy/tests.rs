@@ -78,7 +78,7 @@ fn a_failure_after_data_is_retried_until_too_many() {
 }
 
 #[test]
-fn signals() {
+fn a_signal_of_ours_or_a_closed_pipe_is_no_failure() {
     let collected = || History {
         collections: 1,
         serial_failures: 0,
