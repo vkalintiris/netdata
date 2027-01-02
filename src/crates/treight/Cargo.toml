@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 description = "Compressed bitmap using an 8-way bit-tree (as used by GNU idutils)"
 
+[lints]
+workspace = true
+
 [features]
 roaring = ["dep:roaring"]
 serde = ["dep:serde"]

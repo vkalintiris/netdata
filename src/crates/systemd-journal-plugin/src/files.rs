@@ -467,7 +467,7 @@ pub(crate) mod tests {
         std::fs::write(&path, "x").unwrap();
         let files = scanned(root.path());
         // The query reports it.
-        assert_eq!(files.paths(), [path.clone()]);
+        assert_eq!(files.paths(), std::slice::from_ref(&path));
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let times = |files: &JournalFiles| {
             let metadata = QueryState(files).file_metadata(&path).unwrap();
