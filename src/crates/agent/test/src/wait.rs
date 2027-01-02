@@ -31,6 +31,16 @@ pub fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Does `work` on a thread of its own, so that a test that hangs fails.
+#[track_caller]
+pub fn in_time<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let thread = std::thread::spawn(work);
+    wait_until(what, || thread.is_finished());
+    thread
+        .join()
+        .unwrap_or_else(|failure| std::panic::resume_unwind(failure))
+}
+
 /// [`wait_until`] for a task.
 #[track_caller]
 pub fn wait_until_async(what: &str, mut is_so: impl FnMut() -> bool) -> impl Future<Output = ()> {

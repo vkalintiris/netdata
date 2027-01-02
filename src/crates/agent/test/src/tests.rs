@@ -50,17 +50,19 @@ fn no_test_is_a_failure() {
 
 #[test]
 fn a_child_does_not_outlive_its_guard() {
+    const LAST_WORDS: &str = "nobody ended this";
     if part().is_some() {
         std::thread::sleep(LIMIT);
+        println!("{LAST_WORDS}");
         return;
     }
     let mut command = this_test!().as_part("hangs");
     command.stdin(Stdio::null()).stdout(Stdio::piped());
     let mut child = Running::start(&mut command);
-    let mut output = child.stdout.take().unwrap();
+    let output = child.stdout.take().unwrap();
     drop(child);
-    // the end of the pipe: nobody holds it any more
-    std::io::copy(&mut output, &mut std::io::sink()).unwrap();
+    let text = std::io::read_to_string(output).unwrap();
+    assert!(!text.contains(LAST_WORDS), "{text}");
 }
 
 #[test]

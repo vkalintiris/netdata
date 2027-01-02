@@ -220,3 +220,70 @@ pub fn collect(chart: &Arc<Chart>, now: Seconds) -> bool {
     points.finish();
     true
 }
+
+/// Says what it heard, and answers what a test gives it.
+#[derive(Default)]
+pub struct Daemon {
+    pub data: Mutex<HostData>,
+    lines: Mutex<Vec<String>>,
+    /// The connection to end when a virtual node wants the host.
+    pub child: Mutex<Option<u32>>,
+}
+impl Daemon {
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lines.lock())
+    }
+    fn say(&self, line: impl Into<String>) {
+        self.lines.lock().push(line.into());
+    }
+}
+impl Hooks for Daemon {
+    fn host_changed(&self, _: &Arc<Host>) {
+        self.say("changed");
+    }
+    fn host_archiving(&self, host: &Arc<Host>) {
+        assert!(host.pin().is_none(), "nobody can use a host that goes");
+        self.say("archiving");
+    }
+    fn host_revived(&self, _: &Arc<Host>) {
+        self.say("revived");
+    }
+    fn host_removed(&self, host: &Arc<Host>, replaced: bool) {
+        assert!(host.charts().is_empty());
+        self.say(format!("removed {replaced}"));
+    }
+    fn chart_removed(&self, _: &Arc<Chart>) {
+        self.say("chart removed");
+    }
+    fn disconnect_child(&self, host: &Arc<Host>) {
+        if let Some(id) = self.child.lock().take() {
+            host.detach(id, 2000);
+        }
+    }
+    fn host_data(&self, _: &Host) -> HostData {
+        *self.data.lock()
+    }
+}
+
+/// Of a host with samples.
+pub fn known_data() -> HostData {
+    HostData {
+        retention: Some(Retention {
+            first: 500,
+            last: 900,
+        }),
+        metrics: 10,
+        instances: 5,
+        contexts: 2,
+        collected_metrics: 8,
+        ..HostData::default()
+    }
+}
+
+pub fn a_chart() -> ChartSpec<'static> {
+    ChartSpec {
+        type_id: "a",
+        id: "b",
+        ..ChartSpec::default()
+    }
+}

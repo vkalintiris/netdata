@@ -11,7 +11,6 @@ use super::*;
 
 const AUTO: LabelSource = LabelSource::AUTO;
 const CONFIG: LabelSource = LabelSource::CONFIG;
-const K8S: LabelSource = LabelSource::K8S;
 const ACLK: LabelSource = LabelSource::ACLK;
 const PINNED: LabelSource = CONFIG.union(LabelSource::DONT_DELETE);
 
@@ -211,7 +210,7 @@ fn replace_subset_touches_only_what_it_owns() {
 }
 
 #[test]
-fn a_cycle_of_streamed_labels() {
+fn a_parent_keeps_the_labels_that_were_streamed_and_those_that_must_stay() {
     let start = set(&[("k1", "v1"), ("k2", "v2")]);
     let cycle = |list: &[(&str, &str)]| {
         let mut labels = start.clone();
@@ -227,22 +226,9 @@ fn a_cycle_of_streamed_labels() {
     let mut labels = with(&[("_collect_plugin", "p", AUTO | LabelSource::DONT_DELETE)]);
     assert!(changes(&mut labels, |l| l.commit(&set(&[("_collect_plugin", "p")]))));
     assert_eq!(source(&labels, "_collect_plugin"), Some(PINNED));
+    assert!(changes(&mut labels, |l| l.commit(&set(&[("_collect_plugin", "q")]))));
     assert!(!changes(&mut labels, |l| l.commit(&Labels::default())));
-    assert_eq!(labels.len(), 1);
-}
-
-#[test]
-fn a_reload_keeps_what_its_loaders_did_not_produce() {
-    // k8s labels stay when their loader failed, as `reload_host_labels()` asks
-    let mut labels = with(&[
-        ("cfg", "cv", CONFIG),
-        ("pod", "kv", AUTO | K8S),
-        ("gone", "v", CONFIG),
-    ]);
-    let new = with(&[("cfg", "cv", CONFIG)]);
-    assert!(changes(&mut labels, |l| l
-        .replace_subset(&new, |_, source| !source.contains(K8S))));
-    assert_eq!(pairs(&labels), [("cfg", "cv"), ("pod", "kv")]);
+    assert_eq!(pairs(&labels), [("_collect_plugin", "q")]);
 }
 
 #[test]
@@ -269,7 +255,7 @@ fn matches_text(labels: &Labels, text: &str) -> bool {
 }
 
 #[test]
-fn patterns_match_as_in_c() {
+fn patterns_choose_the_labels_that_they_choose_in_c() {
     let labels = set(&[("tag1", "value1"), ("tag2", "value2"), ("tag3", "value3")]);
     let cases = [
         ("*", true),
@@ -317,7 +303,7 @@ fn sample() -> Labels {
 }
 
 #[test]
-fn verdicts_are_those_of_c() {
+fn patterns_of_queries_tell_a_refusal_from_no_match() {
     use PatternMatch::{Negative, NotMatched, Positive};
     let web = |text| {
         SimplePattern::new(
@@ -415,19 +401,4 @@ fn labels_write_themselves_as_members() {
     });
     set(&[("b", "2"), ("a", "1")]).write_json(&mut writer);
     assert_eq!(writer.finalize(), br#"{"a":"1","b":"2"}"#);
-}
-
-#[test]
-fn a_label_that_must_stay_does_so_after_a_new_value() {
-    let mut labels = Labels::default();
-    labels.add(
-        "_collect_plugin",
-        "p",
-        LabelSource::AUTO | LabelSource::DONT_DELETE,
-    );
-    let mut streamed = Labels::default();
-    streamed.add("_collect_plugin", "q", LabelSource::AUTO);
-    assert!(labels.commit(&streamed));
-    assert!(!labels.commit(&Labels::default()));
-    assert_eq!(labels.get("_collect_plugin").map(|v| &**v), Some("q"));
 }

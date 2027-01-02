@@ -20,11 +20,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_system_tells() {
-        assert!(available_memory().is_some());
-    }
-
-    #[test]
     fn protects_a_tenth_of_the_memory() {
         assert_eq!(protection_of(20 << 30), 2 << 30);
         assert_eq!(protection_of(500 << 30), 5 << 30);

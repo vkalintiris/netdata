@@ -2,6 +2,7 @@
 //! Helpers for tests, for every crate. This crate needs none of ours, so unit tests can use it too.
 //!
 //! - [`wait_until`], [`wait_for`]: for what another thread, task or process does. Never a fixed `sleep`.
+//! - [`in_time`]: for work that could hang.
 //! - [`alone!`], [`this_test!`]: a process for one test.
 //! - [`Running`]: a child that does not outlive the test.
 //! - [`write_files`]: a tree of files, such as a pretended `/proc`.
@@ -18,7 +19,7 @@ use std::path::Path;
 pub use again::{ThisTest, part};
 pub use random::Random;
 pub use running::Running;
-pub use wait::{LIMIT, wait_for, wait_for_async, wait_until, wait_until_async};
+pub use wait::{LIMIT, in_time, wait_for, wait_for_async, wait_until, wait_until_async};
 
 /// Writes files below `directory`, with the directories that they need.
 pub fn write_files(directory: &Path, files: &[(&str, &str)]) {

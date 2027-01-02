@@ -116,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_size_of_the_cache() {
+    fn the_cache_gives_way_when_memory_is_short() {
         const MB: u64 = 1_000_000;
         let mut config = EngineConfig::new("", vec![TierConfig::default()]);
         config.memory_protection_bytes = 0;

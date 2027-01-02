@@ -5,6 +5,8 @@
 mod clean;
 mod define;
 mod report;
+#[cfg(test)]
+mod tests;
 
 pub use clean::CleanupReport;
 pub use define::{HostError, HostSpec, machine_guid};

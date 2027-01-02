@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What is written here is read back, and hostile bytes are refused without panics.
+use std::fs;
 
-mod common;
-
-use common::*;
 use nd_base::SnFlags;
 use nd_dbengine::Uuid;
 use nd_dbengine::format::extent::{BuildError, DecodedExtent, ExtentError, StoredPage};
 use nd_dbengine::format::files::{create_pair, write_journal_v2};
 use nd_dbengine::format::index::{IndexBuilder, IndexPage};
-use nd_dbengine::format::journal_v1::{self, Transaction};
+use nd_dbengine::format::journal_v1::Transaction;
 use nd_dbengine::format::validate::validate;
 use nd_dbengine::format::{
     Compression, Extent, Extents, FileKind, JournalV2, PageDescriptor, TierDir,
 };
-use nd_dbengine::page::{Page, PageType, Sample};
+use nd_dbengine::page::{Cursor, Page, PageType, Sample};
+use nd_test::Random;
+
+use crate::fixtures::*;
+use crate::support::page_bytes;
 
 fn page(kind: PageType, n: u16) -> Page {
     let mut page = Page::new(kind, n);
@@ -36,7 +37,7 @@ fn stored(uuid: u8, page: &Page) -> StoredPage<'_> {
 }
 
 #[test]
-fn write_and_recover() {
+fn what_is_written_is_recovered_with_each_page_type_and_compression() {
     let temp = tempfile::tempdir().unwrap();
     let dir = TierDir::new(temp.path(), true);
     let pages = [
@@ -101,6 +102,10 @@ fn compression_is_dropped_when_it_does_not_help() {
         assert_eq!(extent.bytes()[4], Compression::None as u8);
         assert_eq!(extent.padded_len(), 4096);
     }
+}
+
+#[test]
+fn an_extent_without_samples_is_not_built() {
     assert_eq!(
         Extent::build(&[], Compression::Zstd).unwrap_err(),
         BuildError::PageCount(0)
@@ -156,7 +161,7 @@ fn an_index_keeps_one_page_per_start_time() {
 }
 
 #[test]
-fn a_journal_v2_with_many_pages() {
+fn an_index_of_many_pages_has_the_size_that_c_gives_it() {
     let temp = tempfile::tempdir().unwrap();
     let dir = TierDir::new(temp.path(), false);
     let mut builder = IndexBuilder::new();
@@ -177,7 +182,7 @@ fn a_journal_v2_with_many_pages() {
         4096 + 20 * 16 + 4 + 50 * 36 + 4 + 1000 * 52 + 50 * 4 + 4 + 4
     );
     write_journal_v2(&dir, 1, &encoded.bytes, &mut || ()).unwrap();
-    let bytes = std::fs::read(dir.file(FileKind::JournalV2, 1)).unwrap();
+    let bytes = fs::read(dir.file(FileKind::JournalV2, 1)).unwrap();
     let journal = JournalV2::parse(bytes, 4096 * 21, true).unwrap();
     assert_eq!(journal.find_pages(&[49; 16], 1015, 1032).len(), 3);
 }
@@ -218,6 +223,11 @@ fn validation_matches_c() {
         (3, 8 + 3 * 4, counted(3, 60), 1, START as i64 + 119, None),
         (5, 8 + 512, counted(u32::MAX, u32::MAX), 1, NOW, None),
         (6, 512, counted(3, 60), 1, 0, None),
+        // shorter than one point
+        (0, 3, end(100), 10, NOW, None),
+        (1, 15, end(100), 10, NOW, None),
+        // where `usize` has 32 bits, this many entries of 4 bytes come round to 4 bytes
+        (3, 8 + 4, counted((1 << 30) + 1, 1), 1, 0, None),
     ];
     for (i, (page_type, page_length, tail, known, now, expected)) in cases.into_iter().enumerate() {
         let descriptor = PageDescriptor {
@@ -233,30 +243,30 @@ fn validation_matches_c() {
     }
 }
 
-/// Damages bytes and repairs the checksum that covers them, so that the parsers look further.
-fn mutations(original: &[u8], from: usize, crc_at: usize, mut check: impl FnMut(&[u8])) {
-    let mut state = 1u64;
+/// Damages bytes and repairs the checksum that covers them, so that the parsers look further. `check` says whether it has
+/// read something all the same, and some of these must be.
+fn mutations(original: &[u8], from: usize, crc_at: usize, mut check: impl FnMut(&[u8]) -> bool) {
+    let mut random = Random::new(1);
+    let mut accepted = 0;
     for _ in 0..3000 {
         let mut bytes = original.to_vec();
         for _ in 0..3 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            let at = from + (state >> 33) as usize % (crc_at - from);
-            bytes[at] = match state % 3 {
+            let at = random.of(from as u64..crc_at as u64) as usize;
+            bytes[at] = match random.of(0..3) {
                 0 => 0xff,
                 1 => 0,
-                _ => (state >> 8) as u8,
+                _ => random.number() as u8,
             };
         }
         let crc = crc32fast::hash(&bytes[from..crc_at]);
         bytes[crc_at..crc_at + 4].copy_from_slice(&crc.to_le_bytes());
-        check(&bytes);
+        accepted += usize::from(check(&bytes));
     }
+    assert!(accepted > 100, "{accepted}");
 }
 
 #[test]
-fn hostile_extents_and_journals() {
+fn a_damaged_extent_is_refused_or_read_without_a_panic() {
     let gorilla = page(PageType::Gorilla32, 1000);
     let counter = page(PageType::Gorilla32Counter, 1000);
     let rollup = page(PageType::ArrayTier1Counter, 100);
@@ -267,14 +277,18 @@ fn hostile_extents_and_journals() {
     .unwrap();
     let end = extent.bytes().len() - 4;
     mutations(extent.bytes(), 0, end, |bytes| {
-        if let Ok(decoded) = DecodedExtent::decode(bytes) {
-            for i in 0..decoded.descriptors().len() {
-                if let Some(page) = decoded.load_page(i, 1, NOW).and_then(|l| l.page) {
-                    let mut cursor = nd_dbengine::page::Cursor::new(&page, 3, 1);
-                    while cursor.next(&page).is_some() {}
-                }
+        let Ok(decoded) = DecodedExtent::decode(bytes) else {
+            return false;
+        };
+        let mut pages = 0;
+        for i in 0..decoded.descriptors().len() {
+            if let Some(page) = decoded.load_page(i, 1, NOW).and_then(|l| l.page) {
+                let mut cursor = Cursor::new(&page, 3, 1);
+                while cursor.next(&page).is_some() {}
+                pages += 1;
             }
         }
+        pages > 0
     });
     let mut flipped = extent.bytes().to_vec();
     flipped[10] ^= 1;
@@ -286,72 +300,72 @@ fn hostile_extents_and_journals() {
         DecodedExtent::decode(&flipped[..40]).unwrap_err(),
         ExtentError::Size(40)
     );
+}
 
+#[test]
+fn a_damaged_journal_is_replayed_without_a_panic() {
     let journal = fixture("gorilla-tier0", FileKind::Journal);
     let record =
         4096 + 15 + usize::from(u16::from_le_bytes(journal[4109..4111].try_into().unwrap()));
     mutations(&journal, 4096, record, |bytes| {
-        journal_v1::replay(
-            bytes.len() as u64,
-            |at, out| {
-                out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
-                Ok(out.len())
-            },
-            |t| {
-                for d in &t.descriptors {
-                    let _ = validate(d, 1, NOW);
-                }
-            },
-        );
+        let (transactions, _) = replay(bytes);
+        for descriptor in transactions.iter().flat_map(|t| &t.descriptors) {
+            let _ = validate(descriptor, 1, NOW);
+        }
+        !transactions.is_empty()
     });
 }
 
 #[test]
-fn hostile_index() {
+fn a_damaged_index_is_refused_or_read_without_a_panic() {
     let original = fixture("gorilla-tier0", FileKind::JournalV2);
     let walk = |bytes: &[u8]| {
-        if let Ok(journal) = JournalV2::parse(bytes, 0, false) {
-            for metric in journal.metrics().take(100) {
-                let _ = journal.find_pages(&metric.uuid, 0, i64::MAX);
-                if let Some(pages) = journal.pages(&metric) {
-                    pages.for_each(drop);
-                }
-            }
-            let _ = (
-                journal.metric_list_is_intact(),
-                journal.samples(),
-                journal.total_samples(),
-            );
-        }
         let _ = JournalV2::parse(bytes, 0, true);
+        let Ok(journal) = JournalV2::parse(bytes, 0, false) else {
+            return false;
+        };
+        for metric in journal.metrics().take(100) {
+            let _ = journal.find_pages(&metric.uuid, 0, i64::MAX);
+            if let Some(pages) = journal.pages(&metric) {
+                pages.for_each(drop);
+            }
+        }
+        let _ = (
+            journal.metric_list_is_intact(),
+            journal.samples(),
+            journal.total_samples(),
+        );
+        true
     };
     // the header, repairing the file trailer
     let trailer = original.len() - 4;
-    let mut state = 7u64;
+    let mut random = Random::new(7);
+    let mut accepted = 0;
     for _ in 0..3000 {
         let mut bytes = original.clone();
         for _ in 0..3 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            let at = 4 + (state >> 33) as usize % 56;
-            bytes[at] = (state >> 8) as u8 >> (state % 8);
+            let at = random.of(4..60) as usize;
+            // small numbers are more often in their bounds
+            bytes[at] = random.number() as u8 >> random.of(0..8);
         }
         let crc = crc32fast::hash(&bytes[..72]);
         bytes[trailer..].copy_from_slice(&crc.to_le_bytes());
-        walk(&bytes);
+        accepted += usize::from(walk(&bytes));
     }
+    assert!(accepted > 0);
     // everything else
+    accepted = 0;
     for at in 0..original.len() {
         let mut bytes = original.clone();
         bytes[at] ^= 0xff;
-        walk(&bytes);
+        accepted += usize::from(walk(&bytes));
     }
+    assert!(accepted > 0);
 }
 
 /// An extent whose checksum holds but whose payload does not uncompress: C logs it and serves no page.
 #[test]
-fn a_payload_that_does_not_uncompress() {
+fn a_payload_that_does_not_uncompress_gives_no_page() {
     let gorilla = page(PageType::Gorilla32, 1000);
     for compression in [Compression::Zstd, Compression::Lz4] {
         let extent = Extent::build(&[stored(1, &gorilla)], compression).unwrap();
@@ -389,8 +403,7 @@ fn a_payload_that_uncompresses_short_is_damaged() {
         page.append(slot, Sample::of(5.0, SnFlags::NOT_ANOMALOUS))
             .unwrap();
     }
-    let mut payload = vec![0; page.disk_len()];
-    page.write_to(&mut payload);
+    let payload = page_bytes(&page);
     assert_eq!(payload.len(), 24);
     let start_time_ut = (NOW as u64 - 10) * 1_000_000;
     let descriptor = PageDescriptor {

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Page codecs. Gorilla vectors were made with C's `gorilla_writer_write` and `gorilla_writer_serialize`
+//! Gorilla vectors were made with C's `gorilla_writer_write` and `gorilla_writer_serialize`
 //! (libnetdata/gorilla/gorilla.cc) compiled on their own, with `next` rewritten to 0 or 1.
 
 use nd_base::{SnFlags, StorageNumber, StoragePoint};
 use nd_dbengine::page::gorilla::{BUFFER_BYTES, Gorilla, Reader};
 use nd_dbengine::page::{AppendError, Cursor, Page, PageType, Sample};
+
+use crate::support::page_bytes;
 
 fn lcg(x: &mut u32) -> u32 {
     *x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -92,10 +94,7 @@ fn gorilla_rejects_what_c_rejects() {
 }
 
 #[test]
-fn a_reader_follows_a_growing_page() {
-    let mut page = Page::new(PageType::Gorilla32, 1024);
-    page.append(0, Sample::of(1.0, SnFlags::NOT_ANOMALOUS))
-        .unwrap();
+fn a_reader_follows_a_growing_chain() {
     let mut gorilla = Gorilla::new();
     gorilla.push(7);
     let mut reader = Reader::new(&gorilla);
@@ -143,8 +142,7 @@ fn pages_survive_the_disk_form() {
         (PageType::Gorilla32, 1024),
     ] {
         let page = filled(kind, n);
-        let mut bytes = vec![0; page.disk_len()];
-        page.write_to(&mut bytes);
+        let bytes = page_bytes(&page);
         let loaded = Page::from_disk(kind, &bytes).unwrap();
         assert_eq!((loaded.used(), loaded.slots()), (n, n));
 
@@ -189,7 +187,7 @@ fn pages_survive_the_disk_form() {
 }
 
 #[test]
-fn page_rules() {
+fn a_page_takes_its_slots_in_order_until_it_is_full() {
     let mut page = Page::new(PageType::Array32, 3);
     assert!(page.is_empty());
     assert_eq!(page.disk_len(), 0);
@@ -208,7 +206,10 @@ fn page_rules() {
     assert!(!page.is_empty());
     page.append(2, Sample::GAP).unwrap();
     assert_eq!(page.append(3, Sample::GAP), Err(AppendError::Full));
+}
 
+#[test]
+fn bytes_that_are_no_page_are_refused() {
     let mut loaded = Page::from_disk(PageType::Array32, &[0; 8]).unwrap();
     assert_eq!(loaded.append(2, Sample::GAP), Err(AppendError::ReadOnly));
     assert!(Page::from_disk(PageType::ArrayTier1, &[0; 15]).is_none());
@@ -222,12 +223,6 @@ const COUNTERS: [PageType; 3] = [
     PageType::ArrayTier1Counter,
     PageType::Gorilla32Counter,
 ];
-
-fn disk(page: &Page) -> Vec<u8> {
-    let mut bytes = vec![0; page.disk_len()];
-    page.write_to(&mut bytes);
-    bytes
-}
 
 /// The scenario and the expected values of C's `page_test.cc` (sjr-health, revision 5e09cda807).
 #[test]
@@ -253,7 +248,7 @@ fn counter_pages_follow_the_counter() {
             page.append(slot as u32, sample).unwrap();
         }
 
-        let bytes = disk(&page);
+        let bytes = page_bytes(&page);
         assert_eq!(bytes[..8], 100f64.to_le_bytes());
         if coarse {
             assert_eq!(bytes.len(), 8 + 4 * 24);
@@ -336,7 +331,7 @@ fn a_damaged_counter_record_ends_the_counter() {
         page.append(slot, Sample::of(1.0, SnFlags::NOT_ANOMALOUS))
             .unwrap();
     }
-    let good = disk(&page);
+    let good = page_bytes(&page);
     let record = 8 + 24;
     for (at, value) in [
         (record + 4, f32::NAN.to_bits()), // the minimum

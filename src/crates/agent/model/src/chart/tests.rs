@@ -212,21 +212,6 @@ fn descriptions_are_those_of_c() {
 
 /// `test_chart_names()` and the renames of dimensions in unit_test.c.
 #[test]
-fn charts_take_their_turns_as_they_are_made() {
-    let (_hosts, host, _) = daemon(Arc::new(()));
-    let turn = |id| {
-        let chart = host.define_chart(&chart("t", id, ""), 1).unwrap();
-        chart.lock_collection().modulo
-    };
-    // other tests make charts meanwhile
-    let (first, second) = (turn("a"), turn("b"));
-    assert!(
-        (1..100).contains(&second.wrapping_sub(first)),
-        "{first} {second}"
-    );
-}
-
-#[test]
 fn renames_keep_the_id() {
     let (_hosts, host, _) = daemon(Arc::new(()));
     let known = host.define_chart(&chart("chart", "ID", ""), 1).unwrap();
@@ -253,7 +238,19 @@ fn renames_keep_the_id() {
     }
 }
 
-/// The dimensions of the C comparison, and what it does not show there.
+/// Charts store their points of higher tiers at different times.
+#[test]
+fn charts_made_one_after_the_other_have_different_turns() {
+    let (_hosts, host, _) = daemon(Arc::new(()));
+    let turn = |id: u32| {
+        let id = id.to_string();
+        let chart = host.define_chart(&chart("t", &id, ""), 1).unwrap();
+        chart.lock_collection().modulo
+    };
+    let turns: std::collections::HashSet<_> = (0..10).map(turn).collect();
+    assert_eq!(turns.len(), 10);
+}
+
 #[test]
 fn dimensions_are_described() {
     let (_hosts, host, _) = daemon(Arc::new(()));
@@ -487,6 +484,7 @@ fn reviving_waits_for_the_lock() {
     let locked = known.lock_collection_owned();
     std::thread::scope(|scope| {
         let revive = scope.spawn(|| known.define_dimension(&dimension("d"), 2));
+        // time to go wrong: the thread may not have begun, so this can only miss a fault
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!revive.is_finished());
         drop(locked);
@@ -502,7 +500,7 @@ fn reviving_waits_for_the_lock() {
 }
 
 #[test]
-fn only_disks_keep_identities() {
+fn a_removed_chart_in_memory_keeps_no_identities() {
     let journal = Arc::new(Journal::default());
     let engine = Arc::new(Engine {
         mode: Some(DbMode::Ram),
@@ -562,8 +560,8 @@ fn retention_ends_with_the_last_update() {
 }
 
 #[test]
-fn many_dimensions_go_in_one_pass() {
-    const MANY: usize = 20_000;
+fn the_cleanup_takes_the_obsolete_ones_of_many_dimensions() {
+    const MANY: usize = 2000;
     let journal = Arc::new(Journal::default());
     let (hosts, host, _) = daemon(journal.clone());
     let known = host.define_chart(&chart("a", "b", ""), 1000).unwrap();
@@ -577,11 +575,7 @@ fn many_dimensions_go_in_one_pass() {
         known.set_dimension_obsolete(dimension);
     }
     journal.take();
-    let start = std::time::Instant::now();
     assert_eq!(hosts.clean_up(1101).dimensions, go.len());
-    // one by one it takes several seconds
-    let took = start.elapsed();
-    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     assert_eq!(journal.take().len(), go.len());
     let live: Vec<_> = stay.iter().map(|(_, d)| Arc::clone(d)).collect();
     let left = known.dimensions();

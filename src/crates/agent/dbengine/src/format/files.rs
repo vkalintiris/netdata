@@ -489,8 +489,27 @@ pub(crate) mod faults {
     static FAULTS: Mutex<Option<HashMap<PathBuf, Fault>>> = Mutex::new(None);
     static CHANGED: Condvar = Condvar::new();
 
-    /// Sets or removes the fault of a tier directory.
-    pub fn set(dir: &Path, fault: Option<Fault>) {
+    /// The disk of a tier directory has a fault until this is dropped, so that a test that fails does not wait for it.
+    pub struct Broken(PathBuf);
+
+    impl Broken {
+        pub fn new(dir: &Path, fault: Fault) -> Self {
+            set(dir, Some(fault));
+            Self(dir.to_owned())
+        }
+
+        pub fn change(&self, fault: Fault) {
+            set(&self.0, Some(fault));
+        }
+    }
+
+    impl Drop for Broken {
+        fn drop(&mut self) {
+            set(&self.0, None);
+        }
+    }
+
+    fn set(dir: &Path, fault: Option<Fault>) {
         let dir = fs::canonicalize(dir).unwrap();
         let mut faults = nd_base::lock(&FAULTS);
         let map = faults.get_or_insert_default();
@@ -561,6 +580,7 @@ pub(crate) mod faults {
 
 #[cfg(test)]
 mod tests {
+    use super::faults::{Broken, Fault};
     use super::*;
 
     #[test]
@@ -568,9 +588,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = TierDir::new(temp.path(), false);
         fs::write(dir.file(FileKind::JournalV2, 1), "the one before").unwrap();
-        faults::set(temp.path(), Some(faults::Fault::Write(faults::DISK_FULL)));
+        let _full = Broken::new(temp.path(), Fault::Write(faults::DISK_FULL));
         let error = write_journal_v2(&dir, 1, &[0; 8192], &mut || ()).unwrap_err();
-        faults::set(temp.path(), None);
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);
         let left = fs::read_dir(temp.path()).unwrap().count();
         assert_eq!(left, 1);

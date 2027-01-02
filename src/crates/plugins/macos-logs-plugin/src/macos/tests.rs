@@ -284,8 +284,7 @@ fn readings_that_end_early_leave_no_thread() {
             );
         }
     }
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(threads() < 16, "{} threads", threads());
+    nd_test::wait_until("the end of the threads", || threads() < 16);
 }
 
 #[test]

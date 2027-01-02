@@ -103,6 +103,24 @@ pub struct Sample {
     pub flags: SnFlags,
 }
 
+impl Sample {
+    /// One collected value, for tier 0. NAN is a gap.
+    #[inline]
+    pub fn single(end: Seconds, value: f64, flags: SnFlags) -> Self {
+        Self {
+            end_time: Microseconds::try_from(end)
+                .unwrap_or(0)
+                .saturating_mul(1_000_000),
+            sum: value,
+            min: value,
+            max: value,
+            count: 1,
+            anomaly_count: 0,
+            flags,
+        }
+    }
+}
+
 /// An engine without pages forgets all samples of the metric on [`flush`](Self::flush), on
 /// [`set_update_every`](Self::set_update_every), and when [`Metric::collect`] gets another interval than before.
 pub trait Collector: Send {

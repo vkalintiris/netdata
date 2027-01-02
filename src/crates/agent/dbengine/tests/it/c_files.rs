@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reading files the C daemon wrote. The expected values are what its `/api/v1/data` answered.
+//! The expected values are what `/api/v1/data` of the C daemon answered.
 
-mod common;
+use std::collections::HashMap;
+use std::fs;
 
-use common::*;
 use nd_base::{SnFlags, StorageNumber};
+use nd_dbengine::Engine;
 use nd_dbengine::format::extent::DecodedExtent;
-use nd_dbengine::format::journal_v1::{self, Transaction};
-use nd_dbengine::format::{Compression, Extents, FileKind, JournalV2};
+use nd_dbengine::format::{Compression, Extents, FileKind, JournalV2, TierDir};
 use nd_dbengine::page::{Cursor, Page, PageType, Sample};
+use nd_storage::Priority;
+
+use crate::fixtures::*;
+use crate::support::{config, page_bytes, quota, rate};
 
 fn packed(value: f64) -> f64 {
     StorageNumber::pack(value, SnFlags::NOT_ANOMALOUS).unpack()
 }
 
 #[test]
-fn journal_v2_of_c() {
+fn the_index_that_c_wrote_finds_its_pages() {
     let v1 = fixture("gorilla-tier0", FileKind::Journal);
     let journal = JournalV2::parse(
         fixture("gorilla-tier0", FileKind::JournalV2),
@@ -48,7 +52,7 @@ fn journal_v2_of_c() {
 }
 
 #[test]
-fn gorilla_extent_of_c() {
+fn an_extent_that_c_wrote_has_its_samples() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", true)]);
     let journal =
         JournalV2::parse(fixture("gorilla-tier0", FileKind::JournalV2), 0, false).unwrap();
@@ -87,22 +91,29 @@ fn gorilla_extent_of_c() {
     assert!(cursor.next(&page).is_none());
 }
 
-/// Every page of a fixture, checked against the plugin's formulas.
+/// What the plugin gave to the first seven dimensions at `i`. The eighth is a counter.
+fn collected(dimension: usize, i: i64) -> Option<f64> {
+    Some(match dimension {
+        0 => i as f64,
+        1 => -(37 * i % 4096) as f64,
+        2 => (7919 * i % 100_003) as f64 / 1000.0,
+        3 => (104_729 * i % 999_983) as f64 * 1e6,
+        4 if i % 7 == 0 => return None,
+        4 => i as f64,
+        5 => 0.0,
+        _ => 12345.0,
+    })
+}
+
+/// The pages of a fixture, checked against the formulas of the plugin.
 fn check_tier0(name: &str, kind: PageType) {
     let data = fixture(name, FileKind::Datafile);
     let journal = fixture(name, FileKind::Journal);
-    let mut transactions = Vec::new();
-    let replayed = journal_v1::replay(
-        journal.len() as u64,
-        |at, out| {
-            out.copy_from_slice(&journal[at as usize..at as usize + out.len()]);
-            Ok(out.len())
-        },
-        |t| transactions.push(t),
-    );
+    let (transactions, replayed) = replay(&journal);
     assert!(replayed.damage.is_empty());
-    assert_eq!(transactions.len(), 1);
-    let t: &Transaction = &transactions[0];
+    let [t] = &transactions[..] else {
+        panic!("one extent")
+    };
     assert_eq!(
         t.encode(),
         journal[4096..8192],
@@ -112,44 +123,35 @@ fn check_tier0(name: &str, kind: PageType) {
     let offset = t.extent_offset as usize;
     let extent = DecodedExtent::decode(&data[offset..offset + t.extent_size as usize]).unwrap();
     assert_eq!(extent.descriptors(), t.descriptors);
-    let mut pages_checked = 0;
-    for (index, descriptor) in extent.descriptors().iter().enumerate() {
+    assert_eq!(extent.descriptors().len(), 8);
+    let page = |index| {
         let loaded = extent.load_page(index, 1, NOW).unwrap();
-        let page = loaded.page.unwrap();
+        (loaded.valid.unwrap().start_time_s, loaded.page.unwrap())
+    };
+    // the first dimension is `i` itself
+    let (start, plain) = page(0);
+    let first = Cursor::new(&plain, 0, 1).next(&plain).unwrap().sum as i64;
+    for dimension in 0..7 {
+        let (time, page) = page(dimension);
         assert_eq!(page.kind(), kind);
-        // gappy, the fifth dimension of the chart
-        if index != 4 {
-            continue;
-        }
         let mut cursor = Cursor::new(&page, 0, 1);
-        let first_i = if loaded.valid.unwrap().start_time_s == FIRST {
-            2
-        } else {
-            let i = cursor.next(&page).unwrap().sum as u32;
-            cursor = Cursor::new(&page, 0, 1);
-            i
-        };
-        for i in first_i..first_i + u32::from(page.used()) {
-            let point = cursor.next(&page).unwrap();
-            if i % 7 == 0 {
-                assert!(point.sum.is_nan(), "{descriptor:?} {i}");
-            } else {
-                assert_eq!(point.sum, packed(f64::from(i)));
-            }
+        for i in (first + time - start..).take(page.used().into()) {
+            let sum = cursor.next(&page).unwrap().sum;
+            let found = (!sum.is_nan()).then_some(sum);
+            let expected = collected(dimension, i).map(packed);
+            assert_eq!(found, expected, "{name}, dimension {dimension}, {i}");
         }
-        pages_checked += 1;
     }
-    assert_eq!(pages_checked, 1);
 }
 
 #[test]
-fn values_and_journal_blocks_of_c() {
+fn every_sample_and_journal_block_that_c_wrote_is_read() {
     check_tier0("gorilla-tier0", PageType::Gorilla32);
     check_tier0("raw-tier0", PageType::Array32);
 }
 
 #[test]
-fn tier1_points_of_c() {
+fn points_of_tier_1_have_sum_minimum_maximum_and_count() {
     let (_temp, dir) = tier(&[(1, "tier1", true)]);
     let journal = JournalV2::parse(fixture("tier1", FileKind::JournalV2), 0, true).unwrap();
     let at = journal.find_pages(&plain(), 0, i64::MAX)[0];
@@ -188,9 +190,9 @@ fn tier1_points_of_c() {
 /// it, `gap` for a slot without a value and `reset` where it restarted. A program made of C's `pgd_decode_number`,
 /// `pgd_decode_tier1`, `storage_counter_fold` and `gorilla.cc` (revision 5e09cda807) printed it from the datafile.
 fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
-    let read = |file: &str| std::fs::read_to_string(fixture_dir(name).join(file)).unwrap();
+    let read = |file: &str| fs::read_to_string(fixture_dir(name).join(file)).unwrap();
     let csv = read("served.csv");
-    let counters: std::collections::HashMap<i64, Vec<String>> = read("counters.csv")
+    let counters: HashMap<i64, Vec<String>> = read("counters.csv")
         .lines()
         .skip(1)
         .map(|line| {
@@ -199,7 +201,7 @@ fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
             (time, fields.map(str::to_owned).collect())
         })
         .collect();
-    let served: std::collections::HashMap<i64, Vec<Option<f64>>> = csv
+    let served: HashMap<i64, Vec<Option<f64>>> = csv
         .lines()
         .skip(1)
         .map(|line| {
@@ -210,16 +212,7 @@ fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
         .collect();
 
     let data = fixture(name, FileKind::Datafile);
-    let mut transactions = Vec::new();
-    let journal = fixture(name, FileKind::Journal);
-    journal_v1::replay(
-        journal.len() as u64,
-        |at, out| {
-            out.copy_from_slice(&journal[at as usize..at as usize + out.len()]);
-            Ok(out.len())
-        },
-        |t| transactions.push(t),
-    );
+    let (transactions, _) = replay(&fixture(name, FileKind::Journal));
     let [t] = &transactions[..] else {
         panic!("one extent")
     };
@@ -306,20 +299,70 @@ fn check_counters(name: &str, kind: PageType, update_every_s: u32) {
         if !page.kind().is_gorilla() {
             let anchor = page.counter_anchor();
             assert!(anchor.is_none_or(|a| a == 0.0));
-            let bytes = |page: &Page| {
-                let mut bytes = vec![0; page.disk_len()];
-                page.write_to(&mut bytes);
-                bytes
-            };
-            assert_eq!(bytes(&again), bytes(&page));
-            assert_eq!(bytes(&page).len(), descriptor.page_length as usize);
+            assert_eq!(page_bytes(&again), page_bytes(&page));
+            assert_eq!(page_bytes(&page).len(), descriptor.page_length as usize);
         }
     }
 }
 
 #[test]
-fn counter_pages_of_c() {
+fn counters_go_on_as_c_reconstructs_them() {
     check_counters("counter-gorilla-tier0", PageType::Gorilla32, 1);
     check_counters("counter-raw-tier0", PageType::Array32, 1);
     check_counters("counter-tier1", PageType::ArrayTier1, 4);
+}
+
+/// Files that C recorded: the engine reads them, and collection goes on where C has stopped.
+#[test]
+fn files_of_c_are_served_and_continued() {
+    for (fixture, tier_number) in [
+        ("counter-gorilla-tier0", 0),
+        ("counter-raw-tier0", 0),
+        ("counter-tier1", 1),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let name = ["dbengine", "dbengine-tier1"][tier_number];
+        let dir = temp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        copy_fixture(fixture, &dir);
+        // the metrics of the fixture, from its recovery
+        let copy = tempfile::tempdir().unwrap();
+        copy_fixture(fixture, copy.path());
+        let (_, table) = run(&TierDir::new(copy.path(), false), tier_number);
+
+        let engine = Engine::open(config(temp.path(), &[quota(0), quota(0)])).unwrap();
+        let tier = engine.tier(tier_number).unwrap();
+        let mut counters = 0;
+        for (uuid, retention) in &table.0 {
+            let uuid = uuid::Uuid::from_bytes(*uuid);
+            let metric = tier.metric(&uuid).unwrap();
+            assert_eq!(metric.retention().unwrap().first, retention.first_time_s);
+            assert_eq!(metric.retention().unwrap().last, retention.last_time_s);
+            let mut cursor = metric.query(0, i64::MAX, Priority::Normal);
+            let mut last = None;
+            let mut previous = retention.first_time_s - 1;
+            while let Some(point) = cursor.next() {
+                assert!(point.end_time > previous);
+                previous = point.end_time;
+                last = Some(point);
+            }
+            assert_eq!(previous, retention.last_time_s, "{fixture}");
+            let last = last.unwrap();
+            if !last.flags.contains(SnFlags::COUNTER_VALUE_VALID) {
+                continue;
+            }
+            counters += 1;
+            let update_every = metric.update_every();
+            let time = retention.last_time_s + i64::from(update_every);
+            let mut collector = metric.collect(update_every, &tier.group(0));
+            collector.store(rate(time, 1.0));
+            let next = metric.query(time, time, Priority::Normal).next().unwrap();
+            assert_eq!(
+                next.counter,
+                last.counter + f64::from(update_every),
+                "{fixture}"
+            );
+        }
+        assert!(counters > 0, "{fixture}");
+    }
 }

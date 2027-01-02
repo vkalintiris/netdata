@@ -7,7 +7,6 @@ use std::{
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
-        mpsc,
     },
     time::Duration,
 };
@@ -135,13 +134,10 @@ struct Child {
     id: u32,
 }
 
-struct Random(u64);
+struct Random(nd_test::Random);
 impl Random {
     fn below(&mut self, limit: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 20) as usize % limit
+        self.0.of(0..limit as u64) as usize
     }
     fn pick<T: Copy>(&mut self, from: &[T]) -> T {
         from[self.below(from.len())]
@@ -396,7 +392,7 @@ fn run() {
         for seed in 1..=THREADS {
             let world = &world;
             scope.spawn(move || {
-                let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                let mut random = Random(nd_test::Random::new(seed));
                 let mut kept = Kept::default();
                 let mut connection = None;
                 for _ in 0..ROUNDS {
@@ -441,15 +437,5 @@ fn run() {
 
 #[test]
 fn objects_survive_threads() {
-    let (done, wait) = mpsc::channel();
-    let test = std::thread::spawn(move || {
-        run();
-        let _ = done.send(());
-    });
-    // A failure drops the sender, which ends the wait too.
-    let ended = wait.recv_timeout(Duration::from_secs(120));
-    assert_ne!(ended, Err(mpsc::RecvTimeoutError::Timeout), "deadlock");
-    if let Err(failure) = test.join() {
-        std::panic::resume_unwind(failure);
-    }
+    nd_test::in_time("the threads", run);
 }

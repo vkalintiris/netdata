@@ -13,21 +13,13 @@
 mod aging;
 mod cache;
 mod charge;
-#[cfg(test)]
-mod clock_tests;
 mod collect;
 mod error;
-#[cfg(test)]
-mod failures;
 mod file;
 mod guard;
 mod live;
 mod maintenance;
 mod memory;
-#[cfg(test)]
-mod model_random_tests;
-#[cfg(test)]
-mod model_tests;
 mod notifier;
 mod open;
 mod pool;
@@ -35,6 +27,8 @@ mod query;
 mod queue;
 mod series;
 mod sync;
+#[cfg(test)]
+mod tests;
 mod tier;
 mod times;
 mod writer;
@@ -419,12 +413,6 @@ impl Engine {
         &self.missing
     }
 
-    #[cfg(test)]
-    /// The tiers that work, from tier 0 on.
-    pub(crate) fn tier_count(&self) -> usize {
-        self.tiers.len()
-    }
-
     /// Whether the start found samples on disk that it cannot serve. A metric that the engine does not know may then
     /// have samples all the same.
     pub fn hides_history(&self) -> bool {
@@ -508,23 +496,18 @@ impl Engine {
     /// Stores all samples and ends the threads. Collectors that still exist store nothing more; queries still work.
     ///
     /// A disk that refuses the samples gets three attempts. One that does not answer is waited for without end; see
-    /// `shutdown_within`.
+    /// [`shutdown_while_writing`](Self::shutdown_while_writing).
     pub fn shutdown(&self) {
         self.stop(None, None);
     }
 
-    #[cfg(test)]
-    /// As [`shutdown`](Self::shutdown), but it gives up after `limit`, and returns how many pages were not written. A thread
-    /// that is stuck in the disk is left behind; it keeps the lock on the directory until it is free or the process ends.
+    /// As [`shutdown`](Self::shutdown), but it gives up after `limit`, and earlier on a disk that takes nothing for `patience`.
+    /// So `limit` can be all the time there is: only a disk that gets on takes it, when there is much to write. Returns how many
+    /// pages were not written. A thread that is stuck in the disk is left behind; it keeps the lock on the directory until it is
+    /// free or the process ends.
     ///
-    /// While another call stops the engine, or after it has, this one waits for its result, but not longer than `limit`. Then
-    /// it returns how many pages are not written yet.
-    pub(crate) fn shutdown_within(&self, limit: Duration) -> u64 {
-        self.stop(Some(Instant::now() + limit), None)
-    }
-
-    /// As `shutdown_within`, but it gives up earlier on a disk that takes nothing for `patience`. So
-    /// `limit` can be all the time there is: only a disk that gets on takes it, when there is much to write.
+    /// While another call stops the engine, or after it has, this one waits for its result, but not longer. Then it returns how
+    /// many pages are not written yet.
     pub fn shutdown_while_writing(&self, patience: Duration, limit: Duration) -> u64 {
         self.stop(Some(Instant::now() + limit), Some(patience))
     }

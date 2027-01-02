@@ -1,0 +1,20 @@
+[package]
+name = "nd-model-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Hosts, charts, storage and contexts, for the tests of what reads them"
+
+[lints]
+workspace = true
+
+# Few of our crates: the unit tests of those that stand here would meet a second copy of their own types.
+[dependencies]
+nd-base = { workspace = true }
+nd-contexts = { workspace = true }
+nd-memdb = { workspace = true }
+nd-model = { workspace = true }
+nd-storage = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

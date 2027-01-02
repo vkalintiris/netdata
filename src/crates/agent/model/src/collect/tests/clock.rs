@@ -8,7 +8,7 @@ use std::sync::{
 
 use nd_base::{Algorithm, DbMode, Seconds, SnFlags};
 use nd_memdb::{MemTier, MemoryMode};
-use nd_storage::{Priority, Tier};
+use nd_storage::Tier;
 
 use super::{
     START, at, is_gap,
@@ -325,9 +325,8 @@ fn a_ring_in_memory_shows_what_came_after_the_step() {
     let metric = &dimension.metrics[0];
     let has = metric.retention().unwrap();
     assert_eq!(has.last, START - HOUR + 2);
-    let mut points = metric.query(has.first, has.last, Priority::Normal);
-    let found = std::iter::from_fn(|| points.next()).filter(|p| !p.sum.is_nan());
-    assert_eq!(found.count(), 2);
+    let found = nd_model_test::points(&**metric, has.first, has.last);
+    assert_eq!(found.iter().filter(|p| !p.sum.is_nan()).count(), 2);
 }
 
 /// What a ring has from before the new time does not stand in the way of new samples.
@@ -360,8 +359,8 @@ fn a_ring_that_ended_before_the_step_is_kept() {
     let values = |dimension: &Dimension| {
         let metric = &dimension.metrics[0];
         let has = metric.retention().unwrap();
-        let mut points = metric.query(has.first, has.last, Priority::Normal);
-        std::iter::from_fn(|| points.next())
+        nd_model_test::points(&**metric, has.first, has.last)
+            .into_iter()
             .filter(|point| !point.sum.is_nan())
             .map(|point| point.end_time - START)
             .collect::<Vec<_>>()

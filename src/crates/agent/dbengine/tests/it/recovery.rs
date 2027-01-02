@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Startup recovery. Expectations follow `journalfile_load` and `datafile.c`; the same kinds of damage were given to the
+//! Expectations follow `journalfile_load` and `datafile.c`; the same kinds of damage were given to the
 //! C daemon (revision 6b3acfe8ab), which used the same files and wrote the same journals v2, also for a newest
 //! datafile a day old. Where C deletes a file, it must still be here under another name.
-
-mod common;
 
 use std::fs;
 use std::io::ErrorKind;
 
-use common::*;
-use nd_dbengine::format::journal_v1;
 use nd_dbengine::format::journal_v1::Damage;
 use nd_dbengine::format::journal_v2::Rejected;
 use nd_dbengine::format::recovery::{Event, PairError};
 use nd_dbengine::format::{MetricTable, TierDir};
+
+use crate::fixtures::*;
 
 #[test]
 fn an_empty_directory_gets_its_first_pair() {
@@ -36,7 +34,7 @@ fn an_empty_directory_gets_its_first_pair() {
 }
 
 #[test]
-fn a_healthy_directory() {
+fn a_healthy_directory_is_read_as_it_is() {
     let (_temp, dir) = two();
     let (state, table) = run(&dir, 0);
     assert!(state.events.is_empty(), "{:?}", state.events);
@@ -91,7 +89,7 @@ fn a_replayed_journal_is_indexed_as_c_indexes_it() {
 }
 
 #[test]
-fn files_without_a_datafile_and_unknown_files() {
+fn journals_without_a_datafile_are_set_aside_and_unknown_files_stay() {
     let (_temp, dir) = two();
     fs::write(dir.path().join("journalfile-1-0000000009.njf"), []).unwrap();
     fs::write(dir.path().join("journalfile-1-0000000009.njfv2"), []).unwrap();
@@ -142,7 +140,7 @@ fn a_bad_datafile_takes_its_pair_with_it() {
 }
 
 #[test]
-fn the_journal_of_an_indexed_datafile() {
+fn an_indexed_datafile_needs_only_the_length_of_its_journal() {
     // missing or with a bad superblock: the index is enough
     let (_temp, dir) = two();
     fs::remove_file(dir.file(V1, 1)).unwrap();
@@ -167,7 +165,7 @@ fn the_journal_of_an_indexed_datafile() {
 }
 
 #[test]
-fn a_datafile_without_a_usable_journal() {
+fn a_datafile_without_index_and_journal_is_set_aside() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     fs::remove_file(dir.file(V1, 1)).unwrap();
     let (state, _) = run(&dir, 0);
@@ -244,9 +242,9 @@ fn page_lists_are_only_checked_on_request() {
     assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
 }
 
+/// The partial block at the end makes the recorded size wrong.
 #[test]
-fn torn_and_damaged_journals() {
-    // a trailing partial block makes the recorded size wrong: replayed and indexed again
+fn a_journal_with_a_torn_end_is_indexed_again() {
     let (_temp, dir) = two();
     edit(&dir, V1, 1, |j| j.extend([7; 100]));
     let (state, _) = run(&dir, 0);
@@ -259,8 +257,10 @@ fn torn_and_damaged_journals() {
         ]
     );
     assert_eq!(fs::read(dir.file(V2, 1)).unwrap(), c_index());
+}
 
-    // a damaged record is skipped, and with nothing left there is no index
+#[test]
+fn a_journal_without_a_good_record_gives_no_index() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     edit(&dir, V1, 1, |j| j[4096 + 40] ^= 1);
     let (state, _) = run(&dir, 0);
@@ -347,21 +347,8 @@ fn pages_ahead_of_the_clock_are_indexed_like_the_others() {
 fn rejected_pages_are_reported_and_do_not_keep_the_file_from_being_indexed() {
     let (_temp, dir) = tier(&[(1, "gorilla-tier0", false), (2, "raw-tier0", false)]);
     edit(&dir, V1, 1, |bytes| {
-        let mut transactions = Vec::new();
-        journal_v1::replay(
-            bytes.len() as u64,
-            |position, buffer| {
-                let rest = &bytes[position as usize..];
-                let read = rest.len().min(buffer.len());
-                buffer[..read].copy_from_slice(&rest[..read]);
-                Ok(read)
-            },
-            |transaction| transactions.push(transaction),
-        );
-        {
-            let descriptor = &mut transactions[0].descriptors[0];
-            descriptor.page_type = 99;
-        }
+        let (mut transactions, _) = replay(bytes);
+        transactions[0].descriptors[0].page_type = 99;
         bytes.truncate(4096);
         transactions.iter().for_each(|t| bytes.extend(t.encode()));
     });

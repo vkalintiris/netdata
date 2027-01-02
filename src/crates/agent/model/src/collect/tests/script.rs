@@ -14,8 +14,7 @@
 //! Three cases end early, before an update that C takes though the clock stepped back: see [`Timing::After`].
 //!
 //! In the file, the lines after an input line are its results: `=` a stored sample, `F` a flush, `U` a new interval, `S` the
-//! state of the chart and `D` that of a dimension. Doubles are bits in hexadecimal. `ND_COLLECT_CASES` names another file.
-//! `ND_COLLECT_TIER0` compares only tier 0, for results of older revisions.
+//! state of the chart and `D` that of a dimension. Doubles are bits in hexadecimal.
 
 use std::{collections::VecDeque, sync::Arc};
 
@@ -44,6 +43,9 @@ impl Hooks for Predictor {
 fn number<T: std::str::FromStr>(text: &str) -> T {
     text.parse()
         .unwrap_or_else(|_| panic!("not a number: {text}"))
+}
+fn is<T: std::str::FromStr + PartialEq>(ours: T, text: &str) -> bool {
+    ours == number::<T>(text)
 }
 fn double(text: &str) -> f64 {
     match text.strip_prefix('x') {
@@ -248,7 +250,7 @@ impl Run {
     fn check(&self, words: &[&str], events: &mut VecDeque<(usize, usize, Event)>) -> Option<bool> {
         let mut event = || {
             let (dimension, tier, event) = events.pop_front()?;
-            (dimension == number(words[1]) && tier == number(words[2])).then_some(event)
+            (is(dimension, words[1]) && is(tier, words[2])).then_some(event)
         };
         Some(match words[0] {
             "=" => {
@@ -264,27 +266,22 @@ impl Run {
                 else {
                     return None;
                 };
-                end_time == number(words[3])
+                is(end_time, words[3])
                     && same(sum, bits(words[4]))
                     && same(min, bits(words[5]))
                     && same(max, bits(words[6]))
-                    && count == number(words[7])
-                    && anomaly_count == number(words[8])
-                    && if std::env::var_os("ND_COLLECT_TIER0").is_some() {
-                        // that revision had no counter pages
-                        ours.0 & SnFlags::USER.0 == flags(words[9]).0 & SnFlags::USER.0
-                    } else {
-                        ours == flags(words[9])
-                    }
+                    && is(count, words[7])
+                    && is(anomaly_count, words[8])
+                    && ours == flags(words[9])
             }
             "F" => event()? == Event::Flushed,
             "U" => event()? == Event::UpdateEvery(number(words[3])),
             "S" => {
                 let collection = self.world.chart.lock_collection();
-                collection.last_collected == number(words[1])
-                    && collection.last_updated == number(words[2])
-                    && collection.counter_done == number(words[3])
-                    && collection.current_entry == number(words[4])
+                is(collection.last_collected, words[1])
+                    && is(collection.last_updated, words[2])
+                    && is(collection.counter_done, words[3])
+                    && is(collection.current_entry, words[4])
                     && self.world.chart.last_updated()
                         == (collection.last_updated / 1_000_000) as i64
             }
@@ -297,7 +294,7 @@ impl Run {
                 } else {
                     state.last_stored
                 };
-                same(shown, bits(words[2])) && state.counter == number(words[3])
+                same(shown, bits(words[2])) && is(state.counter, words[3])
             }
         })
     }
@@ -305,12 +302,7 @@ impl Run {
 
 #[test]
 fn stores_what_c_stores() {
-    let file = std::env::var("ND_COLLECT_CASES").ok();
-    let text = match &file {
-        Some(name) => std::fs::read_to_string(name).unwrap(),
-        None => include_str!("cases.txt").to_owned(),
-    };
-    let only_first = std::env::var_os("ND_COLLECT_TIER0").is_some();
+    let text = include_str!("cases.txt");
     let mut run: Option<Run> = None;
     let mut events = VecDeque::new();
     let (mut cases, mut stored) = (0, 0);
@@ -326,9 +318,6 @@ fn stores_what_c_stores() {
             continue;
         }
         if is_result {
-            if only_first && matches!(words[0], "=" | "F" | "U") && words[2] != "0" {
-                continue;
-            }
             stored += usize::from(words[0] == "=");
             let next = events.front().copied();
             let run = run.as_ref().unwrap();
@@ -360,9 +349,6 @@ fn stores_what_c_stores() {
         let Some(run) = &mut run else { continue };
         run.input(&words);
         events.extend(std::mem::take(&mut *run.world.log.lock()));
-        if only_first {
-            events.retain(|(_, tier, _)| *tier == 0);
-        }
     }
     println!("{cases} cases, {stored} samples, {} failed", failed.len());
     assert!(failed.is_empty() && events.is_empty() && stored > 0);

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use nd_base::{Algorithm, DbMode, Seconds};
 use nd_memdb::{MemTier, MemoryMode};
-use nd_storage::{Priority, Tier};
+use nd_storage::Tier;
 
 use super::{START, at, sample};
 use crate::{
@@ -14,25 +14,21 @@ use crate::{
     *,
 };
 
-/// What a query returns: the end of each point, and None for a gap.
+/// Without the time where the first point starts, which the retention begins with.
 fn query(dimension: &Dimension) -> Vec<(Seconds, Option<f64>)> {
     let metric = &dimension.metrics[0];
     let Some(has) = metric.retention() else {
         return Vec::new();
     };
-    // that is where the first point starts, not a point
     let first = has.first + Seconds::from(metric.update_every());
-    let mut points = metric.query(first, has.last, Priority::Normal);
-    std::iter::from_fn(|| points.next())
-        .map(|point| (point.end_time, (!point.sum.is_nan()).then_some(point.sum)))
-        .collect()
+    nd_model_test::values(&**metric, first, has.last)
 }
 fn has_points(dimension: &Dimension, wanted: &[(Seconds, Option<f64>)]) {
     assert_eq!(query(dimension), wanted);
 }
 
 #[test]
-fn what_is_sent_is_what_is_read() {
+fn a_chart_serves_what_it_was_sent_until_it_is_removed() {
     let hosts = Hosts::new(settings(), Arc::new(()));
     let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 100, 1));
     let host = hosts

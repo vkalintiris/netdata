@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use nd_base::{Seconds, StoragePoint};
 use nd_storage::Priority;
 
-use super::clock_tests::Random;
-use super::model_tests::{GROUPINGS, START, Source, World};
+use super::{GROUPINGS, START, Source, World};
+use crate::engine::tests::Random;
 
 /// How far a clock can be ahead: about the minute that charts wait for it, and far beyond.
 const AHEAD: [Seconds; 7] = [0, 30, 50, 61, 100, 700, 3700];
@@ -125,7 +125,7 @@ struct Run {
 
 impl Run {
     fn new(seed: u64) -> Self {
-        let mut random = Random(seed);
+        let mut random = Random::new(seed);
         let every = random.one_of(&[1, 1, 10]);
         let is_own = random.within(0, 2) == 0;
         let world = World::new(every as u32);

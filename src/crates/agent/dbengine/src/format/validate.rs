@@ -140,34 +140,3 @@ pub fn validate(
         entries,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn descriptor(page_type: PageType, page_length: u32, tail: u64) -> PageDescriptor {
-        PageDescriptor {
-            page_type: page_type as u8,
-            uuid: [1; 16],
-            page_length,
-            start_time_ut: 100 * USEC_PER_SEC,
-            tail,
-        }
-    }
-
-    #[test]
-    fn a_page_shorter_than_one_point_is_not_used() {
-        for (kind, length) in [(PageType::Array32, 3), (PageType::ArrayTier1, 15)] {
-            let short = descriptor(kind, length, 200 * USEC_PER_SEC);
-            assert_eq!(validate(&short, 10, 1000), None, "{kind:?}");
-        }
-    }
-
-    /// Where `usize` has 32 bits, this many entries of 4 bytes come round to 4 bytes.
-    #[test]
-    fn a_count_that_does_not_fit_the_length_is_not_used() {
-        let tail = PageDescriptor::counted_tail((1 << 30) + 1, 1);
-        let counter = descriptor(PageType::Array32Counter, 8 + 4, tail);
-        assert_eq!(validate(&counter, 1, 0), None);
-    }
-}

@@ -25,3 +25,5 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Charts of the daemon on this engine while a clock is set back. The model decides whether they start again, and the engine
-//! follows it in all tiers. This is here because the clock of the engine can be set only in this crate.
+//! follows it in all tiers.
+
+mod random;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -11,23 +13,22 @@ use nd_model::{
     Backfill, Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostSpec, HostTier, Hosts,
     Settings,
 };
-use nd_storage::Priority;
-use nd_system_info::SystemInfo;
+use nd_model_test::{LOCAL, host_spec};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use super::{Engine, EngineConfig, TierConfig};
+use crate::engine::{Engine, EngineConfig, TierConfig};
 
 /// A day starts here, so that windows of all tiers do.
-pub const START: Seconds = 20_833 * 86_400;
+const START: Seconds = 20_833 * 86_400;
 /// So many intervals of a chart are in a point of each tier.
-pub const GROUPINGS: [u32; 3] = [1, 60, 240];
+const GROUPINGS: [u32; 3] = [1, 60, 240];
 const BEFORE: f64 = 1.0;
 const AFTER: f64 = 2.0;
 
 /// How the samples come.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Source {
+enum Source {
     /// From a collector here: our clock is ahead, and is set back.
     Own,
     /// From a child whose clock is ahead, and is set back. Ours is right.
@@ -58,26 +59,26 @@ impl Hooks for Known {
 }
 
 /// A daemon with one chart, which can start again with what it stored.
-pub struct World {
-    pub chart: Arc<Chart>,
+struct World {
+    chart: Arc<Chart>,
     /// The second one is not always collected.
-    pub dimensions: [Arc<Dimension>; 2],
+    dimensions: [Arc<Dimension>; 2],
     every: u32,
     host: Arc<Host>,
     _hosts: Arc<Hosts>,
     _engine: Engine,
     /// Our clock.
-    pub clock: Arc<AtomicI64>,
+    clock: Arc<AtomicI64>,
     dir: Arc<TempDir>,
 }
 
 impl World {
-    pub fn new(every: u32) -> Self {
+    fn new(every: u32) -> Self {
         let dir = Arc::new(tempfile::tempdir().unwrap());
         Self::start(every, dir, Arc::new(AtomicI64::new(START)))
     }
 
-    pub fn restart(self) -> Self {
+    fn restart(self) -> Self {
         let (every, dir, clock) = (self.every, self.dir.clone(), self.clock.clone());
         // the engine ends before another one takes its files
         drop(self);
@@ -106,21 +107,9 @@ impl World {
             grouping,
         };
         let spec = HostSpec {
-            machine_guid: "11111111-1111-1111-1111-111111111111",
-            hostname: "here",
-            registry_hostname: "",
-            os: "linux",
-            timezone: "UTC",
-            abbreviated_timezone: "UTC",
-            utc_offset: 0,
-            program_name: "netdata",
-            program_version: "v2",
-            update_every: 1,
-            ephemeral: false,
-            system: Arc::new(SystemInfo::default()),
             mode: DbMode::DbEngine,
-            history: 3600,
             tiers: (0..).zip(GROUPINGS).map(tier).collect(),
+            ..host_spec(LOCAL, "here")
         };
         let host = hosts.define_localhost(&spec, clock.load(Relaxed)).unwrap();
         let (chart, dimensions) = define(&host, every, clock.load(Relaxed));
@@ -137,7 +126,7 @@ impl World {
     }
 
     /// The chart is removed and comes again, with the same identity.
-    pub fn define_again(&mut self) {
+    fn define_again(&mut self) {
         self.chart.remove();
         let now = self.clock.load(Relaxed);
         (self.chart, self.dimensions) = define(&self.host, self.every, now);
@@ -145,7 +134,7 @@ impl World {
 
     /// Collects a value at `time`, by the clock of whoever collects. `ours` is our clock.
     /// False when an own chart waits for the clock.
-    pub fn collect(
+    fn collect(
         &self,
         source: Source,
         ours: Seconds,
@@ -196,7 +185,7 @@ impl World {
     }
 
     /// The points that end from `first` to `last`, without gaps.
-    pub fn points(
+    fn points(
         &self,
         dimension: usize,
         tier: usize,
@@ -204,8 +193,8 @@ impl World {
         last: Seconds,
     ) -> Vec<StoragePoint> {
         let metric = &self.dimensions[dimension].metrics[tier];
-        let mut cursor = metric.query(first, last, Priority::Normal);
-        std::iter::from_fn(|| cursor.next())
+        nd_model_test::points(&**metric, first, last)
+            .into_iter()
             .filter(|point| !point.sum.is_nan() && (first..=last).contains(&point.end_time))
             .collect()
     }
@@ -314,7 +303,7 @@ fn check(source: Source, every: u32, back: Seconds, phase: Seconds) {
 }
 
 #[test]
-fn a_clock_that_is_set_back() {
+fn a_clock_that_is_set_back_hides_no_sample_and_spoils_one_point_of_a_tier() {
     for every in [1, 10, 60] {
         for source in [Source::Own, Source::Points, Source::History] {
             for back in [30, 60, 61, 62, 65, 90, 300, 3600] {

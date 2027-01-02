@@ -183,7 +183,7 @@ mod tests {
         pool.submit(Priority::Normal, move || {
             let _ = sender.send(1);
         });
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(20)), Ok(1));
+        assert_eq!(receiver.recv_timeout(nd_test::LIMIT), Ok(1));
     }
 
     #[test]
@@ -196,15 +196,12 @@ mod tests {
             },
         };
         let pool = Pool::new("TEST", 1, Some(rest)).unwrap();
+        // time for a rest that must not be: a slow machine can only miss it
         thread::sleep(Duration::from_millis(100));
         assert_eq!(RESTS.load(Relaxed), 0);
         for round in 1..3 {
             pool.submit(Priority::Normal, || ());
-            let start = Instant::now();
-            while RESTS.load(Relaxed) < round {
-                assert!(start.elapsed() < Duration::from_secs(20));
-                thread::sleep(Duration::from_millis(5));
-            }
+            nd_test::wait_until("the thread rests", || RESTS.load(Relaxed) >= round);
             thread::sleep(Duration::from_millis(100));
             assert_eq!(RESTS.load(Relaxed), round);
         }
