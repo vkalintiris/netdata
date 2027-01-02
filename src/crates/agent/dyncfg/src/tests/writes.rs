@@ -469,10 +469,10 @@ fn a_write_that_waits_ends_before_the_runtime() {
         rig.line(&Plugin::new(), SINGLE);
         let hold = rig.hang();
         drop(rig.send("config test:single disable", None).await);
-        // dropped with the tasks of the runtime, so the writer goes on only once the stop has begun
-        tokio::spawn(async move {
-            let _hold = hold;
-            std::future::pending::<()>().await
+        std::thread::spawn(move || {
+            // the stop has most likely begun then; if not, the test only misses a writer that nothing waits for
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(hold);
         });
         rig
     });

@@ -23,6 +23,12 @@ async fn start(s: &Setup, request: Request<'static>) -> tokio::task::JoinHandle<
     task
 }
 
+/// Without a deadline of its own the call would hang; the paused clock is at this limit at once.
+async fn ends<T>(call: impl Future<Output = T>) -> T {
+    let ended = tokio::time::timeout(nd_test::LIMIT, call).await;
+    ended.expect("the call has no deadline")
+}
+
 #[tokio::test(start_paused = true)]
 async fn result_of_the_plugin() {
     let s = setup();
@@ -86,7 +92,7 @@ async fn times_out_after_the_deadline_and_a_second() {
     let s = setup();
     let begin = Instant::now();
     let task = start(&s, request("slow", 1)).await;
-    let reply = task.await.unwrap();
+    let reply = ends(task).await.unwrap();
     assert_eq!(reply.status, 504);
     error(&reply);
     assert_eq!(begin.elapsed(), Duration::from_secs(3));
@@ -104,7 +110,7 @@ async fn the_timeout_of_the_request_wins() {
         timeout_s: 7,
         ..request("slow", 1)
     };
-    let reply = s.functions.call(&s.host, request, &()).await;
+    let reply = ends(s.functions.call(&s.host, request, &())).await;
     assert_eq!((reply.status, begin.elapsed().as_secs()), (504, 8));
     assert!(s.wire.take()[0].starts_with(&format!("FUNCTION {TX} 7 ")));
 }
@@ -118,7 +124,7 @@ async fn asking_for_progress_extends_the_deadline() {
     sleep(Duration::from_secs(1)).await;
     assert!(s.functions.request_progress(Uuid::from_u128(1)));
     assert_eq!(s.wire.take()[1], format!("FUNCTION_PROGRESS {TX}\n"));
-    assert_eq!(task.await.unwrap().status, 504);
+    assert_eq!(ends(task).await.unwrap().status, 504);
     // 1 + 10 seconds, and the grace second
     assert_eq!(begin.elapsed(), Duration::from_secs(12));
     assert!(!s.functions.request_progress(Uuid::from_u128(1)));
@@ -370,7 +376,7 @@ async fn the_longest_call_fits_a_protocol_line() {
             source: &source,
             ..request("slow", 1)
         };
-        s.functions.call(&s.host, request, &()).await;
+        ends(s.functions.call(&s.host, request, &())).await;
     }
     let lines = s.wire.0.lock().unwrap();
     let longest = lines.iter().map(String::len).max().unwrap();

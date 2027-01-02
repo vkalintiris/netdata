@@ -535,7 +535,8 @@ async fn a_client_that_does_not_read_gives_way() {
     // as long as nobody needs the memory it stays
     assert!(memory.used() > 140_000 && !served.is_finished());
     assert!(memory.share(&"b".into()).grow(100_000));
-    served.await.unwrap();
+    let served = tokio::time::timeout(nd_test::LIMIT, served).await;
+    served.expect("the client has to give way").unwrap();
     assert_eq!(memory.used(), 0);
     drop(client);
 }

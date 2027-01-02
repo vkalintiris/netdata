@@ -460,7 +460,7 @@ fn every_request_has_to_arrive_in_time() {
     let server = start_with(Limits::default(), |config| {
         config.first_request_timeout = Duration::from_millis(500);
     });
-    let mut stream = TcpStream::connect(server.address).unwrap();
+    let mut stream = connect(server.address);
     let mut buf = [0; 4096];
     // to be idle for longer is allowed
     for _ in 0..2 {
