@@ -6,6 +6,7 @@ mod cursor_direction;
 mod disk_full_tests;
 #[doc(hidden)]
 pub use cursor_direction::CursorAnchor;
+#[expect(clippy::module_inception, reason = "public path of the crate")]
 pub mod file;
 mod file_iterators;
 mod file_mut;

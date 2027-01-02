@@ -344,7 +344,6 @@ fn indexed_snapshot_survives_concurrent_append_and_array_growth() {
                     reader: ReaderOptions::snapshot().with_window_size(4096),
                     capture_fields: vec![b"MESSAGE".to_vec()],
                     capture_values: vec![(b"SCHEMA".to_vec(), b"1".to_vec())],
-                    ..Default::default()
                 },
                 &control,
             )

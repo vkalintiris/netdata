@@ -406,13 +406,9 @@ fn timeline_grid_before_file_yields_leading_zero_buckets() {
         .unwrap();
     assert_eq!(timeline.buckets.len(), 10);
     // Leading buckets all zero.
-    for i in 0..4 {
-        assert_eq!(
-            timeline.buckets[i].counts,
-            vec![0, 0],
-            "bucket {i} should be empty"
-        );
-        assert_eq!(timeline.buckets[i].unset, 0);
+    for (i, bucket) in timeline.buckets.iter().take(4).enumerate() {
+        assert_eq!(bucket.counts, vec![0, 0], "bucket {i} should be empty");
+        assert_eq!(bucket.unset, 0);
     }
     // Each subsequent bucket holds one log; FST order puts "error"
     // first, so info = [0, 1] and error = [1, 0] per bucket.

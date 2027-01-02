@@ -23,16 +23,13 @@ pub(super) fn source_basename(source: &Source) -> String {
     }
 }
 
-fn create_strict_systemd_active_file(
-    path: &PathBuf,
-    source_name: &str,
-) -> Option<repository::File> {
+fn create_strict_systemd_active_file(path: &Path, source_name: &str) -> Option<repository::File> {
     repository::File::from_path(&path.join(format!("{source_name}.journal")))
 }
 
 // Helper function to create a File with archived status
 fn create_chain_file(
-    path: &PathBuf,
+    path: &Path,
     source_name: &str,
     seqnum_id: Uuid,
     head_seqnum: u64,

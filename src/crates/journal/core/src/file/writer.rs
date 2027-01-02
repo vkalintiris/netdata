@@ -242,7 +242,7 @@ impl FieldCache {
             return;
         }
 
-        if self.entries.len() >= FIELD_CACHE_MAX_ENTRIES && self.entries.get(payload).is_none() {
+        if self.entries.len() >= FIELD_CACHE_MAX_ENTRIES && !self.entries.contains_key(payload) {
             self.entries.clear();
         }
 

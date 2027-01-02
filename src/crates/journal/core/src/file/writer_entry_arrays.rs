@@ -537,6 +537,10 @@ impl JournalWriter {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot path: the values come from the data object that the caller has open"
+    )]
     pub(super) fn append_data_entry_array_link(
         &mut self,
         journal_file: &mut JournalFile<MmapMut>,

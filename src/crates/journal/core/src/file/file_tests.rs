@@ -792,7 +792,7 @@ fn compact_writer_reader_and_stock_journalctl() {
     assert_stock_journalctl_compact_read_and_verify(&path);
 }
 
-fn create_compact_test_journal(path: &PathBuf) -> JournalFile<MmapMut> {
+fn create_compact_test_journal(path: &Path) -> JournalFile<MmapMut> {
     let repo_file =
         crate::repository::File::from_path(path).expect("test journal path should parse");
 
@@ -1334,7 +1334,8 @@ fn reader_open_refuses_unknown_state_and_short_sealed_header() {
 #[test]
 fn writable_open_refuses_unknown_state_and_short_sealed_header() {
     type Patch = fn(&Path);
-    let cases: [(&str, Patch, fn(&JournalError) -> bool); 2] = [
+    type Expected = fn(&JournalError) -> bool;
+    let cases: [(&str, Patch, Expected); 2] = [
         (
             "state-3",
             |path| patch_header(path, 16, &[3]),

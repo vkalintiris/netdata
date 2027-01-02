@@ -19,6 +19,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// POSIX: Handle one client session in its own thread.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the state that one session thread takes over from the server"
+)]
 pub(super) fn handle_session_threaded(
     session: &mut UdsSession,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))] mut shm: Option<ShmContext>,

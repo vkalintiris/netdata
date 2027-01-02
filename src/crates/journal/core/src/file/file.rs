@@ -49,8 +49,7 @@ fn normalize_journal_max_file_size(max_file_size: Option<u64>) -> u64 {
         Some(0) | None => DEFAULT_MAX_FILE_SIZE,
         Some(size) => align_to(size, PAGE_SIZE),
     };
-    size.min(JOURNAL_COMPACT_SIZE_MAX)
-        .max(JOURNAL_FILE_SIZE_MIN)
+    size.clamp(JOURNAL_FILE_SIZE_MIN, JOURNAL_COMPACT_SIZE_MAX)
 }
 
 fn data_hash_buckets_for_max_file_size(max_file_size: u64) -> usize {

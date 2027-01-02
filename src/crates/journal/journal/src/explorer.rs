@@ -1717,6 +1717,10 @@ impl FileReader {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "per-row path: the arguments are separate borrows of the scan state"
+    )]
     fn apply_combined_scanned_row(
         &mut self,
         query: &ExplorerQuery,
@@ -1808,7 +1812,6 @@ impl FileReader {
             }
             let scanned = MainScannedRow {
                 row_id,
-                commit_realtime: frame.commit_realtime,
                 effective_realtime,
                 page_time,
                 scan,
@@ -1895,7 +1898,6 @@ impl FileReader {
             }
             let scanned = MainScannedRow {
                 row_id,
-                commit_realtime: frame.commit_realtime,
                 effective_realtime,
                 page_time,
                 scan,
@@ -2107,7 +2109,6 @@ struct CombinedScanMode {
 
 struct MainScannedRow<'a> {
     row_id: u64,
-    commit_realtime: u64,
     effective_realtime: u64,
     /// Time that orders the row in the result; see [`RowClock`].
     page_time: u64,
@@ -2375,6 +2376,10 @@ fn indexed_count_facet_entries(
     Ok(count)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "per-entry path: the arguments are separate borrows of the scan state"
+)]
 fn indexed_count_histogram_entries(
     file: &JournalFile<Mmap>,
     cursor: Option<InlinedCursor>,
@@ -2668,6 +2673,10 @@ fn structured_payload_class(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "per-field path: the arguments are separate borrows of the scan state"
+)]
 fn classify_data_for_accumulator(
     file: &JournalFile<Mmap>,
     row: &mut CurrentRowView,

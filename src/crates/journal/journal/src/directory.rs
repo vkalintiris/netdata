@@ -243,6 +243,10 @@ impl DirectoryReader {
         self.reset_candidates();
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "public API: a cursor step, not an iterator"
+    )]
     pub fn next(&mut self) -> Result<bool> {
         self.step_merged(Direction::Forward)
     }

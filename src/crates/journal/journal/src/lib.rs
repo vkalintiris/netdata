@@ -728,6 +728,10 @@ impl FileReader {
         Ok(())
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "public API: a cursor step, not an iterator"
+    )]
     pub fn next(&mut self) -> Result<bool> {
         self.step_valid(Direction::Forward)
     }

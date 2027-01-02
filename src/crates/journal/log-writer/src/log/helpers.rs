@@ -246,9 +246,7 @@ pub(super) fn align_to(value: u64, alignment: u64) -> u64 {
 /// Writers stop every file at the compact offset limit, so it caps derived
 /// sizes for regular files too.
 pub(super) fn normalize_derived_max_file_size(size: u64) -> u64 {
-    align_to(size.max(1), PAGE_SIZE)
-        .min(JOURNAL_COMPACT_SIZE_MAX)
-        .max(JOURNAL_FILE_SIZE_MIN)
+    align_to(size.max(1), PAGE_SIZE).clamp(JOURNAL_FILE_SIZE_MIN, JOURNAL_COMPACT_SIZE_MAX)
 }
 
 pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {

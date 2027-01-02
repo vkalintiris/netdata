@@ -5,7 +5,7 @@
 //! `Signal` by that pipeline's forwarder (`pipeline.rs` `spawn_forwarder`).
 //! On `Rotated` — a scope's entries are now a catalog file on local
 //! disk — this records the file in the tenant registry (query-time discovery
-//! + retention scan it), marks the covered SFST seqs locally cataloged
+//! and retention scan it), marks the covered SFST seqs locally cataloged
 //! (`mark_rotated_many`: reconciliation bookkeeping — eviction itself waits
 //! for the REMOTE confirmation set on `CatalogUploaded`), and queues
 //! `UploadCatalog` with the shared uploader (none when remote storage is

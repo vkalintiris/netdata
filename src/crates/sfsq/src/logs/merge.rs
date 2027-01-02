@@ -53,7 +53,7 @@ pub fn merge_facet_results(per_file: Vec<Vec<sfst::FacetResult>>) -> Vec<sfst::F
             if values.len() > MAX_FACET_VALUES {
                 // Stable sort over the BTreeMap's lexicographic order:
                 // equal counts keep it, so the cutoff is deterministic.
-                values.sort_by(|a, b| b.1.cmp(&a.1));
+                values.sort_by_key(|v| std::cmp::Reverse(v.1));
                 values.truncate(MAX_FACET_VALUES);
                 values.sort_by(|a, b| a.0.cmp(&b.0));
             }

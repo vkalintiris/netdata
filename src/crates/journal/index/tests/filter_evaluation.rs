@@ -3,6 +3,11 @@
 //! These tests create actual journal files, index them, and verify that
 //! filter evaluation produces correct results.
 
+#![expect(
+    clippy::inconsistent_digit_grouping,
+    reason = "times are grouped as seconds and then microseconds"
+)]
+
 use journal_common::Seconds;
 use journal_core::file::{JournalFile, JournalFileOptions, JournalWriter};
 use journal_core::repository::File;

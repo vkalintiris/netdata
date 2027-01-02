@@ -511,166 +511,165 @@ fn query_matrix(summary: &sfst::Summary) -> Vec<(String, LogsQuery)> {
     let g_wide = Grid::new(start - 5 * NS as i64, (span + 3) / 4 + 3 * NS as i64, 4);
 
     let b = LogsQueryBuilder::new;
-    let mut out: Vec<(String, LogsQuery)> = Vec::new();
-
-    out.push(("defaults".into(), b(g_eight).build()));
-    out.push((
-        "exact".into(),
-        b(g_eight)
-            .filter(Filter::new().select("attributes.level", "error"))
-            .build(),
-    ));
-    out.push((
-        "or-and".into(),
-        b(g_eight)
-            .filter(
-                Filter::new()
-                    .select("attributes.level", "error")
-                    .select("attributes.level", "info")
-                    .select("attributes.host", "host-1"),
-            )
-            .histogram_field("attributes.level")
-            .facet_fields(vec![
-                "attributes.level".into(),
-                "attributes.host".into(),
-                "attributes.tags[]".into(),
-            ])
-            .build(),
-    ));
-    out.push((
-        "patterns".into(),
-        b(g_eight)
-            .filter(
-                Filter::new()
-                    .select_pattern("attributes.code", "c0.*")
-                    .select_pattern("attributes.level", "(info|warn)"),
-            )
-            .facet_fields(vec!["attributes.code".into(), "attributes.level".into()])
-            .build(),
-    ));
-    out.push((
-        "anchored-miss".into(),
-        b(g_one)
-            .filter(Filter::new().select_pattern("attributes.level", "err"))
-            .build(),
-    ));
-    out.push((
-        "absent-field".into(),
-        b(g_eight)
-            .filter(Filter::new().select("nope", "x"))
-            .histogram_field("attributes.host")
-            .facet_fields(vec!["attributes.level".into(), "nope".into()])
-            .build(),
-    ));
-    out.push((
-        "fulltext".into(),
-        b(g_eight)
-            .query("err")
-            .facet_fields(vec!["attributes.level".into()])
-            .build(),
-    ));
-    out.push((
-        "fulltext-key-scoped".into(),
-        b(g_eight)
-            .query("attributes.host=host-[02]")
-            .histogram_field("attributes.host")
-            .build(),
-    ));
-    out.push((
-        "fulltext-plus-filter".into(),
-        b(g_sub)
-            .query("o")
-            .filter(Filter::new().select("attributes.level", "info"))
-            .histogram_field("attributes.level")
-            .facet_fields(vec!["attributes.host".into(), "attributes.level".into()])
-            .build(),
-    ));
-    out.push((
-        "hist-multivalued".into(),
-        b(g_eight)
-            .histogram_field("attributes.tags[]")
-            .facet_fields(vec!["attributes.tags[]".into()])
-            .build(),
-    ));
-    out.push((
-        "array-of-structs".into(),
-        b(g_eight)
-            .histogram_field("attributes.endpoints[].host")
-            .facet_fields(vec![
-                "attributes.endpoints[].host".into(),
-                "attributes.endpoints[].port".into(),
-            ])
-            .build(),
-    ));
-    out.push((
-        "nested-kvlist".into(),
-        b(g_eight)
-            .filter(Filter::new().select("attributes.meta.region", "eu"))
-            .facet_fields(vec!["attributes.meta.region".into()])
-            .build(),
-    ));
-    out.push((
-        "polymorphic".into(),
-        b(g_eight)
-            .facet_fields(vec!["attributes.mixed".into()])
-            .histogram_field("attributes.mixed")
-            .build(),
-    ));
-    out.push((
-        "hist-absent".into(),
-        b(g_eight).histogram_field("nope").build(),
-    ));
-    out.push((
-        "hist-projected-severity".into(),
-        b(g_wide)
-            .histogram_field("severity_number")
-            .facet_fields(vec!["severity_text".into(), "scope.name".into()])
-            .build(),
-    ));
-    out.push((
-        "exotic-pairs".into(),
-        b(g_one)
-            .filter(Filter::new().select("attributes.note", "x=y"))
-            .facet_fields(vec!["attributes.note".into(), "attributes.blank".into()])
-            .histogram_field("attributes.blank")
-            .build(),
-    ));
-    out.push((
-        "resource-attr".into(),
-        b(g_eight)
-            .filter(Filter::new().select("resource.attributes.env", "prod"))
-            .histogram_field("resource.attributes.env")
-            .build(),
-    ));
-    out.push((
-        "non-ascii-pattern".into(),
-        b(g_eight)
-            .filter(Filter::new().select_pattern("attributes.city", "Z.rich|.*Paulo"))
-            .facet_fields(vec!["attributes.city".into()])
-            .build(),
-    ));
-    out.push((
-        "fulltext-body".into(),
-        b(g_eight).query("request|reset").build(),
-    ));
-    out.push((
-        "negative-grid".into(),
-        b(Grid::new(
-            -3600 * NS as i64,
-            (start + span + 3600 * NS as i64) / 6,
-            6,
-        ))
-        .histogram_field("attributes.level")
-        .build(),
-    ));
-    out.push((
-        "window-past-data".into(),
-        b(Grid::new(start + span + NS as i64, NS as i64, 4))
-            .facet_fields(vec!["attributes.level".into()])
+    vec![
+        ("defaults".into(), b(g_eight).build()),
+        (
+            "exact".into(),
+            b(g_eight)
+                .filter(Filter::new().select("attributes.level", "error"))
+                .build(),
+        ),
+        (
+            "or-and".into(),
+            b(g_eight)
+                .filter(
+                    Filter::new()
+                        .select("attributes.level", "error")
+                        .select("attributes.level", "info")
+                        .select("attributes.host", "host-1"),
+                )
+                .histogram_field("attributes.level")
+                .facet_fields(vec![
+                    "attributes.level".into(),
+                    "attributes.host".into(),
+                    "attributes.tags[]".into(),
+                ])
+                .build(),
+        ),
+        (
+            "patterns".into(),
+            b(g_eight)
+                .filter(
+                    Filter::new()
+                        .select_pattern("attributes.code", "c0.*")
+                        .select_pattern("attributes.level", "(info|warn)"),
+                )
+                .facet_fields(vec!["attributes.code".into(), "attributes.level".into()])
+                .build(),
+        ),
+        (
+            "anchored-miss".into(),
+            b(g_one)
+                .filter(Filter::new().select_pattern("attributes.level", "err"))
+                .build(),
+        ),
+        (
+            "absent-field".into(),
+            b(g_eight)
+                .filter(Filter::new().select("nope", "x"))
+                .histogram_field("attributes.host")
+                .facet_fields(vec!["attributes.level".into(), "nope".into()])
+                .build(),
+        ),
+        (
+            "fulltext".into(),
+            b(g_eight)
+                .query("err")
+                .facet_fields(vec!["attributes.level".into()])
+                .build(),
+        ),
+        (
+            "fulltext-key-scoped".into(),
+            b(g_eight)
+                .query("attributes.host=host-[02]")
+                .histogram_field("attributes.host")
+                .build(),
+        ),
+        (
+            "fulltext-plus-filter".into(),
+            b(g_sub)
+                .query("o")
+                .filter(Filter::new().select("attributes.level", "info"))
+                .histogram_field("attributes.level")
+                .facet_fields(vec!["attributes.host".into(), "attributes.level".into()])
+                .build(),
+        ),
+        (
+            "hist-multivalued".into(),
+            b(g_eight)
+                .histogram_field("attributes.tags[]")
+                .facet_fields(vec!["attributes.tags[]".into()])
+                .build(),
+        ),
+        (
+            "array-of-structs".into(),
+            b(g_eight)
+                .histogram_field("attributes.endpoints[].host")
+                .facet_fields(vec![
+                    "attributes.endpoints[].host".into(),
+                    "attributes.endpoints[].port".into(),
+                ])
+                .build(),
+        ),
+        (
+            "nested-kvlist".into(),
+            b(g_eight)
+                .filter(Filter::new().select("attributes.meta.region", "eu"))
+                .facet_fields(vec!["attributes.meta.region".into()])
+                .build(),
+        ),
+        (
+            "polymorphic".into(),
+            b(g_eight)
+                .facet_fields(vec!["attributes.mixed".into()])
+                .histogram_field("attributes.mixed")
+                .build(),
+        ),
+        (
+            "hist-absent".into(),
+            b(g_eight).histogram_field("nope").build(),
+        ),
+        (
+            "hist-projected-severity".into(),
+            b(g_wide)
+                .histogram_field("severity_number")
+                .facet_fields(vec!["severity_text".into(), "scope.name".into()])
+                .build(),
+        ),
+        (
+            "exotic-pairs".into(),
+            b(g_one)
+                .filter(Filter::new().select("attributes.note", "x=y"))
+                .facet_fields(vec!["attributes.note".into(), "attributes.blank".into()])
+                .histogram_field("attributes.blank")
+                .build(),
+        ),
+        (
+            "resource-attr".into(),
+            b(g_eight)
+                .filter(Filter::new().select("resource.attributes.env", "prod"))
+                .histogram_field("resource.attributes.env")
+                .build(),
+        ),
+        (
+            "non-ascii-pattern".into(),
+            b(g_eight)
+                .filter(Filter::new().select_pattern("attributes.city", "Z.rich|.*Paulo"))
+                .facet_fields(vec!["attributes.city".into()])
+                .build(),
+        ),
+        (
+            "fulltext-body".into(),
+            b(g_eight).query("request|reset").build(),
+        ),
+        (
+            "negative-grid".into(),
+            b(Grid::new(
+                -3600 * NS as i64,
+                (start + span + 3600 * NS as i64) / 6,
+                6,
+            ))
             .histogram_field("attributes.level")
             .build(),
-    ));
-    out
+        ),
+        (
+            "window-past-data".into(),
+            b(Grid::new(start + span + NS as i64, NS as i64, 4))
+                .facet_fields(vec!["attributes.level".into()])
+                .histogram_field("attributes.level")
+                .build(),
+        ),
+    ]
 }
 
 // ---------------------------------------------------------------------------

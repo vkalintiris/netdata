@@ -49,15 +49,16 @@ impl Default for ClientConfig {
 
 impl ClientConfig {
     fn into_transport(self) -> TransportClientConfig {
-        let mut transport = TransportClientConfig::default();
-        transport.supported_profiles = self.supported_profiles;
-        transport.preferred_profiles = self.preferred_profiles;
-        transport.max_request_payload_bytes = self.max_request_payload_bytes;
-        transport.max_request_batch_items = self.max_request_batch_items;
-        transport.max_response_payload_bytes = self.max_response_payload_bytes;
-        transport.max_response_batch_items = self.max_request_batch_items;
-        transport.auth_token = self.auth_token;
-        transport
+        TransportClientConfig {
+            supported_profiles: self.supported_profiles,
+            preferred_profiles: self.preferred_profiles,
+            max_request_payload_bytes: self.max_request_payload_bytes,
+            max_request_batch_items: self.max_request_batch_items,
+            max_response_payload_bytes: self.max_response_payload_bytes,
+            max_response_batch_items: self.max_request_batch_items,
+            auth_token: self.auth_token,
+            ..TransportClientConfig::default()
+        }
     }
 }
 
@@ -86,15 +87,16 @@ impl Default for ServerConfig {
 
 impl ServerConfig {
     fn into_transport(self) -> TransportServerConfig {
-        let mut transport = TransportServerConfig::default();
-        transport.supported_profiles = self.supported_profiles;
-        transport.preferred_profiles = self.preferred_profiles;
-        transport.max_request_payload_bytes = self.max_request_payload_bytes;
-        transport.max_request_batch_items = self.max_request_batch_items;
-        transport.max_response_payload_bytes = self.max_response_payload_bytes;
-        transport.max_response_batch_items = self.max_request_batch_items;
-        transport.auth_token = self.auth_token;
-        transport
+        TransportServerConfig {
+            supported_profiles: self.supported_profiles,
+            preferred_profiles: self.preferred_profiles,
+            max_request_payload_bytes: self.max_request_payload_bytes,
+            max_request_batch_items: self.max_request_batch_items,
+            max_response_payload_bytes: self.max_response_payload_bytes,
+            max_response_batch_items: self.max_request_batch_items,
+            auth_token: self.auth_token,
+            ..TransportServerConfig::default()
+        }
     }
 }
 

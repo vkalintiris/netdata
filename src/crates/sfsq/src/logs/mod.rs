@@ -12,6 +12,7 @@
 //! - [`WalTail`] — an active WAL's most-recent records, not yet in any
 //!   SFST; evaluated by a bounded row scan ([`WalScan`]) instead of an
 //!   index.
+//!
 //! All sources interleave under one cursor order `(timestamp_ns,
 //! file_seq, part, position)` ([`Cursor`]), so the statistics and the
 //! row table reflect every source as if it were a single index.

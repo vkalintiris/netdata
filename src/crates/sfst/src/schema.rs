@@ -887,8 +887,10 @@ impl StreamBatch {
         let start = self.row_offsets[i] as usize * 4;
         let end = self.row_offsets[i + 1] as usize * 4;
         self.kv_bytes[start..end]
-            .chunks_exact(4)
-            .map(|bytes| KvId(u32::from_le_bytes(bytes.try_into().unwrap())))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| KvId(u32::from_le_bytes(*bytes)))
     }
 }
 

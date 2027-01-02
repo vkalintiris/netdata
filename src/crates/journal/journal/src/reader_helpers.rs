@@ -51,8 +51,7 @@ pub(super) fn read_current_row_entry(
 
     let mut fields = HashMap::new();
     let mut field_values: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
-    let mut payloads = Vec::new();
-    payloads.reserve(row.data_offset_count());
+    let mut payloads = Vec::with_capacity(row.data_offset_count());
 
     row.restart_data()?;
     loop {

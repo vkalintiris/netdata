@@ -393,32 +393,36 @@ impl<M: MemoryMapMut> JournalFile<M> {
     }
 
     fn create_header(options: &JournalFileOptions, layout: CreateLayout) -> JournalHeader {
-        let mut header = JournalHeader::default();
-        header.signature = *b"LPKSHHRH";
-        header.compatible_flags = HeaderCompatibleFlags::TailEntryBootId as u32;
+        let mut compatible_flags = HeaderCompatibleFlags::TailEntryBootId as u32;
+        let mut incompatible_flags = options.compression.as_incompatible_flag();
         if options.enable_keyed_hash {
-            header.incompatible_flags |= HeaderIncompatibleFlags::KeyedHash as u32;
+            incompatible_flags |= HeaderIncompatibleFlags::KeyedHash as u32;
         }
-        header.incompatible_flags |= options.compression.as_incompatible_flag();
         if options.compact {
-            header.incompatible_flags |= HeaderIncompatibleFlags::Compact as u32;
+            incompatible_flags |= HeaderIncompatibleFlags::Compact as u32;
         }
         if options.seal.is_some() {
-            header.compatible_flags |= HeaderCompatibleFlags::Sealed as u32;
-            header.compatible_flags |= HeaderCompatibleFlags::SealedContinuous as u32;
+            compatible_flags |= HeaderCompatibleFlags::Sealed as u32;
+            compatible_flags |= HeaderCompatibleFlags::SealedContinuous as u32;
         }
-        header.data_hash_table_offset = NonZeroU64::new(layout.data_hash_table_offset);
-        header.data_hash_table_size = NonZeroU64::new(layout.data_hash_table_size);
-        header.field_hash_table_offset = NonZeroU64::new(layout.field_hash_table_offset);
-        header.field_hash_table_size = NonZeroU64::new(layout.field_hash_table_size);
-        header.tail_object_offset = NonZeroU64::new(layout.data_hash_table_object_offset);
-        header.header_size = std::mem::size_of::<JournalHeader>() as u64;
-        header.n_objects = 2;
-        header.arena_size = layout.file_size - header.header_size;
-        header.machine_id = *options.machine_id.as_bytes();
-        header.file_id = *options.file_id.as_bytes();
-        header.seqnum_id = *options.seqnum_id.as_bytes();
-        header
+        let header_size = std::mem::size_of::<JournalHeader>() as u64;
+        JournalHeader {
+            signature: *b"LPKSHHRH",
+            compatible_flags,
+            incompatible_flags,
+            data_hash_table_offset: NonZeroU64::new(layout.data_hash_table_offset),
+            data_hash_table_size: NonZeroU64::new(layout.data_hash_table_size),
+            field_hash_table_offset: NonZeroU64::new(layout.field_hash_table_offset),
+            field_hash_table_size: NonZeroU64::new(layout.field_hash_table_size),
+            tail_object_offset: NonZeroU64::new(layout.data_hash_table_object_offset),
+            header_size,
+            n_objects: 2,
+            arena_size: layout.file_size - header_size,
+            machine_id: *options.machine_id.as_bytes(),
+            file_id: *options.file_id.as_bytes(),
+            seqnum_id: *options.seqnum_id.as_bytes(),
+            ..JournalHeader::default()
+        }
     }
 
     fn create_header_map(fd: &File, header: &mut JournalHeader) -> Result<M> {

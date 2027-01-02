@@ -418,7 +418,7 @@ impl ShmContext {
             || req_off
                 .checked_add(req_cap)
                 .and_then(align64)
-                .map_or(true, |min| resp_off < min)
+                .is_none_or(|min| resp_off < min)
         {
             unsafe {
                 libc::munmap(base as *mut libc::c_void, file_size);

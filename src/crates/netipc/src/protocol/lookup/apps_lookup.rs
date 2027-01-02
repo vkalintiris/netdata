@@ -53,6 +53,10 @@ pub struct AppsLookupItemView<'a> {
     label_table_offset: usize,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scalar fields of one item, checked together"
+)]
 fn validate_apps_lookup_semantics(
     status: u16,
     cgroup_status: u16,
@@ -114,6 +118,10 @@ fn validate_apps_lookup_domains(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scalar fields of one item, checked together"
+)]
 fn validate_apps_lookup_unknown(
     orchestrator: u16,
     cgroup_status: u16,

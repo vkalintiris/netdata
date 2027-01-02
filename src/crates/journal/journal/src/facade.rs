@@ -45,6 +45,10 @@ pub const ERR_NO_ENTRY: i32 = 2;
 pub const ERR_INVALID_CURSOR: i32 = 3;
 pub const ERR_END_OF_ENTRIES: i32 = 4;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one per open journal; a box would add a pointer to every step"
+)]
 enum ReaderKind {
     File(FileReader),
     Directory(DirectoryReader),
@@ -260,6 +264,10 @@ impl SdJournal {
         }
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "public API: a cursor step, as sd_journal_next"
+    )]
     pub fn next(&mut self) -> std::result::Result<i32, Error> {
         self.reset_iterators();
         let advanced = match &mut self.reader {

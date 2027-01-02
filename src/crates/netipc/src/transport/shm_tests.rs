@@ -428,14 +428,14 @@ fn test_shm_multi_client() {
             let ready_tx = ready_tx.clone();
             thread::spawn(move || {
                 let mut ctx = ShmContext::server_create(TEST_RUN_DIR, &svc_clone, sid, 4096, 4096)
-                    .expect(&format!("server create sid={sid}"));
+                    .unwrap_or_else(|e| panic!("server create sid={sid}: {e:?}"));
                 ready_tx.send(sid).expect("server ready signal");
 
                 // Receive request
                 let mut buf = vec![0u8; 8192];
                 let mlen = ctx
                     .receive(&mut buf, 5000)
-                    .expect(&format!("server receive sid={sid}"));
+                    .unwrap_or_else(|e| panic!("server receive sid={sid}: {e:?}"));
                 let msg = &buf[..mlen];
                 let hdr = protocol::Header::decode(msg).expect("decode req");
                 let req_payload = msg[protocol::HEADER_SIZE..].to_vec();
@@ -447,7 +447,8 @@ fn test_shm_multi_client() {
                     hdr.message_id,
                     &req_payload,
                 );
-                ctx.send(&resp).expect(&format!("server send sid={sid}"));
+                ctx.send(&resp)
+                    .unwrap_or_else(|e| panic!("server send sid={sid}: {e:?}"));
                 ctx.destroy();
             })
         })
@@ -469,7 +470,7 @@ fn test_shm_multi_client() {
             let svc_clone = svc_name.clone();
             thread::spawn(move || {
                 let mut client = ShmContext::client_attach(TEST_RUN_DIR, &svc_clone, sid)
-                    .expect(&format!("client attach sid={sid}"));
+                    .unwrap_or_else(|e| panic!("client attach sid={sid}: {e:?}"));
 
                 // Unique payload: session_id repeated to fill a pattern
                 let unique_byte = sid as u8;
@@ -482,13 +483,15 @@ fn test_shm_multi_client() {
                     msg_id,
                     &payload,
                 );
-                client.send(&msg).expect(&format!("client send sid={sid}"));
+                client
+                    .send(&msg)
+                    .unwrap_or_else(|e| panic!("client send sid={sid}: {e:?}"));
 
                 // Receive response
                 let mut resp_buf = vec![0u8; 8192];
                 let rlen = client
                     .receive(&mut resp_buf, 5000)
-                    .expect(&format!("client receive sid={sid}"));
+                    .unwrap_or_else(|e| panic!("client receive sid={sid}: {e:?}"));
                 let resp = &resp_buf[..rlen];
 
                 let rhdr = protocol::Header::decode(resp).expect("decode resp");

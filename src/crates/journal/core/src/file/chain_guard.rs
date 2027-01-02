@@ -9,6 +9,51 @@ pub(super) struct ChainGuard {
     steps: u64,
 }
 
+impl ChainGuard {
+    pub(super) fn reset(&mut self) {
+        self.steps = 0;
+    }
+
+    #[inline]
+    pub(super) fn advance(
+        &mut self,
+        current: NonZeroU64,
+        next: Option<NonZeroU64>,
+        descending: bool,
+    ) -> Result<()> {
+        let (current, next) = (current.get(), next.map_or(0, NonZeroU64::get));
+        let ordered = if descending {
+            next < current
+        } else {
+            next > current
+        };
+        if (self.steps == 0) & ordered {
+            return Ok(());
+        }
+        if next == 0 {
+            return Ok(());
+        }
+        self.advance_unordered(current, next)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn advance_unordered(&mut self, current: u64, next: u64) -> Result<()> {
+        if self.steps == 0 {
+            self.checkpoint = current;
+            self.steps = 1;
+        }
+        if next == self.checkpoint || self.steps == u64::MAX {
+            return Err(JournalError::CyclicObjectChain);
+        }
+        self.steps += 1;
+        if self.steps.is_power_of_two() {
+            self.checkpoint = next;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,50 +100,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-impl ChainGuard {
-    pub(super) fn reset(&mut self) {
-        self.steps = 0;
-    }
-
-    #[inline]
-    pub(super) fn advance(
-        &mut self,
-        current: NonZeroU64,
-        next: Option<NonZeroU64>,
-        descending: bool,
-    ) -> Result<()> {
-        let (current, next) = (current.get(), next.map_or(0, NonZeroU64::get));
-        let ordered = if descending {
-            next < current
-        } else {
-            next > current
-        };
-        if (self.steps == 0) & ordered {
-            return Ok(());
-        }
-        if next == 0 {
-            return Ok(());
-        }
-        self.advance_unordered(current, next)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn advance_unordered(&mut self, current: u64, next: u64) -> Result<()> {
-        if self.steps == 0 {
-            self.checkpoint = current;
-            self.steps = 1;
-        }
-        if next == self.checkpoint || self.steps == u64::MAX {
-            return Err(JournalError::CyclicObjectChain);
-        }
-        self.steps += 1;
-        if self.steps.is_power_of_two() {
-            self.checkpoint = next;
-        }
-        Ok(())
     }
 }

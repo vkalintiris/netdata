@@ -371,8 +371,8 @@ impl<'a> GraphVerifier<'a> {
         entries: &mut Vec<u64>,
     ) -> Result<u64, String> {
         let used_here = remaining.min(array.items.len() as u64);
-        for idx in 0..used_here as usize {
-            self.copy_used_entry_array_item(array.items[idx], label, entries)?;
+        for &item in &array.items[..used_here as usize] {
+            self.copy_used_entry_array_item(item, label, entries)?;
         }
         Ok(used_here)
     }

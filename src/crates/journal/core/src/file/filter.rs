@@ -467,8 +467,7 @@ impl JournalFilter {
         }
 
         let mut matches = Vec::with_capacity(end - start);
-        for idx in start..end {
-            let data = self.current_matches[idx].as_slice();
+        for data in &self.current_matches[start..end] {
             matches.push(Self::build_match_expr(journal_file, data)?);
         }
         Ok(FilterExpr::Disjunction(matches))

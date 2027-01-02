@@ -1548,9 +1548,10 @@ fn update_learned_realtime_delta(
 }
 
 fn normalize_journal_vs_realtime_delta_usec(delta_usec: u64) -> u64 {
-    delta_usec
-        .max(NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC)
-        .min(NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC)
+    delta_usec.clamp(
+        NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC,
+    )
 }
 
 #[cfg(test)]
@@ -2251,15 +2252,13 @@ fn journal_file_order_info(
     let msg_first_realtime_usec = metadata
         .and_then(|metadata| metadata.msg_first_realtime_usec)
         .unwrap_or(header.head_entry_realtime);
+    let header_last_realtime_usec = match header.tail_entry_realtime {
+        0 => file_last_modified_usec,
+        tail => tail,
+    };
     let msg_last_realtime_usec = metadata
         .and_then(|metadata| metadata.msg_last_realtime_usec)
-        .unwrap_or({
-            if header.tail_entry_realtime == 0 {
-                file_last_modified_usec
-            } else {
-                header.tail_entry_realtime
-            }
-        });
+        .unwrap_or(header_last_realtime_usec);
     JournalFileOrderInfo {
         msg_first_realtime_usec,
         msg_last_realtime_usec,

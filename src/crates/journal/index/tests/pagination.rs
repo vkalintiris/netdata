@@ -3,6 +3,11 @@
 //! These tests verify that pagination works correctly when querying log entries,
 //! especially in the edge case where many entries share the same timestamp.
 
+#![expect(
+    clippy::inconsistent_digit_grouping,
+    reason = "times are grouped as seconds and then microseconds"
+)]
+
 use journal_common::Seconds;
 use journal_core::file::{JournalFile, JournalFileOptions, JournalWriter};
 use journal_core::repository::File;

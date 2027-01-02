@@ -624,6 +624,10 @@ impl<'a> CgroupsLookupBuilder<'a> {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument for each field of the wire header"
+)]
 fn write_cgroups_item_header(
     item: &mut [u8],
     status: u16,

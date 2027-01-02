@@ -49,12 +49,12 @@ fn popcount(byte: u8) -> usize {
 /// other set bit is a value, so values = set bits - (nodes - 1). One pass
 /// over the bytes, eight at a time, instead of a walk of the tree.
 pub(crate) fn subtree_population(bytes: &[u8]) -> u64 {
-    let mut words = bytes.chunks_exact(8);
+    let (words, remainder) = bytes.as_chunks::<8>();
     let mut set_bits = 0u64;
-    for word in &mut words {
-        set_bits += u64::from_le_bytes(word.try_into().unwrap()).count_ones() as u64;
+    for word in words {
+        set_bits += u64::from_le_bytes(*word).count_ones() as u64;
     }
-    for &byte in words.remainder() {
+    for &byte in remainder {
         set_bits += popcount(byte) as u64;
     }
     set_bits - (bytes.len() as u64 - 1)

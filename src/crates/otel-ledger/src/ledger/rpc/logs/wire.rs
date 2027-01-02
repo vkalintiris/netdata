@@ -154,6 +154,10 @@ pub enum AnchorParam {
 /// capability discovery, `Files` for the storage inventory, `Logs` for
 /// actual queries. Untagged: the JSON payload is just the shape itself,
 /// so the agent / UI doesn't have to learn a new envelope.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one per request, serialized at once"
+)]
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum OtelLogsResponse {

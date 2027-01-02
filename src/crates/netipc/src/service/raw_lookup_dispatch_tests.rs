@@ -114,8 +114,10 @@ fn cgroups_dispatch_reports_handler_failure_without_builder_error() {
 
 #[test]
 fn request_capacity_growth_honors_abort_before_reconnect() {
-    let mut config = ClientConfig::default();
-    config.max_request_payload_bytes = protocol::MAX_PAYLOAD_CAP;
+    let config = ClientConfig {
+        max_request_payload_bytes: protocol::MAX_PAYLOAD_CAP,
+        ..ClientConfig::default()
+    };
     let mut client = RawClient::new_apps_lookup("/tmp", "missing", config);
 
     client.state = ClientState::Ready;
