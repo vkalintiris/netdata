@@ -388,7 +388,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection() {
+    fn charts_are_selected_by_id_or_name() {
         let selected = |pattern: &str, texts| {
             let route = crate::send::Route {
                 send_charts_matching: Some(pattern.into()),

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A real plugin process under the supervisor of `nd-process`. The plugins are shell scripts.
-#![cfg(unix)]
-#![allow(clippy::unwrap_used)]
-
-mod support;
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nd_functions::{Definition, Link, Remote, Reply, Uuid};
 use nd_ingest::{Connect, Outward, PluginHandler, StdinLink};
@@ -17,7 +12,9 @@ use nd_model::{Backfill, ChartFlags, Hooks, Host};
 use nd_plugin_proto::command::Config;
 use nd_process::plugins::{Plugin, PluginConfig, Settings, Supervisor};
 use nd_process::{Spawner, StderrLimits, StderrLine, StderrLog};
-use support::Daemon;
+use nd_test::{LIMIT, wait_until_async};
+
+use crate::daemon::Daemon;
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -82,11 +79,7 @@ impl StderrLog for Silent {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_runs_over_a_session() {
-    let directory = tempfile::tempdir().unwrap();
-    let script = directory.path().join("x.plugin");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\n\
+    let script = "#!/bin/sh\n\
          echo \"CHART t.c '' T u f ctx line 1 1\"\n\
          echo 'DIMENSION a'\n\
          printf 'BEGIN t.c\\nSET a = 5\\nEND\\n'\n\
@@ -96,38 +89,18 @@ async fn a_plugin_runs_over_a_session() {
          echo \"got $call\"\n\
          echo 'FUNCTION_RESULT_END'\n\
          echo DISABLE\n\
-         read -r quit\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+         read -r quit\n";
 
     let daemon = Daemon::new();
     let seen = Seen::default();
-    let handler = PluginHandler::new(daemon.hosts.clone(), Daemonside(seen.clone()));
-    let supervisor = Supervisor::start(
-        Spawner::new(Arc::new(Silent), StderrLimits::default()).unwrap(),
-        Arc::new(Defaults),
-        Settings {
-            directories: vec![directory.path().to_owned()],
-            scan_every: Duration::from_secs(60),
-            update_every: 1,
-            ipmi_by_default: false,
-            environment: Vec::new(),
-        },
-        Arc::new(handler),
-    );
-
-    let started = Instant::now();
+    let (_directory, supervisor) = supervised(&daemon, script, Daemonside(seen.clone()));
     let obsolete = || {
         daemon
             .localhost
             .chart_by_id("t.c")
             .is_some_and(|c| c.flags().contains(ChartFlags::OBSOLETE))
     };
-    while !obsolete() {
-        assert!(started.elapsed() < Duration::from_secs(20), "waiting");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until_async("the plugin's end", obsolete).await;
     supervisor.shutdown().await;
     assert_eq!(*seen.lock().unwrap(), ["200 got CALL hello\n"]);
 }
@@ -146,11 +119,7 @@ async fn a_result_that_a_plugin_does_not_end_keeps_its_error_code() {
         let daemon = Daemon::new();
         let seen = Seen::default();
         let (_directory, supervisor) = supervised(&daemon, &script, Daemonside(seen.clone()));
-        let started = Instant::now();
-        while seen.lock().unwrap().is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(20), "waiting");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_until_async("the result", || !seen.lock().unwrap().is_empty()).await;
         supervisor.shutdown().await;
         assert_eq!(seen.lock().unwrap()[0], format!("{answered} part\n"));
     }
@@ -181,17 +150,6 @@ fn supervised<C: Connect>(
         Arc::new(PluginHandler::new(daemon.hosts.clone(), connect)),
     );
     (directory, supervisor)
-}
-
-async fn until(what: &str, done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 fn node(daemon: &Daemon) -> Option<Arc<Host>> {
@@ -238,8 +196,8 @@ async fn a_panic_over_a_line_releases_the_virtual_nodes() {
          read -r quit\n"
     );
     let (_directory, supervisor) = supervised(&daemon, &script, Faulty(panicked.clone()));
-    until("the panic", || panicked.load(Ordering::SeqCst)).await;
-    until("the release", || !node(&daemon).unwrap().is_virtual()).await;
+    wait_until_async("the panic", || panicked.load(Ordering::SeqCst)).await;
+    wait_until_async("the release", || !node(&daemon).unwrap().is_virtual()).await;
     supervisor.shutdown().await;
 }
 
@@ -257,6 +215,7 @@ impl Hooks for SlowChild {
     fn disconnect_child(&self, host: &Arc<Host>) {
         self.asked.store(true, Ordering::SeqCst);
         let release = self.release.lock().unwrap();
+        // the limit is how a blocked worker shows
         match release.recv_timeout(Duration::from_secs(10)) {
             Ok(()) => {
                 host.detach(self.connection.load(Ordering::SeqCst), 1);
@@ -303,11 +262,11 @@ fn a_claim_of_the_node_of_a_child_blocks_no_worker() {
         tokio::spawn({
             let (host, asked) = (host.clone(), asked.clone());
             async move {
-                until("the claim", || asked.load(Ordering::SeqCst)).await;
+                wait_until_async("the claim", || asked.load(Ordering::SeqCst)).await;
                 // the lines of the plugin wait until the child is gone
                 assert!(host.chart_by_id("t.c").is_none());
                 release.send(()).unwrap();
-                until("the chart", || host.chart_by_id("t.c").is_some()).await;
+                wait_until_async("the chart", || host.chart_by_id("t.c").is_some()).await;
                 assert!(host.is_virtual());
             }
         })
@@ -340,7 +299,7 @@ async fn a_plugin_that_does_not_read_keeps_a_bounded_queue() {
     let kept = Arc::new(Mutex::new(None));
     let (_directory, supervisor) =
         supervised(&daemon, "#!/bin/sh\nexec sleep 60\n", Keeps(kept.clone()));
-    until("the run", || kept.lock().unwrap().is_some()).await;
+    wait_until_async("the run", || kept.lock().unwrap().is_some()).await;
     let remote = kept.lock().unwrap().clone().unwrap();
     let link = remote.link();
     let taken = |size: usize| {
@@ -353,7 +312,7 @@ async fn a_plugin_that_does_not_read_keeps_a_bounded_queue() {
     assert!(!link.send(b"FUNCTION x\n".to_vec()));
     assert!(link.send(b"FUNCTION_CANCEL x\n".to_vec()));
     // the end does not wait for the queue
-    tokio::time::timeout(Duration::from_secs(30), supervisor.shutdown())
+    tokio::time::timeout(LIMIT, supervisor.shutdown())
         .await
         .unwrap();
 }

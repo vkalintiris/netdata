@@ -404,7 +404,9 @@ mod tests {
     /// and random mutations of it.
     #[test]
     fn parses_as_json_c() {
-        for line in include_str!("../../tests/golden/jsonc.txt").lines() {
+        let golden = include_str!("../../tests/fixtures/jsonc.txt");
+        assert!(!golden.is_empty());
+        for line in golden.lines() {
             let (input, expected) = line.split_once(' ').unwrap();
             let input: Vec<u8> = (0..input.len())
                 .step_by(2)

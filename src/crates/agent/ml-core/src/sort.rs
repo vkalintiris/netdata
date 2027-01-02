@@ -183,7 +183,7 @@ mod tests {
     /// adversary against `std::sort` of GCC 14.2 and hashing the resulting order.
     #[test]
     fn orders_as_libstdcxx() {
-        let golden = include_str!("../tests/golden/sort.txt");
+        let golden = include_str!("../tests/fixtures/sort.txt");
         let mut lines = golden.lines();
 
         for n in [2usize, 16, 17, 100, 1000, 5000] {

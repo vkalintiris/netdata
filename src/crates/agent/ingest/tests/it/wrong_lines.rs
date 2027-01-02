@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Which lines end a plugin and which are skipped, as the C daemon did.
 
-#![allow(clippy::unwrap_used)]
-
-mod support;
-
-use support::Daemon;
+use crate::daemon::Daemon;
 
 #[test]
 fn the_same_lines_end_a_plugin_as_in_c() {
-    judge(include_str!("fixtures/plugin-lines.txt"), 81);
+    judge(include_str!("../fixtures/plugin-lines.txt"), 81);
 }
 
 /// Only what the parser refuses: what a configuration layer refuses is for `Outward::config`.
 #[test]
 fn the_same_config_lines_end_a_plugin_as_in_c() {
-    judge(include_str!("fixtures/config-lines.txt"), 32);
+    judge(include_str!("../fixtures/config-lines.txt"), 32);
 }
 
 fn judge(fixture: &str, count: usize) {

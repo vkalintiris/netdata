@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Virtual nodes of a plugin, against what the C daemon had: their points, labels and staleness.
-
-#![allow(clippy::unwrap_used)]
-
-mod support;
+//! Virtual nodes of a plugin: their points, labels and staleness as the C daemon had them, and which node cannot be taken.
 
 use std::sync::Arc;
 
+use nd_ingest::Stop;
 use nd_model::Host;
-use support::{Daemon, dimension_points, replay};
+
+use crate::daemon::{CHILD, Daemon, LOCAL, dimension_points, feed, replay};
 
 const A: &str = "55555555-5555-5555-5555-555555555555";
 const B: &str = "66666666-6666-6666-6666-666666666666";
@@ -20,9 +18,9 @@ fn host(daemon: &Daemon, guid: &str) -> Arc<Host> {
 
 #[test]
 fn virtual_nodes_as_in_c() {
-    let log = include_str!("fixtures/plugin-vnodes.lines");
+    let log = include_str!("../fixtures/plugin-vnodes.lines");
     let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/plugin-vnodes.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/plugin-vnodes.json")).unwrap();
     let start: u64 = log.split_once(' ').unwrap().0.parse().unwrap();
 
     let daemon = Daemon::new();
@@ -47,7 +45,7 @@ fn virtual_nodes_as_in_c() {
         }
     }
 
-    for (key, guid) in [(A, A), (B, B), ("local", support::LOCAL)] {
+    for (key, guid) in [(A, A), (B, B), ("local", LOCAL)] {
         let labels = host(&daemon, guid).labels().clone();
         let have: serde_json::Map<_, _> = labels
             .iter()
@@ -108,4 +106,36 @@ fn the_name_of_a_virtual_nodes_system_follows_its_labels() {
         ));
         assert_eq!(name().as_deref(), Some(wanted));
     }
+}
+
+#[test]
+fn a_virtual_node_with_our_guid_is_this_host() {
+    let daemon = Daemon::new();
+    let mut session = daemon.plugin();
+    let other = "55555555-5555-5555-5555-555555555555";
+    let lines = format!(
+        "HOST_DEFINE {LOCAL} me\nHOST_LABEL site x\nHOST_DEFINE_END\n\
+         CHART t.defined '' T u f ctx line 1 1\nDIMENSION a\nBEGIN t.defined\nSET a = 1\nEND\n\
+         HOST_DEFINE {other} other\nHOST_DEFINE_END\nCHART t.theirs '' T u f ctx line 1 1\n\
+         HOST {LOCAL}\nCHART t.selected '' T u f ctx line 1 1\n"
+    );
+    assert_eq!(feed(&mut session, &lines), Ok(String::new()));
+    let local = &daemon.localhost;
+    for id in ["t.defined", "t.selected"] {
+        assert!(local.chart_by_id(id).is_some(), "{id}");
+    }
+    assert!(local.chart_by_id("t.theirs").is_none());
+    assert_eq!(&*local.info().hostname, "local");
+    assert!(local.labels().get("site").is_none());
+    assert!(!local.is_virtual());
+}
+
+/// The child may go later, so the node is not given up.
+#[test]
+fn a_virtual_node_that_a_child_still_has_is_tried_again() {
+    let daemon = Daemon::new();
+    let _child = daemon.child_host();
+    let mut session = daemon.plugin();
+    let lines = format!("HOST_DEFINE {CHILD} node\nHOST_DEFINE_END\n");
+    assert_eq!(feed(&mut session, &lines), Err(Stop::Retry));
 }

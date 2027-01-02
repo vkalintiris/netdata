@@ -13,7 +13,7 @@ fn growing(length: usize) -> Vec<u8> {
 }
 
 #[test]
-fn headers() {
+fn a_frame_header_holds_the_length_of_its_data() {
     for length in [1, 127, 128, 16256, 16383] {
         assert_eq!(decode_header(encode_header(length)), Some(length));
     }
@@ -92,7 +92,7 @@ fn growing_messages() {
 }
 
 #[test]
-fn boundaries() {
+fn a_frame_takes_no_more_than_a_chunk() {
     for algorithm in CompressionAlgorithm::ALL {
         for (size, accepted) in [
             (COMPRESSION_MAX_CHUNK, true),
@@ -116,15 +116,10 @@ fn boundaries() {
 
 /// Data that does not compress still fits in a frame, at every level a child uses.
 #[test]
-fn incompressible() {
-    let mut state = 0x2545_f491_4f6c_dd1du64;
+fn data_that_does_not_compress_fits_in_a_frame() {
+    let mut random = nd_test::Random::new(1);
     let noise: Vec<u8> = (0..COMPRESSION_MAX_MSG_SIZE)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state as u8
-        })
+        .map(|_| random.number() as u8)
         .collect();
     for algorithm in CompressionAlgorithm::ALL {
         for levels in [CompressionLevels::default(), CompressionLevels::FASTEST] {
@@ -168,7 +163,7 @@ fn hostile_input() {
 }
 
 #[test]
-fn chunks() {
+fn a_message_is_cut_after_a_newline() {
     let max = COMPRESSION_MAX_MSG_SIZE;
     let mut text = vec![b'a'; max + 10];
     assert_eq!(chunk_length(&text, false), max);
@@ -208,7 +203,7 @@ fn roundtrip(capabilities: Capabilities, text: &[u8], step: usize) {
 }
 
 #[test]
-fn framing() {
+fn frames_are_read_however_they_arrive() {
     let text = growing(100_000);
     for algorithm in CompressionAlgorithm::ALL {
         for step in [1, 3, 5000, 1 << 20] {
@@ -232,7 +227,7 @@ fn framing() {
 }
 
 #[test]
-fn selection() {
+fn the_parent_chooses_the_compression_by_its_order() {
     use CompressionAlgorithm::*;
     let all = Capabilities::COMPRESSIONS | Capabilities::BINARY;
     let order = CompressionOrder::parse(" GZIP nope gzip,lz4 brotli");

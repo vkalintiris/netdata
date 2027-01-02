@@ -70,7 +70,8 @@ fn models_encode_as_in_c() {
         3.0000001,
         0.1,
     ];
-    let golden = include_str!("golden/encoded_models.txt");
+    let golden = include_str!("../fixtures/encoded_models.txt");
+    assert!(!golden.is_empty());
     for (line, expected) in golden.lines().enumerate() {
         let at = line * 14;
         let pick = |i: usize| special[i % special.len()];
@@ -92,7 +93,9 @@ fn models_encode_as_in_c() {
 #[cfg(target_os = "linux")]
 #[test]
 fn numbers_print_as_in_c() {
-    for line in include_str!("golden/numbers.txt").lines() {
+    let golden = include_str!("../fixtures/numbers.txt");
+    assert!(!golden.is_empty());
+    for line in golden.lines() {
         let (bits, expected) = line.split_once(' ').unwrap();
         let value = f64::from_bits(u64::from_str_radix(bits, 16).unwrap());
         let model = Model {
@@ -110,7 +113,7 @@ fn strings_escape_as_in_c() {
     let mut s: String = (1u8..128).map(char::from).collect();
     s.push_str("\u{e9}\u{1f600}");
     let text = encode_payload(MessageIds { chart: &s, ..ids() }, &Model::default());
-    let golden = include_str!("golden/escaped_string.txt");
+    let golden = include_str!("../fixtures/escaped_string.txt");
     let expected = golden
         .strip_prefix("{\"s\":")
         .and_then(|g| g.strip_suffix("}\n"))
@@ -120,8 +123,9 @@ fn strings_escape_as_in_c() {
 
 #[test]
 fn model_objects_decode_as_in_c() {
-    let inputs = include_str!("golden/decode_inputs.txt");
-    let results = include_str!("golden/decode_results.txt");
+    let inputs = include_str!("../fixtures/decode_inputs.txt");
+    let results = include_str!("../fixtures/decode_results.txt");
+    assert!(!inputs.is_empty());
     assert_eq!(inputs.lines().count(), results.lines().count());
     for (input, expected) in inputs.lines().zip(results.lines()) {
         // What is not one whole object cannot be put inside a payload.

@@ -40,5 +40,8 @@ nix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 rcgen = { workspace = true }
+tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }

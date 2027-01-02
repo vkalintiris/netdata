@@ -723,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn shares() {
+    fn bytes_are_shared_by_the_kinds_that_wrote_them() {
         assert_eq!(share([300, 100, 0, 0], 40), [30, 10, 0, 0]);
         assert_eq!(share([0; 4], 40), [0; 4]);
     }

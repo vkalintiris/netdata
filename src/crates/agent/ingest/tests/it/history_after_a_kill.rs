@@ -2,23 +2,17 @@
 //! The history that is asked for after the daemon was killed: its engine kept the samples of each dimension up to another
 //! time.
 
-#![allow(clippy::unwrap_used)]
-
-mod support;
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::daemon::{Daemon, NOW, dimension_points, send};
 use nd_base::{DbMode, SnFlags};
 use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{Backfill, Chart, Hooks, Host, HostTier};
 use nd_storage::{
     Collector, Cursor, Metric, MetricGroup, Priority, Retention, Sample, Tier, TierStatistics,
 };
-use support::{Daemon, dimension_points};
 use uuid::Uuid;
-
-const NOW: i64 = 1_700_000_000;
 
 /// Its samples outlive the daemon.
 struct Disk {
@@ -175,14 +169,6 @@ fn after_a_kill(disks: &[Arc<Disk>; 2]) -> (Daemon, Arc<Host>) {
     (daemon, host)
 }
 
-fn feed(session: &mut nd_ingest::Session<support::Noted>, lines: &str) -> String {
-    let mut reply = Vec::new();
-    for line in lines.split_inclusive('\n') {
-        session.feed(line.as_bytes(), &mut reply).unwrap();
-    }
-    String::from_utf8(reply).unwrap()
-}
-
 fn definition(dimensions: &str) -> String {
     let dimensions: String = dimensions
         .split(' ')
@@ -203,7 +189,7 @@ fn each_dimension_gets_what_it_lacks_and_nothing_twice() {
     disks[0].store("stopped", NOW - 4000, NOW - 3000);
     let (daemon, host) = after_a_kill(&disks);
     let mut session = daemon.child(host.clone(), false);
-    let asked = feed(&mut session, &definition("most less stopped never"));
+    let asked = send(&mut session, &definition("most less stopped never"));
     let from = NOW - 300;
     assert_eq!(
         asked,
@@ -218,12 +204,12 @@ fn each_dimension_gets_what_it_lacks_and_nothing_twice() {
         );
     }
     answer += &format!("REND 1 {from} {NOW} true {from} {NOW} {NOW}\n");
-    assert_eq!(feed(&mut session, &answer), "");
+    assert_eq!(send(&mut session, &answer), "");
     // what came twice would be in the minute that is not over, so it goes on until that is stored
     for time in NOW + 1..=NOW + 180 {
         daemon.set_time(time as u64 * 1_000_000);
         let live = format!("BEGIN2 t.c 1 {time} #\nSET2 most 2 # A\nSET2 less 2 # A\nEND2\n");
-        feed(&mut session, &live);
+        send(&mut session, &live);
     }
 
     let chart = host.chart_by_id("t.c").unwrap();
@@ -251,7 +237,7 @@ fn a_dimension_of_a_new_chart_may_have_lost_everything() {
     disks[0].store("most", NOW - 500, NOW - 10);
     let (daemon, host) = after_a_kill(&disks);
     let mut session = daemon.child(host, false);
-    let asked = feed(&mut session, &definition("most lost"));
+    let asked = send(&mut session, &definition("most lost"));
     let from = NOW - 502;
     assert_eq!(
         asked,
@@ -280,14 +266,14 @@ fn a_child_that_is_ahead_gets_nothing_stored_twice() {
             "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\nCHART_DEFINITION_END {} {last} {clock}\n",
             NOW - 5000
         );
-        assert!(feed(&mut session, &define).starts_with("REPLAY_CHART"));
+        assert!(send(&mut session, &define).starts_with("REPLAY_CHART"));
         let from = NOW - 20;
         let mut answer = String::from("RBEGIN t.c\n");
         for time in from + 1..=last {
             answer += &format!("RBEGIN '' {} {time} {clock}\nRSET a 2 A\n", time - 1);
         }
         answer += &format!("REND 1 {} {last} true {from} {last} {clock}\n", NOW - 5000);
-        feed(&mut session, &answer);
+        send(&mut session, &answer);
         session.close();
 
         let counts = disks[0].counts.lock().unwrap();

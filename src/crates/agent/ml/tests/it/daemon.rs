@@ -1,5 +1,4 @@
-//! A daemon of one host with a few dimensions, for the trainer.
-#![allow(dead_code)]
+//! A daemon of one host with a few dimensions, and a database for its models.
 
 use std::{
     collections::HashMap,

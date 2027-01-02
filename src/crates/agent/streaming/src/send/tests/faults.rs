@@ -16,6 +16,7 @@ use nd_stream_proto::{
     Capabilities,
     handshake::{HandshakeReason, accept_reply},
 };
+use nd_test::{LIMIT, wait_until};
 
 use super::{child::*, parent::Parent};
 use crate::send::{State, Status, host::HostStream};
@@ -87,7 +88,7 @@ fn a_parent_that_closes_probes_is_used() {
     let child = Child::new(conf(&address));
     let chart = chart(&child.local, "a", 1);
     let is_connected = || status(&child).is_some_and(|status| status.state.is_connected());
-    assert!(within(Duration::from_secs(20), &chart, is_connected));
+    assert!(within(LIMIT, &chart, is_connected));
     let probes = probes.load(Ordering::Relaxed) as u64;
     assert!(probes > 0);
     assert_eq!(child.sender.counters().info_requests, probes);
@@ -109,7 +110,7 @@ fn a_slow_probe_does_not_keep_a_healthy_parent_away() {
     let child = Child::new(conf(&format!("{slow} {}", good.text())));
     let chart = chart(&child.local, "a", 1);
     let is_connected = || status(&child).is_some_and(|status| status.state.is_connected());
-    assert!(within(Duration::from_secs(15), &chart, is_connected));
+    assert!(within(LIMIT, &chart, is_connected));
     assert_eq!(status(&child).unwrap().destination, good.text());
 }
 
@@ -134,7 +135,7 @@ fn a_reply_in_two_parts_is_read_to_its_end() {
         let child = Child::new(conf(&address));
         let chart = chart(&child.local, "a", 1);
         let has_connected = || status(&child).is_some_and(|status| status.connections > 0);
-        assert!(within(Duration::from_secs(20), &chart, has_connected));
+        assert!(within(LIMIT, &chart, has_connected));
         known.push(status(&child).unwrap().capabilities);
         assert!(child.sender.endings().is_empty());
     }
@@ -179,7 +180,7 @@ fn a_parent_that_asks_and_does_not_read_is_left() {
             point(chart, at);
         }
     }
-    eventually("the connection", || {
+    wait_until("the connection", || {
         status(&child).is_some_and(|status| status.state.is_connected())
     });
     // with this sample the parent gets to know the chart
@@ -195,17 +196,14 @@ fn a_parent_that_asks_and_does_not_read_is_left() {
             .any(|(reason, _)| *reason == HandshakeReason::TIMEOUT)
     };
     let mut requests = 0;
-    let start = Instant::now();
-    while !is_left() {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "{:?}",
-            status(&child)
-        );
+    wait_until("the parent is left", || {
+        if is_left() {
+            return true;
+        }
         let stream = HostStream::of(&child.local).unwrap();
         requests = requests.max(stream.replication.requests.load(Ordering::Relaxed));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        false
+    });
     assert!(requests > 50, "the parent asked for {requests} charts");
 }
 
@@ -218,11 +216,11 @@ fn a_new_run_waits_for_the_end_of_the_old_one() {
     let stream = HostStream::of_or_new(&child.local, &child.sender.shared);
     let old = stream.turn.try_lock().unwrap();
     let is_connected = || status(&child).is_some_and(|status| status.connections > 0);
-    // a connection takes some milliseconds
+    // a connection takes some milliseconds: on a busy machine this can miss a fault, never fail without one
     assert!(!within(Duration::from_millis(500), &chart, is_connected));
     assert!(stream.is_running());
     drop(old);
-    assert!(within(Duration::from_secs(20), &chart, is_connected));
+    assert!(within(LIMIT, &chart, is_connected));
 }
 
 /// A child leaves and comes back at the same time: one of both is the last, and the state says which.
@@ -259,11 +257,12 @@ fn stop_and_start_do_not_mix() {
     let is_started = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| child.sender.stop(&pin, HandshakeReason::RECEIVER_LEFT));
-        eventually("the stop", || run.is_stopped());
+        wait_until("the stop", || run.is_stopped());
         scope.spawn(|| {
             child.sender.start(&pin, route.clone());
             is_started.store(true, Ordering::Relaxed);
         });
+        // a start that does not wait can be missed on a busy machine, never seen without a fault
         std::thread::sleep(Duration::from_millis(200));
         let is_early = is_started.load(Ordering::Relaxed);
         drop(half_way);
@@ -274,5 +273,5 @@ fn stop_and_start_do_not_mix() {
         let status = child.sender.status(&pin);
         status.is_some_and(|status| status.state == State::Running)
     };
-    assert!(within(Duration::from_secs(20), &chart, is_running));
+    assert!(within(LIMIT, &chart, is_running));
 }

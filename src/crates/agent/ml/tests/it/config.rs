@@ -1,8 +1,6 @@
 //! The options of `[ml]`, against `ml_config_load()` of C.
 
-mod common;
-
-use common::{config, environment};
+use crate::daemon::{config, environment};
 use nd_config::{Config, OnDemand};
 use nd_ml::{Environment, MlConfig};
 use nd_timegroup::TimeGrouping;

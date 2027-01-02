@@ -1,29 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the recorded runs do not reach: replication corners, function results, the end of a connection and hostile
-//! input.
-
-#![allow(clippy::unwrap_used)]
-
-mod support;
+//! What a parent asks a child for, and what it makes of the answers and of a lost connection.
 
 use nd_ingest::{Outcome, Session, Stop};
 use nd_model::ChartFlags;
-use support::{Daemon, Noted, points};
 
-const NOW: i64 = 1_700_000_000;
-
-fn feed(session: &mut Session<Noted>, lines: &str) -> Result<String, Stop> {
-    let mut reply = Vec::new();
-    for line in lines.split_inclusive('\n') {
-        session.feed(line.as_bytes(), &mut reply)?;
-    }
-    Ok(String::from_utf8(reply).unwrap())
-}
-
-fn define(session: &mut Session<Noted>) {
-    let lines = "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\n";
-    assert_eq!(feed(session, lines), Ok(String::new()));
-}
+use crate::daemon::{Daemon, NOW, Noted, define, feed, later, points};
 
 #[test]
 fn a_child_is_asked_for_what_is_missing() {
@@ -153,6 +134,30 @@ fn answers_that_bring_nothing_end_after_three() {
 }
 
 #[test]
+fn answers_with_data_do_not_add_up_as_stuck() {
+    let daemon = Daemon::new();
+    let host = daemon.child_host();
+    let mut session = daemon.child(host.clone(), false);
+    later(&daemon, 0);
+    let lines = format!(
+        "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\nBEGIN2 t.c 1 {NOW} #\nSET2 a 1 # A\nEND2\n"
+    );
+    feed(&mut session, &lines).unwrap();
+    let chart = host.chart_by_id("t.c").unwrap();
+    chart.set_flags(ChartFlags::RECEIVER_REPLICATION_IN_PROGRESS);
+    // the child has nothing newer than we have, but keeps sending points
+    let answer = format!(
+        "RBEGIN t.c {} {NOW} {NOW}\nRSET a 1 A\nREND 1 {a} {NOW} false {a} {NOW} {NOW}\n",
+        NOW - 1,
+        a = NOW - 5
+    );
+    for _ in 0..5 {
+        feed(&mut session, &answer).unwrap();
+        assert!(chart.is_replicating(), "it has data: we go on");
+    }
+}
+
+#[test]
 fn a_lost_connection_ends_replications() {
     let daemon = Daemon::new();
     let host = daemon.child_host();
@@ -185,82 +190,24 @@ fn points_of_a_group_that_does_not_end_stay() {
 }
 
 #[test]
-fn a_plugin_that_ends_leaves_its_charts_obsolete() {
-    let daemon = Daemon::new();
-    let mut session = daemon.plugin();
-    define(&mut session);
-    session.close();
-    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
-    assert!(chart.flags().contains(ChartFlags::OBSOLETE));
-}
-
-#[test]
-fn functions_go_out_and_their_results_come_back() {
-    let daemon = Daemon::new();
-    let mut session = daemon.plugin();
-    let id = "00000000000000000000000000000001";
-    let lines = format!(
-        "FUNCTION GLOBAL 'f' 0 'help'\nFUNCTION_PROGRESS {id} 1 2\n\
-         FUNCTION_RESULT_BEGIN {id} 200 application/json {}\n{{}}\nFUNCTION_RESULT_END\n\
-         FUNCTION_RESULT_BEGIN nonsense 200 text/plain 1\nSET\nFUNCTION_RESULT_END\n\
-         FUNCTION_DEL GLOBAL 'f'\nCONFIG a:b delete\n",
-        NOW + 60
-    );
-    feed(&mut session, &lines).unwrap();
-    assert_eq!(
-        session.outward().0,
-        [
-            "function local f timeout=10",
-            "progress 1/2",
-            &format!("result 200 {} \"{{}}\\n\"", NOW + 60),
-            "del f",
-            "config a:b",
-        ]
-    );
-    assert_eq!(session.collections(), 5);
-}
-
-/// The groups that wait for their end do not grow without limit.
-#[test]
-fn hostile_groups_are_bounded() {
-    let daemon = Daemon::new();
-    let mut session = daemon.plugin();
-    define(&mut session);
-    let mut reply = Vec::new();
-    for i in 0..20_000 {
-        let line = format!("CLABEL l{i} v 1\n");
-        session.feed(line.as_bytes(), &mut reply).unwrap();
-        session.feed(b"BEGIN t.c\n", &mut reply).unwrap();
-        session.feed(b"SET a = 1\n", &mut reply).unwrap();
+fn a_row_cut_by_a_lost_connection_is_not_stored() {
+    let define = "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\nDIMENSION b\n";
+    let live = format!("BEGIN2 t.c 1 {NOW} #\nSET2 a 6 # A\n");
+    let replayed = format!("RBEGIN t.c {} {NOW} {}\nRSET a 6 A\n", NOW - 1, NOW + 10);
+    for cut in [live, replayed] {
+        let daemon = Daemon::new();
+        let host = daemon.child_host();
+        let mut session = daemon.child(host.clone(), false);
+        later(&daemon, 0);
+        let whole = format!(
+            "{define}BEGIN2 t.c 1 {} #\nSET2 a 5 # A\nSET2 b 5 # A\nEND2\n",
+            NOW - 1
+        );
+        feed(&mut session, &whole).unwrap();
+        feed(&mut session, &cut).unwrap();
+        session.close();
+        assert_eq!(points(&host, "t.c", "a"), [(NOW - 1, 5.0)], "{cut}");
     }
-    session.feed(b"CHART t.c\n", &mut reply).unwrap();
-    for i in 0..20_000 {
-        let line = format!("CLABEL l{i} v 1\n");
-        session.feed(line.as_bytes(), &mut reply).unwrap();
-    }
-    session.feed(b"CLABEL_COMMIT\n", &mut reply).unwrap();
-    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
-    assert!(chart.labels().len() <= 4096 + 2);
-}
-
-/// Bytes that are not UTF-8 name the same dimension however they are written, and take no memory each time.
-#[test]
-fn ids_that_read_alike_are_one_dimension() {
-    let daemon = Daemon::new();
-    let mut session = daemon.plugin();
-    let mut reply = Vec::new();
-    for line in [
-        &b"CHART t.c\n"[..],
-        b"DIMENSION \xff\n",
-        b"BEGIN t.c\n",
-        b"SET \xfe = 3\n",
-        b"SET \xfd = 4\n",
-        b"END\n",
-    ] {
-        session.feed(line, &mut reply).unwrap();
-    }
-    let chart = daemon.localhost.chart_by_id("t.c").unwrap();
-    assert_eq!(chart.dimensions().len(), 1);
 }
 
 /// A child that was an hour ahead is right again: what it collected meanwhile is asked for, from the last sample that is

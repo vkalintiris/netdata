@@ -20,3 +20,6 @@ nd-timegroup = { workspace = true }
 parking_lot = "0.12"
 tracing = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+nd-test = { workspace = true }

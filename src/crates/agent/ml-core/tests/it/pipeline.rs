@@ -1,15 +1,14 @@
 //! Features, k-means and scoring against the C code.
 //!
 //! The golden files come from a C++ harness linked with `ml/ml_features.cc` and
-//! `ml/ml_kmeans.cc` (GCC 14.2, -O2, libstdc++). It generated the inputs as `common` does
+//! `ml/ml_kmeans.cc` (GCC 14.2, -O2, libstdc++). It generated the inputs as `c_harness` does
 //! and printed bit patterns (`pipeline_cases.txt`) or their FNV-1a digest per seed
 //! (`pipeline_digests.txt`). The same run also matched every model of 3382 seeds against
 //! dlib v19.24.8 `pick_initial_centers()` and `find_clusters_using_kmeans()`.
 
-mod common;
-
-use common::{FNV_START, Rng, fnv, values};
 use nd_ml_core::{FeatureShape, Model, Sample, SamplingMask};
+
+use crate::c_harness::{FNV_START, Rng, fnv, values};
 
 fn mask(seed: u64, target: usize) -> SamplingMask {
     let mut rng = Rng(seed * 77);
@@ -35,7 +34,8 @@ fn bits_of(model: &Model) -> Vec<u64> {
 
 #[test]
 fn cases_match_c() {
-    let golden = include_str!("golden/pipeline_cases.txt");
+    let golden = include_str!("../fixtures/pipeline_cases.txt");
+    assert!(!golden.is_empty());
     for line in golden.lines() {
         let parts: Vec<&str> = line.split('|').collect();
         let head: Vec<usize> = parts[0]
@@ -86,7 +86,8 @@ fn cases_match_c() {
 
 #[test]
 fn random_cases_match_c() {
-    let golden = include_str!("golden/pipeline_digests.txt");
+    let golden = include_str!("../fixtures/pipeline_digests.txt");
+    assert!(!golden.is_empty());
     for line in golden.lines() {
         let (seed, expected) = line.split_once(' ').unwrap();
         let seed: u64 = seed.parse().unwrap();

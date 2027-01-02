@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn entries() {
+    fn an_entry_names_a_host_or_a_socket() {
         for (text, target) in [
             ("parent", host("parent", None, None)),
             ("parent:1234", host("parent", None, Some(1234))),
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn lists() {
+    fn a_destination_is_a_list_of_addresses() {
         let list = parse_list(" a:1:SSL, [::1]:2\tb ");
         let shown: Vec<_> = list.iter().map(|a| (a.full(), a.tls)).collect();
         assert_eq!(

@@ -180,7 +180,7 @@ mod tests {
     const KNOWN: &str = r#"{"version":1,"status":200,"host_id":"11111111-1111-1111-1111-111111111111","nodes":2,"receivers":1,"nonce":7,"db_status":"online","db_liveness":"live","ingest_type":"child","ingest_status":"online","first_time_s":100,"last_time_s":200}"#;
 
     #[test]
-    fn answers() {
+    fn an_answer_gives_what_the_parent_knows_of_the_host() {
         let info = parse(KNOWN.as_bytes()).unwrap();
         assert_eq!(info.last_time, 200);
         assert_eq!(info.nodes, 2);
@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn bodies() {
+    fn the_body_of_an_answer_is_complete_at_its_content_length() {
         let complete = |answer: &[u8]| matches!(body(answer), Body::Complete(b"abc"));
         assert!(complete(
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcd"

@@ -728,6 +728,20 @@ mod tests {
         assert_eq!(a.reason(), Some(HandshakeReason::CLOSED_BY_REMOTE));
     }
 
+    /// The data and the alerts of a host wait at the parent for its return.
+    #[test]
+    fn a_connection_that_lasted_is_made_again_at_once() {
+        let (mut a, _) = parents("a");
+        a.connected(0);
+        a.list[0].connected = Instant::now().checked_sub(Duration::from_secs(60));
+        a.conclude(HandshakeReason::CONNECTED, 2000);
+        // the wait that was chosen at the handshake is over by now
+        a.list[0].postponed = Some(Instant::now());
+        a.lost(HandshakeReason::CLOSED_BY_REMOTE, 30);
+        // only the second in which the parent may still hold the connection
+        assert!(wait(&a) <= 1.0, "{}", wait(&a));
+    }
+
     #[test]
     fn a_parent_that_restarts_is_not_waited_for_long() {
         // `lasted` is how long ago the connection was made

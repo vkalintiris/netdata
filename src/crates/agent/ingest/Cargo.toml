@@ -24,6 +24,8 @@ nd-system-info = { workspace = true }
 
 [dev-dependencies]
 nd-memdb = { workspace = true }
+nd-model-test = { workspace = true }
+nd-test = { workspace = true }
 nd-storage = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

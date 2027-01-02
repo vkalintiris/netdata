@@ -1,14 +1,13 @@
-//! Training and decisions against the C daemon, from fixtures: see the head of `golden/decisions.txt`.
-
-mod common;
-#[path = "common/series.rs"]
-mod series;
+//! Training and decisions against the C daemon, from fixtures: see the head of `fixtures/decisions.txt`.
 
 use std::sync::Arc;
 
-use common::{Daemon, MemoryStore, config};
 use nd_ml::{MlChart, MlHost, Model, SamplingMask, Trainer, Worker};
-use series::{Rng, judged, series as make_series};
+
+use crate::{
+    daemon::{Daemon, MemoryStore, config},
+    series::{Rng, judged, series as make_series},
+};
 
 fn model_bits(m: &Model) -> String {
     let bits = |v: f64| if v.is_nan() { f64::NAN } else { v }.to_bits();
@@ -27,7 +26,7 @@ fn model_bits(m: &Model) -> String {
 
 #[test]
 fn models_and_decisions_are_those_of_c() {
-    let golden = include_str!("golden/decisions.txt");
+    let golden = include_str!("../fixtures/decisions.txt");
     let mut lines = golden.lines().filter(|l| !l.starts_with('#'));
     let mut cases = 0;
     while let Some(head) = lines.next() {

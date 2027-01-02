@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A daemon with memory storage, an outward that notes what it gets, and a clock that tests set.
 
-#![allow(dead_code, clippy::unwrap_used)]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nd_base::DbMode;
 use nd_functions::{Definition, Reply, Uuid};
-use nd_ingest::{Child, Clock, Outward, Replication, Session};
-use nd_memdb::MemTier;
-use nd_memdb::MemoryMode;
+use nd_ingest::{Child, Clock, Outward, Replication, Session, Stop};
 use nd_model::collect::Now;
 use nd_model::{Backfill, Hooks, Host, HostSpec, HostTier, Hosts, Settings};
+use nd_model_test::{host_spec, memory};
 use nd_plugin_proto::command::Config;
 use nd_storage::Priority;
-use nd_system_info::SystemInfo;
 
-pub const LOCAL: &str = "11111111-1111-1111-1111-111111111111";
+pub use nd_model_test::LOCAL;
+
+/// The second of the daemon's clock when a test begins.
+pub const NOW: i64 = 1_700_000_000;
+/// How many samples of a dimension a host keeps.
+const HISTORY: u32 = 3600;
 pub const CHILD: &str = "22222222-2222-2222-2222-222222222222";
 
 #[derive(Default)]
@@ -66,21 +66,8 @@ impl Outward for Noted {
 
 fn spec<'a>(guid: &'a str, hostname: &'a str, tiers: Box<[HostTier]>) -> HostSpec<'a> {
     HostSpec {
-        machine_guid: guid,
-        hostname,
-        registry_hostname: hostname,
-        os: "linux",
-        timezone: "UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
-        program_version: "test",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::new(SystemInfo::default()),
-        mode: DbMode::Alloc,
-        history: 3600,
         tiers,
+        ..host_spec(guid, hostname)
     }
 }
 
@@ -106,12 +93,12 @@ impl Daemon {
         };
         let hosts = Hosts::new(settings, hooks);
         let localhost = hosts
-            .define_localhost(&spec(LOCAL, "local", tiers()), 1)
+            .define_localhost(&spec(LOCAL, "local", memory(HISTORY)), 1)
             .unwrap();
         Self {
             hosts,
             localhost,
-            clock: Arc::new(AtomicU64::new(1_700_000_000_500_000)),
+            clock: Arc::new(AtomicU64::new(NOW as u64 * 1_000_000 + 500_000)),
         }
     }
 
@@ -145,12 +132,12 @@ impl Daemon {
     /// A host that a child may feed.
     pub fn define_child(&self, guid: &str, hostname: &str) -> nd_model::HostPin {
         self.hosts
-            .define_host(&spec(guid, hostname, tiers()), 1)
+            .define_host(&spec(guid, hostname, memory(HISTORY)), 1)
             .unwrap()
     }
 
     pub fn child_host(&self) -> Arc<Host> {
-        self.child_host_with(tiers())
+        self.child_host_with(memory(HISTORY))
     }
 
     pub fn child_host_with(&self, tiers: Box<[HostTier]>) -> Arc<Host> {
@@ -184,13 +171,6 @@ impl Daemon {
         session.set_clock(self.clock());
         session
     }
-}
-
-fn tiers() -> Box<[HostTier]> {
-    Box::new([HostTier {
-        engine: Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1)),
-        grouping: 1,
-    }])
 }
 
 /// The stored points of a dimension that are not gaps, as `(end, value)`.
@@ -350,4 +330,29 @@ pub fn assert_like_c(host: &Host, expected: &str, since: i64, until: i64) {
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
     println!("compared {compared} points");
+}
+
+/// Feeds the lines, and gives what the session replied.
+pub fn feed(session: &mut Session<Noted>, lines: &str) -> Result<String, Stop> {
+    let mut reply = Vec::new();
+    for line in lines.split_inclusive('\n') {
+        session.feed(line.as_bytes(), &mut reply)?;
+    }
+    Ok(String::from_utf8(reply).unwrap())
+}
+
+/// [`feed`] for lines that do not end the peer.
+pub fn send(session: &mut Session<Noted>, lines: &str) -> String {
+    feed(session, lines).unwrap()
+}
+
+/// The chart `t.c` with the dimension `a`.
+pub fn define(session: &mut Session<Noted>) {
+    let lines = "CHART t.c '' T u f ctx line 1 1\nDIMENSION a\n";
+    assert_eq!(send(session, lines), "");
+}
+
+/// Sets the clock to so many seconds after [`NOW`].
+pub fn later(daemon: &Daemon, seconds: i64) {
+    daemon.set_time((NOW + seconds) as u64 * 1_000_000);
 }

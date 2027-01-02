@@ -7,19 +7,18 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use nd_base::{DbMode, Microseconds, Seconds, SnFlags};
+use nd_base::{Microseconds, Seconds, SnFlags};
 use nd_functions::{Functions, HostFunctions, Limits};
-use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{
-    Chart, ChartSpec, DimensionSpec, Hooks, Host, HostSpec, HostTier, Hosts, UpdateStream,
-    collect::{Anomalies, Now, Timing},
+    Chart, ChartSpec, DimensionSpec, Hooks, Host, HostSpec, Hosts, UpdateStream,
+    collect::{Anomalies, Timing},
 };
+use nd_model_test::{clock, memory};
 use nd_storage::Priority;
 use nd_stream_proto::{conf, handshake::HandshakeReason};
-use nd_system_info::SystemInfo;
 use parking_lot::Mutex;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -27,7 +26,7 @@ use uuid::Uuid;
 use super::super::{Route, Sender, Settings, parents::Waits};
 use crate::{Agent, Environment, Features, HostCalls, News};
 
-pub const LOCAL: &str = "11111111-1111-1111-1111-111111111111";
+pub use nd_model_test::LOCAL;
 pub const KEY: &str = "33333333-3333-3333-3333-333333333333";
 pub const HISTORY: u32 = 50_000;
 
@@ -172,39 +171,18 @@ impl Child {
     }
 }
 
+/// A host of the model that keeps enough samples for the tests of replication.
 pub fn host_spec<'a>(guid: &'a str, hostname: &'a str) -> HostSpec<'a> {
     HostSpec {
-        machine_guid: guid,
-        hostname,
-        registry_hostname: hostname,
-        os: "linux",
-        timezone: "Etc/UTC",
-        abbreviated_timezone: "UTC",
-        utc_offset: 0,
-        program_name: "netdata",
-        program_version: "v2.0.0",
-        update_every: 1,
-        ephemeral: false,
-        system: Arc::new(SystemInfo::default()),
-        mode: DbMode::Alloc,
         history: HISTORY,
-        tiers: Box::new([HostTier {
-            engine: Arc::new(MemTier::new(MemoryMode::Alloc, HISTORY, 1)),
-            grouping: 1,
-        }]),
+        tiers: memory(HISTORY),
+        ..nd_model_test::host_spec(guid, hostname)
     }
 }
 
 pub fn wall() -> Seconds {
     nd_base::now_s()
 }
-fn clock(at: Seconds) -> Now {
-    Now {
-        wall: at as u64 * 1_000_000,
-        since_boot: at,
-    }
-}
-
 /// `system.<id>` with dimensions `d0`, `d1` and so on.
 pub fn chart(host: &Arc<Host>, id: &str, dimensions: usize) -> Arc<Chart> {
     let spec = ChartSpec {
@@ -283,14 +261,6 @@ pub fn stored(chart: &Arc<Chart>) -> HashMap<String, Samples> {
         all.insert(dimension.id.to_string(), samples);
     }
     all
-}
-
-pub fn eventually(what: &str, mut is_true: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !is_true() {
-        assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
 }
 
 pub fn route(destination: &str) -> Route {

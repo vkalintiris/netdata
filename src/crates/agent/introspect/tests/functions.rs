@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The three functions on a small tree of agents. `data/c-*.json` are answers of the C daemon (a parent with a child,
+//! The three functions on a small tree of agents. `fixtures/c-*.json` are answers of the C daemon (a parent with a child,
 //! a virtual node and a child that left) without their data.
 
 mod common;
@@ -63,27 +63,27 @@ fn everything_but_the_data_is_as_in_c() {
         (
             Function::Streaming,
             "netdata-streaming",
-            include_str!("data/c-streaming.json"),
+            include_str!("fixtures/c-streaming.json"),
         ),
         (
             Function::Topology,
             "topology:streaming",
-            include_str!("data/c-topology.json"),
+            include_str!("fixtures/c-topology.json"),
         ),
         (
             Function::Topology,
             "topology:streaming info",
-            include_str!("data/c-info.json"),
+            include_str!("fixtures/c-info.json"),
         ),
         (
             Function::Cardinality,
             "netdata-metrics-cardinality",
-            include_str!("data/c-card.json"),
+            include_str!("fixtures/c-card.json"),
         ),
         (
             Function::Cardinality,
             "netdata-metrics-cardinality group:by-node",
-            include_str!("data/c-cardnodes.json"),
+            include_str!("fixtures/c-cardnodes.json"),
         ),
     ];
     for (function, command, c) in cases {
@@ -122,7 +122,7 @@ fn assert_cells(row: &BTreeMap<String, Value>, expected: Value) {
 }
 
 #[test]
-fn streaming_table() {
+fn the_streaming_table_says_how_each_node_streams() {
     let world = World::new();
     let answer = world.ask(Function::Streaming, "netdata-streaming");
     assert_eq!(answer["expires"], NOW + 10);
@@ -174,7 +174,7 @@ fn records(table: &Value) -> Vec<BTreeMap<String, Value>> {
 }
 
 #[test]
-fn topology() {
+fn the_topology_links_each_node_to_the_agent_above_it() {
     let world = World::new();
     let answer = world.ask(Function::Topology, "topology:streaming");
     assert_eq!(answer["expires"], NOW + 10);
@@ -252,7 +252,7 @@ fn topology() {
 }
 
 #[test]
-fn cardinality() {
+fn metrics_are_counted_by_context_and_by_node() {
     let world = World::new();
     let all = rows(&world.ask(Function::Cardinality, "netdata-metrics-cardinality"));
     assert_eq!(all.len(), 3);

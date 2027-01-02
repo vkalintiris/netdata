@@ -92,7 +92,7 @@ impl Hooks for Model {
     fn disconnect_child(&self, host: &Arc<Host>) {
         if let Some(receivers) = self.0.receivers.get().and_then(Weak::upgrade) {
             let reason = HandshakeReason::LOCAL_VNODE_CLAIMED;
-            receivers.disconnect(host, reason, Duration::from_secs(20));
+            receivers.disconnect(host, reason, nd_test::LIMIT);
         }
     }
 }
@@ -385,7 +385,7 @@ pub fn raw_capabilities() -> u32 {
 impl RawChild {
     pub fn new(parent: &Parent, query: &str) -> Self {
         let mut socket = TcpStream::connect(parent.address).unwrap();
-        let limit = Some(Duration::from_secs(60));
+        let limit = Some(nd_test::LIMIT);
         socket.set_read_timeout(limit).unwrap();
         write!(
             socket,

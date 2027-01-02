@@ -13,3 +13,6 @@ workspace = true
 memchr = { workspace = true }
 nd-base = { workspace = true }
 nd-text = { workspace = true }
+
+[dev-dependencies]
+nd-test = { workspace = true }

@@ -49,7 +49,7 @@ fn one(
 }
 
 #[test]
-fn numbers() {
+fn numbers_of_an_entry_are_read_as_in_c() {
     let max = "4294967295";
     assert_eq!(
         one("32767", "1", "0", max, max),
@@ -116,7 +116,7 @@ fn rejected_entries() {
 }
 
 #[test]
-fn replacing() {
+fn an_applied_path_replaces_the_one_before() {
     let (mut path, applied) = path(&[
         entry(PARENT, "1", "1", "0", "5", "7"),
         entry(HOST, "0", "1", "0", "0", "0"),
@@ -136,7 +136,7 @@ fn replacing() {
 }
 
 #[test]
-fn parent_disconnects() {
+fn what_is_behind_a_parent_that_disconnects_leaves_the_path() {
     let own = id(HOST);
     let (mut both, _) = path(&[
         entry(HOST, "0", "1", "0", "0", "0"),
@@ -151,7 +151,7 @@ fn parent_disconnects() {
 }
 
 #[test]
-fn text() {
+fn the_own_entry_is_written_and_read_back() {
     let own = PathEntry::own(&OwnEntry {
         hostname: "a\"b\\c\n\u{1b}é",
         host_id: id(HOST),
@@ -200,7 +200,7 @@ fn reboot_time_wraps_at_32_bits() {
 
 // Expected values: json_tokener_parse() of json-c.
 #[test]
-fn nesting_depth() {
+fn json_may_be_nested_as_deep_as_c_takes_it() {
     let nested = |levels: usize, leaf: &str| {
         let text = format!("{}{leaf}{}", "[".repeat(levels), "]".repeat(levels));
         StreamPath::default().apply(&text).is_ok()

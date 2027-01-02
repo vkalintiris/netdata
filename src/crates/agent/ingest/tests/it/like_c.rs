@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lines that the C daemon got, and the charts and points it had afterwards.
 
-#![allow(clippy::unwrap_used)]
-
-mod support;
-
 use nd_ingest::{Child, Replication, Session};
-use support::{Daemon, Noted, anomalous, assert_like_c, dimension_points, replay};
+
+use crate::daemon::{Daemon, Noted, anomalous, assert_like_c, dimension_points, replay};
 
 fn first_second(log: &str) -> i64 {
     let (time, _) = log.split_once(' ').unwrap();
@@ -17,21 +14,21 @@ fn first_second(log: &str) -> i64 {
 /// variables, slots and dimensions that come late.
 #[test]
 fn a_scripted_plugin() {
-    let log = include_str!("fixtures/plugin-scenario.lines");
+    let log = include_str!("../fixtures/plugin-scenario.lines");
     let daemon = Daemon::new();
     let mut session = daemon.plugin();
     replay(&daemon, &mut session, log);
     let start = first_second(log);
     assert_like_c(
         &daemon.localhost,
-        include_str!("fixtures/plugin-scenario.json"),
+        include_str!("../fixtures/plugin-scenario.json"),
         start - 5,
         start + 32,
     );
 
     // The chart that changes its interval: C answered on its grid of two seconds
     let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/plugin-scenario.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/plugin-scenario.json")).unwrap();
     let chart = daemon.localhost.chart_by_id("s.change").unwrap();
     for (name, wanted) in expected["charts"]["s.change"]["resampled"]
         .as_object()
@@ -54,7 +51,7 @@ fn a_scripted_plugin() {
 /// had afterwards.
 #[test]
 fn a_child() {
-    let log = include_str!("fixtures/child-scenario.lines");
+    let log = include_str!("../fixtures/child-scenario.lines");
     let (_, log) = log.split_once('\n').unwrap();
     let daemon = Daemon::new();
     daemon.set_time(first_second(log) as u64 * 1_000_000);
@@ -64,7 +61,7 @@ fn a_child() {
     // what we asked the C child is what it answered
     assert_eq!(
         String::from_utf8(reply).unwrap(),
-        include_str!("fixtures/child-scenario.replies")
+        include_str!("../fixtures/child-scenario.replies")
     );
     let noted = std::mem::take(&mut session.outward().0);
     for expected in ["claim None", "path {\"version\":1,\"streaming_path\":[]}"] {
@@ -74,7 +71,7 @@ fn a_child() {
     let start = first_second(log);
     assert_like_c(
         &host,
-        include_str!("fixtures/child-scenario.json"),
+        include_str!("../fixtures/child-scenario.json"),
         start - 60,
         start + 60,
     );
@@ -83,7 +80,7 @@ fn a_child() {
 /// The real apps.plugin, for two groups of processes.
 #[test]
 fn apps_plugin() {
-    let log = include_str!("fixtures/apps-plugin.lines");
+    let log = include_str!("../fixtures/apps-plugin.lines");
     let daemon = Daemon::new();
     let mut session = Session::plugin(
         daemon.hosts.clone(),
@@ -95,7 +92,7 @@ fn apps_plugin() {
     session.set_clock(daemon.clock());
     replay(&daemon, &mut session, log);
     let start = first_second(log);
-    let expected = include_str!("fixtures/apps-plugin.json");
+    let expected = include_str!("../fixtures/apps-plugin.json");
     // C was asked while the plugin still ran, one chart after the other
     let parsed: serde_json::Value = serde_json::from_str(expected).unwrap();
     let end = parsed["charts"]
@@ -112,7 +109,7 @@ fn apps_plugin() {
 /// `BEGIN` with every kind of duration, `END` with and without times, and counters that wrap or start again.
 #[test]
 fn times_and_resets() {
-    let log = include_str!("fixtures/plugin-times.lines");
+    let log = include_str!("../fixtures/plugin-times.lines");
     let daemon = Daemon::new();
     let mut session = Session::plugin(
         daemon.hosts.clone(),
@@ -126,7 +123,7 @@ fn times_and_resets() {
     let start = first_second(log);
     assert_like_c(
         &daemon.localhost,
-        include_str!("fixtures/plugin-times.json"),
+        include_str!("../fixtures/plugin-times.json"),
         start - 30,
         start + 60,
     );
@@ -135,7 +132,7 @@ fn times_and_resets() {
 /// A child that uses every encoding of numbers and flags, and keeps sending while its history is replicated.
 #[test]
 fn encodings_and_replication_among_live_samples() {
-    let log = include_str!("fixtures/child-encodings.lines");
+    let log = include_str!("../fixtures/child-encodings.lines");
     let daemon = Daemon::new();
     daemon.set_time(first_second(log) as u64 * 1_000_000);
     let host = daemon.child_host();
@@ -153,9 +150,9 @@ fn encodings_and_replication_among_live_samples() {
     let reply = replay(&daemon, &mut session, log);
     assert_eq!(
         String::from_utf8(reply).unwrap(),
-        include_str!("fixtures/child-encodings.replies")
+        include_str!("../fixtures/child-encodings.replies")
     );
-    let expected = include_str!("fixtures/child-encodings.json");
+    let expected = include_str!("../fixtures/child-encodings.json");
     let start = first_second(log);
     assert_like_c(&host, expected, start - 60, start + 60);
 

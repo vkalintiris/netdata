@@ -315,6 +315,7 @@ mod tests {
                 returned.store(true, Relaxed);
                 popped
             });
+            // a worker that does not wait can be missed on a busy machine, never seen without a fault
             std::thread::sleep(Duration::from_millis(100));
             let early = returned.load(Relaxed);
             go.send(()).unwrap();

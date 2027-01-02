@@ -4,18 +4,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use nd_base::{DbMode, Seconds, SnFlags};
-use nd_contexts::{
-    Backend, Catalogue, ChartRow, Cloud, ContextRecord, DimensionRow, Identity, Span, Stored,
-    Unreadable, model as contexts,
-};
+use nd_base::{Seconds, SnFlags};
+use nd_contexts::{Cloud, model as contexts};
 use nd_introspect::{Alerts, Facts, Function, Health, Introspection, MlMetrics, Streams};
-use nd_memdb::{MemTier, MemoryMode};
 use nd_model::collect::{Anomalies, Now};
 use nd_model::{
     Chart, ChartSpec, Collected, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec,
-    HostTier, Hosts, LabelSource, Labels,
+    LabelSource, Labels,
 };
+use nd_model_test::{Contexts, host_spec};
 use nd_stream_proto::{Capabilities, handshake::HandshakeReason, path::PathEntry};
 use nd_streaming::{receive, send};
 use nd_system_info::SystemInfo;
@@ -37,69 +34,32 @@ pub fn guid(text: &str) -> Uuid {
     Uuid::parse_str(text).unwrap()
 }
 
-/// Contexts learn of the model from here, and the model gets their numbers.
-#[derive(Default)]
+/// The hooks of the world, and one thing of its own: which hosts have had their history from a child.
 struct Model {
-    receiving: Mutex<Vec<Uuid>>,
+    contexts: Contexts,
+    receiving: Arc<Mutex<Vec<Uuid>>>,
 }
 
 impl Hooks for Model {
     fn known_dimension(&self, chart: &Chart, id: &str) -> Option<Uuid> {
-        contexts::known_dimension(chart, id)
+        self.contexts.known_dimension(chart, id)
+    }
+    fn host_changed(&self, host: &Arc<Host>) {
+        self.contexts.host_changed(host);
     }
     fn chart_changed(&self, chart: &Arc<Chart>) {
-        contexts::chart_changed(chart);
+        self.contexts.chart_changed(chart);
     }
     fn dimension_changed(&self, chart: &Arc<Chart>, dimension: &Arc<Dimension>) {
-        contexts::dimension_changed(chart, dimension);
+        self.contexts.dimension_changed(chart, dimension);
     }
     fn host_data(&self, host: &Host) -> HostData {
-        let mut data = contexts::host_data(host);
+        let mut data = self.contexts.host_data(host);
         if self.receiving.lock().unwrap().contains(&host.machine_guid) {
             data.receiving = nd_model::Replicating { now: 0, started: 1 };
         }
         data
     }
-}
-
-/// A database without rows, whose samples are in one memory engine.
-struct Database(Arc<MemTier>);
-
-fn tiers(engine: &Arc<MemTier>) -> Box<[HostTier]> {
-    Box::new([HostTier {
-        engine: engine.clone(),
-        grouping: 1,
-    }])
-}
-
-impl Backend for Database {
-    fn read_contexts(&self, _: &Uuid, _: &mut dyn FnMut(ContextRecord)) -> Result<(), Unreadable> {
-        Ok(())
-    }
-    fn read_charts(&self, _: &Uuid, _: &mut dyn FnMut(ChartRow<'_>)) -> Result<(), Unreadable> {
-        Ok(())
-    }
-    fn read_dimensions(
-        &self,
-        _: &Uuid,
-        _: &mut dyn FnMut(DimensionRow<'_>),
-    ) -> Result<(), Unreadable> {
-        Ok(())
-    }
-    fn read_labels(&self, _: &Uuid) -> Result<Labels, Unreadable> {
-        Ok(Labels::default())
-    }
-    fn stored(&self, _: &Uuid, metric: &Uuid) -> Option<Stored> {
-        contexts::stored(&tiers(&self.0), metric)
-    }
-    fn forget_samples(&self, _: &Uuid, _: &Uuid) {}
-    fn store_context(&self, _: &Uuid, _: &ContextRecord) {}
-    fn delete_context(&self, _: &Uuid, _: &str) {}
-    fn delete_metric(&self, _: &Uuid) {}
-    fn send_updates(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
-    fn send_snapshot(&self, _: &Uuid, _: Vec<ContextRecord>, _: u64) {}
-    fn host_surveyed(&self, _: &Uuid) {}
-    fn host_retention_changed(&self, _: &Uuid, _: Option<Span>) {}
 }
 
 #[derive(Default)]
@@ -237,34 +197,25 @@ impl World {
     }
 
     pub fn with(change: impl FnOnce(&mut Canned)) -> Self {
-        let engine = Arc::new(MemTier::new(MemoryMode::Alloc, 3600, 1));
-        let model = Arc::new(Model::default());
-        let catalogue: Arc<Catalogue<Chart>> = {
-            let database = Box::new(Database(engine.clone()));
-            Arc::new(Catalogue::new(Default::default(), database, THEN))
-        };
-        let hosts = Hosts::new(nd_model::Settings::default(), model.clone());
+        let receiving = Arc::new(Mutex::new(Vec::new()));
+        let seen = receiving.clone();
+        let world = nd_model_test::World::with(THEN, |contexts| {
+            Arc::new(Model {
+                contexts,
+                receiving: seen,
+            })
+        });
+        let hosts = world.hosts.clone();
+        let catalogue = world.contexts.clone();
         let define = |guid: &str, hostname: &str, local: bool, is_virtual: bool| {
             let spec = HostSpec {
-                machine_guid: guid,
-                hostname,
                 registry_hostname: "",
-                os: "linux",
-                timezone: "UTC",
-                abbreviated_timezone: "UTC",
-                utc_offset: 0,
-                program_name: "netdata",
-                program_version: "v2",
-                update_every: 1,
-                ephemeral: false,
                 system: {
                     let mut system = SystemInfo::default();
                     system.hops = i16::from(!local);
                     Arc::new(system)
                 },
-                mode: DbMode::Alloc,
-                history: 3600,
-                tiers: tiers(&engine),
+                ..host_spec(guid, hostname)
             };
             let host = if local {
                 hosts.define_localhost(&spec, THEN).unwrap()
@@ -277,14 +228,6 @@ impl World {
                 Arc::clone(&hosts.define_host(&spec, THEN).unwrap())
             };
             host.change_labels(|labels| labels.set("_os_name", "Fixture", LabelSource::AUTO));
-            let identity = Identity {
-                hostname: hostname.into(),
-                node_id: None,
-            };
-            contexts::attach_host(
-                &host,
-                catalogue.add_host(host.machine_guid, identity, false),
-            );
             host
         };
         let parent = define(PARENT, "parent", true, false);
@@ -301,8 +244,7 @@ impl World {
         add_chart(&child, "load", "fix.load", &["a", "b"], 100);
         add_chart(&vnode, "virtual", "fix.virtual", &["x"], 100);
         add_chart(&gone, "other", "fix.other", &["a", "b"], 50);
-        model
-            .receiving
+        receiving
             .lock()
             .unwrap()
             .extend([child.machine_guid, vnode.machine_guid]);

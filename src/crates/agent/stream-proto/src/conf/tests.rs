@@ -47,7 +47,7 @@ fn the_health_log_of_a_child() {
 }
 
 #[test]
-fn stream_section() {
+fn the_stream_section_has_defaults_and_limits() {
     let load = |c: &ConfSections| StreamConf::load(c, &StreamDefaults::default());
     let empty = load(&ConfSections::new());
     assert!(
@@ -105,7 +105,7 @@ fn stream_section() {
 
 // Expected values: size_parse_bytes() of the C daemon.
 #[test]
-fn sizes() {
+fn sizes_are_parsed_as_in_c() {
     let size = |v| {
         StreamConf::load(
             &conf(&[(STREAM, "buffer size", v)]),
@@ -193,7 +193,7 @@ fn receiver_sections() {
 }
 
 #[test]
-fn keepalive() {
+fn the_tcp_keepalive_of_a_child() {
     use Keepalive::*;
     let cases = [
         ("auto", Auto),
