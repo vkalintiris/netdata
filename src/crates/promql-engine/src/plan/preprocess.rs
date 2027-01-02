@@ -69,11 +69,15 @@ pub(crate) fn preprocess(
     expression: &ParsedExpression,
     account: &QueryAccounting,
 ) -> Preprocessing {
-    let mut visited = Vec::new();
-    for _ in &expression.arena.nodes {
-        account.work(1);
-        visited.push(false);
-    }
+    let mut visited: Vec<bool> = expression
+        .arena
+        .nodes
+        .iter()
+        .map(|_| {
+            account.work(1);
+            false
+        })
+        .collect();
     let flags = evaluation_flags(expression, account, Some(&mut visited), |_| {
         // Request preparation resolves INFO's contextual selector references.
         true

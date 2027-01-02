@@ -24,6 +24,10 @@ pub(crate) struct BoundedSelection<S> {
 pub(crate) struct BoundedSeries<S> {
     value: S,
     /// The positions of the provider's labels that have a value, when some label has none (`accept_labels`).
+    #[expect(
+        clippy::box_collection,
+        reason = "one pointer in each series, where a `Vec` is three words"
+    )]
     kept: OnceCell<Box<Vec<usize>>>,
     /// The selector's range, which a cursor of this series never leaves (`vector_cursor`).
     range: TimeBounds,
@@ -169,6 +173,10 @@ impl<V: VectorCursor> BoundedCursor<V> {
     /// The provider's cursor and the time up to which it reads. A reader's bounds can be wider than the selector's range,
     /// and what lies outside the range holds no sample.
     #[inline(always)]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error is the answer of the cursor, passed on by value"
+    )]
     fn forward(&mut self, until_ms: i64) -> Result<(&mut V, i64), CursorNext<'static>> {
         let range = self.range;
         let Some(value) = self.value.as_mut() else {

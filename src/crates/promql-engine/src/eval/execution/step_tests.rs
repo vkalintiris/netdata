@@ -3,6 +3,7 @@
 //! Prometheus with the same data.
 use super::*;
 use crate::histogram::{CUSTOM_BUCKETS_SCHEMA, FloatHistogram};
+use crate::testing::samples::MakeSample;
 use crate::testing::{
     samples::{Sample, SampleValue},
     test_storage::{FixtureProvider, counter},
@@ -361,7 +362,7 @@ fn a_failed_read_below_a_scalar_operation_returns_its_error() {
         .flat_map(|page| (0..7).map(move |position| (page, position)))
     {
         let mut provider = FixtureProvider::new(7, page, 3);
-        let samples: [(usize, fn(usize) -> Sample); 3] =
+        let samples: [(usize, MakeSample); 3] =
             [(6, sparse), (4, |index| sparse(index + 2)), (7, at)];
         for ((series, id), (count, sample)) in provider
             .series

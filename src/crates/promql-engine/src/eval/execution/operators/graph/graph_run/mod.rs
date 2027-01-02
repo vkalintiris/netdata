@@ -1367,7 +1367,7 @@ where
     fn finish_marks(&mut self, runs: &Runs<'r, 'q, Q>) {
         if self.group_marks.is_some() {
             for index in 0..self.states.len() {
-                let Some(mut marks) = self.group_marks.as_mut().expect("group marks")[index].take()
+                let Some(mut marks) = self.group_marks.as_mut().and_then(|all| all[index].take())
                 else {
                     continue;
                 };
@@ -1376,7 +1376,9 @@ where
                     |id| self.states[index].group_of(id),
                     |id, old| self.name_at(runs, child, id, old),
                 );
-                self.group_marks.as_mut().expect("group marks")[index] = Some(marks);
+                if let Some(all) = &mut self.group_marks {
+                    all[index] = Some(marks);
+                }
             }
         }
     }

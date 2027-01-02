@@ -195,7 +195,8 @@ fn parenthesized_extended_matrices_in_parameters_reject_histograms_in_the_widene
     settings.lookback = std::time::Duration::from_millis(1000);
     let rate_error = "unexpected error: interface conversion: parser.Expr is *parser.ParenExpr, not *parser.MatrixSelector";
     // (query, time, runtime error; None: a NaN row)
-    let cases: [(&str, i64, Option<(bool, &str)>); 4] = [
+    type Failure<'a> = Option<(bool, &'a str)>;
+    let cases: [(&str, i64, Failure); 4] = [
         (
             "quantile(scalar(sum_over_time((h[2s] anchored))), n @ 2)",
             2000,

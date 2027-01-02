@@ -9,6 +9,10 @@ pub(super) struct BinaryParents {
     pub(super) root_ast: NodeId,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a few live while a query builds its graphs; a box would add an allocation to each"
+)]
 pub(super) enum Fragment<'q> {
     Ready(graph::Graph<'q>),
     Binary {

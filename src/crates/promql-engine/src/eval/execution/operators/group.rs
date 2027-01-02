@@ -2669,6 +2669,9 @@ fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
     error.is_interruption() || matches!(error, ExecutionError::Sink(_) | ExecutionError::Internal)
 }
 
+/// The groups, their members, and the group of each member.
+type GroupedMembers<'a, I> = (Vec<GroupDescriptor>, Vec<Member<'a, I>>, Memberships<'a>);
+
 impl Plan {
     /// Go builds the answer of `absent_over_time` from its argument's matchers, before it checks
     /// the matrix for equal label sets (engine.go:2473), so its members may share labels.
@@ -3214,7 +3217,7 @@ impl Plan {
         roster: &'a [crate::plan::catalog::SelectedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         config: I::Config,
-    ) -> Result<(Vec<GroupDescriptor>, Vec<Member<'a, I>>, Memberships<'a>), ExecutionError> {
+    ) -> Result<GroupedMembers<'a, I>, ExecutionError> {
         let account = run.account;
         let Expr::Aggregate {
             grouping, without, ..

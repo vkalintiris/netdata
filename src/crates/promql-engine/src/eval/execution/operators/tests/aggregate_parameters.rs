@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Parameters and windows of aggregations that are fixed by @ or read once.
 use super::*;
+use crate::testing::samples::MakeSample;
 
 // Expected bits: the pinned Prometheus oracle (`oracle --cases`) on the same series.
 #[test]
@@ -969,7 +970,7 @@ fn timestamp_reads_the_step_time_unless_its_argument_is_a_selector() {
 
     let instant = QueryRequest::Instant { time_ms: 2000 };
     let (half, three_quarters, one) = (0.5f64.to_bits(), 0.75f64.to_bits(), 1f64.to_bits());
-    let cases: [(&str, QueryRequest, &[(i64, u64)]); 6] = [
+    let cases: [(&str, QueryRequest, BitRows); 6] = [
         (
             "quantile(scalar(timestamp((p)))/4, m)",
             instant,
@@ -1702,7 +1703,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
     // A window fixed with @ is evaluated once. The maps above it up to the first moving one are
     // fixed too; a sort or another whole-vector operator above them must not shift that boundary
     // onto the moving map, which would then repeat its first answer.
-    let floats_rows: [(&str, Vec<Vec<(i64, u64)>>); 10] = [
+    let floats_rows: [(&str, Vec<Points>); 10] = [
         (
             r#"sort(last_over_time(counter_total{instance="0"}[2s] @ 3) * scalar(p))"#,
             vec![product.clone()],
@@ -1759,7 +1760,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
         ),
     ];
     // Classic buckets 1, 2, +Inf whose rates have the ratio 1:3:4, and the quantile p / 10.
-    let bucket_rows: [(&str, Vec<Vec<(i64, u64)>>); 2] = [
+    let bucket_rows: [(&str, Vec<Points>); 2] = [
         (
             "sort(histogram_quantile(scalar(p) / 10, rate(counter_total[2s] @ 3)))",
             vec![points([
@@ -1785,7 +1786,7 @@ fn maps_between_a_sort_and_a_window_fixed_with_at_apply_at_every_tick() {
             for page in [1, 17, 1024] {
                 let mut provider = FixtureProvider::new(4, page, if buckets { 4 } else { 3 });
                 if buckets {
-                    let bounds: [(&[u8], fn(usize) -> Sample); 3] = [
+                    let bounds: [(&[u8], MakeSample); 3] = [
                         (b"1", bucket::<1>),
                         (b"2", bucket::<3>),
                         (b"+Inf", bucket::<4>),

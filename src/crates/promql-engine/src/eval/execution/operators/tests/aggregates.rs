@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Aggregations over any input, and aggregations of aggregations.
 use super::*;
+use crate::testing::samples::MakeSample;
 
 #[test]
 fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
@@ -16,7 +17,7 @@ fn a_group_of_groups_moves_to_the_place_of_its_first_member() {
         }
     }
 
-    let members: [(&str, usize, fn(usize) -> Sample); 3] = [
+    let members: [(&str, usize, MakeSample); 3] = [
         ("X", 1, line::<9, 1>),
         ("Y", 9, line::<1, 2>),
         ("X", 4, line::<1, 1>),
@@ -312,7 +313,8 @@ fn one_step_aggregations_order_groups_by_their_first_present_series() {
     };
     let instant = QueryRequest::Instant { time_ms: 1000 };
     let (one, two, three) = (1f64.to_bits(), 1.5f64.to_bits(), 3f64.to_bits());
-    let cases: [(&str, QueryRequest, &[(&str, Option<&str>, &[(i64, u64)])]); 8] = [
+    type ExpectedSeries<'a> = (&'a str, Option<&'a str>, BitRows<'a>);
+    let cases: [(&str, QueryRequest, &[ExpectedSeries]); 8] = [
         (
             "sum by(job)(m)",
             instant,

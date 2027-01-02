@@ -20,11 +20,15 @@ pub(crate) fn timestamp_selectors(
     preprocessing: &crate::plan::preprocess::Preprocessing,
     account: &QueryAccounting,
 ) -> Vec<bool> {
-    let mut result = Vec::new();
-    for _ in &expression.arena.nodes {
-        account.work(1);
-        result.push(false);
-    }
+    let mut result: Vec<bool> = expression
+        .arena
+        .nodes
+        .iter()
+        .map(|_| {
+            account.work(1);
+            false
+        })
+        .collect();
     for (index, node) in expression.arena.nodes.iter().enumerate() {
         account.work(1);
         if let Expr::Call {

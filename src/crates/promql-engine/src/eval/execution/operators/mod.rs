@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Plan and execute typed operators on the prepared query clock.
+#![expect(
+    clippy::too_many_arguments,
+    reason = "the steps of the evaluation take their state as arguments, each borrowed by itself"
+)]
 use super::*;
 use crate::{
     base::statistics::PrimaryProgress,

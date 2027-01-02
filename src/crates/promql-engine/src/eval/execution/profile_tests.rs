@@ -4,6 +4,7 @@
 use super::*;
 use crate::histogram::FloatHistogram;
 use crate::model::result::{OwnedLabels, OwnedValue};
+use crate::testing::samples::MakeSample;
 use crate::testing::{
     collected::CollectedResult,
     samples::{Sample, SampleValue},
@@ -63,7 +64,7 @@ fn histogram(index: usize) -> Sample {
 
 /// Eleven samples, one each second: at n seconds, a series has n times its factor.
 fn provider(page: usize) -> FixtureProvider {
-    let series: [(&str, fn(usize) -> Sample); 9] = [
+    let series: [(&str, MakeSample); 9] = [
         ("b a=x le=0.5", float::<3>),
         ("b a=x le=1", float::<2>),
         ("b a=x le=+Inf", float::<5>),

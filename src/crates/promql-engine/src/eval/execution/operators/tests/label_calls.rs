@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! label_replace(), label_join() and the names and labels that later parts see.
 use super::*;
+use crate::testing::samples::MakeSample;
 
 #[test]
 fn label_calls_see_the_range_result_before_delayed_name_removal() {
@@ -827,14 +828,15 @@ fn fused_maps_over_a_label_keeping_window_check_and_merge_like_their_own_steps()
         }
         // Go reads the window's whole range (engine.go:1450-1480) before abs checks its steps
         // (1597-1601): a storage error after the duplicate's step wins.
-        let mut rows: Vec<(
+        type Row<'a> = (
             String,
             bool,
-            fn(usize) -> Sample,
+            MakeSample,
             QueryRequest,
             bool,
-            Result<&[(i64, f64)], &str>,
-        )> = vec![
+            Result<&'a [(i64, f64)], &'a str>,
+        );
+        let mut rows: Vec<Row> = vec![
             (
                 window.to_string(),
                 false,
@@ -1991,8 +1993,11 @@ fn label_calls_keep_the_reserved_labels_that_a_label_call_wrote() {
     }
 }
 
+/// The labels and the points of each series.
+type LabelledRows = Vec<(Vec<String>, Points)>;
+
 /// The rows of `answer`, sorted, as `name=value` labels and float bits.
-fn labelled_rows(answer: &CollectedResult) -> Vec<(Vec<String>, Vec<(i64, u64)>)> {
+fn labelled_rows(answer: &CollectedResult) -> LabelledRows {
     let mut rows: Vec<_> = answer
         .series
         .iter()
@@ -2016,7 +2021,7 @@ fn labelled_rows(answer: &CollectedResult) -> Vec<(Vec<String>, Vec<(i64, u64)>)
     rows
 }
 
-fn expected_rows(rows: &[(&[&str], &[(i64, u64)])]) -> Vec<(Vec<String>, Vec<(i64, u64)>)> {
+fn expected_rows(rows: &[(&[&str], BitRows)]) -> LabelledRows {
     rows.iter()
         .map(|(labels, points)| {
             (

@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned Prometheus token identities; see NOTICE and LICENSE-APACHE-2.0.
 #[allow(non_camel_case_types)]
+// With `fixtures` the enum is exported, and the lint passes over exported names.
+#[cfg_attr(
+    not(feature = "fixtures"),
+    expect(
+        clippy::upper_case_acronyms,
+        reason = "the names of the tokens in the Prometheus grammar"
+    )
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum TokenKind {

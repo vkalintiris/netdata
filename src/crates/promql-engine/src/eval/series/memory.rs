@@ -108,7 +108,7 @@ impl<P: ProduceFloat> MemoryVector<P> {
     }
 
     fn push_parts(
-        values: &mut Vec<Point>,
+        values: &mut [Point],
         head: usize,
         len: &mut usize,
         samples: &mut OwnedSamples,

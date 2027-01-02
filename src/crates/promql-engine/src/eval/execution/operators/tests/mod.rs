@@ -30,6 +30,10 @@ mod sorting;
 mod subqueries;
 mod window_errors;
 
+/// The rows of a table: the bits of the float at each time.
+type Points = Vec<(i64, u64)>;
+type BitRows<'a> = &'a [(i64, u64)];
+
 fn range(first: i64, last: i64, step: i64) -> QueryRequest {
     QueryRequest::Range {
         start_ms: first,

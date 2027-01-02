@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Subqueries and the windows over them.
 use super::*;
+use crate::testing::samples::MakeSample;
 
 #[test]
 fn nested_subqueries_use_each_producers_aligned_grid() {
@@ -1432,7 +1433,7 @@ fn computed_window_histogram_hints_describe_the_sampled_subquery() {
         sample
     }
 
-    let fixtures: [(fn(usize) -> Sample, u8, u8); 4] = [
+    let fixtures: [(MakeSample, u8, u8); 4] = [
         (with_hint::<COUNTER_RESET>, COUNTER_RESET, UNKNOWN_RESET),
         (with_hint::<NOT_RESET>, NOT_RESET, UNKNOWN_RESET),
         (with_hint::<UNKNOWN_RESET>, UNKNOWN_RESET, UNKNOWN_RESET),

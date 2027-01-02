@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Aggregations over floats and histograms.
 use super::*;
+use crate::testing::samples::MakeSample;
 
 #[test]
 fn complete_grouped_rate_threshold_pages() {
@@ -252,7 +253,7 @@ fn a_group_with_only_ignored_samples_at_one_step_has_a_result_at_the_next() {
 
     let mut provider = FixtureProvider::new(1, 1, 3);
     // At the first step the histogram reaches group `a` after a float has reached group `b`.
-    let samples: [(&[u8], fn(usize) -> Sample); 3] = [
+    let samples: [(&[u8], MakeSample); 3] = [
         (b"a", |_| at(1000, SampleValue::Float(5.0))),
         (b"b", |_| at(0, SampleValue::Float(1.0))),
         (b"a", |_| {

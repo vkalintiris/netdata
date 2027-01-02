@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Windows that move with the step: what a tick reads, folds and releases.
 use super::*;
+use crate::testing::samples::MakeSample;
 use crate::testing::test_storage::window_work;
 
 #[test]
@@ -30,7 +31,7 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
     ] {
         let query =
             CompiledQuery::compile(expr.as_bytes(), EngineOptions::default(), &control).unwrap();
-        let cases: [(fn(usize) -> Sample, usize, i64, usize, bool); 5] = [
+        let cases: [(MakeSample, usize, i64, usize, bool); 5] = [
             (exact, 10, 600_000, 10, true),
             (with_successor, 11, 625_000, 11, true),
             (with_successor, 11, 625_000, 10, false),

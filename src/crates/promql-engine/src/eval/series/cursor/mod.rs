@@ -526,6 +526,12 @@ pub(crate) fn discard_matrix<S: Series>(
     Ok((units, histogram))
 }
 
+/// A reader and the size of its first sample, or `None` when the window holds no sample.
+type OpenedWindow<'a, S> = Option<(
+    SeriesReader<CursorSource<<S as Series>::Vector<'a>>>,
+    Option<NonZeroU32>,
+)>;
+
 /// Matrix readers observe the initial reset before their forward walk. The second value is
 /// the size of the first sample, which starts the reader's bounds: the walk does not visit it again.
 pub(crate) fn open_window_cursor<'a, S: Series>(
@@ -536,13 +542,7 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     control: &Control,
     account: &'a QueryAccounting,
     initial: impl FnMut(SampleRef<'_>, &Row) -> Result<(), ExecutionError>,
-) -> Result<
-    Option<(
-        SeriesReader<CursorSource<S::Vector<'a>>>,
-        Option<NonZeroU32>,
-    )>,
-    ExecutionError,
-> {
+) -> Result<OpenedWindow<'a, S>, ExecutionError> {
     let source = open_source(series, bounds, control, account)?;
     let reader = prime_matrix_observed(source, bounds, initial_matrix, control, account, initial)?;
     Ok(reader.map(|matrix| {

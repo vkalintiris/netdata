@@ -8,6 +8,9 @@ use crate::{
 };
 use std::sync::Arc;
 
+/// Makes the sample at an index, as a table of test series has it.
+pub type MakeSample = fn(usize) -> Sample;
+
 #[derive(Debug)]
 pub enum SampleValue {
     Float(f64),

@@ -567,6 +567,10 @@ pub(super) struct SelectionLabels<'q> {
     pub(super) maps: Vec<Map>,
     child: LabelProjection,
     nodes: Vec<NodeId>,
+    #[expect(
+        clippy::vec_box,
+        reason = "`LabelOperation::prepare` gives each call in a box"
+    )]
     calls: Vec<Box<crate::functions::label_functions::LabelOperation<'q>>>,
     delayed: bool,
     root_cleanup: bool,
@@ -2152,7 +2156,7 @@ impl ConversionState {
         }
     }
 
-    fn to_scalar(&mut self, input: &TickVector) -> f64 {
+    fn convert_to_scalar(&mut self, input: &TickVector) -> f64 {
         let mut floats = input
             .samples
             .iter()
@@ -2166,7 +2170,7 @@ impl ConversionState {
         }
     }
 
-    fn to_vector(&mut self, value: f64, time: i64, fixed: bool) {
+    fn convert_to_vector(&mut self, value: f64, time: i64, fixed: bool) {
         // An invariant parent map can filter or rewrite this row in place on its first tick.
         let repeat = fixed && self.output.is_some();
         let output = self
@@ -4376,13 +4380,15 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("scalar conversion input") else {
                     unreachable!("scalar conversion requires vector input")
                 };
-                Ok(Produced::Scalar(state.to_scalar(inputs[owner].output())))
+                Ok(Produced::Scalar(
+                    state.convert_to_scalar(inputs[owner].output()),
+                ))
             }
             (Operation::ToVector, RuntimeState::Conversion(state)) => {
                 let Produced::Scalar(value) = input.expect("vector conversion input") else {
                     unreachable!("vector conversion requires scalar input")
                 };
-                state.to_vector(value, time, nodes[index].fixed);
+                state.convert_to_vector(value, time, nodes[index].fixed);
                 Ok(Produced::Vector(index))
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => {
@@ -4809,6 +4815,10 @@ impl<'q> Graph<'q> {
             }
             if matches!(map, Map::Labels(_)) && selection.calls_from(depth)[0].targets_metric_name()
             {
+                #[expect(
+                    clippy::needless_range_loop,
+                    reason = "the ordinal is what the other calls take; `roster` is read only for some of them"
+                )]
                 for ordinal in previous..len {
                     if !state.excludes(ordinal)
                         && Self::available(nodes, inputs, input, ordinal)

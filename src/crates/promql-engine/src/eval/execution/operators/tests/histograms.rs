@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Functions of classic and native histograms.
 use super::*;
+use crate::testing::samples::MakeSample;
 
 #[test]
 fn histogram_count_over_rate_preserves_bucket_resets_before_projection() {
@@ -395,7 +396,7 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
     }
 
     let mut provider = FixtureProvider::new(3, 1, 3);
-    let buckets: [(&[u8], fn(usize) -> Sample); 3] = [
+    let buckets: [(&[u8], MakeSample); 3] = [
         (b"1", bucket::<2>),
         (b"2", bucket::<1>),
         (b"+Inf", bucket::<4>),
@@ -779,7 +780,7 @@ fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
 
     let control = Control::default();
     let mut provider = FixtureProvider::new(4, 1, 3);
-    let bounds: [(&[u8], fn(usize) -> Sample); 3] = [
+    let bounds: [(&[u8], MakeSample); 3] = [
         (b"1", bucket::<1>),
         (b"2", bucket::<3>),
         (b"+Inf", bucket::<4>),
@@ -955,8 +956,9 @@ fn statistics_windows_forget_the_previous_histogram_where_go_seeks() {
         HistogramOperation::Addition,
     )];
     type Expected<'a> = (&'a [(i64, f64)], &'a [AnnotationKind]);
+    type Geometry<'a> = (&'a str, MakeSample, usize, Expected<'a>, Expected<'a>);
     // Values and annotations as the oracle answers the fold_geometry cases.
-    let geometries: [(&str, fn(usize) -> Sample, usize, Expected, Expected); 4] = [
+    let geometries: [Geometry; 4] = [
         (
             "lookahead",
             lookahead,
