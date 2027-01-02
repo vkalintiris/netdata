@@ -207,7 +207,7 @@ fn a_post_may_be_split_at_every_byte() {
 }
 
 #[test]
-fn every_method_may_be_split_after_its_first_bytes() {
+fn every_method_may_be_split_at_its_first_bytes() {
     for method in ["GET", "PUT", "POST", "DELETE", "STREAM", "OPTIONS"] {
         let length = if matches!(method, "PUT" | "POST") {
             "Content-Length: 0\r\n"
@@ -215,12 +215,34 @@ fn every_method_may_be_split_after_its_first_bytes() {
             ""
         };
         let request = format!("{method} /api/v1/info HTTP/1.1\r\n{length}\r\n");
-        for first in method.len() + 1..=8.max(method.len() + 1) {
+        for first in 1..=8.max(method.len() + 1) {
             let (a, b, _) = two_parts(request.as_bytes(), first);
             assert_eq!(
                 (a, b),
                 (Validation::Incomplete, Validation::Ok),
                 "{method} {first}"
+            );
+        }
+        assert_eq!(feed(request.as_bytes(), 1), Validation::Ok, "{method}");
+    }
+}
+
+#[test]
+fn an_unknown_method_is_refused_at_the_first_byte_that_tells() {
+    for (request, refused_at) in [("GOT / HTTP/1.1", 2), ("HEAD / HTTP/1.1", 1), ("PUSH /", 3)] {
+        let mut reader = RequestReader::default();
+        let mut req = Request::default();
+        for (n, byte) in request.bytes().enumerate().take(refused_at) {
+            reader.push(&[byte]);
+            let expected = if n + 1 == refused_at {
+                Validation::NotSupported
+            } else {
+                Validation::Incomplete
+            };
+            assert_eq!(
+                reader.validate(&mut req, &rules()),
+                expected,
+                "{request} {n}"
             );
         }
     }
@@ -289,7 +311,7 @@ fn slow_clients_are_dropped() {
 
 #[test]
 fn unknown_methods_are_not_supported() {
-    for request in ["HEAD / HTTP/1.1\r\n\r\n", "get / HTTP/1.1\r\n\r\n", "GE"] {
+    for request in ["HEAD / HTTP/1.1\r\n\r\n", "get / HTTP/1.1\r\n\r\n", "GE "] {
         assert_eq!(
             parse(request.as_bytes()).0,
             Validation::NotSupported,

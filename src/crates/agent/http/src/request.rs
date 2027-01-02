@@ -340,6 +340,24 @@ fn header_section_is_valid(text: &[u8]) -> bool {
     true
 }
 
+/// The methods, each with the space that ends it in the request line.
+const METHODS: [(&str, Method); 6] = [
+    ("GET ", Method::Get),
+    ("OPTIONS ", Method::Options),
+    ("POST ", Method::Post),
+    ("PUT ", Method::Put),
+    ("DELETE ", Method::Delete),
+    ("STREAM ", Method::Stream),
+];
+
+/// Whether more bytes are needed to tell the method.
+fn method_is_partial(received: &[u8]) -> bool {
+    !received.is_empty()
+        && METHODS
+            .iter()
+            .any(|(name, _)| received.len() < name.len() && name.as_bytes().starts_with(received))
+}
+
 /// Collects the bytes of one request and judges them after every read.
 #[derive(Debug, Default)]
 pub struct RequestReader {
@@ -502,21 +520,21 @@ impl RequestReader {
                     self.reset_progress();
                     return Validation::TooManyReadRetries;
                 }
-                return Validation::Incomplete;
+                // a method that was not whole at the last look has not been judged yet
+                if !method_is_partial(&self.buf[..last]) {
+                    return Validation::Incomplete;
+                }
+                false
+            } else {
+                true
             }
-            true
         } else {
             self.complete(0, req)
         };
 
-        const METHODS: [(&str, Method); 6] = [
-            ("GET ", Method::Get),
-            ("OPTIONS ", Method::Options),
-            ("POST ", Method::Post),
-            ("PUT ", Method::Put),
-            ("DELETE ", Method::Delete),
-            ("STREAM ", Method::Stream),
-        ];
+        if method_is_partial(&self.buf) {
+            return Validation::Incomplete;
+        }
         let method = METHODS
             .iter()
             .find(|(name, _)| self.buf.starts_with(name.as_bytes()));
