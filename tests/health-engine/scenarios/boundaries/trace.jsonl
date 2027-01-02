@@ -57,7 +57,7 @@
 {"r":"last_notified","e":10}
 {"r":"notify","e":10,"outcome":"sent"}
 {"r":"message","e":10,"exec":"/bin/true","to":"sysadmin","summary":"window","info":"","expression":"$this > 80","error":"[ ${this} = 90 ] ","raised_for":0,"warning_count":1,"critical_count":0,"warnings":"only_warning=1700000010","criticals":""}
-{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000015,"delay_up":5,"delay_down":5,"delay_last":5,"last_repeat":0,"repeats":0,"flags":64,"transition":9,"summary":"","info":""}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":0,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":9,"summary":"","info":""}
 {"r":"state","a":1,"status":"WARNING","old_status":"UNINITIALIZED","value":90.000000000000014,"old_value":"nan","change_value":90.000000000000014,"change":1700000010,"updated":1700000010,"next":1700000011,"after":1700000000,"before":1700000009,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":10,"summary":"","info":""}
 {"r":"state","a":2,"status":"WARNING","old_status":"UNINITIALIZED","value":9,"old_value":"nan","change_value":9,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":1700000010,"repeats":0,"flags":64,"transition":11,"summary":"","info":""}
 {"r":"counts","clear":1,"warning":2,"critical":0,"undefined":0,"uninitialized":0}
@@ -202,7 +202,7 @@
 {"r":"eval","a":2,"x":"warn","v":1}
 {"r":"var","a":2,"name":"this","v":9,"from":"current alert value","c":2}
 {"r":"eval","a":2,"x":"crit","v":0}
-{"r":"state","a":0,"status":"WARNING","old_status":"CLEAR","value":90,"change_value":90,"change":1700000016,"updated":1700000016,"next":1700000017,"delay_until":1700000021,"transition":12}
+{"r":"state","a":0,"status":"WARNING","old_status":"CLEAR","value":90,"change_value":90,"change":1700000016,"updated":1700000016,"next":1700000017,"delay_until":1700000021,"delay_up":5,"delay_down":5,"delay_last":5,"transition":12}
 {"r":"state","a":1,"updated":1700000016,"next":1700000017,"after":1700000006,"before":1700000015}
 {"r":"state","a":2,"updated":1700000016,"next":1700000017}
 {"r":"counts","clear":0,"warning":3,"critical":0,"undefined":0,"uninitialized":0}

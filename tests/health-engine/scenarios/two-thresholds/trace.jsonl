@@ -25,7 +25,7 @@
 {"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
 {"r":"eval","a":0,"x":"crit","v":0}
 {"r":"entry","e":3,"a":0,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":10,"old_text":"-","new_text":"10%","delay":5,"delay_until":1700000015,"duration":0,"raised_for":0,"replaces":2,"flags":0}
-{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000000,"before":1700000009,"delay_until":1700000015,"delay_up":5,"delay_down":10,"delay_last":5,"last_repeat":0,"repeats":0,"flags":64,"transition":3,"summary":"","info":"cpu of a"}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000000,"before":1700000009,"delay_until":0,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":3,"summary":"","info":"cpu of a"}
 {"r":"counts","clear":1,"warning":0,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"alerts","c":0,"names":"linked: cpu"}
 {"r":"sleep","until":1700000015}
@@ -121,7 +121,7 @@
 {"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
 {"r":"eval","a":0,"x":"crit","v":0}
 {"r":"entry","e":4,"a":0,"event":5,"when":1700000045,"from":"CLEAR","to":"WARNING","old":77.5,"new":85,"old_text":"77.5%","new_text":"85%","delay":5,"delay_until":1700000050,"duration":35,"raised_for":0,"replaces":3,"flags":0}
-{"r":"state","a":0,"status":"WARNING","old_status":"CLEAR","value":85,"old_value":77.5,"change_value":85,"change":1700000045,"updated":1700000045,"next":1700000050,"after":1700000035,"before":1700000044,"delay_until":1700000050,"transition":4}
+{"r":"state","a":0,"status":"WARNING","old_status":"CLEAR","value":85,"old_value":77.5,"change_value":85,"change":1700000045,"updated":1700000045,"next":1700000050,"after":1700000035,"before":1700000044,"delay_until":1700000050,"delay_up":5,"delay_down":10,"delay_last":5,"transition":4}
 {"r":"counts","clear":0,"warning":1,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"sleep","until":1700000050}
 {"r":"data","c":0,"collected":1700000050,"collections":50,"first":1700000001,"last":1700000050,"dims":[[85,85,1700000050],[5,5,1700000050]]}

@@ -363,26 +363,33 @@ impl<S> Engine<S> {
         let old = alert.status;
         if status != old {
             let delay = alert.shared.rule.delay;
-            if now > alert.delay_until {
-                alert.delay_up = delay.up;
-                alert.delay_down = delay.down;
-            } else {
-                alert.delay_up = delay.after_change(alert.delay_up);
-                alert.delay_down = delay.after_change(alert.delay_down);
+            let is_up = status > old;
+            let mut wait = if is_up { delay.up } else { delay.down };
+            // The steps of an alert that begins to work, as from uninitialized to clear, notify nobody: they must not
+            // make the delay of the first real change longer.
+            if status.is_raised() || (old.is_raised() && status == Status::Clear) {
+                if now > alert.delay_until {
+                    alert.delay_up = delay.up;
+                    alert.delay_down = delay.down;
+                } else {
+                    alert.delay_up = delay.after_change(alert.delay_up);
+                    alert.delay_down = delay.after_change(alert.delay_down);
+                }
+                wait = if is_up {
+                    alert.delay_up
+                } else {
+                    alert.delay_down
+                };
+                alert.last_delay = wait;
+                alert.delay_until = now.saturating_add(wait.into());
             }
-            alert.last_delay = if status > old {
-                alert.delay_up
-            } else {
-                alert.delay_down
-            };
-            alert.delay_until = now.saturating_add(alert.last_delay.into());
             let decided = Transition {
                 old,
                 new: status,
                 old_value: alert.old_value,
                 value: alert.value,
                 time: now,
-                delay: alert.last_delay,
+                delay: wait,
             };
             self.change(place, &decided, node);
 

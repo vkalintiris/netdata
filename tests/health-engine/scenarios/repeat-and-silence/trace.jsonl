@@ -47,9 +47,9 @@
 {"r":"notify","e":10,"outcome":"no-clear-notification"}
 {"r":"last_notified","e":9}
 {"r":"notify","e":9,"outcome":"clear, and nothing sent before"}
-{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000012,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":1700000010,"repeats":0,"flags":576,"transition":9,"summary":"","info":""}
-{"r":"state","a":1,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000012,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":10,"summary":"","info":""}
-{"r":"state","a":2,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000012,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":11,"summary":"","info":""}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000012,"after":0,"before":0,"delay_until":0,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":1700000010,"repeats":0,"flags":576,"transition":9,"summary":"","info":""}
+{"r":"state","a":1,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000012,"after":0,"before":0,"delay_until":0,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":10,"summary":"","info":""}
+{"r":"state","a":2,"status":"CLEAR","old_status":"UNINITIALIZED","value":0,"old_value":"nan","change_value":0,"change":1700000010,"updated":1700000010,"next":1700000012,"after":0,"before":0,"delay_until":0,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":11,"summary":"","info":""}
 {"r":"counts","clear":3,"warning":0,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"alerts","c":0,"names":"linked: repeats no_clear plain"}
 {"r":"sleep","until":1700000012}

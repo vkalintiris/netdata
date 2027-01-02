@@ -61,7 +61,8 @@ a second time, on the C engine of that binary, and both have to write the same t
 noticed this way, so run it after a change of the engine. Tests with the mark `reference` do nothing without it.
 
 The C engine is not in the source any more. A binary that has it is a test build, as above, of commit `3466588264` or of an
-earlier one of the branch that brought the Rust engine, with the player of the present source for steps and records that came later. `engine = c` in the section `[health]` of `netdata.conf` selects it
+earlier one of the branch that brought the Rust engine, with the player of the present source for steps and records that came later. The stored traces are of `3466588264` with the change of
+`4b7fa803d3`: a delay (`delay:`) counts only for an alert that is raised or has just cleared. `random_engine.txt` is older than that change. `engine = c` in the section `[health]` of `netdata.conf` selects it
 there.
 
 A build without `ENABLE_PROMQL` does not have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
