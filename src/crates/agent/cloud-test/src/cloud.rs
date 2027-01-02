@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use rustls::pki_types::CertificateDer;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use uuid::Uuid;
 
 use crate::tls::{Identity, TlsServer};
@@ -198,10 +198,11 @@ impl FakeCloud {
     /// The first of what was seen that `pick` takes. What came before is dropped. `what` stands in the message when it does
     /// not come.
     pub async fn expect<T>(&mut self, what: &str, mut pick: impl FnMut(Seen) -> Option<T>) -> T {
+        let end = Instant::now() + nd_test::LIMIT;
         loop {
             let seen = match self.kept.pop_front() {
                 Some(seen) => seen,
-                None => self.next(what).await,
+                None => self.next(what, end).await,
             };
             if let Some(found) = pick(seen) {
                 return found;
@@ -222,15 +223,16 @@ impl FakeCloud {
     /// The first message on the topic with this name that `pick` takes, for what comes in no fixed order: what came before is
     /// kept.
     pub async fn message<T>(&mut self, name: &str, pick: impl Fn(&[u8]) -> Option<T>) -> T {
-        let end = format!("/{name}");
+        let topic_end = format!("/{name}");
+        let end = Instant::now() + nd_test::LIMIT;
         let mut at = 0;
         loop {
             if at == self.kept.len() {
-                let seen = self.next(name).await;
+                let seen = self.next(name, end).await;
                 self.kept.push_back(seen);
             }
             if let Seen::Publish { topic, payload } = &self.kept[at]
-                && topic.ends_with(&end)
+                && topic.ends_with(&topic_end)
                 && let Some(found) = pick(payload)
             {
                 self.kept.remove(at);
@@ -240,8 +242,9 @@ impl FakeCloud {
         }
     }
 
-    async fn next(&mut self, what: &str) -> Seen {
-        tokio::time::timeout(nd_test::LIMIT, self.seen.recv())
+    /// `end` is that of the whole wait for `what`: the agent may go on sending other things for ever.
+    async fn next(&mut self, what: &str, end: Instant) -> Seen {
+        tokio::time::timeout_at(end, self.seen.recv())
             .await
             .unwrap_or_else(|_| panic!("the fake Cloud never saw {what}"))
             .expect("the fake Cloud holds the other end")

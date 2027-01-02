@@ -168,7 +168,7 @@ async fn large_messages_both_ways() {
 }
 
 #[tokio::test]
-async fn an_answered_ping_is_told() {
+async fn an_answered_ping_is_told_and_the_next_one_follows() {
     within(async {
         let server = Server::start().await;
         let client = Client::new(ClientConfig::default());
@@ -183,6 +183,10 @@ async fn an_answered_ping_is_told() {
         };
         let (event, ()) = tokio::join!(connection.next_event(), server_side);
         assert!(matches!(event, Ok(Event::PingResp { .. })), "{event:?}");
+        tokio::select! {
+            ping = broker.packet() => assert_eq!(ping, b"\xc0\x00"),
+            event = connection.next_event() => panic!("{event:?}"),
+        }
     })
     .await;
 }
