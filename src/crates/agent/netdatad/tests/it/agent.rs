@@ -103,7 +103,9 @@ impl Agent {
         };
         #[cfg(unix)]
         {
-            set_mode(&agent.at("lib/cloud.d"), 0o770);
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::Permissions::from_mode(0o770);
+            fs::set_permissions(agent.at("lib/cloud.d"), mode).unwrap();
             let environment = agent.at("environment");
             agent.program(
                 "system-info.sh",
@@ -285,10 +287,10 @@ impl Agent {
 
     /// A shell script in the directory of the plugins.
     pub fn program(&self, name: &str, script: &str) -> PathBuf {
-        let name = format!("plugins/{name}");
-        self.write(&name, &format!("#!/bin/sh\n{script}\n"));
-        set_mode(&self.at(&name), 0o755);
-        self.at(&name)
+        fs::create_dir_all(self.at("plugins")).unwrap();
+        let path = self.at("plugins").join(name);
+        nd_test::write_program(&path, &format!("#!/bin/sh\n{script}\n"));
+        path
     }
 
     /// [`Agent::in_foreground`] with more options, by a shell that runs `first` before it.
@@ -432,12 +434,6 @@ pub fn exchange(
     let parts = answer.split_once("\r\n\r\n");
     let (head, body) = parts.unwrap_or_else(|| panic!("{line}: {answer}"));
     (head.to_owned(), body.to_owned())
-}
-
-#[cfg(unix)]
-pub fn set_mode(path: &std::path::Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// A plugin that collects one chart, `test.chart`, whose dimension is always 42.5, and answers one function.

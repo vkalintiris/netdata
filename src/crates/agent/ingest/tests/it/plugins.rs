@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A real plugin process under the supervisor of `nd-process`. The plugins are shell scripts.
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -134,9 +133,7 @@ fn supervised<C: Connect>(
     connect: C,
 ) -> (tempfile::TempDir, Supervisor) {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("x.plugin");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    nd_test::write_program(&directory.path().join("x.plugin"), script);
     let supervisor = Supervisor::start(
         Spawner::new(Arc::new(Silent), StderrLimits::default()).unwrap(),
         Arc::new(Defaults),

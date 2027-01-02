@@ -76,7 +76,7 @@ The head of each `lib.rs` lists all that it has.
 
 | Crate | What it offers | Use it for |
 |---|---|---|
-| [`nd-test`](test/src/lib.rs) | waiting, a process for one test, a child that ends with the test, files from a table, what is logged (`Log`, `on_each_line`), the requests that a pretended server gets (`HttpRequest`), random numbers, `has` | every crate |
+| [`nd-test`](test/src/lib.rs) | waiting, a process for one test, a child that ends with the test, files from a table, a script to run (`write_program`), what is logged (`Log`, `on_each_line`), the requests that a pretended server gets (`HttpRequest`), random numbers, `has` | every crate |
 | [`nd-model-test`](model-test/src/lib.rs) | hosts, charts, stored samples, contexts; comparison with answers of C | what reads or writes metrics |
 | [`nd-cloud-test`](cloud-test/src/lib.rs) | a pretended Cloud, an MQTT broker, a TLS server, a proxy, all on the loopback interface | what connects to Cloud or speaks TLS |
 | [`nd-plugin-test`](../plugins/nd-plugin-test/src/lib.rs) | the part of the daemon that reads plugins (`TestDaemon`); charts without their module (`Bench`) | plugins |

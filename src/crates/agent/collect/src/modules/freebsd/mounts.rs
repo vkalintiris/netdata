@@ -164,14 +164,16 @@ mod tests {
         rig.after(1).unwrap();
         assert!(ASKED_THE_DEAD.load(Relaxed) <= 1, "one call at a time");
         let charts = rig.recorder.charts();
-        let ids: Vec<&str> = charts.keys().map(String::as_str).collect();
+        // which of them has an answer first is open
+        let mut ids: Vec<&str> = charts.keys().map(String::as_str).collect();
+        ids.sort_unstable();
         assert_eq!(
             ids,
             [
-                "disk_space./",
                 "disk_inodes./",
-                "disk_space./full",
-                "disk_inodes./full"
+                "disk_inodes./full",
+                "disk_space./",
+                "disk_space./full"
             ]
         );
         let full = &charts["disk_space./full"];

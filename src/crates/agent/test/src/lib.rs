@@ -6,6 +6,7 @@
 //! - [`alone!`], [`this_test!`], [`the_test!`]: a process for one test.
 //! - [`Running`]: a child that does not outlive the test.
 //! - [`write_files`]: a tree of files, such as a pretended `/proc`.
+//! - [`write_program`]: a script that the test runs.
 //! - [`HttpRequest`]: for a pretended server.
 //! - [`Log`], [`on_each_line`]: what is logged.
 //! - [`processor_time`]: whether work grows with the square of its input.
@@ -40,6 +41,18 @@ pub fn write_files(directory: &Path, files: &[(&str, &str)]) {
         std::fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{parent:?}: {error}"));
         std::fs::write(&path, text).unwrap_or_else(|error| panic!("{path:?}: {error}"));
     }
+}
+
+/// Writes a script that can be run. Another process writes it: what a test beside this one starts would inherit our file open
+/// for writing for a moment, and the system refuses to run such a file ("text file busy").
+#[cfg(unix)]
+pub fn write_program(path: &Path, script: &str) {
+    let status = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$2\" >\"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .arg(script)
+        .status();
+    assert!(status.is_ok_and(|status| status.success()), "{path:?}");
 }
 
 /// Set where everything that the tests can need is there, as in CI. Then a test that cannot run fails.

@@ -104,6 +104,16 @@ async fn a_silent_connection_is_closed_and_its_last_line_needs_no_newline() {
     server.counts("t", 4).await;
 }
 
+/// As `echo "t:4|c" | nc` does it.
+#[tokio::test]
+async fn the_last_line_of_a_client_that_leaves_counts() {
+    let mut server = Running::start(on(LOOPBACK));
+    let mut stream = server.connect().await;
+    stream.write_all(b"t:4|c").await.unwrap();
+    drop(stream);
+    server.counts("t", 4).await;
+}
+
 #[tokio::test]
 async fn a_line_that_does_not_fit_the_buffer_ends_the_connection() {
     let mut server = Running::start(on(LOOPBACK));

@@ -276,15 +276,12 @@ fn a_container_of_the_legacy_hierarchies() {
 
 #[test]
 fn helpers_have_the_environment_of_all_children() {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::helpers::{Context, NameAnswer, name};
 
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("cgroup-name");
     let text = "#!/bin/sh\necho \"$NETDATA_USER_CONFIG_DIR $NETDATA_HOST_PREFIX $NETDATA_CGROUP_NAME_TIMEOUT_MS\"\n";
-    fs::write(&script, text).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    nd_test::write_program(&script, text);
     let mut setup = Setup::bare(MemoryOptions::new([]), "/host".into(), 1);
     let variables = [("NETDATA_USER_CONFIG_DIR".to_owned(), "/etc/x".into())];
     std::sync::Arc::get_mut(&mut setup)

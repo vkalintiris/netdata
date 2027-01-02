@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The supervisor with real plugins.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,9 +98,7 @@ impl Handler for Recorder {
 }
 
 fn plugin(dir: &Path, file: &str, script: &str) {
-    let path = dir.join(file);
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    nd_test::write_program(&dir.join(file), &format!("#!/bin/sh\n{script}\n"));
 }
 
 /// Runs the plugins of these directories, and looks for new ones all the time.

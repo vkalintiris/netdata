@@ -302,8 +302,7 @@ fn a_reader_that_is_not_ours_is_told_apart() {
     // one that greets on its socket with something else
     let dir = tempfile::tempdir().unwrap();
     let other = dir.path().join("other-reader");
-    fs::write(&other, "#!/bin/sh\nprintf 'version 1' >&0\n").unwrap();
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+    nd_test::write_program(&other, "#!/bin/sh\nprintf 'version 1' >&0\n");
     let other = other.to_str().unwrap();
 
     for (program, state) in [("/bin/false", 2), ("/does/not/exist", 2), (other, 3)] {
@@ -385,8 +384,7 @@ fn a_reader_that_does_not_answer_is_given_up() {
         .map(|byte| format!("\\{byte:03o}"))
         .collect();
     let script = format!("#!/bin/sh\nprintf '{greeting}' >&0\nexec /bin/sleep 3\n");
-    fs::write(&slow, script).unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
+    nd_test::write_program(&slow, &script);
 
     let mut host = Host::new(slow.to_str().unwrap());
     host.jvm(&perfdata(9, 1));

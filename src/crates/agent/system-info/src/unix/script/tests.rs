@@ -46,19 +46,10 @@ async fn runs_within_the_limits_of_c() {
 async fn detection_runs_the_script_in_its_mode() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("system-info.sh");
-    // Another process makes the file that is run: a process that another test starts meanwhile would inherit it open for
-    // writing, and then it cannot be run ("text file busy").
-    let text = dir.path().join("text");
-    std::fs::write(
-        &text,
+    nd_test::write_program(
+        &script,
         "#!/bin/sh\n[ \"$1\" = --bounded ] && echo NETDATA_SYSTEM_ARCHITECTURE=x86_64\n",
-    )
-    .unwrap();
-    let made = std::process::Command::new("install")
-        .args(["-m", "755"])
-        .args([&text, &script])
-        .status();
-    assert!(made.unwrap().success());
+    );
 
     let mut info = SystemInfo::default();
     info.detect(&script).await.unwrap();

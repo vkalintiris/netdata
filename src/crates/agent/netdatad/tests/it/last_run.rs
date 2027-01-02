@@ -81,9 +81,8 @@ fn a_stop_by_a_command_is_told() {
 #[test]
 fn a_stop_with_the_system_is_told() {
     let agent = Agent::new();
-    agent.write("bin/systemctl", "#!/bin/sh\necho stopping\nexit 1\n");
-    crate::agent::set_mode(&agent.at("bin/systemctl"), 0o755);
-    let path = format!("{}:/usr/bin:/bin", agent.at("bin").display());
+    agent.program("systemctl", "echo stopping\nexit 1");
+    let path = format!("{}:/usr/bin:/bin", agent.at("plugins").display());
     let running = agent.start_by(agent.in_foreground().env("PATH", path));
     running.stop();
     let reasons = agent.reasons();
