@@ -18,7 +18,7 @@ use netgauze_bgp_pkt::path_attribute::{
 use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command as TokioCommand;
 use tokio_util::codec::Encoder;
@@ -390,7 +390,7 @@ fn bmp_session_accepts_initiation_and_then_processes_messages() {
 }
 
 #[tokio::test]
-async fn bmp_listener_accepts_encoded_initiation_and_termination_messages() {
+async fn bmp_listener_ends_the_session_at_a_termination_message() {
     let listener = bind_loopback_listener().await;
     let listen = listener.local_addr().expect("read BMP listen address");
     let shutdown = CancellationToken::new();
@@ -425,7 +425,12 @@ async fn bmp_listener_accepts_encoded_initiation_and_termination_messages() {
         ))))
         .await
         .expect("write BMP termination");
-    drop(stream);
+    // the sender keeps its side open: only the listener can end the connection
+    let mut rest = Vec::new();
+    tokio::time::timeout(nd_test::LIMIT, stream.read_to_end(&mut rest))
+        .await
+        .expect("the listener should close the connection")
+        .expect("read until the listener closes");
 
     shutdown.cancel();
     listener
@@ -435,13 +440,10 @@ async fn bmp_listener_accepts_encoded_initiation_and_termination_messages() {
 }
 
 #[tokio::test]
+#[ignore = "needs NETDATA_GOBGPD and NETDATA_GOBGP, the programs of GoBGP"]
 async fn bmp_listener_accepts_gobgp_route_when_binaries_are_set() {
-    let Some(gobgpd) = std::env::var_os("NETDATA_GOBGPD") else {
-        return;
-    };
-    let Some(gobgp) = std::env::var_os("NETDATA_GOBGP") else {
-        return;
-    };
+    let gobgpd = std::env::var_os("NETDATA_GOBGPD").expect("NETDATA_GOBGPD names gobgpd");
+    let gobgp = std::env::var_os("NETDATA_GOBGP").expect("NETDATA_GOBGP names gobgp");
 
     let bmp_listener = bind_loopback_listener().await;
     let listen = bmp_listener.local_addr().expect("read BMP listen address");
@@ -562,7 +564,7 @@ async fn bind_loopback_listener() -> TcpListener {
 }
 
 async fn connect_with_retry(addr: SocketAddr) -> TcpStream {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(nd_test::LIMIT, async {
         loop {
             match TcpStream::connect(addr).await {
                 Ok(stream) => return stream,

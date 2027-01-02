@@ -100,19 +100,3 @@ pub(crate) fn compact_index_value_to_string(value: IndexFieldValue<'_>) -> Strin
 pub(crate) fn bucket_start_usec(timestamp_usec: u64, bucket_usec: u64) -> u64 {
     (timestamp_usec / bucket_usec).saturating_mul(bucket_usec)
 }
-
-#[cfg(test)]
-pub(crate) fn dimensions_for_rollup(fields: &FlowFields) -> FlowFields {
-    const METRIC_FIELDS: [&str; 4] = ["BYTES", "PACKETS", "RAW_BYTES", "RAW_PACKETS"];
-    const DEBUG_PREFIXES: [&str; 2] = ["V9_", "IPFIX_"];
-
-    fields
-        .iter()
-        .filter(|&(&name, _)| {
-            !name.starts_with('_')
-                && !METRIC_FIELDS.contains(&name)
-                && !DEBUG_PREFIXES.iter().any(|p| name.starts_with(p))
-        })
-        .map(|(&name, value)| (name, value.clone()))
-        .collect()
-}

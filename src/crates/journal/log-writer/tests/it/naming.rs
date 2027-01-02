@@ -1,4 +1,7 @@
-use super::*;
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The names and places of the files, and the identity that gives them.
+
+use crate::support::*;
 
 #[test]
 fn test_default_active_filename_uses_netdata_chain_naming() {
@@ -98,7 +101,7 @@ fn test_open_identity_accessors_and_created_lifecycle_event() {
     };
     assert!(matches!(err, WriterError::MachineId(_)));
 
-    let observer = Arc::new(RecordingObserver::default());
+    let observer = Arc::new(Events::default());
     let config = Config::new(
         Origin {
             machine_id: Some(machine_id),
@@ -125,7 +128,7 @@ fn test_open_identity_accessors_and_created_lifecycle_event() {
     assert!(matches!(log.source(), journal_registry::Source::System));
     assert!(log.active_path().is_some());
 
-    let events = observer.events.lock().expect("lock observer events");
+    let events = observer.seen();
     let created = events
         .iter()
         .find_map(|event| match event {
@@ -680,5 +683,58 @@ fn empty_directory_is_refused_before_creating_anything() {
     assert!(
         !Path::new(&test_machine_id().as_simple().to_string()).exists(),
         "a refused directory created the machine directory"
+    );
+}
+
+#[test]
+fn test_write_uses_machine_id_subdirectory() {
+    let dir = TempDir::new().unwrap();
+    let target_dir = dir.path().join("flows_raw");
+    fs::create_dir_all(&target_dir).unwrap();
+    let mut log = Log::new(&target_dir, test_config()).unwrap();
+
+    let entry = [b"MESSAGE=machine id suffix" as &[u8], b"PRIORITY=6"];
+    write_test_entry(&mut log, &entry).unwrap();
+    log.sync().unwrap();
+
+    let root_files: Vec<_> = fs::read_dir(&target_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s == "journal")
+                .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        root_files.len(),
+        0,
+        "expected no .journal files directly in configured directory"
+    );
+
+    let machine_id = test_machine_id();
+    let machine_id_dir = target_dir.join(machine_id.as_simple().to_string());
+    assert!(
+        machine_id_dir.is_dir(),
+        "machine-id subdirectory should be created under configured directory"
+    );
+
+    let machine_id_files: Vec<_> = fs::read_dir(&machine_id_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s == "journal")
+                .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        machine_id_files.len(),
+        1,
+        "expected one .journal file under the machine-id directory"
     );
 }

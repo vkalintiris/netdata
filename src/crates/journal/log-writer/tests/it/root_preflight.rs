@@ -1,36 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Root lifecycle rejection must preserve every file before releasing ownership.
-use journal_core::file::StructuredField;
-use journal_log_writer::{
-    Config, EntryTimestamps, Log, LogLifecycleEvent, LogLifecycleObserver, LogOpenMode,
-    RetentionPolicy, RotationPolicy, WriterError, inspect_root_retention,
-};
-use journal_registry::{Origin, Source};
+
+use crate::support::*;
+use journal_log_writer::inspect_root_retention;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tempfile::TempDir;
-use uuid::Uuid;
-
-fn source() -> Source {
-    Source::Unknown("history".into())
-}
-
-fn config() -> Config {
-    Config::new(
-        Origin {
-            machine_id: Some(Uuid::from_bytes([1; 16])),
-            namespace: None,
-            source: source(),
-        },
-        RotationPolicy::default(),
-        RetentionPolicy::default(),
-    )
-    .with_boot_id(Uuid::from_bytes([2; 16]))
-    .with_strict_systemd_naming(true)
-    .with_root_retention(true)
-}
 
 fn append(log: &mut Log, time: SystemTime, raw: bool) -> Result<(), WriterError> {
     let timestamps = EntryTimestamps::default()
@@ -40,31 +14,6 @@ fn append(log: &mut Log, time: SystemTime, raw: bool) -> Result<(), WriterError>
         log.write_entry_with_timestamps(&[b"MESSAGE=record"], timestamps)
     } else {
         log.write_fields_with_timestamps(&[StructuredField::new(b"MESSAGE", b"record")], timestamps)
-    }
-}
-
-#[derive(Default)]
-struct Events(Mutex<Vec<LogLifecycleEvent>>);
-
-impl LogLifecycleObserver for Events {
-    fn on_event(&self, event: &LogLifecycleEvent) {
-        self.0.lock().unwrap().push(event.clone());
-    }
-}
-
-impl Events {
-    fn clear(&self) {
-        self.0.lock().unwrap().clear();
-    }
-
-    fn assert_empty(&self) {
-        assert!(self.0.lock().unwrap().is_empty());
-    }
-
-    fn assert_rotated(&self) {
-        let events = self.0.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(events[0], LogLifecycleEvent::Rotated { .. }));
     }
 }
 
@@ -118,7 +67,7 @@ fn root_rotation_rejects_replaced_active_before_mutation() {
             let events = Arc::new(Events::default());
             let mut log = Log::new_with_lifecycle_observer(
                 &root,
-                config().with_rotation_policy(policy),
+                root_config().with_rotation_policy(policy),
                 events.clone(),
             )
             .unwrap();
@@ -134,17 +83,17 @@ fn root_rotation_rejects_replaced_active_before_mutation() {
             fs::rename(&active, &parked).unwrap();
             fs::copy(&earlier, &active).unwrap();
             assert!(log.inspect_root_retention().is_err());
-            events.clear();
+            events.take();
             let before = snapshot(dir.path());
             let result = append(&mut log, now + Duration::from_secs(2), raw);
             assert!(result.is_err(), "rotation accepted a replaced active path");
             assert_preserved(dir.path(), &before);
             assert!(!log.is_poisoned());
-            events.assert_empty();
+            assert_eq!(events.take().len(), 0);
             fs::remove_file(&active).unwrap();
             fs::rename(&parked, &active).unwrap();
             append(&mut log, now + Duration::from_secs(2), raw).unwrap();
-            events.assert_rotated();
+            assert_rotated(&events);
             assert_eq!(
                 log.inspect_root_retention()
                     .unwrap()
@@ -162,7 +111,7 @@ fn root_rotation_rejects_replaced_active_before_mutation() {
 // Generate an actual two-entry archive and an earlier one-entry active with
 // the same archive identity, then restore the archive after the writer opens.
 fn collision_log(root: &Path, events: Arc<Events>, raw: bool) -> (Log, PathBuf) {
-    let mut log = Log::new(root, config()).unwrap();
+    let mut log = Log::new(root, root_config()).unwrap();
     let now = SystemTime::now();
     append(&mut log, now, raw).unwrap();
     log.sync().unwrap();
@@ -170,7 +119,7 @@ fn collision_log(root: &Path, events: Arc<Events>, raw: bool) -> (Log, PathBuf) 
     let mut earlier = fs::read(&active).unwrap();
     append(&mut log, now + Duration::from_secs(1), raw).unwrap();
     log.close_without_retention().unwrap();
-    let archive = inspect_root_retention(root, &source()).unwrap().files[0]
+    let archive = inspect_root_retention(root, &history()).unwrap().files[0]
         .path
         .clone();
     let archived = fs::read(&archive).unwrap();
@@ -180,7 +129,7 @@ fn collision_log(root: &Path, events: Arc<Events>, raw: bool) -> (Log, PathBuf) 
     fs::write(&active, earlier).unwrap();
     let log = Log::new_with_lifecycle_observer(
         root,
-        config().with_rotation_policy(RotationPolicy::default().with_number_of_entries(1)),
+        root_config().with_rotation_policy(RotationPolicy::default().with_number_of_entries(1)),
         events,
     )
     .unwrap();
@@ -195,16 +144,16 @@ fn root_rotation_rejects_occupied_archive_before_mutation() {
         let events = Arc::new(Events::default());
         let (mut log, archive) = collision_log(dir.path(), events.clone(), raw);
         assert!(log.inspect_root_retention().is_err());
-        events.clear();
+        events.take();
         let before = snapshot(dir.path());
         let result = append(&mut log, SystemTime::now() + Duration::from_secs(2), raw);
         assert!(result.is_err(), "rotation replaced an existing archive");
         assert_preserved(dir.path(), &before);
         assert!(!log.is_poisoned());
-        events.assert_empty();
+        assert_eq!(events.take().len(), 0);
         fs::remove_file(archive).unwrap();
         append(&mut log, SystemTime::now() + Duration::from_secs(2), raw).unwrap();
-        events.assert_rotated();
+        assert_rotated(&events);
         log.close_without_retention().unwrap();
     }
 }
@@ -216,7 +165,7 @@ fn root_empty_writer_waits_for_first_entry_before_size_rotation() {
         let events = Arc::new(Events::default());
         let mut log = Log::new_with_lifecycle_observer(
             dir.path(),
-            config()
+            root_config()
                 .with_open_mode(LogOpenMode::Eager)
                 .with_rotation_policy(RotationPolicy::default().with_size_of_journal_file(1)),
             events.clone(),
@@ -225,19 +174,27 @@ fn root_empty_writer_waits_for_first_entry_before_size_rotation() {
         log.set_root_retention_policy(RetentionPolicy::default())
             .unwrap();
         assert_eq!(log.inspect_root_retention().unwrap().files[0].entries, 0);
-        events.clear();
+        events.take();
         append(&mut log, SystemTime::now(), raw).unwrap();
         let inventory = log.inspect_root_retention().unwrap();
         assert_eq!(inventory.files.len(), 1);
         assert_eq!(inventory.files[0].entries, 1);
-        events.assert_empty();
+        assert_eq!(events.take().len(), 0);
         append(&mut log, SystemTime::now(), raw).unwrap();
-        events.assert_rotated();
+        assert_rotated(&events);
         let inventory = log.inspect_root_retention().unwrap();
         assert_eq!(inventory.files.len(), 2);
         assert!(inventory.files.iter().all(|file| file.entries == 1));
         log.close_without_retention().unwrap();
     }
+}
+
+fn assert_rotated(events: &Events) {
+    let events = events.take();
+    assert!(
+        matches!(events[..], [LogLifecycleEvent::Rotated { .. }]),
+        "{events:?}"
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -264,7 +221,7 @@ fn root_shutdown_preserves_replaced_empty_and_nonempty_actives() {
             let events = Arc::new(Events::default());
             let mut log = Log::new_with_lifecycle_observer(
                 &root,
-                config().with_open_mode(LogOpenMode::Eager),
+                root_config().with_open_mode(LogOpenMode::Eager),
                 events.clone(),
             )
             .unwrap();
@@ -276,11 +233,11 @@ fn root_shutdown_preserves_replaced_empty_and_nonempty_actives() {
             let parked = dir.path().join("original.bin");
             fs::rename(&active, &parked).unwrap();
             fs::copy(&parked, &active).unwrap();
-            events.clear();
+            events.take();
             let before = snapshot(dir.path());
             reject_finish(log, finish);
             assert_preserved(dir.path(), &before);
-            events.assert_empty();
+            assert_eq!(events.take().len(), 0);
         }
     }
 }
@@ -291,16 +248,16 @@ fn root_shutdown_preserves_occupied_archive() {
         let dir = TempDir::new().unwrap();
         let events = Arc::new(Events::default());
         let (log, _) = collision_log(dir.path(), events.clone(), true);
-        events.clear();
+        events.take();
         let before = snapshot(dir.path());
         reject_finish(log, finish);
         assert_preserved(dir.path(), &before);
-        events.assert_empty();
+        assert_eq!(events.take().len(), 0);
     }
 }
 
 fn lazy_log(root: &Path, events: Arc<Events>, maintenance: bool) -> (Log, PathBuf, Vec<u8>) {
-    let mut log = Log::new_with_lifecycle_observer(root, config(), events.clone()).unwrap();
+    let mut log = Log::new_with_lifecycle_observer(root, root_config(), events.clone()).unwrap();
     let now = SystemTime::now();
     append(&mut log, now, true).unwrap();
     log.sync().unwrap();
@@ -315,7 +272,7 @@ fn lazy_log(root: &Path, events: Arc<Events>, maintenance: bool) -> (Log, PathBu
             .unwrap();
     } else {
         log.close_without_retention().unwrap();
-        log = Log::new_with_lifecycle_observer(root, config(), events).unwrap();
+        log = Log::new_with_lifecycle_observer(root, root_config(), events).unwrap();
     }
     assert!(log.active_path().is_none());
     (log, active, bytes)
@@ -329,7 +286,7 @@ fn root_lazy_creation_rejects_restored_active_before_truncation() {
             let events = Arc::new(Events::default());
             let (mut log, active, bytes) = lazy_log(dir.path(), events.clone(), maintenance);
             fs::write(&active, bytes).unwrap();
-            events.clear();
+            events.take();
             let before = snapshot(dir.path());
             let result = append(&mut log, SystemTime::now() + Duration::from_secs(3), raw);
             assert!(
@@ -339,11 +296,11 @@ fn root_lazy_creation_rejects_restored_active_before_truncation() {
             assert_preserved(dir.path(), &before);
             assert!(!log.is_poisoned());
             assert!(log.active_path().is_none());
-            events.assert_empty();
+            assert_eq!(events.take().len(), 0);
             fs::remove_file(&active).unwrap();
             append(&mut log, SystemTime::now() + Duration::from_secs(3), raw).unwrap();
             assert!(matches!(
-                events.0.lock().unwrap().as_slice(),
+                events.seen().as_slice(),
                 [LogLifecycleEvent::Created { .. }]
             ));
             log.close_without_retention().unwrap();

@@ -1,6 +1,5 @@
-use crate::flow::FlowFields;
 use crate::presentation;
-use crate::tiering::{OpenTierRow, TierFlowIndexStore, dimensions_for_rollup};
+use crate::tiering::{OpenTierRow, TierFlowIndexStore};
 
 pub(crate) fn open_tier_row_field_value(
     row: &OpenTierRow,
@@ -36,8 +35,4 @@ pub(crate) fn open_tier_row_field_value(
         ),
         _ => tier_flow_indexes.field_value_string(row.flow_ref, field),
     }
-}
-
-pub(crate) fn dimensions_from_fields(fields: &FlowFields) -> FlowFields {
-    dimensions_for_rollup(fields)
 }

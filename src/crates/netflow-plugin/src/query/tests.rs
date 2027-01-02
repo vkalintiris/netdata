@@ -2,37 +2,11 @@ use super::planner::{grouped_query_can_use_projected_scan, resolve_effective_gro
 use super::scan::cursor_prefilter_pairs;
 use super::{
     FlowsRequest, SortBy, build_aggregated_flows, build_facets, build_grouped_flows,
-    dimensions_from_fields, field_is_raw_only, metrics_from_fields, requires_raw_tier_for_fields,
+    field_is_raw_only, metrics_from_fields, requires_raw_tier_for_fields,
 };
-use crate::rollup::build_rollup_key;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
-
-#[test]
-fn rollup_dimensions_exclude_only_metrics_and_internal() {
-    let mut fields: crate::decoder::FlowFields = BTreeMap::new();
-    fields.insert("_BOOT_ID", "boot".to_string());
-    fields.insert("_SOURCE_REALTIME_TIMESTAMP", "1".to_string());
-    fields.insert("V9_IN_BYTES", "10".to_string());
-    fields.insert("SRC_ADDR", "10.0.0.1".to_string());
-    fields.insert("DST_ADDR", "10.0.0.2".to_string());
-    fields.insert("PROTOCOL", "6".to_string());
-    fields.insert("BYTES", "10".to_string());
-
-    let dims = dimensions_from_fields(&fields);
-    assert!(dims.contains_key("SRC_ADDR"));
-    assert!(dims.contains_key("DST_ADDR"));
-    assert!(dims.contains_key("PROTOCOL"));
-    assert!(!dims.contains_key("V9_IN_BYTES"));
-    assert!(!dims.contains_key("BYTES"));
-    assert!(!dims.contains_key("_BOOT_ID"));
-    assert!(!dims.contains_key("_SOURCE_REALTIME_TIMESTAMP"));
-
-    let key = build_rollup_key(&dims);
-    assert!(!key.0.iter().any(|(k, _)| *k == "SRC_ADDR"));
-    assert!(!key.0.iter().any(|(k, _)| *k == "DST_ADDR"));
-}
 
 #[test]
 fn metrics_default_flow_count_is_zero() {
@@ -2799,7 +2773,7 @@ fn synthetic_rollup_record(group: usize, timestamp_usec: u64) -> super::QueryFlo
 }
 
 #[test]
-#[ignore]
+#[ignore = "a measurement"]
 fn bench_long_window_accumulation_cost_centers() {
     let group_by = vec![
         "PROTOCOL".to_string(),

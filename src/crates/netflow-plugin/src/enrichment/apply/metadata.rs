@@ -53,28 +53,6 @@ impl FlowEnricher {
         classification.boundary = lookup.interface.boundary;
     }
 
-    #[cfg(test)]
-    pub(super) fn apply_sampling_rate_fields(&self, exporter_ip: IpAddr, fields: &mut FlowFields) {
-        if let Some(sampling_rate) = self
-            .override_sampling_rate
-            .lookup(exporter_ip)
-            .copied()
-            .filter(|rate| *rate > 0)
-        {
-            fields.insert("SAMPLING_RATE", sampling_rate.to_string());
-        }
-        if parse_u64_field(fields, "SAMPLING_RATE") == 0 {
-            if let Some(sampling_rate) = self
-                .default_sampling_rate
-                .lookup(exporter_ip)
-                .copied()
-                .filter(|rate| *rate > 0)
-            {
-                fields.insert("SAMPLING_RATE", sampling_rate.to_string());
-            }
-        }
-    }
-
     pub(super) fn apply_sampling_rate_record(&self, exporter_ip: IpAddr, rec: &mut FlowRecord) {
         if let Some(sampling_rate) = self
             .override_sampling_rate

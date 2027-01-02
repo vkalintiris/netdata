@@ -13,8 +13,6 @@ mod schema;
 pub(crate) use emit::emit_rollup_row;
 #[allow(unused_imports)]
 pub(crate) use encode::push_rollup_field_ids;
-#[cfg(test)]
-pub(crate) use materialize::dimensions_for_rollup;
 #[allow(unused_imports)]
 pub(crate) use materialize::{
     bucket_start_usec, compact_index_value_to_string, materialize_rollup_fields, rollup_field_value,

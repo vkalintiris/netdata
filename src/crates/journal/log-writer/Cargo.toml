@@ -25,5 +25,6 @@ serde_json = { workspace = true, optional = true }
 serde-api = ["serde", "serde_json"]
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }
 serde_json = { workspace = true }

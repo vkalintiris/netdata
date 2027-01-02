@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use super::flatten_json_map;
 use serde_json::json;
 

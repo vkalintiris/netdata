@@ -19,8 +19,6 @@ mod network_sources;
 mod plugin_config;
 mod presentation;
 mod query;
-#[cfg(test)]
-mod rollup;
 mod routing;
 mod startup_keepalive;
 #[cfg(test)]

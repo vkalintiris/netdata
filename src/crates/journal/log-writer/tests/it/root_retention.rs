@@ -1,50 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Public root-retention contracts, using real journals and filesystem changes.
-use journal_core::file::{
-    Direction, JournalFile, JournalFileOptions, JournalReader, JournalState, JournalWriter, Mmap,
-    MmapMut, StructuredField,
-};
-use journal_log_writer::{
-    Config, EntryTimestamps, Log, LogArtifactSizer, LogLifecycleEvent, LogLifecycleObserver,
-    LogOpenMode, RetentionPolicy, RotationPolicy, WriterError, inspect_root_retention,
-};
-use journal_registry::{Origin, Source, repository::File};
-use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+
+use crate::support::*;
+use journal_core::file::{Direction, JournalReader};
+use journal_log_writer::inspect_root_retention;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tempfile::TempDir;
-use uuid::Uuid;
 
 const MIB: u64 = 1024 * 1024;
+
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
-fn source() -> Source {
-    Source::Unknown("history".into())
-}
 fn machine(n: u8) -> Uuid {
     Uuid::from_bytes([n; 16])
 }
+
 fn boot() -> Uuid {
     Uuid::from_bytes([2; 16])
 }
-fn config() -> Config {
-    Config::new(
-        Origin {
-            machine_id: Some(machine(1)),
-            namespace: None,
-            source: source(),
-        },
-        RotationPolicy::default(),
-        RetentionPolicy::default(),
-    )
-    .with_boot_id(boot())
-    .with_strict_systemd_naming(true)
-    .with_root_retention(true)
-}
+
 fn micros(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).unwrap().as_micros() as u64
 }
+
 fn append(log: &mut Log, t: SystemTime, raw: bool) {
     let ts = EntryTimestamps::default()
         .with_entry_realtime_usec(micros(t))
@@ -57,11 +34,13 @@ fn append(log: &mut Log, t: SystemTime, raw: bool) {
             .unwrap();
     }
 }
+
 fn patch(path: &Path, offset: u64, value: &[u8]) {
     let mut f = fs::OpenOptions::new().write(true).open(path).unwrap();
     f.seek(SeekFrom::Start(offset)).unwrap();
     f.write_all(value).unwrap();
 }
+
 fn header_u64(path: &Path, offset: u64) -> u64 {
     let mut f = fs::File::open(path).unwrap();
     let mut buf = [0; 8];
@@ -69,6 +48,7 @@ fn header_u64(path: &Path, offset: u64) -> u64 {
     f.read_exact(&mut buf).unwrap();
     u64::from_le_bytes(buf)
 }
+
 fn fixture(root: &Path, id: u8, times: &[u64], active: bool) -> PathBuf {
     let dir = root.join(machine(id).simple().to_string());
     fs::create_dir_all(&dir).unwrap();
@@ -107,9 +87,11 @@ fn fixture(root: &Path, id: u8, times: &[u64], active: bool) -> PathBuf {
         archived
     }
 }
+
 fn inspect(root: &Path) -> journal_log_writer::RootRetentionInventory {
-    inspect_root_retention(root, &source()).unwrap()
+    inspect_root_retention(root, &history()).unwrap()
 }
+
 fn entry_count(path: &Path) -> u64 {
     header_u64(path, 152)
 }
@@ -124,7 +106,7 @@ fn root_retention_across_machines_uses_tail_age_and_full_lengths() {
     let retained = fixture(dir.path(), 22, &[old, young], false);
     let retired = fixture(dir.path(), 23, &[old], true);
     assert_eq!(inspect(dir.path()).bytes, 3 * 8 * MIB);
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     assert!(!retired.exists());
     assert!(log.active_path().is_none());
     log.set_root_retention_policy(
@@ -150,7 +132,8 @@ fn root_retention_idle_sweeps_do_not_fragment_and_expiry_leaves_lazy_successor()
     let now = SystemTime::now();
     let mut log = Log::new(
         dir.path(),
-        config().with_rotation_policy(RotationPolicy::default().with_duration_of_journal_file(DAY)),
+        root_config()
+            .with_rotation_policy(RotationPolicy::default().with_duration_of_journal_file(DAY)),
     )
     .unwrap();
     append(&mut log, now, false);
@@ -182,7 +165,7 @@ fn root_retention_policy_rebuilds_derived_geometry_and_preserves_explicit_size()
     for explicit in [false, true] {
         let dir = TempDir::new().unwrap();
         let now = SystemTime::now();
-        let mut cfg = config().with_retention_policy(
+        let mut cfg = root_config().with_retention_policy(
             RetentionPolicy::default().with_size_of_journal_files(32 * 1024 * MIB),
         );
         if explicit {
@@ -220,7 +203,7 @@ fn root_retention_every_lazy_successor_runs_cleanup_for_both_append_shapes() {
         let now = SystemTime::now();
         let mut log = Log::new(
             dir.path(),
-            config().with_retention_policy(
+            root_config().with_retention_policy(
                 RetentionPolicy::default().with_size_of_journal_files(1024 * MIB),
             ),
         )
@@ -253,7 +236,7 @@ fn root_retention_reverted_policy_and_invalid_policy_do_not_mutate_files() {
     let dir = TempDir::new().unwrap();
     let now = SystemTime::now();
     let policy = RetentionPolicy::default().with_size_of_journal_files(1024 * MIB);
-    let mut log = Log::new(dir.path(), config().with_retention_policy(policy)).unwrap();
+    let mut log = Log::new(dir.path(), root_config().with_retention_policy(policy)).unwrap();
     append(&mut log, now, false);
     let path = log.active_path().unwrap().to_path_buf();
     let file_id = fs::read(&path).unwrap()[24..40].to_vec();
@@ -282,7 +265,7 @@ fn root_retention_reverted_policy_and_invalid_policy_do_not_mutate_files() {
 fn root_retention_policy_before_first_append_and_empty_eager_transition_are_lazy() {
     for eager in [false, true] {
         let dir = TempDir::new().unwrap();
-        let mut cfg = config();
+        let mut cfg = root_config();
         if eager {
             cfg = cfg.with_open_mode(LogOpenMode::Eager);
         }
@@ -313,7 +296,8 @@ fn root_retention_size_and_count_evict_oldest_tail_then_path() {
     let newest = fixture(dir.path(), 22, &[t - 99, t - 5], false);
     let mut log = Log::new(
         dir.path(),
-        config().with_rotation_policy(RotationPolicy::default().with_size_of_journal_file(8 * MIB)),
+        root_config()
+            .with_rotation_policy(RotationPolicy::default().with_size_of_journal_file(8 * MIB)),
     )
     .unwrap();
     append(&mut log, now, true);
@@ -333,7 +317,7 @@ fn root_retention_size_and_count_evict_oldest_tail_then_path() {
     let dir = TempDir::new().unwrap();
     let a = fixture(dir.path(), 21, &[t], false);
     let b = fixture(dir.path(), 22, &[t], false);
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     log.set_root_retention_policy(RetentionPolicy::default().with_number_of_journal_files(1))
         .unwrap();
     log.maintain_root_retention(now).unwrap();
@@ -348,7 +332,8 @@ fn root_retention_explicit_span_survives_policy_updates() {
     let now = SystemTime::now();
     let mut log = Log::new(
         dir.path(),
-        config().with_rotation_policy(RotationPolicy::default().with_duration_of_journal_file(DAY)),
+        root_config()
+            .with_rotation_policy(RotationPolicy::default().with_duration_of_journal_file(DAY)),
     )
     .unwrap();
     append(&mut log, now, false);
@@ -400,13 +385,13 @@ fn root_inventory_rejects_corrupt_header_object_bounds_without_deleting_evidence
         patch(&path, offset, &value);
         let before = fs::read(&path).unwrap();
         assert!(
-            inspect_root_retention(dir.path(), &source()).is_err(),
+            inspect_root_retention(dir.path(), &history()).is_err(),
             "accepted {kind}"
         );
         assert!(
             Log::new(
                 dir.path(),
-                config().with_retention_policy(
+                root_config().with_retention_policy(
                     RetentionPolicy::default().with_size_of_journal_files(1),
                 )
             )
@@ -509,13 +494,13 @@ fn root_inventory_rejects_unsafe_candidates_before_any_pruning() {
         }
         let before = recursive_evidence(dir.path());
         assert!(
-            inspect_root_retention(dir.path(), &source()).is_err(),
+            inspect_root_retention(dir.path(), &history()).is_err(),
             "accepted {kind}"
         );
         assert!(
             Log::new(
                 dir.path(),
-                config().with_retention_policy(
+                root_config().with_retention_policy(
                     RetentionPolicy::default().with_size_of_journal_files(1)
                 )
             )
@@ -542,18 +527,18 @@ fn root_inventory_rejects_symlinks_and_accepts_unrelated_metadata() {
     assert_eq!(inspect(dir.path()).files.len(), 1);
     let link = path.with_file_name("history.journal");
     symlink(&path, &link).unwrap();
-    assert!(inspect_root_retention(dir.path(), &source()).is_err());
+    assert!(inspect_root_retention(dir.path(), &history()).is_err());
     fs::remove_file(link).unwrap();
     symlink(path.parent().unwrap(), dir.path().join("linked")).unwrap();
-    assert!(inspect_root_retention(dir.path(), &source()).is_err());
+    assert!(inspect_root_retention(dir.path(), &history()).is_err());
 }
 
 #[test]
 fn root_inventory_missing_root_and_non_opt_in_are_errors() {
     let dir = TempDir::new().unwrap();
-    assert!(inspect_root_retention(&dir.path().join("missing"), &source()).is_err());
-    assert!(Log::new(dir.path(), config().with_strict_systemd_naming(false)).is_err());
-    let mut log = Log::new(dir.path(), config().with_root_retention(false)).unwrap();
+    assert!(inspect_root_retention(&dir.path().join("missing"), &history()).is_err());
+    assert!(Log::new(dir.path(), root_config().with_strict_systemd_naming(false)).is_err());
+    let mut log = Log::new(dir.path(), root_config().with_root_retention(false)).unwrap();
     assert!(log.inspect_root_retention().is_err());
     assert!(log.maintain_root_retention(SystemTime::now()).is_err());
     assert!(
@@ -579,7 +564,7 @@ fn root_live_inventory_detects_missing_file_or_directory_and_recovers_without_po
     for whole_directory in [false, true] {
         let dir = TempDir::new().unwrap();
         let parked = TempDir::new().unwrap();
-        let mut log = Log::new(dir.path(), config()).unwrap();
+        let mut log = Log::new(dir.path(), root_config()).unwrap();
         append(&mut log, SystemTime::now(), true);
         let active = log.active_path().unwrap().to_path_buf();
         let original = if whole_directory {
@@ -609,7 +594,7 @@ fn root_live_inventory_detects_missing_file_or_directory_and_recovers_without_po
 fn root_live_inventory_rejects_identical_header_replacement_inode() {
     let dir = TempDir::new().unwrap();
     let parked = TempDir::new().unwrap();
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     append(&mut log, SystemTime::now(), false);
     let path = log.active_path().unwrap().to_path_buf();
     let moved = parked.path().join("original.journal");
@@ -624,26 +609,19 @@ fn root_live_inventory_rejects_identical_header_replacement_inode() {
     log.close_without_retention().unwrap();
 }
 
-#[derive(Default)]
-struct Events(Mutex<Vec<LogLifecycleEvent>>);
-impl LogLifecycleObserver for Events {
-    fn on_event(&self, event: &LogLifecycleEvent) {
-        self.0.lock().unwrap().push(event.clone());
-    }
-}
-
 #[test]
 fn root_retention_lazy_archive_event_has_no_fabricated_successor() {
     let dir = TempDir::new().unwrap();
     let now = SystemTime::now();
     let observer = Arc::new(Events::default());
-    let mut log = Log::new_with_lifecycle_observer(dir.path(), config(), observer.clone()).unwrap();
+    let mut log =
+        Log::new_with_lifecycle_observer(dir.path(), root_config(), observer.clone()).unwrap();
     append(&mut log, now, true);
     log.set_root_retention_policy(RetentionPolicy::default().with_duration_of_journal_files(DAY))
         .unwrap();
     log.maintain_root_retention(now + 2 * DAY).unwrap();
     assert!(log.active_path().is_none());
-    let events = observer.0.lock().unwrap();
+    let events = observer.seen();
     assert!(
         events
             .iter()
@@ -659,18 +637,26 @@ fn root_retention_lazy_archive_event_has_no_fabricated_successor() {
 }
 
 struct ForbiddenSizer;
+
 impl LogArtifactSizer for ForbiddenSizer {
     fn journal_artifact_size(&self, _: &Path) -> Result<u64, WriterError> {
         panic!("root accounting must never call artifact sizer")
     }
 }
+
 #[test]
 fn root_retention_artifact_sizer_cannot_bypass_config_validation() {
     let dir = TempDir::new().unwrap();
     assert!(
-        Log::new_with_hooks(dir.path(), config(), None, Some(Arc::new(ForbiddenSizer))).is_err()
+        Log::new_with_hooks(
+            dir.path(),
+            root_config(),
+            None,
+            Some(Arc::new(ForbiddenSizer))
+        )
+        .is_err()
     );
-    let mut log = Log::new(dir.path(), config())
+    let mut log = Log::new(dir.path(), root_config())
         .unwrap()
         .with_artifact_sizer(Arc::new(ForbiddenSizer));
     assert!(
@@ -689,7 +675,7 @@ fn root_retention_artifact_sizer_cannot_bypass_config_validation() {
 fn root_retention_close_without_retention_keeps_history() {
     let dir = TempDir::new().unwrap();
     let now = SystemTime::now();
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     append(&mut log, now, false);
     log.set_root_retention_policy(
         RetentionPolicy::default().with_duration_of_journal_files(Duration::from_micros(1)),
@@ -707,7 +693,7 @@ fn root_retention_pinned_reader_survives_unlink() {
     let path = fixture(dir.path(), 21, &[1, 2], false);
     let file = JournalFile::<Mmap>::open_path(&path, 8 * MIB).unwrap();
     let mut reader = JournalReader::default();
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     log.set_root_retention_policy(RetentionPolicy::default().with_duration_of_journal_files(DAY))
         .unwrap();
     log.maintain_root_retention(SystemTime::now()).unwrap();
@@ -726,7 +712,7 @@ fn root_retention_new_unsafe_candidate_is_reported_without_poisoning_healthy_app
     let now = SystemTime::now();
     let mut log = Log::new(
         dir.path(),
-        config().with_rotation_policy(RotationPolicy::default().with_number_of_entries(1)),
+        root_config().with_rotation_policy(RotationPolicy::default().with_number_of_entries(1)),
     )
     .unwrap();
     append(&mut log, now, false);
@@ -744,7 +730,7 @@ fn root_retention_new_unsafe_candidate_is_reported_without_poisoning_healthy_app
 fn root_live_inventory_rejects_changed_opening_header_identities() {
     for offset in [24, 40, 72] {
         let dir = TempDir::new().unwrap();
-        let mut log = Log::new(dir.path(), config()).unwrap();
+        let mut log = Log::new(dir.path(), root_config()).unwrap();
         append(&mut log, SystemTime::now(), false);
         let path = log.active_path().unwrap().to_path_buf();
         log.sync().unwrap();
@@ -779,7 +765,7 @@ fn default_rotation_cleanup_failure_keeps_existing_append_retry_semantics() {
     let failing = Arc::new(AtomicBool::new(false));
     let mut log = Log::new_with_hooks(
         dir.path(),
-        config()
+        root_config()
             .with_root_retention(false)
             .with_rotation_policy(RotationPolicy::default().with_number_of_entries(1)),
         None,
@@ -805,7 +791,7 @@ fn root_close_of_unopened_or_empty_log_does_not_apply_new_policy() {
     for eager in [false, true] {
         let dir = TempDir::new().unwrap();
         let retained = fixture(dir.path(), 21, &[1], false);
-        let mut cfg = config();
+        let mut cfg = root_config();
         if eager {
             cfg = cfg.with_open_mode(LogOpenMode::Eager);
         }
@@ -849,7 +835,7 @@ fn root_recovered_rotation_uses_configured_compactness_for_both_append_shapes() 
             drop(writer);
             drop(journal);
             let observer = Arc::new(Events::default());
-            let cfg = config().with_compact(compact).with_rotation_policy(
+            let cfg = root_config().with_compact(compact).with_rotation_policy(
                 RotationPolicy::default()
                     .with_size_of_journal_file(if compact { 8 * GIB } else { 4 * GIB })
                     .with_number_of_entries(1),
@@ -890,7 +876,7 @@ fn root_recovered_rotation_uses_configured_compactness_for_both_append_shapes() 
             }
             seqs.sort();
             assert_eq!(seqs, [1, 2]);
-            let events = observer.0.lock().unwrap();
+            let events = observer.seen();
             assert_eq!(events.len(), 1);
             let LogLifecycleEvent::Rotated { archived, active } = &events[0] else {
                 panic!("expected one paired rotation event")
@@ -909,20 +895,15 @@ fn root_retired_permission_denied_is_safe_and_retryable() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();
     let now = SystemTime::now();
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     append(&mut log, now, false);
     let path = fixture(dir.path(), 23, &[micros(now)], true);
     let before = fs::read(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    // Unix mode bits may not deny a privileged process. Skip only after probing
-    // the exact write-open operation, without weakening assertions where denied.
-    match fs::OpenOptions::new().read(true).write(true).open(&path) {
-        Ok(_) => {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            eprintln!("write permissions are bypassed on this host; permission regression skipped");
-            return;
-        }
-        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
+    // root writes whatever the permissions say
+    let opened = fs::OpenOptions::new().read(true).write(true).open(&path);
+    if !nd_test::has("a user whom file permissions hold back", opened.is_err()) {
+        return;
     }
     let successful = log.last_root_retention_result().unwrap().last_successful_at;
     let outcome = log.maintain_root_retention(now);
@@ -959,7 +940,7 @@ fn root_sub_microsecond_age_retains_exact_tail_and_expires_one_microsecond_later
     let dir = TempDir::new().unwrap();
     let saved = micros(SystemTime::now() + Duration::from_secs(3600));
     let path = fixture(dir.path(), 21, &[saved], false);
-    let mut log = Log::new(dir.path(), config()).unwrap();
+    let mut log = Log::new(dir.path(), root_config()).unwrap();
     log.set_root_retention_policy(
         RetentionPolicy::default().with_duration_of_journal_files(Duration::from_nanos(1)),
     )
@@ -990,7 +971,7 @@ fn root_retention_with_relative_root_prunes() {
     let t = micros(SystemTime::now());
     let a = fixture(dir.path(), 21, &[t], false);
     let b = fixture(dir.path(), 22, &[t], false);
-    let mut log = Log::new(&rel, config()).unwrap();
+    let mut log = Log::new(&rel, root_config()).unwrap();
     append(&mut log, SystemTime::now(), true);
     log.set_root_retention_policy(RetentionPolicy::default().with_number_of_journal_files(2))
         .unwrap();
@@ -1015,7 +996,7 @@ fn root_retention_with_symlink_dot_root_prunes() {
     let t = micros(SystemTime::now());
     let a = fixture(&real, 21, &[t], false);
     let b = fixture(&real, 22, &[t], false);
-    let mut log = Log::new(&root, config()).unwrap();
+    let mut log = Log::new(&root, root_config()).unwrap();
     append(&mut log, SystemTime::now(), true);
     log.set_root_retention_policy(RetentionPolicy::default().with_number_of_journal_files(2))
         .unwrap();

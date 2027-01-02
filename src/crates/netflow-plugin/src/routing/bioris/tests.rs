@@ -356,7 +356,7 @@ async fn bioris_listener_fetches_dump_rib_from_in_process_grpc_server() {
         .await
     });
 
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(nd_test::LIMIT, async {
         loop {
             if let Some(route) = runtime.lookup(
                 "203.0.113.42".parse().expect("parse route lookup address"),
@@ -532,7 +532,7 @@ async fn wait_for_route_asn(
     asn: u32,
 ) -> Option<crate::enrichment::StaticRoutingEntry> {
     let lookup = lookup.parse().expect("parse lookup address");
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(nd_test::LIMIT, async {
         loop {
             if let Some(route) = runtime.lookup(lookup, None, None)
                 && route.asn == asn

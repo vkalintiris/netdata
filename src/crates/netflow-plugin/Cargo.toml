@@ -77,6 +77,7 @@ netdata-plugin-protocol = { workspace = true }
 bytes = { workspace = true }
 netdata-plugin-protocol = { workspace = true, features = ["test-support"] }
 etherparse = { workspace = true }
+nd-test = { workspace = true }
 pcap-file = { workspace = true }
 proptest = { workspace = true }
 protoc-bin-vendored = { workspace = true }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What a log does when the disk is full.
 
 use super::*;
@@ -87,7 +88,6 @@ fn stored_files(directory: &Path) -> Vec<(PathBuf, u64, u64)> {
 
 #[test]
 fn log_records_again_after_a_full_disk() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     for (strict, root) in [(false, false), (true, false), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Events::default());
@@ -147,7 +147,6 @@ fn log_records_again_after_a_full_disk() {
 /// next file needs.
 #[test]
 fn log_applies_retention_before_giving_up_on_space() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     for root in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Events::default());
@@ -202,7 +201,6 @@ fn log_applies_retention_before_giving_up_on_space() {
 /// next write.
 #[test]
 fn log_stops_when_a_failed_creation_leaves_something_behind() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut log = Log::new(
         dir.path(),
@@ -217,18 +215,15 @@ fn log_stops_when_a_failed_creation_leaves_something_behind() {
     assert!(blocker.is_dir());
 }
 
-/// Set JOURNAL_SMALL_FS to an empty directory on a small file system that
-/// may be filled, such as a 24 MiB tmpfs. Not for copy-on-write file systems:
-/// they need new blocks to rewrite old ones.
+/// Not for copy-on-write file systems: they need new blocks to rewrite old ones.
 #[test]
+#[ignore = "needs JOURNAL_SMALL_FS, an empty directory on a small file system that may be filled, such as a 24 MiB tmpfs"]
 fn log_on_a_real_full_file_system() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     use std::io::Write;
 
-    let Some(root) = std::env::var_os("JOURNAL_SMALL_FS").map(PathBuf::from) else {
-        eprintln!("JOURNAL_SMALL_FS is not set");
-        return;
-    };
+    let root = PathBuf::from(
+        std::env::var_os("JOURNAL_SMALL_FS").expect("JOURNAL_SMALL_FS names a directory"),
+    );
     let ballast = root.join("ballast");
     let fill = || {
         let mut file = std::fs::OpenOptions::new()
@@ -286,7 +281,6 @@ fn log_on_a_real_full_file_system() {
 
 #[test]
 fn array_growth_keeps_history_within_budget() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     const MIB: u64 = 1 << 20;
     for compact in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -325,7 +319,6 @@ fn array_growth_keeps_history_within_budget() {
 
 #[test]
 fn rotation_reports_archive_before_retry_retention() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     for (strict, root) in [(false, false), (true, false), (true, true)] {
         for failures in [1, 2] {
             let dir = tempfile::tempdir().unwrap();
@@ -383,7 +376,6 @@ fn rotation_reports_archive_before_retry_retention() {
 
 #[test]
 fn rotation_reports_archive_when_successor_is_unsafe_to_retry() {
-    let _guard = super::tests::ARCHIVE_SYNC_TEST_LOCK.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let events = Arc::new(Events::default());
     let config = config(

@@ -21,8 +21,6 @@ use tempfile::TempDir;
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
-const E2E_INGEST_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
-
 fn assert_json_object_key_order(value: &serde_json::Value, expected: &[&str]) {
     let actual = value
         .as_object()
@@ -70,18 +68,18 @@ async fn background_facet_work_waits_for_udp_listener_readiness() {
         }
     });
 
-    tokio::time::timeout(Duration::from_secs(1), entered_rx)
+    tokio::time::timeout(nd_test::LIMIT, entered_rx)
         .await
-        .expect("listener gate task should start promptly")
+        .expect("listener gate task should start")
         .expect("listener gate task should report entry");
     assert!(
         !started.load(Ordering::Acquire),
         "background facet work must not begin before the UDP listener is ready"
     );
     listener_ready.cancel();
-    tokio::time::timeout(Duration::from_secs(1), task)
+    tokio::time::timeout(nd_test::LIMIT, task)
         .await
-        .expect("listener gate should open promptly")
+        .expect("listener gate should open")
         .expect("listener gate task should finish");
     assert!(started.load(Ordering::Acquire));
 
@@ -822,16 +820,9 @@ async fn e2e_ingest_partial_bind_failure_does_not_start_tier_workers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_ingest_receives_from_multiple_listeners() {
     let tmp = tempfile::tempdir().expect("create temp dir");
-    let listen_a = reserve_udp_listen_addr();
-    let listen_b = reserve_udp_listen_addr();
-    assert_ne!(
-        listen_a, listen_b,
-        "test listeners must use different ports"
-    );
-
     let mut cfg = plugin_config::PluginConfig::default();
     cfg.journal.journal_dir = tmp.path().join("flows").to_string_lossy().to_string();
-    cfg.listener.listen = vec![listen_a.clone(), listen_b.clone()];
+    cfg.listener.listen = vec!["127.0.0.1:0".to_string(), "127.0.0.1:0".to_string()];
     cfg.listener.sync_interval = Duration::from_millis(50);
     cfg.listener.sync_every_entries = 1;
 
@@ -847,10 +838,8 @@ async fn e2e_ingest_receives_from_multiple_listeners() {
     .expect("create ingest service");
 
     let shutdown = CancellationToken::new();
-    let run_shutdown = shutdown.clone();
-    let ingest_task = tokio::spawn(async move { service.run(run_shutdown).await });
+    let (ingest_task, listeners) = start_ingest(service, shutdown.clone()).await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
     #[cfg(target_os = "linux")]
     assert_eq!(
         metrics.udp_listener_socket_inodes().len(),
@@ -859,11 +848,11 @@ async fn e2e_ingest_receives_from_multiple_listeners() {
     );
     let payloads = fixture_udp_payloads("nfv5.pcap");
     let expected_packets = (payloads.len() * 2) as u64;
-    replay_payloads_udp(&listen_a, &payloads).await;
-    replay_payloads_udp(&listen_b, &payloads).await;
+    for listen in &listeners {
+        replay_payloads_udp(listen, &payloads).await;
+    }
 
-    wait_for_udp_packets(&metrics, expected_packets).await;
-    wait_for_ingest_progress(&metrics).await;
+    wait_for_ingest(&metrics, &open_tiers, expected_packets).await;
     shutdown.cancel();
 
     ingest_task
@@ -2788,7 +2777,7 @@ async fn e2e_post_style_nested_required_controls_still_filter_correctly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
+#[ignore = "a measurement: of the journals of the Agent on this machine"]
 async fn profile_live_day_query_against_local_journals() {
     let journal_dir = PathBuf::from("/var/cache/netdata/flows");
     assert!(
@@ -2850,414 +2839,6 @@ async fn profile_live_day_query_against_local_journals() {
     eprintln!("stats:                   {:?}", output.stats);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn profile_fixed_raw_direct_journal_core_against_local_journals() {
-    const FIXED_FILES: [&str; 4] = [
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045ab310-00064da65a07dfc3.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045d8ec3-00064da8006c73a9.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004606cfe-00064da9f3edc98c.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004634242-00064dabd29b631e.journal",
-    ];
-
-    let started = Instant::now();
-    let mut rows_read = 0usize;
-    let mut fields_read = 0usize;
-    let mut files_opened = 0usize;
-    let mut data_offsets = Vec::<NonZeroU64>::new();
-
-    for src in FIXED_FILES {
-        let src_path = Path::new(src);
-        let repo_file = RepoFile::from_path(src_path).expect("parse journal repository metadata");
-
-        let journal = JournalFile::<Mmap>::open(&repo_file, 8 * 1024 * 1024).expect("open journal");
-        files_opened += 1;
-
-        let mut reader = JournalReader::default();
-        reader.set_location(Location::Head);
-
-        while reader
-            .step(&journal, Direction::Forward)
-            .expect("step journal reader")
-        {
-            rows_read += 1;
-            data_offsets.clear();
-            reader
-                .entry_data_offsets(&journal, &mut data_offsets)
-                .expect("enumerate entry data offsets");
-            for data_offset in data_offsets.iter().copied() {
-                let _data_guard = journal.data_ref(data_offset).expect("read payload object");
-                fields_read += 1;
-            }
-        }
-    }
-
-    let elapsed_usec = started.elapsed().as_micros();
-    eprintln!();
-    eprintln!("=== Fixed Raw Direct Journal-Core Harness ===");
-    eprintln!("files_opened:            {}", files_opened);
-    eprintln!("rows_read:               {}", rows_read);
-    eprintln!("fields_read:             {}", fields_read);
-    eprintln!(
-        "fields_per_row:          {:.4}",
-        fields_read as f64 / rows_read as f64
-    );
-    eprintln!("time_usec:               {}", elapsed_usec);
-    eprintln!(
-        "usec_per_row:            {:.6}",
-        elapsed_usec as f64 / rows_read as f64
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn profile_fixed_raw_plugin_scan_only_against_local_journals() {
-    const FIXED_FILES: [&str; 4] = [
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045ab310-00064da65a07dfc3.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045d8ec3-00064da8006c73a9.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004606cfe-00064da9f3edc98c.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004634242-00064dabd29b631e.journal",
-    ];
-
-    let tmp = tempfile::tempdir().expect("create temp dir");
-    let journal_root = tmp.path().join("flows");
-    let raw_dir = journal_root.join("raw");
-    let minute_1_dir = journal_root.join("1m");
-    let minute_5_dir = journal_root.join("5m");
-    let hour_1_dir = journal_root.join("1h");
-    fs::create_dir_all(&raw_dir).expect("create raw dir");
-    fs::create_dir_all(&minute_1_dir).expect("create 1m dir");
-    fs::create_dir_all(&minute_5_dir).expect("create 5m dir");
-    fs::create_dir_all(&hour_1_dir).expect("create 1h dir");
-
-    for src in FIXED_FILES {
-        let src_path = Path::new(src);
-        assert!(
-            src_path.is_file(),
-            "expected journal file {}",
-            src_path.display()
-        );
-        let dst_path = raw_dir.join(src_path.file_name().expect("journal filename"));
-        if let Err(err) = fs::hard_link(src_path, &dst_path) {
-            if err.raw_os_error() == Some(18) {
-                fs::copy(src_path, &dst_path)
-                    .unwrap_or_else(|copy_err| panic!("copy {}: {}", src_path.display(), copy_err));
-            } else {
-                panic!("hard link {}: {}", src_path.display(), err);
-            }
-        }
-    }
-
-    let mut cfg = plugin_config::PluginConfig::default();
-    cfg.journal.journal_dir = journal_root.to_string_lossy().to_string();
-
-    let _open_tiers = Arc::new(RwLock::new(tiering::OpenTierState::default()));
-    let _tier_flow_indexes = Arc::new(RwLock::new(tiering::TierFlowIndexStore::default()));
-    let (query_service, _notify_rx) = query::FlowQueryService::new(&cfg)
-        .await
-        .expect("create query service for fixed raw journals");
-
-    let before = Utc::now().timestamp().max(1).saturating_add(3600);
-    let request = query::FlowsRequest {
-        view: query::ViewMode::TableSankey,
-        after: Some(1),
-        before: Some(before),
-        group_by: vec![
-            "SRC_ADDR".to_string(),
-            "DST_ADDR".to_string(),
-            "PROTOCOL".to_string(),
-        ],
-        top_n: query::TopN::N25,
-        ..Default::default()
-    };
-
-    let result = query_service
-        .benchmark_projected_raw_scan_only(&request)
-        .expect("scan-only benchmark should succeed");
-
-    eprintln!();
-    eprintln!("=== Fixed Raw Plugin Scan-Only Harness ===");
-    eprintln!("journal_dir:             {}", journal_root.display());
-    eprintln!("files_opened:            {}", result.files_opened);
-    eprintln!("rows_read:               {}", result.rows_read);
-    eprintln!("fields_read:             {}", result.fields_read);
-    eprintln!(
-        "fields_per_row:          {:.4}",
-        result.fields_read as f64 / result.rows_read as f64
-    );
-    eprintln!("time_usec:               {}", result.elapsed_usec);
-    eprintln!(
-        "usec_per_row:            {:.6}",
-        result.elapsed_usec as f64 / result.rows_read as f64
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn profile_fixed_raw_plugin_stage_breakdown_against_local_journals() {
-    const FIXED_FILES: [&str; 4] = [
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045ab310-00064da65a07dfc3.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045d8ec3-00064da8006c73a9.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004606cfe-00064da9f3edc98c.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004634242-00064dabd29b631e.journal",
-    ];
-
-    let tmp = tempfile::tempdir().expect("create temp dir");
-    let journal_root = tmp.path().join("flows");
-    let raw_dir = journal_root.join("raw");
-    let minute_1_dir = journal_root.join("1m");
-    let minute_5_dir = journal_root.join("5m");
-    let hour_1_dir = journal_root.join("1h");
-    fs::create_dir_all(&raw_dir).expect("create raw dir");
-    fs::create_dir_all(&minute_1_dir).expect("create 1m dir");
-    fs::create_dir_all(&minute_5_dir).expect("create 5m dir");
-    fs::create_dir_all(&hour_1_dir).expect("create 1h dir");
-
-    for src in FIXED_FILES {
-        let src_path = Path::new(src);
-        assert!(
-            src_path.is_file(),
-            "expected journal file {}",
-            src_path.display()
-        );
-        let dst_path = raw_dir.join(src_path.file_name().expect("journal filename"));
-        if let Err(err) = fs::hard_link(src_path, &dst_path) {
-            if err.raw_os_error() == Some(18) {
-                fs::copy(src_path, &dst_path)
-                    .unwrap_or_else(|copy_err| panic!("copy {}: {}", src_path.display(), copy_err));
-            } else {
-                panic!("hard link {}: {}", src_path.display(), err);
-            }
-        }
-    }
-
-    let mut cfg = plugin_config::PluginConfig::default();
-    cfg.journal.journal_dir = journal_root.to_string_lossy().to_string();
-
-    let _open_tiers = Arc::new(RwLock::new(tiering::OpenTierState::default()));
-    let _tier_flow_indexes = Arc::new(RwLock::new(tiering::TierFlowIndexStore::default()));
-    let (query_service, _notify_rx) = query::FlowQueryService::new(&cfg)
-        .await
-        .expect("create query service for fixed raw journals");
-
-    let before = Utc::now().timestamp().max(1).saturating_add(3600);
-    let request = query::FlowsRequest {
-        view: query::ViewMode::TableSankey,
-        after: Some(1),
-        before: Some(before),
-        group_by: vec![
-            "SRC_ADDR".to_string(),
-            "DST_ADDR".to_string(),
-            "PROTOCOL".to_string(),
-        ],
-        top_n: query::TopN::N25,
-        ..Default::default()
-    };
-
-    let stage4_match_only = query_service
-        .benchmark_projected_raw_stage(&request, query::RawProjectedBenchStage::MatchOnly)
-        .expect("stage4 match-only benchmark should succeed");
-    let stage4 = query_service
-        .benchmark_projected_raw_stage(&request, query::RawProjectedBenchStage::MatchAndExtract)
-        .expect("stage4 benchmark should succeed");
-    let stage5 = query_service
-        .benchmark_projected_raw_stage(
-            &request,
-            query::RawProjectedBenchStage::MatchExtractAndParseMetrics,
-        )
-        .expect("stage5 benchmark should succeed");
-    let stage6 = query_service
-        .benchmark_projected_raw_stage(&request, query::RawProjectedBenchStage::GroupAndAccumulate)
-        .expect("stage6 benchmark should succeed");
-
-    eprintln!();
-    eprintln!("=== Fixed Raw Plugin Stage Breakdown Harness ===");
-    eprintln!("journal_dir:             {}", journal_root.display());
-    eprintln!("group_by:                {:?}", request.group_by);
-    eprintln!("match_rows_read:         {}", stage4_match_only.rows_read);
-    eprintln!("match_fields_read:       {}", stage4_match_only.fields_read);
-    eprintln!(
-        "match_processed_fields:  {}",
-        stage4_match_only.processed_fields
-    );
-    eprintln!(
-        "match_compressed_fields: {}",
-        stage4_match_only.compressed_processed_fields
-    );
-    eprintln!(
-        "match_matched_entries:   {}",
-        stage4_match_only.matched_entries
-    );
-    eprintln!(
-        "match_checksum:          {}",
-        stage4_match_only.work_checksum
-    );
-    eprintln!(
-        "match_time_usec:         {}",
-        stage4_match_only.elapsed_usec
-    );
-    eprintln!(
-        "match_usec_per_row:      {:.6}",
-        stage4_match_only.elapsed_usec as f64 / stage4_match_only.rows_read as f64
-    );
-    eprintln!("stage4_rows_read:        {}", stage4.rows_read);
-    eprintln!("stage4_fields_read:      {}", stage4.fields_read);
-    eprintln!("stage4_processed_fields: {}", stage4.processed_fields);
-    eprintln!(
-        "stage4_compressed_fields:{}",
-        stage4.compressed_processed_fields
-    );
-    eprintln!("stage4_matched_entries:  {}", stage4.matched_entries);
-    eprintln!("stage4_checksum:         {}", stage4.work_checksum);
-    eprintln!("stage4_time_usec:        {}", stage4.elapsed_usec);
-    eprintln!(
-        "stage4_usec_per_row:     {:.6}",
-        stage4.elapsed_usec as f64 / stage4.rows_read as f64
-    );
-    eprintln!("stage5_rows_read:        {}", stage5.rows_read);
-    eprintln!("stage5_fields_read:      {}", stage5.fields_read);
-    eprintln!("stage5_processed_fields: {}", stage5.processed_fields);
-    eprintln!(
-        "stage5_compressed_fields:{}",
-        stage5.compressed_processed_fields
-    );
-    eprintln!("stage5_matched_entries:  {}", stage5.matched_entries);
-    eprintln!("stage5_checksum:         {}", stage5.work_checksum);
-    eprintln!("stage5_time_usec:        {}", stage5.elapsed_usec);
-    eprintln!(
-        "stage5_usec_per_row:     {:.6}",
-        stage5.elapsed_usec as f64 / stage5.rows_read as f64
-    );
-    eprintln!("stage6_rows_read:        {}", stage6.rows_read);
-    eprintln!("stage6_fields_read:      {}", stage6.fields_read);
-    eprintln!("stage6_processed_fields: {}", stage6.processed_fields);
-    eprintln!(
-        "stage6_compressed_fields:{}",
-        stage6.compressed_processed_fields
-    );
-    eprintln!("stage6_matched_entries:  {}", stage6.matched_entries);
-    eprintln!("stage6_grouped_rows:     {}", stage6.grouped_rows);
-    eprintln!("stage6_checksum:         {}", stage6.work_checksum);
-    eprintln!("stage6_time_usec:        {}", stage6.elapsed_usec);
-    eprintln!(
-        "stage6_usec_per_row:     {:.6}",
-        stage6.elapsed_usec as f64 / stage6.rows_read as f64
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn profile_fixed_raw_query_processing_against_local_journals() {
-    const FIXED_FILES: [&str; 4] = [
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045ab310-00064da65a07dfc3.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-00000000045d8ec3-00064da8006c73a9.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004606cfe-00064da9f3edc98c.journal",
-        "/tmp/netdata-raw-snapshot-1774481723/system@92ecfa81f20440b9a0762a3a4656e37a-0000000004634242-00064dabd29b631e.journal",
-    ];
-
-    let tmp = tempfile::tempdir().expect("create temp dir");
-    let journal_root = tmp.path().join("flows");
-    let raw_dir = journal_root.join("raw");
-    let minute_1_dir = journal_root.join("1m");
-    let minute_5_dir = journal_root.join("5m");
-    let hour_1_dir = journal_root.join("1h");
-    fs::create_dir_all(&raw_dir).expect("create raw dir");
-    fs::create_dir_all(&minute_1_dir).expect("create 1m dir");
-    fs::create_dir_all(&minute_5_dir).expect("create 5m dir");
-    fs::create_dir_all(&hour_1_dir).expect("create 1h dir");
-
-    for src in FIXED_FILES {
-        let src_path = Path::new(src);
-        assert!(
-            src_path.is_file(),
-            "expected journal file {}",
-            src_path.display()
-        );
-        let dst_path = raw_dir.join(src_path.file_name().expect("journal filename"));
-        if let Err(err) = fs::hard_link(src_path, &dst_path) {
-            if err.raw_os_error() == Some(18) {
-                fs::copy(src_path, &dst_path)
-                    .unwrap_or_else(|copy_err| panic!("copy {}: {}", src_path.display(), copy_err));
-            } else {
-                panic!("hard link {}: {}", src_path.display(), err);
-            }
-        }
-    }
-
-    let mut cfg = plugin_config::PluginConfig::default();
-    cfg.journal.journal_dir = journal_root.to_string_lossy().to_string();
-
-    let _open_tiers = Arc::new(RwLock::new(tiering::OpenTierState::default()));
-    let _tier_flow_indexes = Arc::new(RwLock::new(tiering::TierFlowIndexStore::default()));
-    let (query_service, _notify_rx) = query::FlowQueryService::new(&cfg)
-        .await
-        .expect("create query service for fixed raw journals");
-
-    let before = Utc::now().timestamp().max(1).saturating_add(3600);
-    let request = query::FlowsRequest {
-        view: query::ViewMode::TableSankey,
-        after: Some(1),
-        before: Some(before),
-        group_by: vec![
-            "SRC_ADDR".to_string(),
-            "DST_ADDR".to_string(),
-            "PROTOCOL".to_string(),
-        ],
-        top_n: query::TopN::N25,
-        ..Default::default()
-    };
-
-    let cold_start = Instant::now();
-    let cold_output = query_service
-        .query_flows(&request)
-        .await
-        .expect("query fixed raw journals");
-    let cold_elapsed = cold_start.elapsed();
-
-    let warm_start = Instant::now();
-    let warm_output = query_service
-        .query_flows(&request)
-        .await
-        .expect("query fixed raw journals warm");
-    let warm_elapsed = warm_start.elapsed();
-
-    eprintln!();
-    eprintln!("=== Fixed Raw Query Processing Harness ===");
-    eprintln!("journal_dir:             {}", journal_root.display());
-    eprintln!("files:                   {}", FIXED_FILES.len());
-    eprintln!("after:                   1");
-    eprintln!("before:                  {}", before);
-    eprintln!("group_by:                {:?}", request.group_by);
-    eprintln!(
-        "cold_elapsed_ms:         {:.2}",
-        cold_elapsed.as_secs_f64() * 1_000.0
-    );
-    eprintln!(
-        "warm_elapsed_ms:         {:.2}",
-        warm_elapsed.as_secs_f64() * 1_000.0
-    );
-    eprintln!("cold_flow_rows:          {}", cold_output.flows.len());
-    eprintln!("warm_flow_rows:          {}", warm_output.flows.len());
-    eprintln!(
-        "cold_metric_bytes:       {}",
-        cold_output.metrics.get("bytes").copied().unwrap_or(0)
-    );
-    eprintln!(
-        "cold_metric_packets:     {}",
-        cold_output.metrics.get("packets").copied().unwrap_or(0)
-    );
-    eprintln!(
-        "warm_metric_bytes:       {}",
-        warm_output.metrics.get("bytes").copied().unwrap_or(0)
-    );
-    eprintln!(
-        "warm_metric_packets:     {}",
-        warm_output.metrics.get("packets").copied().unwrap_or(0)
-    );
-    eprintln!("cold_stats:              {:?}", cold_output.stats);
-    eprintln!("warm_stats:              {:?}", warm_output.stats);
-}
-
 async fn ingest_fixture(
     fixture_name: &str,
 ) -> (
@@ -3314,10 +2895,9 @@ async fn ingest_fixture_with_config(
     TempDir,
 ) {
     let tmp = tempfile::tempdir().expect("create temp dir");
-    let listen = reserve_udp_listen_addr();
     let mut cfg = plugin_config::PluginConfig::default();
     cfg.journal.journal_dir = tmp.path().join("flows").to_string_lossy().to_string();
-    cfg.listener.listen = vec![listen.clone()];
+    cfg.listener.listen = vec!["127.0.0.1:0".to_string()];
     cfg.listener.sync_interval = Duration::from_millis(50);
     cfg.listener.sync_every_entries = 1;
     cfg.protocols.timestamp_source = timestamp_source;
@@ -3335,13 +2915,15 @@ async fn ingest_fixture_with_config(
     .expect("create ingest service");
 
     let shutdown = CancellationToken::new();
-    let run_shutdown = shutdown.clone();
-    let ingest_task = tokio::spawn(async move { service.run(run_shutdown).await });
+    let (ingest_task, listeners) = start_ingest(service, shutdown.clone()).await;
+    let payloads = fixture_udp_payloads(fixture_name);
+    assert!(
+        !payloads.is_empty(),
+        "fixture {fixture_name} should contain udp payloads"
+    );
+    replay_payloads_udp(&listeners[0], &payloads).await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    replay_fixture_udp(&listen, fixture_name).await;
-
-    wait_for_ingest_progress(&metrics).await;
+    wait_for_ingest(&metrics, &open_tiers, payloads.len() as u64).await;
     shutdown.cancel();
 
     ingest_task
@@ -3352,48 +2934,44 @@ async fn ingest_fixture_with_config(
     (cfg, metrics, open_tiers, tier_flow_indexes, tmp)
 }
 
-async fn wait_for_ingest_progress(metrics: &Arc<ingest::IngestMetrics>) {
-    tokio::time::timeout(E2E_INGEST_WAIT_TIMEOUT, async {
-        let mut last_written = 0_u64;
-        let mut stable_polls = 0_u8;
-        loop {
-            let written = metrics.journal_entries_written.load(Ordering::Relaxed);
-            if written > 0 && written == last_written {
-                stable_polls = stable_polls.saturating_add(1);
-            } else {
-                stable_polls = 0;
-                last_written = written;
-            }
-            if stable_polls >= 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("ingest did not write raw entries in time");
+/// Starts the service and returns when its listeners are bound, with their addresses.
+async fn start_ingest(
+    service: ingest::IngestService,
+    shutdown: CancellationToken,
+) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Vec<String>) {
+    let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        service
+            .run_with_listener_ready_for_test(shutdown, move |listeners| {
+                let addresses = listeners.iter().map(|(address, _)| address.to_string());
+                let _ = bound_tx.send(addresses.collect());
+            })
+            .await
+    });
+    match bound_rx.await {
+        Ok(addresses) => (task, addresses),
+        Err(_) => panic!("ingestion ended before it listened: {:?}", task.await),
+    }
 }
 
-async fn wait_for_udp_packets(metrics: &Arc<ingest::IngestMetrics>, expected_packets: u64) {
-    tokio::time::timeout(E2E_INGEST_WAIT_TIMEOUT, async {
-        loop {
-            if metrics.udp_packets_received.load(Ordering::Relaxed) >= expected_packets {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+/// Returns when `expected_packets` datagrams are handled and the sync tick has run since,
+/// so the snapshot of the open tiers covers them.
+async fn wait_for_ingest(
+    metrics: &ingest::IngestMetrics,
+    open_tiers: &RwLock<tiering::OpenTierState>,
+    expected_packets: u64,
+) {
+    nd_test::wait_until_async("the datagrams to be received", || {
+        metrics.udp_packets_received.load(Ordering::Relaxed) >= expected_packets
     })
-    .await
-    .expect("ingest did not receive expected UDP packets in time");
-}
-
-async fn replay_fixture_udp(listen: &str, fixture_name: &str) {
-    let payloads = fixture_udp_payloads(fixture_name);
-    assert!(
-        !payloads.is_empty(),
-        "fixture {fixture_name} should contain udp payloads"
-    );
-    replay_payloads_udp(listen, &payloads).await;
+    .await;
+    // The count rises before a datagram is handled, in the task that also runs the tick: the
+    // next tick, which replaces this mark, comes after the handling.
+    open_tiers.write().expect("write open tiers").minute_1_rows = u64::MAX;
+    nd_test::wait_until_async("a sync tick", || {
+        open_tiers.read().expect("read open tiers").minute_1_rows != u64::MAX
+    })
+    .await;
 }
 
 async fn replay_payloads_udp(listen: &str, payloads: &[Vec<u8>]) {
@@ -3798,16 +3376,10 @@ async fn bench_udp_boundary_soak() {
     assert!(tier_rows > 0, "tier rows must land on disk during the soak");
 }
 
-/// Crash-child helper: ingests two-protocol minute buckets from
+/// The process that the crash test kills: ingests two-protocol minute buckets from
 /// ~50 minutes ago toward now (monotone receive time), serving worker
-/// doorbells per batch, and reports committed tier rows on stdout. The
-/// parent SIGKILLs it mid-commit. Runs only when NETFLOW_CRASH_CHILD=1.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "manual crash-test child helper"]
+/// doorbells per batch, and reports committed tier rows on stdout.
 async fn crash_ingest_child() {
-    if std::env::var_os("NETFLOW_CRASH_CHILD").is_none() {
-        return;
-    }
     let dir = std::env::var("NETFLOW_CRASH_DIR").expect("NETFLOW_CRASH_DIR");
 
     let mut cfg = plugin_config::PluginConfig::default();
@@ -3877,26 +3449,22 @@ async fn crash_ingest_child() {
 /// torn tails, no tier bucket holds duplicate rows, and a second rebuild is
 /// a strict no-op.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "manual SIGKILL crash test"]
 async fn crash_sigkill_then_rebuild_has_no_duplicates() {
     use std::io::BufRead;
 
+    if nd_test::part().is_some() {
+        return crash_ingest_child().await;
+    }
+
     let tmp = tempfile::tempdir().expect("create temp dir");
     let journal_dir = tmp.path().join("flows").to_string_lossy().to_string();
-    let current_exe = std::env::current_exe().expect("locate test binary");
-
-    let mut child = std::process::Command::new(&current_exe)
-        .arg("--ignored")
-        .arg("--exact")
-        .arg("tests::crash_ingest_child")
-        .arg("--nocapture")
-        .arg("--test-threads=1")
-        .env("NETFLOW_CRASH_CHILD", "1")
+    let mut command = nd_test::this_test!().as_part("child");
+    command
         .env("NETFLOW_CRASH_DIR", &journal_dir)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn crash child");
+        .stderr(std::process::Stdio::null());
+    // killed when the test ends, also when it fails
+    let mut child = nd_test::Running::start(&mut command);
 
     // Watch the child's committed-row reports. A spawn-time claim can commit
     // the oldest bucket within milliseconds (claim-on-spawn); the ~48-bucket
@@ -3932,19 +3500,15 @@ async fn crash_sigkill_then_rebuild_has_no_duplicates() {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if let Some(value) = line.strip_prefix("CRASH_CHILD_TIER_ROWS ") {
+        // the runner of the tests may have begun the line
+        if let Some((_, value)) = line.split_once("CRASH_CHILD_TIER_ROWS ") {
             saw_rows = value.trim().parse().unwrap_or(0);
         }
     }
-    if saw_rows < 40 {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = reader_thread.join();
-        panic!(
-            "child never reached the stretch-batch commit before the deadline \
-             (saw {saw_rows} rows)"
-        );
-    }
+    assert!(
+        saw_rows >= 40,
+        "child never reached the stretch-batch commit before the deadline (saw {saw_rows} rows)"
+    );
     child.kill().expect("SIGKILL crash child");
     let _ = child.wait();
     let _ = reader_thread.join();

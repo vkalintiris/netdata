@@ -1,7 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-mod bench;
 mod direct;
 mod raw;
 mod selection;

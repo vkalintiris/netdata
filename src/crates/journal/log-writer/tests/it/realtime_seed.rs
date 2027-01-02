@@ -1,4 +1,7 @@
-use super::*;
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The clock of a log that has no entry yet.
+
+use crate::support::*;
 
 const PAST: u64 = 1_600_000_000_000_000;
 

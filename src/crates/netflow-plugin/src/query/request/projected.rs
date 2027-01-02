@@ -57,33 +57,3 @@ impl ProjectedFieldMatchPlan {
         })
     }
 }
-
-#[cfg(test)]
-pub(crate) struct RawScanBenchResult {
-    pub(crate) files_opened: u64,
-    pub(crate) rows_read: u64,
-    pub(crate) fields_read: u64,
-    pub(crate) elapsed_usec: u128,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RawProjectedBenchStage {
-    MatchOnly,
-    MatchAndExtract,
-    MatchExtractAndParseMetrics,
-    GroupAndAccumulate,
-}
-
-#[cfg(test)]
-pub(crate) struct RawProjectedBenchResult {
-    pub(crate) files_opened: u64,
-    pub(crate) rows_read: u64,
-    pub(crate) fields_read: u64,
-    pub(crate) processed_fields: u64,
-    pub(crate) compressed_processed_fields: u64,
-    pub(crate) matched_entries: u64,
-    pub(crate) grouped_rows: u64,
-    pub(crate) work_checksum: u64,
-    pub(crate) elapsed_usec: u128,
-}

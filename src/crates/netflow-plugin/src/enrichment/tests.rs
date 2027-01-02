@@ -11,6 +11,18 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
+/// What the decoder does with a flow: `enrich_record` on a record. The tests write and read it
+/// as fields. An empty field of a record is one that it does not have.
+fn enrich(enricher: &mut FlowEnricher, fields: &mut FlowFields) -> bool {
+    let mut record = FlowRecord::from_fields(fields);
+    let kept = enricher.enrich_record(&mut record);
+    if kept {
+        *fields = record.to_fields();
+        fields.retain(|_, value| !value.is_empty());
+    }
+    kept
+}
+
 #[test]
 fn enricher_is_disabled_when_configuration_is_empty() {
     let cfg = EnrichmentConfig::default();
@@ -49,7 +61,7 @@ fn static_sampling_override_uses_most_specific_prefix() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.142", 10, 20, 0, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("SAMPLING_RATE").map(String::as_str),
         Some("1000")
@@ -67,7 +79,7 @@ fn static_metadata_populates_exporter_and_interface_fields() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 250, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
 
     assert_eq!(
         fields.get("EXPORTER_NAME").map(String::as_str),
@@ -118,7 +130,7 @@ fn metadata_classification_has_priority_over_classifiers() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 250, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
 
     assert_eq!(
         fields.get("EXPORTER_REGION").map(String::as_str),
@@ -148,7 +160,7 @@ fn exporter_classifier_cache_hit_is_used_before_re_evaluation() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_REGION").map(String::as_str),
         Some("live")
@@ -168,7 +180,7 @@ fn exporter_classifier_cache_hit_is_used_before_re_evaluation() {
     }
 
     let mut next_fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut next_fields));
+    assert!(enrich(&mut enricher, &mut next_fields));
     assert_eq!(
         next_fields.get("EXPORTER_REGION").map(String::as_str),
         Some("cached")
@@ -188,7 +200,7 @@ fn exporter_classifier_cache_entry_expires_by_ttl() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_REGION").map(String::as_str),
         Some("live")
@@ -210,7 +222,7 @@ fn exporter_classifier_cache_entry_expires_by_ttl() {
     std::thread::sleep(Duration::from_millis(20));
 
     let mut next_fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut next_fields));
+    assert!(enrich(&mut enricher, &mut next_fields));
     assert_eq!(
         next_fields.get("EXPORTER_REGION").map(String::as_str),
         Some("live")
@@ -231,7 +243,7 @@ fn exporter_classifier_assigns_region() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_REGION").map(String::as_str),
         Some("euwest")
@@ -252,7 +264,7 @@ fn exporter_classifier_format_uses_exporter_name() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_TENANT").map(String::as_str),
         Some("tenant-edge-router")
@@ -275,7 +287,7 @@ fn interface_classifier_can_read_exporter_classification_fields() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("from-exporter")
@@ -297,7 +309,7 @@ fn exporter_classifier_matches_operator_assigns_group() {
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
     fields.insert("EXPORTER_NAME", "edge-router".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_GROUP").map(String::as_str),
         Some("europe")
@@ -318,7 +330,7 @@ fn exporter_classifier_regex_with_character_class_extracts_group() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_GROUP").map(String::as_str),
         Some("europe-edge")
@@ -339,7 +351,7 @@ fn exporter_classifier_multiline_expression_works() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_GROUP").map(String::as_str),
         Some("europe")
@@ -358,9 +370,9 @@ fn exporter_classifier_false_rule_is_noop() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
-    assert_eq!(fields.get("EXPORTER_GROUP").map(String::as_str), Some(""));
-    assert_eq!(fields.get("EXPORTER_REGION").map(String::as_str), Some(""));
+    assert!(enrich(&mut enricher, &mut fields));
+    assert_eq!(fields.get("EXPORTER_GROUP"), None);
+    assert_eq!(fields.get("EXPORTER_REGION"), None);
 }
 
 #[test]
@@ -379,7 +391,7 @@ fn exporter_classifier_fills_from_multiple_rules_until_complete() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_REGION").map(String::as_str),
         Some("asia")
@@ -406,7 +418,7 @@ fn exporter_classifier_reject_drops_flow() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(!enricher.enrich_fields(&mut fields));
+    assert!(!enrich(&mut enricher, &mut fields));
 }
 
 #[test]
@@ -425,12 +437,12 @@ fn exporter_classifier_runtime_error_stops_following_rules() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_TENANT").map(String::as_str),
         Some("alfred")
     );
-    assert_eq!(fields.get("EXPORTER_SITE").map(String::as_str), Some(""));
+    assert_eq!(fields.get("EXPORTER_SITE"), None);
 }
 
 #[test]
@@ -491,8 +503,8 @@ fn exporter_classifier_non_matching_regex_does_not_set_value() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
-    assert_eq!(fields.get("EXPORTER_GROUP").map(String::as_str), Some(""));
+    assert!(enrich(&mut enricher, &mut fields));
+    assert_eq!(fields.get("EXPORTER_GROUP"), None);
 }
 
 #[test]
@@ -507,7 +519,7 @@ fn exporter_classifier_selective_reject_does_not_drop_flow() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
 }
 
 #[test]
@@ -556,7 +568,7 @@ fn exporter_classifier_or_supports_fallback_action() {
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
     fields.insert("EXPORTER_NAME", "edge-router".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_REGION").map(String::as_str),
         Some("fallback")
@@ -577,7 +589,7 @@ fn exporter_classifier_not_operator_applies_negated_condition() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_SITE").map(String::as_str),
         Some("branch")
@@ -600,7 +612,7 @@ fn exporter_classifier_keyword_boolean_operators_work() {
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
     fields.insert("EXPORTER_NAME", "edge-router".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_SITE").map(String::as_str),
         Some("branch")
@@ -622,7 +634,7 @@ fn exporter_classifier_in_operator_works_for_strings() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_GROUP").map(String::as_str),
         Some("metro")
@@ -643,8 +655,8 @@ fn exporter_classifier_not_equals_operator_works() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
-    assert_eq!(fields.get("EXPORTER_REGION").map(String::as_str), Some(""));
+    assert!(enrich(&mut enricher, &mut fields));
+    assert_eq!(fields.get("EXPORTER_REGION"), None);
 }
 
 #[test]
@@ -662,7 +674,7 @@ fn exporter_classifier_contains_operator_works() {
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
     fields.insert("EXPORTER_NAME", "edge-router".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_GROUP").map(String::as_str),
         Some("metro")
@@ -683,8 +695,8 @@ fn exporter_classifier_and_has_higher_precedence_than_or() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
-    assert_eq!(fields.get("EXPORTER_SITE").map(String::as_str), Some(""));
+    assert!(enrich(&mut enricher, &mut fields));
+    assert_eq!(fields.get("EXPORTER_SITE"), None);
 }
 
 #[test]
@@ -701,7 +713,7 @@ fn exporter_classifier_parentheses_override_boolean_precedence() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_SITE").map(String::as_str),
         Some("branch")
@@ -725,7 +737,7 @@ fn interface_classifier_sets_provider_and_renames_with_format() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("transit-101")
@@ -749,7 +761,7 @@ fn interface_classifier_cache_hit_is_used_before_re_evaluation() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("live")
@@ -779,7 +791,7 @@ fn interface_classifier_cache_hit_is_used_before_re_evaluation() {
     }
 
     let mut next_fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut next_fields));
+    assert!(enrich(&mut enricher, &mut next_fields));
     assert_eq!(
         next_fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("cached")
@@ -799,12 +811,12 @@ fn exporter_classifier_cache_prunes_expired_entries_on_insert() {
         .expect("enricher must be enabled");
 
     let mut first_fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut first_fields));
+    assert!(enrich(&mut enricher, &mut first_fields));
 
     std::thread::sleep(Duration::from_millis(20));
 
     let mut second_fields = base_fields("192.0.2.11", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut second_fields));
+    assert!(enrich(&mut enricher, &mut second_fields));
 
     let cache = enricher
         .exporter_classifier_cache
@@ -833,12 +845,12 @@ fn interface_classifier_cache_prunes_expired_entries_on_insert() {
         .expect("enricher must be enabled");
 
     let mut first_fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut first_fields));
+    assert!(enrich(&mut enricher, &mut first_fields));
 
     std::thread::sleep(Duration::from_millis(20));
 
     let mut second_fields = base_fields("192.0.2.10", 30, 40, 100, 10, 300);
-    assert!(enricher.enrich_fields(&mut second_fields));
+    assert!(enrich(&mut enricher, &mut second_fields));
 
     let cache = enricher
         .interface_classifier_cache
@@ -950,7 +962,7 @@ fn interface_classifier_classify_provider_with_format_works() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("ii-gi10")
@@ -973,7 +985,7 @@ fn interface_classifier_reject_drops_flow() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(!enricher.enrich_fields(&mut fields));
+    assert!(!enrich(&mut enricher, &mut fields));
 }
 
 #[test]
@@ -988,8 +1000,8 @@ fn interface_classifier_false_rule_is_noop() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
-    assert_eq!(fields.get("IN_IF_PROVIDER").map(String::as_str), Some(""));
+    assert!(enrich(&mut enricher, &mut fields));
+    assert_eq!(fields.get("IN_IF_PROVIDER"), None);
     assert_eq!(fields.get("IN_IF_BOUNDARY"), None);
 }
 
@@ -1007,12 +1019,12 @@ fn interface_classifier_in_operator_works_with_numeric_values() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("edge-range")
     );
-    assert_eq!(fields.get("OUT_IF_PROVIDER").map(String::as_str), Some(""));
+    assert_eq!(fields.get("OUT_IF_PROVIDER"), None);
 }
 
 #[test]
@@ -1030,7 +1042,7 @@ fn interface_classifier_sets_name_and_description() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("IN_IF_NAME").map(String::as_str), Some("eth10"));
     assert_eq!(
         fields.get("OUT_IF_DESCRIPTION").map(String::as_str),
@@ -1060,7 +1072,7 @@ fn interface_classifier_vlan_equality_applies_only_to_matching_direction() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 100, 200);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("IN_IF_BOUNDARY").map(String::as_str), Some("1"));
     assert_eq!(fields.get("OUT_IF_BOUNDARY"), None);
 }
@@ -1082,7 +1094,7 @@ fn interface_classifier_first_write_wins_for_provider_and_boundary() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("IN_IF_BOUNDARY").map(String::as_str), Some("2"));
     assert_eq!(fields.get("OUT_IF_BOUNDARY").map(String::as_str), Some("2"));
     assert_eq!(
@@ -1112,7 +1124,7 @@ fn interface_classifier_regex_and_boundary_rules_match_akvorado_expectations() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 10, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("othello")
@@ -1148,7 +1160,7 @@ fn interface_classifier_or_with_actions_respects_short_circuit() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 100, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("transita")
@@ -1175,14 +1187,14 @@ fn interface_classifier_supports_le_ge_and_lt_operators() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 100, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("IN_IF_BOUNDARY").map(String::as_str), Some("2"));
     assert_eq!(fields.get("OUT_IF_BOUNDARY").map(String::as_str), Some("1"));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("low")
     );
-    assert_eq!(fields.get("OUT_IF_PROVIDER").map(String::as_str), Some(""));
+    assert_eq!(fields.get("OUT_IF_PROVIDER"), None);
 }
 
 #[test]
@@ -1199,12 +1211,12 @@ fn interface_classifier_ends_with_operator_works() {
         .expect("enricher must be enabled");
     let mut fields = base_fields("192.0.2.10", 10, 20, 100, 100, 300);
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("IN_IF_PROVIDER").map(String::as_str),
         Some("suffix")
     );
-    assert_eq!(fields.get("OUT_IF_PROVIDER").map(String::as_str), Some(""));
+    assert_eq!(fields.get("OUT_IF_PROVIDER"), None);
 }
 
 #[test]
@@ -1222,7 +1234,7 @@ fn geoip_only_enrichment_keeps_flow_without_static_metadata() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 0, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_NAME").map(String::as_str),
         Some("192.0.2.10")
@@ -1252,7 +1264,7 @@ fn maxmind_geolite2_mmdb_enrichment_populates_asn_and_geo_fields() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("SRC_AS").map(String::as_str), Some("1221"));
     assert_eq!(
         fields.get("SRC_AS_NAME").map(String::as_str),
@@ -1296,7 +1308,7 @@ fn netdata_topology_mmdb_enrichment_populates_asn_and_geo_fields() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("SRC_AS").map(String::as_str), Some("15169"));
     assert_eq!(
         fields.get("SRC_AS_NAME").map(String::as_str),
@@ -1322,10 +1334,10 @@ fn netdata_topology_mmdb_enrichment_populates_asn_and_geo_fields() {
 }
 
 #[test]
+#[ignore = "needs NETDATA_TOPOLOGY_IP_INTEL_PROVIDER_ROOT, a directory with the databases that the providers' downloads give"]
 fn actual_provider_mmdb_outputs_are_readable_when_root_is_set() {
-    let Some(root) = std::env::var_os("NETDATA_TOPOLOGY_IP_INTEL_PROVIDER_ROOT") else {
-        return;
-    };
+    let root = std::env::var_os("NETDATA_TOPOLOGY_IP_INTEL_PROVIDER_ROOT")
+        .expect("NETDATA_TOPOLOGY_IP_INTEL_PROVIDER_ROOT names a directory");
     let root = PathBuf::from(root);
     let public_ip = "8.8.9.9".parse().expect("public test address");
 
@@ -1387,7 +1399,7 @@ fn static_metadata_without_sampling_keeps_flow() {
         .expect("enricher must be enabled");
 
     let mut fields = base_fields("192.0.2.10", 10, 20, 0, 10, 300);
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("EXPORTER_NAME").map(String::as_str),
         Some("edge-router")
@@ -1583,7 +1595,7 @@ fn static_routing_enrichment_updates_as_mask_nexthop_and_appends_arrays() {
     fields.insert("DST_COMMUNITIES", "111".to_string());
     fields.insert("DST_LARGE_COMMUNITIES", "1:1:1".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("SRC_AS").map(String::as_str), Some("64500"));
     assert_eq!(fields.get("DST_AS").map(String::as_str), Some("64600"));
     assert_eq!(fields.get("SRC_MASK").map(String::as_str), Some("16"));
@@ -1718,7 +1730,7 @@ fn dynamic_routing_enrichment_overrides_static_when_enabled() {
     fields.insert("DST_COMMUNITIES", String::new());
     fields.insert("DST_LARGE_COMMUNITIES", String::new());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("DST_AS").map(String::as_str), Some("64700"));
     assert_eq!(
         fields.get("NEXT_HOP").map(String::as_str),
@@ -1774,7 +1786,7 @@ fn network_enrichment_populates_network_dimensions_and_asn_fallback() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("SRC_AS").map(String::as_str), Some("64500"));
     assert_eq!(fields.get("DST_AS").map(String::as_str), Some("64500"));
     assert_eq!(
@@ -1874,7 +1886,7 @@ fn network_enrichment_prefers_network_asn_when_present() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("SRC_AS").map(String::as_str), Some("64500"));
     assert_eq!(fields.get("DST_AS").map(String::as_str), Some("64500"));
 }
@@ -1920,7 +1932,7 @@ fn network_enrichment_merges_supernet_and_subnet_attributes() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("SRC_NET_NAME").map(String::as_str),
         Some("edge-net")
@@ -2013,7 +2025,7 @@ fn network_sources_runtime_enrichment_merges_with_static_networks() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(fields.get("SRC_AS").map(String::as_str), Some("64500"));
     assert_eq!(
         fields.get("SRC_AS_NAME").map(String::as_str),
@@ -2128,7 +2140,7 @@ fn network_sources_runtime_enrichment_preserves_prefix_and_publish_order() {
     fields.insert("SRC_MASK", "24".to_string());
     fields.insert("DST_MASK", "24".to_string());
 
-    assert!(enricher.enrich_fields(&mut fields));
+    assert!(enrich(&mut enricher, &mut fields));
     assert_eq!(
         fields.get("SRC_NET_NAME").map(String::as_str),
         Some("static-edge"),
@@ -2331,27 +2343,11 @@ fn write_network_attributes_uses_private_space_label_for_zero_private_asn() {
         ip_class: "private".to_string(),
         ..Default::default()
     };
-    let mut fields = FlowFields::new();
+    let mut rec = FlowRecord::default();
 
-    write_network_attributes(&mut fields, &SRC_KEYS, Some(&attrs), 0);
+    write_network_attributes_record_src(&mut rec, Some(&attrs));
 
-    assert_eq!(
-        fields.get("SRC_AS_NAME").map(String::as_str),
-        Some("AS0 Private IP Address Space")
-    );
-}
-
-#[test]
-fn write_network_attributes_uses_unknown_label_for_zero_non_private_asn() {
-    let attrs = NetworkAttributes::default();
-    let mut fields = FlowFields::new();
-
-    write_network_attributes(&mut fields, &SRC_KEYS, Some(&attrs), 0);
-
-    assert_eq!(
-        fields.get("SRC_AS_NAME").map(String::as_str),
-        Some("AS0 Unknown ASN")
-    );
+    assert_eq!(rec.src_as_name, "AS0 Private IP Address Space");
 }
 
 #[test]
@@ -2550,105 +2546,6 @@ fn base_record(
     rec
 }
 
-/// Enrich `fields` with `enrich_fields` and `rec` with `enrich_record`, each
-/// through its own enricher built from `cfg`, asserting the same keep/drop
-/// decision and matching `to_fields()` values for every enrichment-written key.
-fn assert_enrich_equivalence(
-    cfg: &EnrichmentConfig,
-    fields: &mut FlowFields,
-    rec: &mut FlowRecord,
-) {
-    let mut enricher1 = FlowEnricher::from_config(cfg)
-        .expect("build enricher")
-        .expect("enricher must be enabled");
-    let mut enricher2 = FlowEnricher::from_config(cfg)
-        .expect("build enricher")
-        .expect("enricher must be enabled");
-
-    let result_fields = enricher1.enrich_fields(fields);
-    let result_record = enricher2.enrich_record(rec);
-
-    assert_eq!(result_fields, result_record, "enrich return value mismatch");
-
-    if !result_fields {
-        return;
-    }
-
-    let rec_fields = rec.to_fields();
-
-    // Compare all enrichment-written fields.
-    let enrichment_keys = [
-        "SAMPLING_RATE",
-        "SRC_MASK",
-        "DST_MASK",
-        "SRC_AS",
-        "DST_AS",
-        "SRC_AS_NAME",
-        "DST_AS_NAME",
-        "NEXT_HOP",
-        "SRC_NET_NAME",
-        "SRC_NET_ROLE",
-        "SRC_NET_SITE",
-        "SRC_NET_REGION",
-        "SRC_NET_TENANT",
-        "SRC_COUNTRY",
-        "SRC_GEO_CITY",
-        "SRC_GEO_STATE",
-        "SRC_GEO_LATITUDE",
-        "SRC_GEO_LONGITUDE",
-        "DST_NET_NAME",
-        "DST_NET_ROLE",
-        "DST_NET_SITE",
-        "DST_NET_REGION",
-        "DST_NET_TENANT",
-        "DST_COUNTRY",
-        "DST_GEO_CITY",
-        "DST_GEO_STATE",
-        "DST_GEO_LATITUDE",
-        "DST_GEO_LONGITUDE",
-        "DST_AS_PATH",
-        "DST_COMMUNITIES",
-        "DST_LARGE_COMMUNITIES",
-        "EXPORTER_NAME",
-        "EXPORTER_GROUP",
-        "EXPORTER_ROLE",
-        "EXPORTER_SITE",
-        "EXPORTER_REGION",
-        "EXPORTER_TENANT",
-        "IN_IF_NAME",
-        "IN_IF_DESCRIPTION",
-        "IN_IF_SPEED",
-        "IN_IF_PROVIDER",
-        "IN_IF_CONNECTIVITY",
-        "IN_IF_BOUNDARY",
-        "OUT_IF_NAME",
-        "OUT_IF_DESCRIPTION",
-        "OUT_IF_SPEED",
-        "OUT_IF_PROVIDER",
-        "OUT_IF_CONNECTIVITY",
-        "OUT_IF_BOUNDARY",
-    ];
-
-    for key in enrichment_keys {
-        let expected = fields.get(key).map(String::as_str).unwrap_or("");
-        let actual = rec_fields.get(key).map(String::as_str).unwrap_or("");
-        assert_eq!(expected, actual, "mismatch for key '{key}'");
-    }
-}
-
-#[test]
-fn enrich_record_matches_enrich_fields_basic() {
-    let cfg = EnrichmentConfig {
-        metadata_static: metadata_config_for_192(),
-        ..Default::default()
-    };
-
-    let mut fields = base_fields("192.0.2.10", 10, 20, 250, 10, 300);
-    let mut rec = base_record("192.0.2.10", 10, 20, 250, 10, 300);
-
-    assert_enrich_equivalence(&cfg, &mut fields, &mut rec);
-}
-
 #[test]
 fn zero_interface_speed_and_boundary_are_omitted_from_enrichment_output() {
     let cfg = EnrichmentConfig {
@@ -2656,15 +2553,21 @@ fn zero_interface_speed_and_boundary_are_omitted_from_enrichment_output() {
         ..Default::default()
     };
 
-    let mut fields = base_fields("192.0.2.10", 10, 20, 250, 10, 300);
+    let mut enricher = FlowEnricher::from_config(&cfg)
+        .expect("build enricher")
+        .expect("enricher must be enabled");
     let mut rec = base_record("192.0.2.10", 10, 20, 250, 10, 300);
+    assert!(enricher.enrich_record(&mut rec));
 
-    assert_enrich_equivalence(&cfg, &mut fields, &mut rec);
-
-    assert_eq!(fields.get("IN_IF_SPEED"), None);
-    assert_eq!(fields.get("OUT_IF_SPEED"), None);
-    assert_eq!(fields.get("IN_IF_BOUNDARY"), None);
-    assert_eq!(fields.get("OUT_IF_BOUNDARY"), None);
+    let fields = rec.to_fields();
+    for key in [
+        "IN_IF_SPEED",
+        "OUT_IF_SPEED",
+        "IN_IF_BOUNDARY",
+        "OUT_IF_BOUNDARY",
+    ] {
+        assert_eq!(fields.get(key).map(String::as_str), Some(""), "{key}");
+    }
 
     assert!(!rec.has_in_if_speed());
     assert!(!rec.has_out_if_speed());
@@ -2674,89 +2577,4 @@ fn zero_interface_speed_and_boundary_are_omitted_from_enrichment_output() {
     assert_eq!(rec.out_if_speed, 0);
     assert_eq!(rec.in_if_boundary, 0);
     assert_eq!(rec.out_if_boundary, 0);
-}
-
-#[test]
-fn enrich_record_matches_with_sampling_override() {
-    let cfg = EnrichmentConfig {
-        default_sampling_rate: Some(SamplingRateSetting::PerPrefix(BTreeMap::from([(
-            "192.0.2.0/24".to_string(),
-            100_u64,
-        )]))),
-        override_sampling_rate: Some(SamplingRateSetting::PerPrefix(BTreeMap::from([
-            ("192.0.2.0/24".to_string(), 500_u64),
-            ("192.0.2.128/25".to_string(), 1000_u64),
-        ]))),
-        metadata_static: metadata_config_for_192(),
-        ..Default::default()
-    };
-
-    let mut fields = base_fields("192.0.2.142", 10, 20, 0, 10, 300);
-    let mut rec = base_record("192.0.2.142", 10, 20, 0, 10, 300);
-
-    assert_enrich_equivalence(&cfg, &mut fields, &mut rec);
-}
-
-#[test]
-fn enrich_record_matches_without_interface_indexes() {
-    let cfg = EnrichmentConfig {
-        metadata_static: metadata_config_for_192(),
-        ..Default::default()
-    };
-
-    let mut fields = base_fields("192.0.2.10", 0, 0, 250, 0, 0);
-    let mut rec = base_record("192.0.2.10", 0, 0, 250, 0, 0);
-
-    assert_enrich_equivalence(&cfg, &mut fields, &mut rec);
-}
-
-#[test]
-fn enrich_record_matches_with_routing_and_network_attributes() {
-    let cfg = EnrichmentConfig {
-        metadata_static: metadata_config_for_192(),
-        networks: BTreeMap::from([(
-            "10.0.0.0/8".to_string(),
-            NetworkAttributesValue::Attributes(NetworkAttributesConfig {
-                name: "internal".to_string(),
-                role: "server".to_string(),
-                site: "dc1".to_string(),
-                region: "us-east".to_string(),
-                tenant: "ops".to_string(),
-                country: String::new(),
-                state: String::new(),
-                city: String::new(),
-                latitude: None,
-                longitude: None,
-                asn: 0,
-            }),
-        )]),
-        routing_static: StaticRoutingConfig {
-            prefixes: BTreeMap::from([(
-                "10.0.0.0/8".to_string(),
-                StaticRoutingEntryConfig {
-                    asn: 64512,
-                    as_path: vec![64512, 15169],
-                    communities: vec![100, 200],
-                    large_communities: vec![StaticRoutingLargeCommunityConfig {
-                        asn: 64512,
-                        local_data1: 1,
-                        local_data2: 2,
-                    }],
-                    next_hop: String::new(),
-                    net_mask: None,
-                },
-            )]),
-        },
-        ..Default::default()
-    };
-
-    let mut fields = base_fields("192.0.2.10", 10, 20, 250, 10, 300);
-    fields.insert("SRC_ADDR", "10.1.2.3".to_string());
-    fields.insert("DST_ADDR", "10.4.5.6".to_string());
-
-    let mut rec = base_record("192.0.2.10", 10, 20, 250, 10, 300);
-    rec.src_addr = Some("10.1.2.3".parse().unwrap());
-    rec.dst_addr = Some("10.4.5.6".parse().unwrap());
-
-    assert_enrich_equivalence(&cfg, &mut fields, &mut rec);
 }

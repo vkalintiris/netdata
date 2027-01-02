@@ -1,4 +1,7 @@
-use super::*;
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A log that cannot be opened keeps nothing open.
+
+use crate::support::*;
 
 struct FailingStartupSizer {
     root: PathBuf,

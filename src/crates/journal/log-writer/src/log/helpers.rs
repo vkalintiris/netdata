@@ -273,8 +273,8 @@ pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {
 }
 
 #[cfg(test)]
-mod field_name_tests {
-    use super::is_journal_app_field_name;
+mod tests {
+    use super::*;
 
     #[test]
     fn journal_app_field_names_follow_journald_rules() {
@@ -305,11 +305,6 @@ mod field_name_tests {
         }
         assert!(!is_journal_app_field_name(b"\xffNAME"));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn derived_rotation_size_is_clamped_for_regular_files() {
