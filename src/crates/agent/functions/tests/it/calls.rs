@@ -3,16 +3,15 @@
 //! v2.13.0-2773-g5e09cda807, asked through its HTTP API and, as a fake parent, over streaming, with a probe
 //! plugin behind it.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::*;
 use nd_functions::*;
 use tokio::task::yield_now;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
+
+use crate::fixture::*;
 
 const TX: &str = "00000000000000000000000000000001";
 
@@ -325,24 +324,32 @@ async fn the_call_cannot_be_sent() {
     assert_eq!(reply.status, 503);
 }
 
-#[tokio::test]
-async fn a_function_of_the_daemon() {
-    let functions = Functions::default();
+#[tokio::test(start_paused = true)]
+async fn a_function_of_the_daemon_has_no_deadline() {
+    let functions = Arc::new(Functions::default());
     let host = functions.host(());
-    let provider = local(|call: &Invocation| {
-        // past its timeout: the daemon's own functions have none
-        std::thread::sleep(Duration::from_millis(1100));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let provider = local(move |call: &Invocation| {
+        let _ = held.lock().unwrap().recv();
         text(&call.command)
     });
     host.register(Origin::Daemon, definition("cardinality", 0), provider);
-    let reply = functions
-        .call(&host, request("cardinality group:by-node", 1), &())
-        .await;
-    assert_eq!(reply, text("cardinality group:by-node"));
+    let call = {
+        let (functions, host) = (functions.clone(), host.clone());
+        let request = request("cardinality group:by-node", 1);
+        tokio::spawn(async move { functions.call(&host, request, &()).await })
+    };
+    yield_now().await;
+    // far past the timeout it was registered with
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    yield_now().await;
+    release.send(()).unwrap();
+    assert_eq!(call.await.unwrap(), text("cardinality group:by-node"));
 }
 
-#[tokio::test]
-async fn a_truncated_result_is_not_a_success() {
+#[test]
+fn a_truncated_result_is_not_a_success() {
     assert_eq!(text("half").truncated().status, 503);
     assert_eq!(Reply::json(404, "{}").truncated().status, 404);
 }

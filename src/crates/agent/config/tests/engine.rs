@@ -2,42 +2,27 @@
 //! The ini engine on files: loading, reloading, typed values, the connectors of exporting.conf, stream.conf.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nd_config::{Config, NetdataConf, OnDemand};
 use nd_text::option::boolean;
 
-/// A directory of its own, removed when dropped.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn file(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.0.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, contents).unwrap();
-        path
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// Writes a file below `dir` and gives its path.
+fn file(dir: &Path, name: &str, contents: &str) -> PathBuf {
+    nd_test::write_files(dir, &[(name, contents)]);
+    dir.join(name)
 }
 
 #[test]
 fn reading_and_reloading() {
-    let dir = Dir::new("reload");
-    let file = dir.file("a.conf", "[s]\r\n  a = 1\n b=two = 2 \n[t]\n c = 3\n");
+    let dir = tempfile::tempdir().unwrap();
+    let file = file(
+        dir.path(),
+        "a.conf",
+        "[s]\r\n  a = 1\n b=two = 2 \n[t]\n c = 3\n",
+    );
     let config = Config::new();
-    assert!(!config.load(&dir.0.join("missing.conf"), false));
+    assert!(!config.load(&dir.path().join("missing.conf"), false));
     assert!(config.load(&file, false));
     assert_eq!(config.get("s", "b", ""), "two = 2");
 
@@ -56,8 +41,9 @@ fn reading_and_reloading() {
 
 #[test]
 fn typed_values() {
-    let dir = Dir::new("typed");
-    let file = dir.file(
+    let dir = tempfile::tempdir().unwrap();
+    let file = file(
+        dir.path(),
         "a.conf",
         "[s]\nhex = 0x10\ntrailing = 5 # five\nbad = x\ndouble = 2.5\nsize = 1.5GB\ndays = 2\n",
     );
@@ -105,8 +91,9 @@ fn values_of_the_command_line_are_respelled() {
 
 #[test]
 fn exporting_connectors() {
-    let dir = Dir::new("exporting");
-    let file = dir.file(
+    let dir = tempfile::tempdir().unwrap();
+    let file = file(
+        dir.path(),
         "exporting.conf",
         "[exporting:global]\n enabled = yes\n\
          [graphite:one]\n destination = a\n\
@@ -135,8 +122,9 @@ fn exporting_connectors() {
 
 #[test]
 fn stream_conf_questions() {
-    let dir = Dir::new("stream");
-    let file = dir.file(
+    let dir = tempfile::tempdir().unwrap();
+    let file = file(
+        dir.path(),
         "stream.conf",
         "[stream]\n enabled = yes\n\
          [11111111-2222-3333-4444-555555555555]\n enabled = yes\n db = dbengine\n\
@@ -152,18 +140,18 @@ fn stream_conf_questions() {
 
 #[test]
 fn netdata_conf_falls_back_to_stock() {
-    let dir = Dir::new("fallback");
-    dir.file("stock/netdata.conf", "[s]\n a = stock\n");
+    let dir = tempfile::tempdir().unwrap();
+    file(dir.path(), "stock/netdata.conf", "[s]\n a = stock\n");
     let facts = nd_config::Facts {
         paths: nd_config::BuildPaths {
-            config: dir.0.join("user"),
-            stock_config: dir.0.join("stock"),
-            stock_data: dir.0.clone(),
-            log: dir.0.clone(),
-            web: dir.0.clone(),
-            cache: dir.0.clone(),
-            varlib: dir.0.clone(),
-            plugins: dir.0.clone(),
+            config: dir.path().join("user"),
+            stock_config: dir.path().join("stock"),
+            stock_data: dir.path().to_path_buf(),
+            log: dir.path().to_path_buf(),
+            web: dir.path().to_path_buf(),
+            cache: dir.path().to_path_buf(),
+            varlib: dir.path().to_path_buf(),
+            plugins: dir.path().to_path_buf(),
         },
         system_cpus: 1,
         cpuset_cpus: None,
@@ -185,9 +173,9 @@ fn netdata_conf_falls_back_to_stock() {
 
     // the stock file is used again only while there never was a user file
     assert!(startup.files.reload_section(&config, "s"));
-    dir.file("user/netdata.conf", "[s]\n a = user\n");
+    file(dir.path(), "user/netdata.conf", "[s]\n a = user\n");
     assert!(startup.files.reload_section(&config, "s"));
-    fs::remove_file(dir.0.join("user/netdata.conf")).unwrap();
+    fs::remove_file(dir.path().join("user/netdata.conf")).unwrap();
     assert!(!startup.files.reload_section(&config, "s"));
     assert_eq!(config.lookup("s", "a").as_deref(), Some("user"));
 }

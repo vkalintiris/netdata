@@ -4,19 +4,17 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use nd_functions::{
-    Access, Functions, HostFunctions, Invocation, Provider, Reply, Request, Responder,
-};
-use nd_plugin_proto as proto;
+use nd_base::lock;
+use nd_functions::{Access, Functions, HostFunctions, Reply, Request};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
-use super::daemon;
-use crate::{Configurable, DynCfg, Status, message};
-use nd_base::lock;
+use super::{Plugin, daemon, feed};
+use crate::{Cmds, Configurable, DynCfg, Status, message};
 
 const SINGLE: &str = "CONFIG test:single create running single /collectors/test stock 'src' \
                       'get update enable disable restart' 0x0 0x0";
@@ -25,49 +23,6 @@ const TEMPLATE: &str = "CONFIG test:tmpl create accepted template /collectors/te
 const STOCK_JOB: &str = "CONFIG test:tmpl:j create running job /collectors/test stock 'src' \
                          'get update enable disable restart' 0x0 0x0";
 const JOB: &str = "test:tmpl:j";
-
-type Rule = Box<dyn Fn(&str) -> Option<u16> + Send>;
-
-/// A connection of a plugin that answers at once, by a rule.
-struct Plugin {
-    calls: Mutex<Vec<(String, String)>>,
-    rule: Mutex<Rule>,
-    open: Mutex<Vec<Responder>>,
-}
-
-impl Plugin {
-    fn new() -> Arc<Self> {
-        Self::with(|_| Some(200))
-    }
-
-    fn with(rule: impl Fn(&str) -> Option<u16> + Send + 'static) -> Arc<Self> {
-        Arc::new(Self {
-            calls: Mutex::default(),
-            rule: Mutex::new(Box::new(rule)),
-            open: Mutex::default(),
-        })
-    }
-
-    /// The commands since the last time.
-    fn calls(&self) -> Vec<String> {
-        let calls = std::mem::take(&mut *lock(&self.calls));
-        calls.into_iter().map(|(command, _)| command).collect()
-    }
-}
-
-impl Provider for Plugin {
-    fn start(&self, call: Invocation, responder: Responder) {
-        let payload = call
-            .payload
-            .map_or_else(String::new, |p| String::from_utf8_lossy(&p).into_owned());
-        lock(&self.calls).push((call.command.clone(), payload));
-        let code = (lock(&self.rule))(&call.command);
-        match code {
-            Some(code) => responder.respond(message(code, "from plugin")),
-            None => lock(&self.open).push(responder),
-        }
-    }
-}
 
 struct Rig {
     dir: TempDir,
@@ -89,30 +44,20 @@ impl Rig {
     }
 
     fn line(&self, plugin: &Arc<Plugin>, text: &str) {
-        let connection: Arc<dyn Provider> = plugin.clone();
-        let mut parser = proto::Parser::new(proto::Repertoire::Plugins);
-        let event = parser.parse(text.as_bytes());
-        let Ok(Some(proto::Event::Command(proto::Command::Config(c)))) = event else {
-            panic!("not a CONFIG line: {event:?}");
-        };
-        assert!(self.dyncfg.config(&c, &connection));
+        assert!(feed(&self.dyncfg, plugin.clone(), text));
     }
 
-    /// What waits: for the disk, for the command before it, for a plugin.
-    fn waiting(&self) -> (usize, usize) {
+    /// The writes that are not done, and the commands that wait for one of them.
+    fn writes(&self) -> usize {
         let state = lock(&self.dyncfg.state);
         let turns: usize = state.writing.values().map(VecDeque::len).sum();
-        let writes = state.writer.left() + state.writing.len() + turns;
-        drop(state);
-        (writes, lock(&self.dyncfg.in_flight).len())
+        state.writer.left() + state.writing.len() + turns
     }
 
-    /// Sends a user's command, and returns when it is answered or waits for something.
-    async fn send(&self, command: &str, payload: Option<&str>) -> JoinHandle<Reply> {
+    fn call(&self, command: &str, payload: Option<&str>) -> JoinHandle<Reply> {
         let (functions, host) = (self.functions.clone(), self.host.clone());
         let (command, payload) = (command.to_string(), payload.map(|p| p.as_bytes().to_vec()));
-        let before = self.waiting();
-        let call = tokio::spawn(async move {
+        tokio::spawn(async move {
             let request = Request {
                 command: command.as_bytes(),
                 access: Access(0x7ff),
@@ -121,31 +66,40 @@ impl Rig {
                 ..Request::default()
             };
             functions.call(&host, request, &()).await
-        });
-        // a plugin that answers at once has the call for a moment only
-        let mut asked = 0;
-        for _ in 0..2000 {
-            let now = self.waiting();
-            asked = if now.1 > before.1 { asked + 1 } else { 0 };
-            if call.is_finished() || now.0 > before.0 || asked > 5 {
-                return call;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        panic!("the command neither ends nor waits")
+        })
+    }
+
+    /// Sends a user's command, and returns when it is answered or waits for the disk.
+    async fn send(&self, command: &str, payload: Option<&str>) -> JoinHandle<Reply> {
+        let before = self.writes();
+        let call = self.call(command, payload);
+        let what = "an answer, or a write that waits";
+        nd_test::wait_until_async(what, || call.is_finished() || self.writes() > before).await;
+        call
+    }
+
+    /// Sends a user's command that `plugin` keeps without an answer, and returns when it has it.
+    async fn send_unanswered(&self, plugin: &Plugin, command: &str) -> JoinHandle<Reply> {
+        let call = self.call(command, None);
+        let what = "the plugin to have the command";
+        nd_test::wait_until_async(what, || !lock(&plugin.open).is_empty()).await;
+        call
     }
 
     async fn ask(&self, command: &str, payload: Option<&str>) -> u16 {
         self.send(command, payload).await.await.unwrap().status
     }
 
-    /// The writer waits here until it is let go.
-    fn hang(&self) -> std::sync::mpsc::Sender<()> {
+    /// The writer stands still until the sender is used or dropped. All that was before is done by then.
+    fn hang(&self) -> Sender<()> {
         let (release, still) = lock(&self.dyncfg.state).writer.hang();
-        // a change that is just done still counts for a moment, and `send` would then not see that the next one waits.
-        // The second hang of a test does not get there before the first is let go
-        let _ = still.recv_timeout(Duration::from_millis(200));
+        still.recv_timeout(nd_test::LIMIT).expect("the writer");
         release
+    }
+
+    /// As [`Self::hang`], behind a write that waits already.
+    fn hang_behind(&self) -> Sender<()> {
+        lock(&self.dyncfg.state).writer.hang().0
     }
 
     fn config_dir(&self) -> PathBuf {
@@ -170,10 +124,6 @@ impl Rig {
     }
 }
 
-async fn settled() {
-    tokio::time::sleep(Duration::from_millis(60)).await;
-}
-
 /// A daemon that stops waits for what a slow disk has not taken yet, but not for ever.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_waits_for_the_writes() {
@@ -188,12 +138,60 @@ async fn a_stop_waits_for_the_writes() {
 
     let dyncfg = rig.dyncfg.clone();
     let stop = tokio::task::spawn_blocking(move || dyncfg.wait_for_writes(Duration::from_secs(10)));
-    settled().await;
+    // a stop that does not wait may not be seen in this time, but one that waits never fails here
+    tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(!stop.is_finished());
     hold.send(()).unwrap();
     assert_eq!(stop.await.unwrap(), 0);
     assert!(rig.file("test:single").is_some());
     assert_eq!(update.await.unwrap().status, 200);
+}
+
+/// A disk that hangs holds up the answer that says "saved", and nothing else: not the plugin that is read, not a
+/// question about a configuration.
+#[tokio::test]
+async fn a_disk_that_hangs_holds_up_only_what_it_saves() {
+    let rig = Rig::new();
+    let plugin = Plugin::new();
+    rig.line(&plugin, SINGLE);
+    let hold = rig.hang();
+    // the one worker of this runtime is free while the command waits
+    let disable = rig.send("config test:single disable", None).await;
+    assert!(rig.dyncfg.is_user_disabled("test:single"));
+    rig.line(&plugin, "CONFIG test:single status running");
+    assert_eq!(rig.ask("config test:single get", None).await, 200);
+    assert!(!disable.is_finished());
+    assert_eq!(rig.file("test:single"), None);
+
+    hold.send(()).unwrap();
+    assert_eq!(disable.await.unwrap().status, 200);
+    let file = rig.file("test:single").unwrap();
+    assert!(file.contains("user_disabled=true"), "{file}");
+}
+
+/// The plugin registers the job it accepted while the file is written: what it says then is newer than its answer.
+#[tokio::test]
+async fn what_the_plugin_says_during_a_write_stands() {
+    let rig = Rig::new();
+    let plugin = Plugin::new();
+    rig.line(&plugin, TEMPLATE);
+    let hold = rig.hang();
+    // an id too long for a file name: the write fails
+    let name = "n".repeat(300);
+    let id = format!("test:tmpl:{name}");
+    let add = rig
+        .send(&format!("config test:tmpl add {name}"), Some("{}"))
+        .await;
+    let line = format!(
+        "CONFIG {id} create running job /collectors/test dyncfg 'src' 'get restart' 0x0 0x0"
+    );
+    rig.line(&plugin, &line);
+    hold.send(()).unwrap();
+    assert_eq!(add.await.unwrap().status, 500);
+    let state = lock(&rig.dyncfg.state);
+    let job = &state.nodes[&id];
+    assert_eq!(job.current.status, Status::Running);
+    assert!(job.cmds.contains(Cmds::RESTART));
 }
 
 /// The first of two commands on one id cannot be saved: the file of the second must not say that it was.
@@ -204,7 +202,7 @@ async fn a_change_that_was_refused_is_not_saved_by_the_next() {
     rig.line(&plugin, SINGLE);
     let first = rig.hang();
     let disable = rig.send("config test:single disable", None).await;
-    let second = rig.hang();
+    let second = rig.hang_behind();
     let update = rig.send("config test:single update", Some("{}")).await;
     rig.break_disk();
     first.send(()).unwrap();
@@ -471,13 +469,14 @@ fn a_write_that_waits_ends_before_the_runtime() {
         rig.line(&Plugin::new(), SINGLE);
         let hold = rig.hang();
         drop(rig.send("config test:single disable", None).await);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            let _ = hold.send(());
+        // dropped with the tasks of the runtime, so the writer goes on only once the stop has begun
+        tokio::spawn(async move {
+            let _hold = hold;
+            std::future::pending::<()>().await
         });
         rig
     });
-    runtime.shutdown_timeout(Duration::from_secs(10));
+    runtime.shutdown_timeout(nd_test::LIMIT);
     assert!(rig.file("test:single").is_some());
 }
 
@@ -507,7 +506,9 @@ async fn a_job_whose_removal_got_no_answer_can_be_removed() {
     let revision = call.split(' ').nth(4).unwrap().to_string();
     let job = STOCK_JOB.replace("stock", "dyncfg");
     rig.line(&next, &format!("{job} restore-v1 s{revision} publish"));
-    let remove = rig.send(&format!("config {JOB} remove"), None).await;
+    let remove = rig
+        .send_unanswered(&next, &format!("config {JOB} remove"))
+        .await;
     rig.line(
         &next,
         &format!("CONFIG {JOB} delete restore-v1 s{revision}"),
@@ -554,7 +555,6 @@ async fn settings_that_waited_reach_a_plugin_that_registered_again() {
     for call in [one, two] {
         assert_eq!(call.await.unwrap().status, 200);
     }
-    settled().await;
     assert_eq!(lock(&plugin.calls).last().unwrap().1, "{\"n\":2}");
     assert!(rig.file("test:single").unwrap().ends_with("{\"n\":2}"));
 }

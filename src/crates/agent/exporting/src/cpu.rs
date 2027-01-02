@@ -59,7 +59,7 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     fn burn() {
         let total = || {
@@ -72,8 +72,9 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_work_counts_not_the_waits() {
+        let sum = |time: CpuTime| time.user + time.system;
         let (one, other) = (Meter::default(), Meter::default());
-        let start = Instant::now();
+        let before = sum(thread_time());
         let work = async {
             burn();
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -81,9 +82,10 @@ mod tests {
         };
         // on the same thread
         tokio::join!(one.measure_all(work), other.measure_all(async { burn() }));
-        assert!(start.elapsed() >= Duration::from_millis(300));
-        let sum = |meter: &Meter| meter.time().user + meter.time().system;
-        assert!((60_000..90_000).contains(&sum(&one)), "{:?}", one.time());
-        assert!((30_000..50_000).contains(&sum(&other)));
+        let used = sum(thread_time()) - before;
+        let (one, other) = (sum(one.time()), sum(other.time()));
+        assert!(one >= 60_000 && other >= 30_000, "{one} {other}");
+        // nothing is counted twice, and nothing that the thread did not work
+        assert!(one + other <= used, "{one} + {other} > {used}");
     }
 }

@@ -31,6 +31,7 @@ tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 nd-memdb = { workspace = true }
 nd-system-info = { workspace = true }
 rcgen = { workspace = true }

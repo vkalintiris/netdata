@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nd_test::wait_until_async;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
@@ -372,9 +373,7 @@ async fn a_slow_reader_is_neither_dropped_nor_deaf() {
     client.write_all(&frame(0x82, &big)).await.unwrap();
     // the echo cannot be written yet, and this is read all the same
     client.write_all(&frame(0x81, b"more")).await.unwrap();
-    while entries(&log).len() < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until_async("both messages", || entries(&log).len() == 2).await;
     // far longer than any write could be allowed to take
     tokio::time::sleep(Duration::from_secs(600)).await;
     let mut got = vec![0; 4 + big.len()];
@@ -471,9 +470,8 @@ async fn a_full_session_gets_nothing_until_it_wakes() {
         client
     });
     for n in 1..=3 {
-        while entries(&log).len() < n {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        wait_until_async("the next message", || entries(&log).len() >= n).await;
+        // a further one may not be seen in this time, but without a fault there is none
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(entries(&log).len(), n);
         // what is sent goes out all the same
@@ -532,9 +530,7 @@ async fn a_client_that_does_not_read_gives_way() {
         share,
     ));
     assert!(sender.send(Message::Binary(vec![7; 150_000])));
-    while memory.used() < 140_000 {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    wait_until_async("the message to take memory", || memory.used() > 140_000).await;
     tokio::time::sleep(2 * WINDOW).await;
     // as long as nobody needs the memory it stays
     assert!(memory.used() > 140_000 && !served.is_finished());

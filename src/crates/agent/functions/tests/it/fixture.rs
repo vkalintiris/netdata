@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A plugin made of a queue, and hosts registered like the probe plugin that the C daemon ran.
 
-#![allow(dead_code)]
-
 use std::sync::{Arc, Mutex};
 
 use nd_functions::{

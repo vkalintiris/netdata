@@ -3,14 +3,13 @@
 //! with the same plugin registrations: `/api/v1/functions`, `/api/v2/functions`, the lines it streamed to a fake
 //! parent, and the answers to that parent's calls.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::*;
 use nd_functions::*;
 use nd_text::{JsonOptions, JsonWriter};
 use serde_json::{Value, json};
+
+use crate::fixture::*;
 
 /// The registrations of the probe plugin, as the daemon's plugin reader passes them on.
 fn probe(host: &HostFunctions, remote: &Arc<dyn Provider>) {

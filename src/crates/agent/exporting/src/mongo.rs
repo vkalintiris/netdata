@@ -117,10 +117,12 @@ mod tests {
 
     #[tokio::test]
     async fn what_is_not_inserted_is_lost() {
-        // nothing listens on the port that was just released
-        let address = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("address");
+        // bound and not listening: a connection is refused, and nobody else gets the port
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        let address = socket.local_addr().expect("address");
         let uri = format!("mongodb://{address}");
         let options = [
             ("enabled", "yes"),

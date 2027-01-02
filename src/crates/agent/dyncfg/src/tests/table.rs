@@ -8,12 +8,11 @@ use std::ops::AddAssign as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nd_functions::{Access, Invocation, Provider, Responder};
-use nd_plugin_proto as proto;
+use nd_functions::{Access, Invocation, Responder};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use super::daemon;
+use super::{Plugin, daemon, feed};
 use crate::DynCfg;
 use crate::daemon::message;
 use crate::node::Protocol;
@@ -23,16 +22,6 @@ const JOB: &str = "test:tmpl:j";
 const TEMPLATE: &str = "CONFIG test:tmpl create accepted template /collectors/test internal 'src' \
                         'add enable disable restart' 0x0 0x0 restore-v1";
 const CMDS: &str = "'get update enable disable restart remove' 0x0 0x0 restore-v1";
-
-/// Keeps what it is asked, until the test answers.
-#[derive(Default)]
-struct Plugin(Mutex<VecDeque<(String, Responder)>>);
-
-impl Provider for Plugin {
-    fn start(&self, call: Invocation, responder: Responder) {
-        lock(&self.0).push_back((call.command, responder));
-    }
-}
 
 struct Rig {
     _dir: TempDir,
@@ -52,7 +41,7 @@ impl Rig {
         let rig = Self {
             _dir: dir,
             dyncfg,
-            plugin: Arc::default(),
+            plugin: Plugin::with(|_| None),
             answers: Arc::default(),
             open: VecDeque::new(),
         };
@@ -61,13 +50,7 @@ impl Rig {
     }
 
     fn line(&self, text: &str) {
-        let connection: Arc<dyn Provider> = self.plugin.clone();
-        let mut parser = proto::Parser::new(proto::Repertoire::Plugins);
-        let event = parser.parse(text.as_bytes());
-        let Ok(Some(proto::Event::Command(proto::Command::Config(c)))) = event else {
-            panic!("not a CONFIG line: {event:?}");
-        };
-        assert!(self.dyncfg.config(&c, &connection));
+        assert!(feed(&self.dyncfg, self.plugin.clone(), text));
         self.write();
     }
 
@@ -100,7 +83,7 @@ impl Rig {
 
     /// Takes what was sent, in words without the numbers of the revisions.
     fn sent(&mut self) -> String {
-        let calls = std::mem::take(&mut *lock(&self.plugin.0));
+        let calls = std::mem::take(&mut *lock(&self.plugin.open));
         let mut text = String::new();
         for (command, responder) in calls {
             let words = command
@@ -257,6 +240,7 @@ const EVENTS: [&str; 17] = [
     "late", "policy", "disable", "enable", "update", "restart", "remove",
 ];
 
+/// When a change of the table is meant, the failed test prints the new one.
 #[tokio::test]
 async fn each_event_at_each_stage() {
     let mut table = String::new();

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Every way a call can end, at once, on real threads: it ends exactly once and leaves nothing behind.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::*;
+use nd_test::wait_until_async;
+
 use nd_functions::*;
 use tokio_util::sync::CancellationToken;
+
+use crate::fixture::*;
 
 async fn race(kinds: &[u8], deadline_passes: bool) {
     let functions = Arc::new(Functions::default());
@@ -22,9 +23,10 @@ async fn race(kinds: &[u8], deadline_passes: bool) {
         let (functions, host, token) = (functions.clone(), host.clone(), token.clone());
         tokio::spawn(async move { functions.call(&host, request("f", 1), &token).await })
     };
-    while wire.0.lock().unwrap().is_empty() {
-        tokio::task::yield_now().await;
-    }
+    wait_until_async("the plugin to have the call", || {
+        !wire.0.lock().unwrap().is_empty()
+    })
+    .await;
     if deadline_passes {
         // a timeout of 0 is a second of grace
         tokio::time::sleep(Duration::from_millis(1000)).await;
@@ -52,7 +54,7 @@ async fn race(kinds: &[u8], deadline_passes: bool) {
         })
         .collect();
 
-    let reply = tokio::time::timeout(Duration::from_secs(30), call)
+    let reply = tokio::time::timeout(nd_test::LIMIT, call)
         .await
         .unwrap()
         .unwrap();

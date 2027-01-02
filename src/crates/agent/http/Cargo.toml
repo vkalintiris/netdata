@@ -35,6 +35,7 @@ rustix = { version = "1", features = ["event"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 flate2 = { workspace = true }
 rcgen = { workspace = true }
 tempfile = { workspace = true }

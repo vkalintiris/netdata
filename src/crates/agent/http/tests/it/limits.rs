@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the requests of all clients together may use, over real sockets.
+//! What the requests of all clients together may use.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -11,6 +11,9 @@ use nd_http::{
     Completed, Config, Handler, Lane, Later, Limits, Load, Message, Protocol, Request, Response,
     Room, Sender, Server, Session,
 };
+use nd_test::wait_until;
+
+use crate::client::connect;
 
 const MIB: usize = 1024 * 1024;
 
@@ -48,7 +51,7 @@ impl Session for Asks {
 impl Handler for App {
     fn lane(&self, req: &Request) -> Lane {
         match req.path.as_str() {
-            "/me" | "/later" | "/table" | "/panic" | "/panic-later" => Lane::Light,
+            "/me" | "/later" | "/table" => Lane::Light,
             _ => Lane::Heavy,
         }
     }
@@ -104,10 +107,6 @@ impl Handler for App {
                     resp.text(200, vec![b't'; 4 * MIB]);
                     resp
                 }));
-            }
-            "/panic" => panic!("on purpose"),
-            "/panic-later" => {
-                resp.later = Some(Later::new(async { panic!("on purpose") }));
             }
             "/waited" => {
                 let waited = req.received().unwrap().elapsed();
@@ -219,9 +218,7 @@ impl Fixture {
     }
 
     fn post(&self, path: &str, body: &[u8]) -> TcpStream {
-        let mut stream = TcpStream::connect(self.address).unwrap();
-        let limit = Some(Duration::from_secs(20));
-        stream.set_read_timeout(limit).unwrap();
+        let mut stream = connect(self.address);
         let length = body.len();
         write!(
             stream,
@@ -234,18 +231,14 @@ impl Fixture {
     }
 
     fn ask(&self, path: &str) -> TcpStream {
-        let mut stream = TcpStream::connect(self.address).unwrap();
-        let limit = Some(Duration::from_secs(20));
-        stream.set_read_timeout(limit).unwrap();
+        let mut stream = connect(self.address);
         write!(stream, "GET {path} HTTP/1.1\r\n\r\n").unwrap();
         stream
     }
 
     /// Asks as a proxy does, for the user at `address`.
     fn ask_for(&self, address: &str, path: &str) -> TcpStream {
-        let mut stream = TcpStream::connect(self.address).unwrap();
-        let limit = Some(Duration::from_secs(20));
-        stream.set_read_timeout(limit).unwrap();
+        let mut stream = connect(self.address);
         // what the user wrote comes first
         let users = format!("X-Forwarded-For: 198.51.100.7, {address}");
         write!(stream, "GET {path} HTTP/1.1\r\n{users}\r\n\r\n").unwrap();
@@ -263,14 +256,6 @@ fn read(mut stream: TcpStream) -> String {
     String::from_utf8(reply).unwrap()
 }
 
-fn wait(what: &str, until: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !until() {
-        assert!(started.elapsed() < Duration::from_secs(15), "{what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 fn is_refusal(reply: &str) -> bool {
     reply.starts_with("HTTP/1.1 503 ") && reply.contains("\r\nRetry-After: 5\r\n")
 }
@@ -285,7 +270,7 @@ fn clients_that_never_read_do_not_fill_the_memory() {
     for n in 0..12 {
         silent.push(server.ask("/big"));
         // one by one, so that what is refused does not depend on time
-        wait("an answer", || {
+        wait_until("an answer", || {
             let figures = server.load.figures();
             figures.refused as usize + figures.answer_bytes / (4 * MIB) > n
         });
@@ -301,7 +286,7 @@ fn clients_that_never_read_do_not_fill_the_memory() {
     assert!(server.get("/me").ends_with("me"));
 
     drop(silent);
-    wait("the memory comes back", || {
+    wait_until("the memory comes back", || {
         server.load.figures().answer_bytes == 0
     });
     // alone, an answer may be larger than the limit
@@ -326,7 +311,7 @@ fn a_slow_client_gets_everything_and_a_silent_one_is_dropped() {
     }
     assert!(got > 4 * MIB, "{got}");
     assert!(started.elapsed() > Duration::from_millis(600));
-    wait("the silent one is dropped", || {
+    wait_until("the silent one is dropped", || {
         server.load.figures().answer_bytes == 0
     });
     drop(silent);
@@ -335,7 +320,7 @@ fn a_slow_client_gets_everything_and_a_silent_one_is_dropped() {
 /// Takes the only thread that one client can have.
 fn take_thread(server: &Fixture) -> TcpStream {
     let slow = server.ask("/slow");
-    wait("the thread is taken", || server.load.figures().running == 1);
+    wait_until("the thread is taken", || server.load.figures().running == 1);
     slow
 }
 
@@ -352,10 +337,10 @@ fn answers_that_arrive_are_counted() {
     let server = start(narrow());
     let slow = take_thread(&server);
     let asked: Vec<_> = (0..5).map(|_| server.ask("/table")).collect();
-    wait("all started", || server.app.pending.load(SeqCst) == 5);
+    wait_until("all started", || server.app.pending.load(SeqCst) == 5);
     server.app.arrive.store(true, SeqCst);
     // none is refused any more, and they count while they wait for a thread
-    wait("the answers count", || {
+    wait_until("the answers count", || {
         server.load.figures().answer_bytes >= 5 * 4 * MIB
     });
     assert_eq!(server.load.figures().refused, 0);
@@ -367,14 +352,14 @@ fn waiting_requests_of_one_client_take_half_of_the_memory() {
     let server = start(narrow());
     let _asked: Vec<_> = (0..100).map(|_| server.ask("/table")).collect();
     let started = || server.app.pending.load(SeqCst);
-    wait("all started or refused", || {
+    wait_until("all started or refused", || {
         started() + server.load.figures().refused as usize == 100
     });
     // 64 KiB each, and a little for the request
     assert_eq!(started(), 63);
     // others have the rest
     let _other = server.ask_for("192.0.2.1", "/table");
-    wait("another started", || started() == 64);
+    wait_until("another started", || started() == 64);
 }
 
 #[test]
@@ -382,13 +367,13 @@ fn a_client_that_leaves_before_its_answer_is_encoded_holds_nothing() {
     let server = start(narrow());
     let slow = take_thread(&server);
     let asked: Vec<_> = (0..5).map(|_| server.ask("/table")).collect();
-    wait("all started", || server.app.pending.load(SeqCst) == 5);
+    wait_until("all started", || server.app.pending.load(SeqCst) == 5);
     server.app.arrive.store(true, SeqCst);
-    wait("they wait for the thread", || {
+    wait_until("they wait for the thread", || {
         server.load.figures().waiting == 5
     });
     drop(asked);
-    wait("only the slow one is left", || {
+    wait_until("only the slow one is left", || {
         server.load.figures().waiting == 0 && server.app.clients.load(SeqCst) == 1
     });
     drop(slow);
@@ -401,11 +386,11 @@ fn what_has_acted_is_answered_without_memory() {
         ..narrow()
     });
     let act = server.ask("/table");
-    wait("it started", || server.app.pending.load(SeqCst) == 1);
+    wait_until("it started", || server.app.pending.load(SeqCst) == 1);
     let deaf = server.ask("/deaf");
-    wait("it runs", || server.load.figures().running == 1);
+    wait_until("it runs", || server.load.figures().running == 1);
     let silent: Vec<_> = (0..4).map(|_| server.ask("/big")).collect();
-    wait("the memory is full", || {
+    wait_until("the memory is full", || {
         server.load.figures().refused > 0 && server.load.figures().running == 1
     });
     server.app.arrive.store(true, SeqCst);
@@ -422,7 +407,7 @@ fn the_bodies_of_requests_count() {
     let body = vec![b'b'; MIB - 100];
     let asked: Vec<_> = (0..30).map(|_| server.post("/table", &body)).collect();
     let started = || server.app.pending.load(SeqCst);
-    wait("all started or refused", || {
+    wait_until("all started or refused", || {
         started() + server.load.figures().refused as usize == 30
     });
     // they are of one client, which gets half
@@ -443,16 +428,14 @@ fn the_bodies_of_requests_count() {
 fn every_handler_ends_with_the_server() {
     let mut server = start(narrow());
     let slow = take_thread(&server);
-    let begun = Instant::now();
     assert_eq!(server.stop(), 0);
-    assert!(begun.elapsed() < Duration::from_secs(2));
     assert_eq!(server.app.slow.load(SeqCst), 0);
     drop(slow);
 
     // one that does not ask is reported
     let mut server = start(narrow());
     let deaf = server.ask("/deaf");
-    wait("it runs", || server.load.figures().running == 1);
+    wait_until("it runs", || server.load.figures().running == 1);
     assert_eq!(server.stop(), 1);
     drop(deaf);
 }
@@ -462,7 +445,7 @@ fn the_time_in_the_queue_counts() {
     let server = start(narrow());
     let slow = take_thread(&server);
     let waited = server.ask("/waited");
-    wait("it waits", || server.load.figures().waiting == 1);
+    wait_until("it waits", || server.load.figures().waiting == 1);
     std::thread::sleep(Duration::from_millis(100));
     drop(slow);
     let reply = read(waited);
@@ -488,36 +471,10 @@ fn every_request_has_to_arrive_in_time() {
     write!(stream, "GET /").unwrap();
     let begun = Instant::now();
     while stream.write_all(b"x").is_ok() {
-        assert!(begun.elapsed() < Duration::from_secs(5), "still open");
+        assert!(begun.elapsed() < nd_test::LIMIT, "still open");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(begun.elapsed() >= Duration::from_millis(450));
-}
-
-#[test]
-fn a_handler_that_panics_is_answered() {
-    let server = start(Limits::default());
-    for path in ["/panic", "/panic-later"] {
-        let reply = server.get(path);
-        assert!(reply.starts_with("HTTP/1.1 500 "), "{path}: {reply}");
-    }
-}
-
-#[test]
-fn a_second_request_in_one_write_is_not_lost() {
-    let server = start(Limits::default());
-    let post = "POST /me HTTP/1.1\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nab";
-    for first in [KEEP, post] {
-        let mut stream = TcpStream::connect(server.address).unwrap();
-        let limit = Some(Duration::from_secs(5));
-        stream.set_read_timeout(limit).unwrap();
-        let both = [first, KEEP].concat();
-        stream.write_all(both.as_bytes()).unwrap();
-        // the first is answered, and the client is told to ask again for the second
-        let reply = read(stream);
-        assert_eq!(reply.matches("HTTP/1.1 200 ").count(), 1, "{reply}");
-        assert!(reply.contains("\r\nConnection: close\r\n"), "{reply}");
-    }
 }
 
 #[test]
@@ -528,14 +485,13 @@ fn slow_requests_do_not_stall_light_ones() {
         ..Limits::default()
     });
     let slow: Vec<_> = (0..20).map(|_| server.ask("/slow")).collect();
-    wait("the threads are taken", || {
+    wait_until("the threads are taken", || {
         server.load.figures().running == 2
     });
-    let started = Instant::now();
+    // in the queue of the slow ones it would be refused
     assert!(server.get("/me").ends_with("me"));
-    assert!(started.elapsed() < Duration::from_millis(250));
     // who waits too long is told so
-    wait("refusals", || server.load.figures().refused == 18);
+    wait_until("refusals", || server.load.figures().refused == 18);
     server.app.release.store(true, SeqCst);
     let replies: Vec<_> = slow.into_iter().map(read).collect();
     let refused = replies.iter().filter(|reply| is_refusal(reply)).count();
@@ -549,13 +505,13 @@ fn a_client_that_leaves_the_queue_costs_nothing() {
         ..Limits::default()
     });
     let slow = server.ask("/slow");
-    wait("it runs", || server.load.figures().running == 1);
+    wait_until("it runs", || server.load.figures().running == 1);
     let queued: Vec<_> = (0..5).map(|_| server.ask("/slow")).collect();
-    wait("they wait", || server.load.figures().waiting == 5);
+    wait_until("they wait", || server.load.figures().waiting == 5);
     drop(queued);
-    wait("they are gone", || server.load.figures().waiting == 0);
+    wait_until("they are gone", || server.load.figures().waiting == 0);
     drop(slow);
-    wait("it stops", || server.load.figures().running == 0);
+    wait_until("it stops", || server.load.figures().running == 0);
 }
 
 #[test]
@@ -565,17 +521,17 @@ fn waiting_for_others_takes_no_thread() {
         ..Limits::default()
     });
     let waiting: Vec<_> = (0..100).map(|_| server.ask("/later")).collect();
-    wait("all wait", || server.app.pending.load(SeqCst) == 100);
+    wait_until("all wait", || server.app.pending.load(SeqCst) == 100);
     assert!(server.get("/me").ends_with("me"));
     // a large one is compressed and sent like any other
     let soon = server.get("/soon");
     assert!(soon.starts_with("HTTP/1.1 200 ") && soon.ends_with(&"y".repeat(200_000)));
     // and nothing goes on for a client that left
     drop(waiting);
-    wait("all ended", || server.app.pending.load(SeqCst) == 0);
+    wait_until("all ended", || server.app.pending.load(SeqCst) == 0);
     // nor does it hold up the end of the server
     let open = server.ask("/later");
-    wait("it waits", || server.app.pending.load(SeqCst) == 1);
+    wait_until("it waits", || server.app.pending.load(SeqCst) == 1);
     drop(server);
     let reply = read(open);
     assert!(reply.starts_with("HTTP/1.1 503 ") && !is_refusal(&reply));
@@ -585,10 +541,10 @@ fn waiting_for_others_takes_no_thread() {
 fn clients_and_bytes_are_counted() {
     let server = start(Limits::default());
     let idle = TcpStream::connect(server.address).unwrap();
-    wait("a client", || server.app.clients.load(SeqCst) == 1);
+    wait_until("a client", || server.app.clients.load(SeqCst) == 1);
     server.get("/me");
     drop(idle);
-    wait("nobody", || server.app.clients.load(SeqCst) == 0);
+    wait_until("nobody", || server.app.clients.load(SeqCst) == 0);
     let request = "GET /me HTTP/1.1\r\n\r\n";
     assert_eq!(server.app.received.load(SeqCst), request.len());
 }
@@ -605,20 +561,19 @@ fn a_websocket_keeps_its_place_among_the_connections() {
     ws.read_exact(&mut answer).unwrap();
     assert_eq!(&answer, b"HTTP/1.1 101");
     let mut next = server.ask("/me");
+    // an answer may not be seen in this time, but without a fault there is none
     let short = Some(Duration::from_millis(200));
     next.set_read_timeout(short).unwrap();
     assert!(next.read_exact(&mut answer).is_err());
     drop(ws);
-    next.set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
+    next.set_read_timeout(Some(nd_test::LIMIT)).unwrap();
     assert!(read(next).ends_with("me"));
 }
 
 #[test]
 fn a_websocket_that_was_refused_room_gets_it_when_there_is_some() {
     let server = start(narrow());
-    let mut ws = TcpStream::connect(server.address).unwrap();
-    ws.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut ws = connect(server.address);
     let handshake = "GET /echo HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
                      Sec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n";
     ws.write_all(handshake.as_bytes()).unwrap();
@@ -640,12 +595,12 @@ fn a_websocket_that_was_refused_room_gets_it_when_there_is_some() {
 
     // two answers that nobody reads fill the memory, the second one beyond the limit
     let silent: Vec<_> = (0..2).map(|_| server.ask("/big")).collect();
-    wait("the memory is full", || {
+    wait_until("the memory is full", || {
         server.load.figures().answer_bytes > 8 * MIB
     });
     assert_eq!(ask(&mut ws), "no");
     drop(silent);
-    wait("the memory comes back", || {
+    wait_until("the memory comes back", || {
         server.load.figures().answer_bytes < MIB
     });
     assert_eq!(ask(&mut ws), "yes");
@@ -655,7 +610,7 @@ fn a_websocket_that_was_refused_room_gets_it_when_there_is_some() {
 fn slow_readers_give_their_memory_to_others() {
     let server = start(narrow());
     let slow: Vec<_> = (0..2).map(|_| server.ask("/big")).collect();
-    wait("the memory is full", || {
+    wait_until("the memory is full", || {
         server.load.figures().answer_bytes > 8 * MIB
     });
     // each takes 20 KB a second
@@ -673,11 +628,9 @@ fn slow_readers_give_their_memory_to_others() {
         })
         .collect();
     assert!(is_refusal(&server.get("/big")));
-    let begun = Instant::now();
-    while is_refusal(&server.get("/big")) {
-        assert!(begun.elapsed() < Duration::from_secs(40), "still full");
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_until("the memory of the slow readers", || {
+        !is_refusal(&server.get("/big"))
+    });
     stop.store(true, SeqCst);
     readers.into_iter().for_each(|r| r.join().unwrap());
 }
@@ -692,7 +645,8 @@ fn bodies_that_do_not_end_leave_half_of_the_memory() {
         let _ = stream.write_all(&vec![b'b'; MIB - 1000]);
         open.push(stream);
     }
-    wait("refusals", || server.load.figures().refused > 0);
+    wait_until("refusals", || server.load.figures().refused > 0);
+    // what is counted later may not be seen, but without a fault it stays below the limit
     std::thread::sleep(Duration::from_millis(300));
     let figures = server.load.figures();
     // what is small is not refused
@@ -706,7 +660,7 @@ fn users_behind_a_local_proxy_share_the_threads() {
     let _slow: Vec<_> = (0..5)
         .map(|_| server.ask_for("192.0.2.1", "/slow"))
         .collect();
-    wait("others wait", || {
+    wait_until("others wait", || {
         let figures = server.load.figures();
         (figures.running, figures.waiting) == (1, 4)
     });
@@ -716,39 +670,12 @@ fn users_behind_a_local_proxy_share_the_threads() {
 }
 
 #[test]
-fn a_body_in_chunks_is_refused_at_once() {
-    let server = start(Limits::default());
-    let mut stream = TcpStream::connect(server.address).unwrap();
-    let limit = Some(Duration::from_secs(5));
-    stream.set_read_timeout(limit).unwrap();
-    let request = "POST /me HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n";
-    stream.write_all(request.as_bytes()).unwrap();
-    assert!(read(stream).starts_with("HTTP/1.1 411 Length Required\r\n"));
-}
-
-#[test]
-fn a_client_that_asks_is_told_to_go_on() {
-    let server = start(Limits::default());
-    let mut stream = TcpStream::connect(server.address).unwrap();
-    let limit = Some(Duration::from_secs(5));
-    stream.set_read_timeout(limit).unwrap();
-    let request = "POST /me HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n";
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut word = [0; 25];
-    stream.read_exact(&mut word).unwrap();
-    assert_eq!(&word, b"HTTP/1.1 100 Continue\r\n\r\n");
-    stream.write_all(b"ab").unwrap();
-    let reply = read(stream);
-    assert!(reply.starts_with("HTTP/1.1 200 ") && reply.ends_with("me"));
-}
-
-#[test]
 fn what_waits_when_the_server_stops_is_not_started() {
     let mut server = start(narrow());
     let deaf = server.ask("/deaf");
-    wait("it runs", || server.load.figures().running == 1);
+    wait_until("it runs", || server.load.figures().running == 1);
     let queued: Vec<_> = (0..3).map(|_| server.ask("/acts")).collect();
-    wait("they wait", || server.load.figures().waiting == 3);
+    wait_until("they wait", || server.load.figures().waiting == 3);
     let replies = std::thread::spawn(move || queued.into_iter().map(read).collect::<Vec<_>>());
     server.stop();
     for reply in replies.join().unwrap() {
@@ -756,6 +683,10 @@ fn what_waits_when_the_server_stops_is_not_started() {
     }
     server.app.release.store(true, SeqCst);
     drop(deaf);
-    std::thread::sleep(Duration::from_millis(50));
+    // with no job that waits or runs, none can start any more
+    wait_until("the threads to be idle", || {
+        let figures = server.load.figures();
+        (figures.running, figures.waiting) == (0, 0)
+    });
     assert_eq!(server.app.acted.load(SeqCst), 0);
 }

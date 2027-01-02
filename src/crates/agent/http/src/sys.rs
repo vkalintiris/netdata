@@ -29,7 +29,7 @@ pub(crate) fn service_port(name: &str, udp: bool) -> Option<u16> {
 mod tests {
     use std::io::Write;
     use std::net::{Shutdown, TcpListener, TcpStream};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use crate::system::peer_closed;
 
@@ -42,12 +42,9 @@ mod tests {
         (client, server)
     }
 
-    fn soon(server: &TcpStream) -> bool {
-        let end = Instant::now() + Duration::from_secs(5);
-        while !peer_closed(server) && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        peer_closed(server)
+    #[track_caller]
+    fn wait_for_the_end(server: &TcpStream) {
+        nd_test::wait_until("the end of the client", || peer_closed(server));
     }
 
     #[test]
@@ -55,17 +52,18 @@ mod tests {
         let (client, server) = pair();
         assert!(!peer_closed(&server));
         client.shutdown(Shutdown::Write).unwrap();
-        assert!(soon(&server));
+        wait_for_the_end(&server);
 
         // also behind bytes that nobody has read
         let (mut client, server) = pair();
         client.write_all(b"more").unwrap();
+        // the bytes may not be there yet, then this sees less but does not fail
         std::thread::sleep(Duration::from_millis(50));
         assert!(!peer_closed(&server));
         drop(client);
         // Server 2016 does not tell the state of a connection, so there the end hides behind those bytes
         if crate::system::sees_past_unread(&server) {
-            assert!(soon(&server));
+            wait_for_the_end(&server);
         }
 
         // a reset, which a close with no linger sends
@@ -74,6 +72,6 @@ mod tests {
             .set_linger(Some(Duration::ZERO))
             .unwrap();
         drop(client);
-        assert!(soon(&server));
+        wait_for_the_end(&server);
     }
 }

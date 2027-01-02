@@ -25,11 +25,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nd_functions::{Access, Invocation, Provider, Responder};
-use nd_plugin_proto as proto;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use super::daemon;
+use super::{daemon, feed};
 use crate::node::Action;
 use crate::registration::Stage;
 use crate::{DynCfg, message};
@@ -227,14 +226,8 @@ impl World {
 
     fn line(&mut self, text: &str) {
         self.note(&format!("  line {text}"));
-        let connection: Arc<dyn Provider> = self.plugin.connection.clone();
-        let mut parser = proto::Parser::new(proto::Repertoire::Plugins);
-        let event = parser.parse(text.as_bytes());
-        let Ok(Some(proto::Event::Command(proto::Command::Config(c)))) = event else {
-            panic!("not a CONFIG line: {text}: {event:?}");
-        };
         let _runtime = self.runtime.enter();
-        assert!(self.dyncfg.config(&c, &connection));
+        assert!(feed(&self.dyncfg, self.plugin.connection.clone(), text));
     }
 
     fn generation(&mut self) -> String {

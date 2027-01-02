@@ -303,9 +303,11 @@ impl Drop for Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nd_test::wait_until_async;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    const SOON: Option<Duration> = Some(Duration::from_secs(20));
+    /// A patience that only a job that hangs runs out of.
+    const SOON: Option<Duration> = Some(nd_test::LIMIT);
 
     fn key(name: &str) -> Key {
         Arc::from(name)
@@ -338,22 +340,12 @@ mod tests {
         }
     }
 
-    async fn until(what: impl Fn() -> bool) {
-        for _ in 0..5000 {
-            if what() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        panic!("it did not happen");
-    }
-
     #[tokio::test]
     async fn one_client_cannot_take_all_threads() {
         let workers = workers(4);
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 50, &release, &running);
-        until(|| running.load(Ordering::SeqCst) == 2).await;
+        wait_until_async("two jobs of a", || running.load(Ordering::SeqCst) == 2).await;
         for n in 0..10 {
             assert_eq!(
                 workers.run(&key("b"), SOON, || false, move || n).await,
@@ -362,8 +354,8 @@ mod tests {
         }
         assert_eq!(running.load(Ordering::SeqCst), 2);
         release.store(true, Ordering::SeqCst);
-        until(|| running.load(Ordering::SeqCst) == 50).await;
-        until(|| workers.0.lock().clients.is_empty()).await;
+        wait_until_async("all jobs of a", || running.load(Ordering::SeqCst) == 50).await;
+        wait_until_async("no client left", || workers.0.lock().clients.is_empty()).await;
         assert_eq!(workers.0.lock().waiting, 0);
     }
 
@@ -377,14 +369,14 @@ mod tests {
         for (client, expected) in [("a", [6, 0, 0]), ("b", [6, 3, 0]), ("c", [6, 3, 2])] {
             let count = &counts[expected.iter().rposition(|n| *n > 0).unwrap()];
             block(&workers, client, 3000, &release, count);
-            until(|| running() == expected).await;
+            wait_until_async("the part of each client", || running() == expected).await;
         }
         // the places in the queue are shared like the threads
         assert!(workers.0.lock().waiting < MAX_WAITING);
         let d = workers.run(&key("d"), SOON, || false, || 1).await;
         assert_eq!(d, Ok(1));
         release.store(true, Ordering::SeqCst);
-        until(|| workers.load() == (0, 0)).await;
+        wait_until_async("all jobs to end", || workers.load() == (0, 0)).await;
     }
 
     #[tokio::test]
@@ -392,17 +384,20 @@ mod tests {
         let workers = workers(1);
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 1, &release, &running);
-        until(|| running.load(Ordering::SeqCst) == 1).await;
+        wait_until_async("the thread to be taken", || {
+            running.load(Ordering::SeqCst) == 1
+        })
+        .await;
         let order = Arc::new(Mutex::new(Vec::new()));
         let mut all = tokio::task::JoinSet::new();
         for (n, client) in ["a", "a", "a", "a", "b", "b"].into_iter().enumerate() {
-            let (workers, noted) = (workers.clone(), order.clone());
+            let (pool, noted) = (workers.clone(), order.clone());
             all.spawn(async move {
                 let work = move || noted.lock().unwrap().push(client);
-                workers.run(&key(client), SOON, || false, work).await
+                pool.run(&key(client), SOON, || false, work).await
             });
-            until(|| workers_waiting(&all, n + 1)).await;
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            // one after the other, so that the order in the queue is that of this loop
+            wait_until_async("the job in the queue", || workers.load().0 == n + 1).await;
         }
         release.store(true, Ordering::SeqCst);
         while let Some(done) = all.join_next().await {
@@ -413,16 +408,15 @@ mod tests {
         assert!(last_b <= 3, "{order:?}");
     }
 
-    fn workers_waiting<T>(all: &tokio::task::JoinSet<T>, n: usize) -> bool {
-        all.len() == n
-    }
-
     #[tokio::test]
     async fn waiting_ends_with_patience_or_with_the_client() {
         let workers = workers(1);
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 1, &release, &running);
-        until(|| running.load(Ordering::SeqCst) == 1).await;
+        wait_until_async("the thread to be taken", || {
+            running.load(Ordering::SeqCst) == 1
+        })
+        .await;
         let b = key("b");
         let short = Some(Duration::from_millis(150));
         assert_eq!(
@@ -456,7 +450,10 @@ mod tests {
 
         let (release, running) = (Arc::default(), Arc::default());
         block(&workers, "a", 1, &release, &running);
-        until(|| running.load(Ordering::SeqCst) == 1).await;
+        wait_until_async("the thread to be taken", || {
+            running.load(Ordering::SeqCst) == 1
+        })
+        .await;
         for _ in 0..MAX_WAITING / 2 {
             assert!(workers.submit(&a, true, Box::new(|| ())).is_some());
         }
@@ -467,6 +464,6 @@ mod tests {
         // others still may
         assert!(workers.submit(&key("b"), true, Box::new(|| ())).is_some());
         release.store(true, Ordering::SeqCst);
-        until(|| workers.0.lock().waiting == 0).await;
+        wait_until_async("an empty queue", || workers.0.lock().waiting == 0).await;
     }
 }

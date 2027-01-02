@@ -1,8 +1,0 @@
-POST /receive HTTP/1.1
-Host: 127.0.0.1:19810
-Accept: */*
-Content-Encoding: snappy
-Content-Type: application/x-protobuf
-X-Prometheus-Remote-Write-Version: 0.1.0
-Content-Length: 546
-
