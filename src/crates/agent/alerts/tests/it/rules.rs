@@ -2,7 +2,7 @@
 // From tests/health-engine/test_alert_rules.py of the branch at 5e09cda807, played against the crate.
 //! Which data the rules see, which chart and node an alert has, files, restarts, and what a message says.
 
-use crate::sim::{BEGIN, BY_NODE, LOCAL, Sim, WEB, usage};
+use crate::sim::{BEGIN, BY_NODE, LOCAL, Sim, WEB, disk, usage};
 use nd_alerts::OtherAlerts;
 use std::fs;
 
@@ -10,17 +10,10 @@ fn step(chart: &str, from: &str, to: &str) -> (String, String, String) {
     (chart.into(), from.into(), to.into())
 }
 
-fn disk(text: &str) -> Sim {
-    let mut sim = Sim::new(text);
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
-    sim
-}
-
 const BECAUSE_GONE: &str = "The alert ended, because what it watched is gone. ";
 
 #[test]
-fn levels_and_the_chart_of_an_alert() {
+fn an_alert_goes_through_its_levels_and_names_its_chart() {
     let mut sim = Sim::new(&usage());
     sim.chart(LOCAL, "disk.root", "/");
     sim.chart(LOCAL, "disk.data", "/data");
@@ -63,7 +56,7 @@ fn each_node_has_its_own_alerts() {
 }
 
 #[test]
-fn an_alert_over_all_nodes() {
+fn an_alert_over_all_nodes_belongs_to_none_of_them() {
     let text = "groups: [{name: all, interval: 10s, rules: [{alert: all_disks, expr: sum(context_disk), warning: {above: 100}}]}]";
     let mut sim = Sim::new(text);
     sim.add_node(WEB, "web");
@@ -123,7 +116,7 @@ fn a_name_that_health_d_has() {
 }
 
 #[test]
-fn files_that_change() {
+fn a_changed_file_is_used_and_a_broken_one_is_not() {
     let text = usage();
     let mut sim = disk(&text);
     let high = [(LOCAL, "disk.root", 85.0)];
@@ -150,7 +143,7 @@ fn files_that_change() {
 }
 
 #[test]
-fn the_first_file_with_rules() {
+fn rules_that_come_after_the_start_are_evaluated() {
     let mut sim = disk("groups: []");
     let high = [(LOCAL, "disk.root", 95.0)];
     sim.run(15, &high);
@@ -227,7 +220,7 @@ fn a_node_whose_alerts_are_off_has_none() {
 }
 
 #[test]
-fn a_query_that_fails() {
+fn a_query_that_fails_is_counted_and_raises_nothing() {
     let text = "groups: [{name: g, interval: 10s, rules: [{alert: twice, expr: context_disk * on () context_disk, warning: {above: 1}}]}]";
     let mut sim = Sim::new(text);
     sim.chart(LOCAL, "disk.root", "/");
@@ -321,7 +314,7 @@ fn a_damaged_database_is_set_aside() {
 }
 
 #[test]
-fn no_rules_no_database() {
+fn without_rules_there_is_no_database() {
     let mut sim = disk("groups: []");
     sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
     sim.alerts.stop();
@@ -469,7 +462,7 @@ fn missing_data_that_raises_says_so() {
 }
 
 #[test]
-fn silences() {
+fn a_silence_holds_messages_back_until_it_ends() {
     let mut sim = disk(&usage());
     sim.state.borrow_mut().silenced.insert("disk_usage".into());
     sim.run(60, &[(LOCAL, "disk.root", 95.0)]);
@@ -510,9 +503,7 @@ fn a_script_that_fails_is_in_the_figures() {
 fn a_stopped_series_is_answered_for_a_while() {
     let text =
         "groups: [{name: g, interval: 1s, rules: [{alert: Full, expr: 'context_disk > 80'}]}]";
-    let mut sim = Sim::new(text);
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
+    let mut sim = disk(text);
     sim.run(60, &[(LOCAL, "disk.root", 95.0)]);
     sim.run(60, &[]);
     let log = sim.log();

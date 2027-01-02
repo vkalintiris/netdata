@@ -6,16 +6,26 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use nd_alerts::page;
 
-use crate::sim::{LOCAL, Sim, usage};
+use crate::sim::{LOCAL, Sim, disk, usage};
+
+const FULL: &str = r#"{"name": "full", "expr": "max by (netdata_host_id) (context_disk)", "warning": {"is": "above", "limit": 80}, "every": "10s", "for": "FOR"}"#;
+
+/// A daemon without rules in files, and one rule of the dashboard that has to be so for `hold`.
+fn with_a_rule_of_the_dashboard(hold: &str) -> (Sim, String) {
+    let sim = disk("groups: []");
+    let rule = FULL.replace("FOR", hold);
+    let answer = sim.ask(page::Command::Add, page::ROOT, "full", &rule);
+    assert!(answer.status < 300, "{answer:?}");
+    (sim, rule)
+}
+
+fn replayed(rule: &str) -> [(page::Command, &str, &str, &str); 1] {
+    [(page::Command::Add, page::ROOT, "full", rule)]
+}
 
 #[test]
 fn no_rule_runs_before_the_dynamic_configuration_gave_back_its_rules() {
-    let mut sim = Sim::new("groups: []");
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
-    let rule = r#"{"name": "full", "expr": "max by (netdata_host_id) (context_disk)", "warning": {"is": "above", "limit": 80}, "every": "10s"}"#;
-    let answer = sim.ask(page::Command::Add, page::ROOT, "full", rule);
-    assert!(answer.status < 300, "{answer:?}");
+    let (mut sim, rule) = with_a_rule_of_the_dashboard("0s");
     sim.run(90, &[(LOCAL, "disk.root", 95.0)]);
     let before = sim.statuses();
     assert_eq!(before, ["WARNING"]);
@@ -23,7 +33,7 @@ fn no_rule_runs_before_the_dynamic_configuration_gave_back_its_rules() {
     sim.start_again(false);
     sim.run(90, &[(LOCAL, "disk.root", 95.0)]);
     assert_eq!(sim.statuses(), before);
-    sim.give_back(&[(page::Command::Add, page::ROOT, "full", rule)]);
+    sim.give_back(&replayed(&rule));
     sim.alerts.replay_ended();
     sim.run(90, &[(LOCAL, "disk.root", 95.0)]);
     assert_eq!(sim.statuses(), before);
@@ -43,23 +53,6 @@ fn a_daemon_that_ends_during_a_run_keeps_the_scripts_that_ended() {
     sim.restart(false);
     sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
     assert_eq!(sim.messages().len(), 1);
-}
-
-const FULL: &str = r#"{"name": "full", "expr": "max by (netdata_host_id) (context_disk)", "warning": {"is": "above", "limit": 80}, "every": "10s", "for": "FOR"}"#;
-
-/// A daemon without rules in files, and one rule of the dashboard that has to be so for `hold`.
-fn with_a_rule_of_the_dashboard(hold: &str) -> (Sim, String) {
-    let mut sim = Sim::new("groups: []");
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
-    let rule = FULL.replace("FOR", hold);
-    let answer = sim.ask(page::Command::Add, page::ROOT, "full", &rule);
-    assert!(answer.status < 300, "{answer:?}");
-    (sim, rule)
-}
-
-fn replayed(rule: &str) -> [(page::Command, &str, &str, &str); 1] {
-    [(page::Command::Add, page::ROOT, "full", rule)]
 }
 
 #[test]

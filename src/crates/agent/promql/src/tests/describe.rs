@@ -175,11 +175,8 @@ fn a_stop_ends_the_descriptions_at_every_level() {
     for (level, function) in levels.into_iter().enumerate() {
         let fake = agent();
         let result = request(&fake, "", |request| {
-            let stop = std::ptr::from_ref(request.stop);
-            // SAFETY: the action runs during this request, or never.
-            fake.before(function, 1, move || {
-                unsafe { &*stop }.store(true, Ordering::Relaxed)
-            });
+            let stop = request.stop;
+            fake.before(function, 1, move || stop.store(true, Ordering::Relaxed));
             let visit = &mut |_: Description<'_>| panic!("{function}");
             request.store.describe(b"", &request.control(), visit)
         });

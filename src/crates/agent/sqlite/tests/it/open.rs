@@ -62,7 +62,7 @@ fn the_context_database_has_the_metadata_attached() {
 }
 
 #[test]
-fn databases_in_memory() {
+fn databases_in_memory_work_but_have_no_readers() {
     let config = Config::new(Location::Memory, Settings::default());
     let meta = open_meta(&config).unwrap();
     let context = open_context(&config).unwrap();
@@ -191,7 +191,7 @@ fn the_library_limits_its_heap() {
 /// C pastes the bytes of the cache directory into its `ATTACH`. The disks of macOS have no such names.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn a_directory_that_is_not_utf8() {
+fn the_directory_need_not_be_utf8() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     let parent = tempfile::tempdir().unwrap();

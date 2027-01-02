@@ -58,7 +58,7 @@ fn statuses(sim: &Sim) -> Vec<i32> {
 }
 
 #[test]
-fn the_life_of_an_alert() {
+fn cloud_gets_each_status_of_an_alert_and_its_definition() {
     let mut sim = claimed(&usage());
     for value in [10.0, 85.0, 95.0, 10.0] {
         sim.run(30, &[(LOCAL, "disk.root", value)]);

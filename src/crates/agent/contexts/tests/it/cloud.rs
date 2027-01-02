@@ -9,12 +9,15 @@ use nd_storage::Retention;
 
 use crate::run::{HOST, Run, T};
 
+fn hide(description: &mut ChartDescription) {
+    description.info.hidden = true;
+}
+
 #[test]
 fn cloud_is_kept_in_step() {
     let world = Arc::new(World::default());
     let mut run = Run::new(&world, T);
     run.cloud = Cloud::Online;
-    let hide = |d: &mut ChartDescription| d.info.hidden = true;
     let a = run.start("a.a", "cx.a", &["one"]);
     let h = Collector::start(&run.host, "a.h", "cx.h", &["one"], hide);
     run.seconds(20, &[&a, &h]);
@@ -110,7 +113,6 @@ fn cloud_is_kept_in_step() {
 fn hidden_contexts_stay_hidden_when_their_host_is_unloaded() {
     let world = Arc::new(World::default());
     let mut run = Run::new(&world, T);
-    let hide = |d: &mut ChartDescription| d.info.hidden = true;
     let shown = run.start("a.a", "cx.a", &["one"]);
     let hidden = Collector::start(&run.host, "h.h", "cx.h", &["one"], hide);
     // One of each: the context is shown for as long as the shown one has data.

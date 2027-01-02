@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Queries while charts are collected, removed, defined again and renamed; and the view that alert rules read.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 use crate::daemon::{ChartData, Daemon, DimensionData, Meta, ask, define, feed, settings};
 use nd_base::{Algorithm, DbMode, Seconds};
@@ -68,17 +65,18 @@ fn churn(mode: DbMode) {
     feed(&kept, &dimensions, &stays, 0..200, arrived);
     daemon.tick(START);
 
-    let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        scope.spawn(|| {
+        // the others end with it, also when it fails
+        let feeder = Arc::new(scope.spawn(|| {
             for at in (200..POINTS).step_by(10) {
                 feed(&kept, &dimensions, &stays, at..at + 10, arrived);
             }
-            done.store(true, Ordering::Release);
-        });
+        }));
+        let fed = Arc::clone(&feeder);
         scope.spawn(|| {
+            let fed = fed;
             let mut round = 0;
-            while !done.load(Ordering::Acquire) || round < 12 {
+            while !fed.is_finished() || round < 12 {
                 let k = round % 4;
                 let id = format!("comes.c{k}");
                 let data = chart(&id, "fix.comes", f64::from(k + 10), 20);
@@ -97,10 +95,12 @@ fn churn(mode: DbMode) {
             }
         });
         for _ in 0..2 {
+            let fed = Arc::clone(&feeder);
             scope.spawn(|| {
+                let fed = fed;
                 let api = Api::new(daemon.catalogue(), daemon.samples(), settings(true));
                 let mut rounds = 0;
-                while !done.load(Ordering::Acquire) || rounds < 5 {
+                while !fed.is_finished() || rounds < 5 {
                     queries(&api);
                     rounds += 1;
                 }

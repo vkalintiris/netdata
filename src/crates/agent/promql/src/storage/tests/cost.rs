@@ -3,8 +3,6 @@
 
 use super::*;
 
-// ---- work, and the ends of the handles
-
 #[test]
 fn the_usage_is_right_after_each_sample() {
     let fake = Fake::start();

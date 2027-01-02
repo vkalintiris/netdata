@@ -4,10 +4,9 @@
 use uuid::Uuid;
 
 use crate::{
-    Child,
     busy::Db,
     sql::number,
-    tests::daemon::{CHILD, Daemon, RAISED, chart, directory, statuses},
+    tests::daemon::{CHILD, Daemon, ON, RAISED, chart, directory, statuses},
 };
 
 #[test]
@@ -74,12 +73,7 @@ fn the_log_of_a_child_has_its_own_retention() {
         .define_host(&spec, health.clock())
         .unwrap();
     child.attach(health.clock()).unwrap();
-    let on = Child {
-        is_on: true,
-        delay: 0,
-        log_retention: 86_400,
-    };
-    health.child_connected(&child, &on);
+    health.child_connected(&child, &ON);
     let chart = daemon.stage.chart(&child, &chart("test.child"));
     for value in [15, 1] {
         for _ in 0..3 {

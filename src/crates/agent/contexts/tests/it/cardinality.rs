@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::run::{HOST, Run, T};
 
 #[test]
-fn contexts_with_too_many_dead_instances() {
+fn a_context_keeps_only_a_part_of_many_dead_instances() {
     let world = Arc::new(World::default());
     let settings = Settings {
         cardinality_limit: Some(CardinalityLimit {

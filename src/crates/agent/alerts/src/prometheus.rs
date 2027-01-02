@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn parameters() {
+    fn the_parameters_are_read_and_wrong_ones_are_refused() {
         let filter =
             Filter::new("type=Alert&rule_name%5B%5D=a+b&rule_name[]=c%26d&exclude_alerts=tRuE&x=1")
                 .expect("correct");

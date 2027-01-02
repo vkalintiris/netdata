@@ -32,6 +32,29 @@ fn under_way(writer: &Writer) {
     nd_test::wait_until("the writer to take the batch", || writer.waiting() == 0);
 }
 
+/// Everything that waits is stored before the writer ends.
+fn finish(writer: &Writer) {
+    let ended = writer.shutdown(LIMIT);
+    assert!(ended.finished && ended.dropped == 0, "{ended:?}");
+}
+
+/// Submits batches with a name, and has the names in the order in which they were stored.
+fn named(
+    writer: &Writer,
+) -> (
+    impl Fn(&'static str, Vec<Write>),
+    mpsc::Receiver<&'static str>,
+) {
+    let (tell, told) = mpsc::channel();
+    let submit = move |name, batch| {
+        let tell = tell.clone();
+        writer
+            .submit(batch, move |_| tell.send(name).unwrap())
+            .unwrap();
+    };
+    (submit, told)
+}
+
 #[test]
 fn the_writer_stores_what_waits_and_refuses_what_does_not_fit() {
     let daemon = empty();
@@ -52,8 +75,7 @@ fn the_writer_stores_what_waits_and_refuses_what_does_not_fit() {
     assert_eq!(rejected.batch, [stored_chart(4, CHILD)]);
     drop(held);
 
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0);
+    finish(&writer);
     assert_eq!(told.try_iter().collect::<Vec<_>>(), [true, true]);
     assert_eq!(daemon.count("SELECT count(*) FROM chart"), 3);
     let rejected = submit(vec![]).unwrap_err();
@@ -81,13 +103,11 @@ fn shutdown_gives_up_at_its_deadline() {
     assert!(!ended.finished);
     drop(held);
     // the batch that was under way is stored, the other one is given back
-    assert_eq!(told.recv().unwrap(), Ok(()));
+    assert_eq!(told.recv_timeout(LIMIT).unwrap(), Ok(()));
     assert_eq!(
-        told.recv().unwrap(),
+        told.recv_timeout(LIMIT).unwrap(),
         Err((1, "the daemon is stopping".to_string()))
     );
-    daemon.meta.close(Duration::from_secs(1));
-    daemon.context.close(Duration::from_secs(1));
 }
 
 #[test]
@@ -112,16 +132,15 @@ fn a_shutdown_does_not_wait_for_the_clean_up() {
         maintenance: Some(Maintenance::new(limits, Instant::now())),
     };
     let writer = Writer::start(Arc::clone(&daemon.store), options).unwrap();
-    asks.recv().unwrap();
+    asks.recv_timeout(LIMIT).unwrap();
     let (tell, told) = mpsc::channel();
     writer
         .submit(vec![stored_chart(2, CHILD)], move |result| {
             tell.send(result.is_ok()).unwrap()
         })
         .unwrap();
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0, "{ended:?}");
-    assert_eq!(told.recv(), Ok(true));
+    finish(&writer);
+    assert_eq!(told.recv_timeout(LIMIT), Ok(true));
     assert!(
         daemon.count("SELECT count(*) FROM dimension") > 0,
         "the clean-up went on to its end"
@@ -167,8 +186,7 @@ fn a_panic_does_not_end_the_writer() {
         Err((2, "storing the batch panicked".to_string()))
     );
     assert_eq!(told.recv_timeout(LIMIT).unwrap(), Ok(()));
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0);
+    finish(&writer);
     assert_eq!(daemon.count("SELECT count(*) FROM chart"), 1);
 }
 
@@ -200,8 +218,7 @@ fn a_large_batch_lets_others_have_the_database() {
         .execute_batch("INSERT INTO health_log (health_log_id) VALUES (1)")
         .unwrap();
     assert!(writer.made() < changes, "it waited for the whole batch");
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0);
+    finish(&writer);
     let stored = daemon.count("SELECT count(*) FROM dimension");
     assert_eq!(stored, DIMENSIONS.into());
     assert_eq!(daemon.count("SELECT count(*) FROM health_log"), 1);
@@ -211,13 +228,7 @@ fn a_large_batch_lets_others_have_the_database() {
 fn the_rows_of_new_dimensions_overtake_what_describes_them() {
     let daemon = empty();
     let writer = writer(&daemon, 1000);
-    let (tell, told) = mpsc::channel();
-    let submit = |name: &'static str, batch: Vec<Write>| {
-        let tell = tell.clone();
-        writer
-            .submit(batch, move |_| tell.send(name).unwrap())
-            .unwrap();
-    };
+    let (submit, told) = named(&writer);
     let held = daemon.meta.lock().unwrap();
     submit("under way", vec![stored_chart(1, CHILD)]);
     under_way(&writer);
@@ -230,8 +241,7 @@ fn the_rows_of_new_dimensions_overtake_what_describes_them() {
     submit("deletion", vec![Write::DeleteDimension(Uuid::from_u128(4))]);
     assert_eq!((writer.waiting(), writer.waiting_first()), (4, 3));
     drop(held);
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0);
+    finish(&writer);
     let order: Vec<_> = told.try_iter().collect();
     assert_eq!(order, ["under way", "rows", "deletion", "labels"]);
 }
@@ -253,8 +263,7 @@ fn a_node_that_cloud_forgot_does_not_get_its_id_back_from_the_queue() {
         .submit(vec![Write::UnregisterNode(CHILD)], |_| ())
         .unwrap();
     drop(held);
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0);
+    finish(&writer);
     assert_eq!(
         daemon.count("SELECT count(*) FROM node_instance WHERE node_id IS NOT NULL"),
         0
@@ -265,13 +274,7 @@ fn a_node_that_cloud_forgot_does_not_get_its_id_back_from_the_queue() {
 fn what_describes_a_host_goes_before_the_charts_that_wait() {
     let daemon = empty();
     let writer = writer(&daemon, 1000);
-    let (tell, told) = mpsc::channel();
-    let submit = |name: &'static str, batch: Vec<Write>| {
-        let tell = tell.clone();
-        writer
-            .submit(batch, move |_| tell.send(name).unwrap())
-            .unwrap();
-    };
+    let (submit, told) = named(&writer);
     let held = daemon.meta.lock().unwrap();
     submit("under way", vec![stored_chart(1, CHILD)]);
     under_way(&writer);
@@ -284,8 +287,7 @@ fn what_describes_a_host_goes_before_the_charts_that_wait() {
     };
     submit("host", vec![stored_host(CHILD, 1), labels]);
     drop(held);
-    let ended = writer.shutdown(LIMIT);
-    assert!(ended.finished && ended.dropped == 0);
+    finish(&writer);
     let order: Vec<_> = told.try_iter().collect();
     // not before what changes the same rows
     assert_eq!(
@@ -365,6 +367,6 @@ fn a_shutdown_waits_while_changes_are_made() {
     let limit = Duration::from_millis(500);
     let ended = writer.shutdown_while_writing(LIMIT, limit);
     assert!(!ended.finished || ended.dropped > 0, "{ended:?}");
-    assert!(!told.recv().unwrap());
+    assert!(!told.recv_timeout(LIMIT).unwrap());
     assert_eq!(daemon.count("SELECT count(*) FROM dimension"), 1);
 }

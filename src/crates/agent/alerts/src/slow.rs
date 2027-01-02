@@ -243,7 +243,9 @@ impl Queries {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
+    use std::{sync::Arc, thread};
+
+    use nd_test::{in_time, wait_until};
 
     const QUICK: Duration = Duration::from_millis(20);
     const NEVER: Duration = Duration::ZERO;
@@ -261,9 +263,15 @@ mod tests {
         (name.to_owned(), 0)
     }
 
+    /// The query whose turn it is. Without one a thread would wait for ever.
+    fn next(queries: &Arc<Queries>) -> Job {
+        let queries = Arc::clone(queries);
+        in_time("a query that is due", move || queries.wait()).expect("no stop")
+    }
+
     /// The query "a" is run now, takes `took` and gives `value`.
-    fn run(queries: &Queries, took: Duration, value: f64) {
-        let job = queries.wait().unwrap();
+    fn run(queries: &Arc<Queries>, took: Duration, value: f64) {
+        let job = next(queries);
         queries.answer(job, |_, _| {
             thread::sleep(took);
             (row(value), 7)
@@ -282,7 +290,7 @@ mod tests {
 
     #[test]
     fn each_rule_reads_an_answer_once() {
-        let queries = Queries::default();
+        let queries = Arc::<Queries>::default();
         assert_eq!(take(&queries, "x", 1, SOON), None);
         queries.add("a", 0);
         assert_eq!(take(&queries, "x", 1, SOON), Some(Taken::Waiting));
@@ -300,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_query_that_is_quick_again_goes_back_to_its_rule() {
-        let queries = Queries::default();
+        let queries = Arc::<Queries>::default();
         queries.add("a", 0);
         run(&queries, NEVER, 1.0);
         assert_eq!(queries.take("a", 0, None, 1, SOON, QUICK), None);
@@ -310,7 +318,7 @@ mod tests {
     /// The fault: the next run of the query was that of the rule which read first.
     #[test]
     fn the_most_frequent_rule_says_how_often_a_query_runs() {
-        let queries = Queries::default();
+        let queries = Arc::<Queries>::default();
         queries.add("a", 0);
         run(&queries, QUICK, 1.0);
         take(&queries, "seldom", 1, HOUR);
@@ -324,32 +332,35 @@ mod tests {
     /// The fault: a rule that came while its query ran made a second thread run it too.
     #[test]
     fn a_query_runs_on_one_thread_and_the_others_get_their_turn() {
-        let queries = Queries::default();
+        let queries = Arc::<Queries>::default();
         queries.add("a", 0);
         run(&queries, NEVER, 1.0);
         take(&queries, "x", 1, SOON);
-        let first = queries.wait().unwrap();
+        let first = next(&queries);
         take(&queries, "x", 2, SOON);
         queries.add("b", 0);
-        assert_eq!(queries.wait().unwrap().key.0, "b");
+        assert_eq!(next(&queries).key.0, "b");
         // "a" is wanted again, and runs when it has ended
         queries.answer(first, |_, _| (row(2.0), 8));
-        assert_eq!(queries.wait().unwrap().key.0, "a");
+        assert_eq!(next(&queries).key.0, "a");
     }
 
     #[test]
     fn stop_ends_the_threads() {
-        let queries = Queries::default();
-        thread::scope(|scope| {
-            let threads =
-                [(); 2].map(|()| scope.spawn(|| queries.answer_next(|_, _| (row(1.0), 0))));
-            // mostly they wait by then; the test holds either way
-            thread::sleep(QUICK);
-            queries.stop();
-            for thread in threads {
-                assert!(!thread.join().unwrap());
-            }
+        let queries = Arc::<Queries>::default();
+        let threads = [(); 2].map(|()| {
+            let queries = Arc::clone(&queries);
+            thread::spawn(move || queries.answer_next(|_, _| (row(1.0), 0)))
         });
+        // mostly they wait by then; the test holds either way
+        thread::sleep(QUICK);
+        queries.stop();
+        wait_until("the threads to end", || {
+            threads.iter().all(|thread| thread.is_finished())
+        });
+        for thread in threads {
+            assert!(!thread.join().unwrap());
+        }
     }
 
     #[test]

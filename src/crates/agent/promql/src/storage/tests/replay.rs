@@ -3,8 +3,6 @@
 
 use super::*;
 
-// ---- replay
-
 #[test]
 fn a_replay_goes_on_when_its_end_moves() {
     let fake = Fake::start();

@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn other_types() {
+    fn values_of_other_types_are_converted_as_sqlite_does() {
         let db = Connection::open_in_memory().unwrap();
         for (value, int64, int, double) in [
             ("NULL", 0, 0, 0.0),
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn uuids_and_texts() {
+    fn only_16_bytes_are_a_uuid_and_only_a_text_is_a_text() {
         let db = Connection::open_in_memory().unwrap();
         db.query_row(
             "SELECT x'000102030405060708090a0b0c0d0e0f', x'00', '0001020304050607', CAST(x'61ff' AS TEXT), 7, NULL",

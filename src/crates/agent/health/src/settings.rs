@@ -187,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults() {
+    fn an_empty_file_gives_the_defaults() {
         let (settings, _) = load("[global]\n");
         let expected = Settings {
             is_on: true,

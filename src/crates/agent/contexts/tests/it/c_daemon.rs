@@ -12,7 +12,7 @@ use crate::run::{HOST, Run, T};
 /// The same events were given to the C daemon at 5e09cda807 by a plugin; the expected values are those of its
 /// `/api/v1/contexts?options=full` and `/api/v2/contexts`, before and after a restart.
 #[test]
-fn same_events_as_a_c_daemon() {
+fn the_same_events_give_what_the_c_daemon_gives() {
     let world = Arc::new(World::default());
     let mut run = Run::new(&world, T);
     let host = run.host.clone();

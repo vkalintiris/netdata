@@ -21,7 +21,7 @@ fn names(conn: &nd_sqlite::Conn) -> Vec<String> {
 }
 
 #[test]
-fn it_has_the_settings_and_counts() {
+fn the_alerts_database_has_its_settings_and_counts_queries() {
     let dir = TempDir::new().unwrap();
     let config = config(dir.path());
     let database = open_alerts(&config, &TABLES).unwrap();

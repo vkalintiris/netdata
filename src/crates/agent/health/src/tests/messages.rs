@@ -10,10 +10,9 @@ use nd_process::scripts::STOPPED;
 use netdata_health_engine::engine::Status;
 
 use crate::{
-    Child,
     messages::for_critical,
     tests::{
-        daemon::{CHILD, Daemon, RAISED, chart, directory, fail, hang, short_lived, statuses},
+        daemon::{CHILD, Daemon, ON, RAISED, chart, directory, fail, hang, short_lived, statuses},
         harness::Setup,
     },
 };
@@ -113,20 +112,19 @@ fn a_newer_message_replaces_a_repetition_that_waits() {
 fn a_script_that_does_not_start_is_tried_again() {
     let directory = directory(RAISED);
     let mut daemon = Daemon::of(directory.path());
-    let fails = |daemon: &Daemon, fails| daemon.stage.scripts.fails.store(fails, Ordering::Relaxed);
     let sent = "SELECT COUNT(*) FROM health_log_detail WHERE flags & 4";
     daemon.run(3, 1);
-    fails(&daemon, true);
+    fail(&daemon, true);
     daemon.run(5, 15);
     assert_eq!(daemon.count(sent), 0);
-    fails(&daemon, false);
+    fail(&daemon, false);
     daemon.run(3, 15);
     assert_eq!(daemon.told().len(), 1);
     assert_eq!(daemon.count(sent), 1);
     // but not for ever
-    fails(&daemon, true);
+    fail(&daemon, true);
     daemon.run(70, 1);
-    fails(&daemon, false);
+    fail(&daemon, false);
     daemon.run(3, 1);
     assert_eq!(daemon.told(), []);
     assert_eq!(daemon.count(sent), 1);
@@ -203,12 +201,7 @@ fn a_message_that_waits_is_sent_although_its_host_is_archived() {
     let hosts = daemon.stage.hosts.clone();
     let child = hosts.define_host(&spec, health.clock()).unwrap();
     let connection = child.attach(health.clock()).unwrap();
-    let on = Child {
-        is_on: true,
-        delay: 0,
-        log_retention: 86_400,
-    };
-    health.child_connected(&child, &on);
+    health.child_connected(&child, &ON);
     daemon.stage.chart(&child, &chart("test.child"));
     daemon.started();
     fail(&daemon, true);

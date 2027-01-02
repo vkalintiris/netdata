@@ -4,7 +4,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -14,7 +14,7 @@ use netdata_health_engine::engine::Status;
 
 use crate::{
     Child, Health, Rounds,
-    tests::daemon::{CHILD, Daemon, RAISED, chart, directory, short_lived, written},
+    tests::daemon::{CHILD, Daemon, ON, RAISED, chart, directory, short_lived, written},
 };
 
 #[test]
@@ -22,8 +22,7 @@ fn a_child_waits_comes_and_goes() {
     let directory = directory(RAISED);
     let daemon = Daemon::of(directory.path());
     let (stage, health) = (&daemon.stage, &daemon.stage.health);
-    let guid = "11111111-0000-4000-8000-000000000000";
-    let spec = crate::tests::harness::host_spec(guid, "child", 3600);
+    let spec = crate::tests::harness::host_spec(CHILD, "child", 3600);
     let child = stage.hosts.define_host(&spec, health.clock()).unwrap();
     child.attach(health.clock()).unwrap();
     let mut rounds = Rounds::default();
@@ -41,12 +40,7 @@ fn a_child_waits_comes_and_goes() {
     run(5);
     assert!(health.alerts_of_chart(&chart).is_empty());
 
-    let on = Child {
-        is_on: true,
-        delay: 10,
-        log_retention: 86_400,
-    };
-    health.child_connected(&child, &on);
+    health.child_connected(&child, &Child { delay: 10, ..ON });
     assert!(health.is_host_on(&child));
     assert!(health.postponed_until(&child) > health.clock());
     run(5);
@@ -72,7 +66,6 @@ fn others_work_at_the_same_time() {
     let mut daemon = Daemon::of(directory.path());
     let stage = &daemon.stage;
     let health = &stage.health;
-    let has_ended = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..3)
             .map(|worker| {
@@ -91,24 +84,26 @@ fn others_work_at_the_same_time() {
                 })
             })
             .collect();
-        let (is_over, health) = (&has_ended, health);
+        // all others end with the workers, also when one of them or a round fails
+        let workers = Arc::new(workers);
+        let is_going_on = move || workers.iter().any(|worker| !worker.is_finished());
+        let (is_read, is_loaded) = (is_going_on.clone(), is_going_on.clone());
         scope.spawn(move || {
-            while !is_over.load(Ordering::Relaxed) {
+            while is_read() {
                 let _ = written(|sink| health.alarms(&stage.local, true, false, sink));
             }
         });
         scope.spawn(move || {
-            while !is_over.load(Ordering::Relaxed) {
+            while is_loaded() {
                 health.reload();
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
         let mut rounds = Rounds::default();
-        while workers.iter().any(|worker| !worker.is_finished()) {
+        while is_going_on() {
             health.round(&mut rounds);
             health.idle();
         }
-        has_ended.store(true, Ordering::Relaxed);
     });
     // what is left has one alert each, and nothing else has one
     daemon.run(3, 15);
@@ -131,11 +126,6 @@ fn a_host_that_is_back_from_the_archive_has_alerts_again() {
     let mut daemon = short_lived(directory.path());
     let health = daemon.stage.health.clone();
     let spec = crate::tests::harness::host_spec(CHILD, "child", 3600);
-    let on = Child {
-        is_on: true,
-        delay: 0,
-        log_retention: 86_400,
-    };
     for turn in 0..3 {
         let child = daemon
             .stage
@@ -143,7 +133,7 @@ fn a_host_that_is_back_from_the_archive_has_alerts_again() {
             .define_host(&spec, health.clock())
             .unwrap();
         let connection = child.attach(health.clock()).unwrap();
-        health.child_connected(&child, &on);
+        health.child_connected(&child, &ON);
         daemon.stage.chart(&child, &chart("test.child"));
         daemon.run_host(&child, 4);
         assert_eq!(daemon.raised(&child), 1, "turn {turn}");
@@ -199,12 +189,6 @@ struct Leaving {
     charts: Vec<Arc<Chart>>,
     calls: AtomicUsize,
 }
-
-const ON: Child = Child {
-    is_on: true,
-    delay: 0,
-    log_retention: 86_400,
-};
 
 impl Leaving {
     fn new(daemon: &Daemon) -> Arc<Self> {

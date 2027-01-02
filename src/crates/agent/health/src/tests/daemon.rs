@@ -14,7 +14,7 @@ use netdata_health_engine::{
 use serde_json::{Value, json};
 
 use crate::{
-    Rounds,
+    Child, Rounds,
     busy::Db,
     sql::number,
     tests::harness::{Setup, Stage},
@@ -196,6 +196,13 @@ pub(super) fn short_lived(directory: &Path) -> Daemon {
 }
 
 pub(super) const CHILD: &str = "11111111-0000-4000-8000-000000000000";
+
+/// A child whose alerts begin at once.
+pub(super) const ON: Child = Child {
+    is_on: true,
+    delay: 0,
+    log_retention: 86_400,
+};
 
 pub(super) fn hang(daemon: &Daemon, hangs: bool) {
     daemon.stage.scripts.hangs.store(hangs, Ordering::Relaxed);

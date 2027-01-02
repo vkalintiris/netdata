@@ -14,10 +14,10 @@ use crate::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
+mod asked_time;
 mod cost;
 mod counters;
 mod failures;
-mod others;
 mod random;
 mod release;
 mod replay;
@@ -129,8 +129,6 @@ fn forty_samples(counter: bool, first: i64, last: i64) -> Vec<(i64, Option<f64>)
     };
     (first..=last).map(|time| (time, value(time))).collect()
 }
-
-// ---- more than one tier
 
 /// Tier 1 has the seconds 1 to 60, and tier 0 goes on in the middle of the slot at 60.
 fn two_tiers(fake: &Fake, counter: bool, fine: Vec<StoredPage>) {

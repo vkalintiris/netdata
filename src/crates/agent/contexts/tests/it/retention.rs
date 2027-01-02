@@ -63,7 +63,7 @@ fn the_retention_is_read_again_when_the_clock_comes_to_more_samples() {
 }
 
 #[test]
-fn a_clock_that_is_set_back() {
+fn what_has_no_data_goes_although_the_clock_was_set_back() {
     let world = Arc::new(World::default());
     let mut run = Run::new(&world, T);
     let a = run.start("a.a", "cx.a", &["one"]);

@@ -4,9 +4,9 @@
 use uuid::Uuid;
 
 use crate::{
-    Child, Rounds,
+    Rounds,
     tests::{
-        daemon::{chart, directory},
+        daemon::{ON, chart, directory},
         harness::{Setup, Stage},
     },
 };
@@ -39,18 +39,13 @@ fn a_round_over_many_hosts() {
     });
     let health = &stage.health;
     let empty = resident_kib();
-    let on = Child {
-        is_on: true,
-        delay: 0,
-        log_retention: 86_400,
-    };
     let hosts: Vec<_> = (0..hosts_wanted)
         .map(|number| {
             let guid = Uuid::from_u128(number as u128 + 1).to_string();
             let spec = crate::tests::harness::host_spec(&guid, "child", 60);
             let host = stage.hosts.define_host(&spec, health.clock()).unwrap();
             host.attach(health.clock()).unwrap();
-            health.child_connected(&host, &on);
+            health.child_connected(&host, &ON);
             for number in 0..CHARTS {
                 stage.chart(&host, &chart(&format!("test.chart{number}")));
             }

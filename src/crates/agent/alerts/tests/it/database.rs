@@ -4,7 +4,7 @@
 use nd_alerts::OtherAlerts;
 use nd_sqlite::rusqlite::Connection;
 
-use crate::sim::{LOCAL, Sim, usage};
+use crate::sim::{LOCAL, Sim, disk, usage};
 
 fn other_program(sim: &Sim) -> Connection {
     Connection::open(sim.root.path().join("cache/alerts.db")).unwrap()
@@ -23,9 +23,7 @@ fn a_database_that_cannot_be_written_is_still_read() {
         "name: first",
         1,
     );
-    let mut sim = Sim::new(&both);
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
+    let mut sim = disk(&both);
     sim.run(30, &[(LOCAL, "disk.root", 95.0)]);
     assert_eq!(sim.statuses(), ["CRITICAL", "CRITICAL"]);
     sim.alerts.stop();

@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Clocks that step, are wrong or stop, here and on a child.
 
-use netdata_health_engine::answers::definition;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 use netdata_health_engine::{
-    answers::{history::Transition, list::Alert},
+    answers::{definition::Definition, history::Transition, list::Alert},
     engine::Status,
 };
 
 use crate::{
     Child, OtherAlerts, Sums, Which,
-    busy::Db,
-    sql::number,
-    tests::daemon::{CHILD, Daemon, RAISED, chart, directory, short_lived, written},
+    tests::daemon::{CHILD, Daemon, ON, RAISED, chart, directory, short_lived, written},
 };
 
 /// One raised alert, and what was asked of it.
 #[derive(Default)]
 struct Others {
-    pauses: std::sync::atomic::AtomicU32,
+    pauses: AtomicU32,
 }
 
 impl OtherAlerts for Others {
     fn transitions(&self, _: &Which, _: &dyn Fn() -> bool, _: &mut dyn FnMut(Transition<'_>)) {}
-    fn definition(&self, _: [u8; 16]) -> Option<definition::Definition> {
+    fn definition(&self, _: [u8; 16]) -> Option<Definition> {
         None
     }
     fn alerts(&self, _: &[u8; 16], _: &mut dyn FnMut(&Alert<'_>)) {}
@@ -136,12 +136,7 @@ fn alerts_of_a_child_go_on_when_the_clock_is_set_back() {
         .define_host(&spec, health.clock())
         .unwrap();
     child.attach(health.clock()).unwrap();
-    let on = Child {
-        is_on: true,
-        delay: 0,
-        log_retention: 86_400,
-    };
-    health.child_connected(&child, &on);
+    health.child_connected(&child, &ON);
     let chart = daemon.stage.chart(&child, &chart("test.child"));
     let ahead = std::cell::Cell::new(3600);
     let mut run = |seconds: u32, value: i64| {
@@ -156,7 +151,7 @@ fn alerts_of_a_child_go_on_when_the_clock_is_set_back() {
     run(5, 15);
     let status = || health.alerts_of_chart(&chart)[0].status;
     assert_eq!(status(), Status::Warning);
-    health.child_connected(&child, &Child { delay: 20, ..on });
+    health.child_connected(&child, &Child { delay: 20, ..ON });
     clock.realtime.fetch_sub(3_600_000_000, Ordering::Relaxed);
     ahead.set(0);
     run(15, 1);
@@ -182,18 +177,12 @@ fn alerts_of_a_child_go_on_when_the_clock_is_set_back() {
     run(80, 15);
     assert_eq!(status(), Status::Warning);
     // The clock has made no events: raised, clear, raised. This computer has an alert as well, which is raised all the time.
-    let conn = daemon.stage.database.lock().unwrap();
-    let count = |sql: &str| {
-        number(Db::patient(&conn), sql, &[])
-            .unwrap()
-            .unwrap_or_default()
-    };
     assert_eq!(
-        count("SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2"),
+        daemon.count("SELECT COUNT(*) FROM health_log_detail WHERE new_status = -2"),
         0
     );
     let changes = |status: Status| {
-        count(&format!(
+        daemon.count(&format!(
             "SELECT COUNT(*) FROM health_log_detail WHERE new_status = {}",
             status as i32
         ))
@@ -211,12 +200,7 @@ fn a_child_whose_clock_is_ahead_goes_on_when_the_clock_is_set_back() {
     let hosts = daemon.stage.hosts.clone();
     let child = hosts.define_host(&spec, health.clock()).unwrap();
     child.attach(health.clock()).unwrap();
-    let on = Child {
-        is_on: true,
-        delay: 0,
-        log_retention: 86_400,
-    };
-    health.child_connected(&child, &on);
+    health.child_connected(&child, &ON);
     let chart = daemon.stage.chart(&child, &chart("test.child"));
     let mut of_child = health.clock() + 8;
     let mut run = |seconds: u32, value: Option<i64>| {

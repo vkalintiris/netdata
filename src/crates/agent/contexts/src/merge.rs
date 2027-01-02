@@ -40,7 +40,7 @@ mod tests {
 
     // Expected values follow from the C function; the first ones are of `/api/v1/contexts` of a C daemon.
     #[test]
-    fn as_in_c() {
+    fn texts_are_merged_as_c_merges_them() {
         for (a, b, merged) in [
             ("Disk sda usage", "Disk sdb usage", "Disk sd[x] usage"),
             ("fam one", "fam two", "fam [x]"),

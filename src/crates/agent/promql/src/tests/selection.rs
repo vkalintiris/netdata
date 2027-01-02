@@ -449,11 +449,8 @@ fn stopped_before(
     selector: &str,
 ) -> Result<Vec<String>, StorageError> {
     request(fake, host, |request| {
-        let stop = std::ptr::from_ref(request.stop);
-        // SAFETY: the action runs during this request, or never.
-        fake.before(function, 1, move || {
-            unsafe { &*stop }.store(true, Ordering::Relaxed)
-        });
+        let stop = request.stop;
+        fake.before(function, 1, move || stop.store(true, Ordering::Relaxed));
         request.find(COUNTING, selector, short)
     })
 }

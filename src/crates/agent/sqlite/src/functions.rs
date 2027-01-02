@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn registered() {
+    fn the_functions_are_registered() {
         let db = Connection::open_in_memory().unwrap();
         register(&db).unwrap();
         let (blob, null, random, earlier, later): (Vec<u8>, Option<Vec<u8>>, Vec<u8>, i64, i64) = db

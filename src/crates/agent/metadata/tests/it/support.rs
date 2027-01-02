@@ -50,7 +50,6 @@ impl DimensionData for Engine {
 pub(crate) struct Daemon {
     pub(crate) store: Arc<Store>,
     pub(crate) meta: Arc<Database>,
-    pub(crate) context: Arc<Database>,
     pub(crate) dir: TempDir,
 }
 
@@ -59,9 +58,8 @@ pub(crate) fn open(dir: TempDir) -> Daemon {
     let meta = Arc::new(open_meta(&config).unwrap());
     let context = Arc::new(open_context(&config).unwrap());
     Daemon {
-        store: Arc::new(Store::new(Arc::clone(&meta), Arc::clone(&context))),
+        store: Arc::new(Store::new(Arc::clone(&meta), context)),
         meta,
-        context,
         dir,
     }
 }

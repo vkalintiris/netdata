@@ -42,21 +42,19 @@ fn a_file_that_is_no_database_is_replaced_by_the_next_start() {
     assert_eq!(one(&path, "PRAGMA user_version"), "20");
 }
 
-/// Makes a metadata database with many charts and overwrites one leaf page of their table.
+/// Makes a metadata database with many events and overwrites one leaf page of their table, which no start reads.
 fn damaged(dir: &Path) -> std::path::PathBuf {
     let path = dir.join(META);
     close(open_meta(&config(dir)).unwrap());
     script(
         &path,
-        "insert into host(host_id, hostname) values(x'01', 'h');
-         with recursive n(i) as (select 1 union all select i+1 from n where i < 3000)
-         insert into chart(chart_id, host_id, type, title)
-         select randomblob(16), x'01', 't', hex(randomblob(40)) from n;
+        "with recursive n(i) as (select 1 union all select i+1 from n where i < 3000)
+         insert into agent_event_log(version) select hex(randomblob(40)) from n;
          PRAGMA wal_checkpoint(TRUNCATE);",
     );
     let page: u64 = one(
         &path,
-        "select pageno from dbstat where name = 'chart' and pagetype = 'leaf' limit 1 offset 20",
+        "select pageno from dbstat where name = 'agent_event_log' and pagetype = 'leaf' limit 1 offset 20",
     )
     .parse()
     .unwrap();
@@ -70,15 +68,15 @@ fn damaged(dir: &Path) -> std::path::PathBuf {
 fn a_damaged_page_is_marked_by_the_statement_that_meets_it_and_recovered_at_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
     let path = damaged(dir.path());
-    let meta = open_meta(&config(dir.path()));
-    // the start itself may or may not read the damaged page
-    if let Ok(meta) = meta {
-        let conn = meta.lock().unwrap();
-        let read = conn.query("SELECT title FROM chart", [], |_| ControlFlow::Continue(()));
-        assert!(read.is_err());
-        drop(conn);
-        close(meta);
-    }
+    let meta = open_meta(&config(dir.path())).unwrap();
+    assert!(!dir.path().join(RECOVER).exists());
+    let conn = meta.lock().unwrap();
+    let read = conn.query("SELECT version FROM agent_event_log", [], |_| {
+        ControlFlow::Continue(())
+    });
+    assert!(read.is_err());
+    drop(conn);
+    close(meta);
     assert!(dir.path().join(RECOVER).exists());
 
     let meta = open_meta(&config(dir.path())).unwrap();
@@ -86,8 +84,10 @@ fn a_damaged_page_is_marked_by_the_statement_that_meets_it_and_recovered_at_the_
     assert!(!dir.path().join(RECOVER).exists());
     assert_eq!(one(&path, "PRAGMA integrity_check"), "ok");
     assert_eq!(one(&path, "PRAGMA user_version"), "20");
-    let charts: u32 = one(&path, "select count(*) from chart").parse().unwrap();
-    assert!((2000..=3000).contains(&charts), "{charts}");
+    let events: u32 = one(&path, "select count(*) from agent_event_log")
+        .parse()
+        .unwrap();
+    assert!((2000..=3000).contains(&events), "{events}");
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn the_command_line_recovers_compacts_and_analyzes() {
     assert_eq!(one(&path, "PRAGMA integrity_check"), "ok");
     assert!(!dir.path().join("netdata-meta-recover.db").exists());
 
-    script(&path, "delete from chart where rowid > 10");
+    script(&path, "delete from agent_event_log where rowid > 10");
     let before = fs::metadata(&path).unwrap().len();
     compact_meta(&config(dir.path())).unwrap();
     assert!(fs::metadata(&path).unwrap().len() < before);

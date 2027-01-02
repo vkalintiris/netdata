@@ -316,8 +316,13 @@ impl Health {
 
     /// Until none runs or waits.
     pub(crate) fn finish_messages(&self) {
+        let start = Instant::now();
         let mut queue = lock(&self.messages.0);
         while !queue.running.is_empty() || queue.count != 0 {
+            assert!(
+                start.elapsed() < nd_test::LIMIT,
+                "messages still run or wait"
+            );
             queue.look(self, self.clock.monotonic_us());
             queue.start(self);
         }

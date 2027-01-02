@@ -5,10 +5,7 @@ use crate::messages::MOST_AT_ONCE as AT_ONCE;
 use crate::tests::messages::FOR_CRITICAL;
 use netdata_health_engine::engine::Status;
 
-use crate::tests::{
-    daemon::{Daemon, RAISED, directory, hang, statuses},
-    harness::Setup,
-};
+use crate::tests::daemon::{Daemon, RAISED, directory, hang, statuses};
 
 #[test]
 fn people_are_told_once_and_once_more_after_a_restart() {
@@ -20,15 +17,7 @@ fn people_are_told_once_and_once_more_after_a_restart() {
     daemon.run(5, 15);
     let warned = ("WARNING".to_owned(), "CLEAR".to_owned());
     assert_eq!(daemon.told(), std::slice::from_ref(&warned));
-    let (clock, database) = (daemon.stage.clock.clone(), daemon.stage.database.clone());
-    drop(daemon);
-    clock.pass(3);
-    let again = || Setup {
-        clock: clock.clone(),
-        database: database.clone(),
-        ..Setup::new(directory.path())
-    };
-    let mut daemon = Daemon::new(again());
+    let mut daemon = daemon.restart(directory.path(), true);
     daemon.run(5, 15);
     assert_eq!(daemon.status(), Some(Status::Warning));
     // As in the reference, whose scenario `restart` has it too: the log is loaded with a removal of each alert, which has the

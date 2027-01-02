@@ -3,8 +3,6 @@
 
 use super::*;
 
-// ---- counters
-
 #[test]
 fn a_counter_has_the_same_values_wherever_a_cursor_starts() {
     let fake = Fake::start();

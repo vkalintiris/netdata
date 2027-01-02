@@ -3,8 +3,6 @@
 
 use super::*;
 
-// ---- the way forward
-
 #[test]
 fn a_hole_is_one_sample_at_its_first_missing_time() {
     let fake = Fake::start();

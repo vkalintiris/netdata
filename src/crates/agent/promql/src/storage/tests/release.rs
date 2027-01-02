@@ -3,8 +3,6 @@
 
 use super::*;
 
-// ---- release
-
 #[test]
 fn a_release_before_a_hole_keeps_the_page_after_it() {
     let fake = Fake::start();

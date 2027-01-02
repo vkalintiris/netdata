@@ -334,6 +334,14 @@ fn options(root: &TempDir, pause: i32) -> Options {
     }
 }
 
+/// The disk `/` of this node, and rules that are loaded.
+pub fn disk(text: &str) -> Sim {
+    let mut sim = Sim::new(text);
+    sim.chart(LOCAL, "disk.root", "/");
+    sim.load();
+    sim
+}
+
 impl Sim {
     /// With one file of rules, not yet loaded.
     pub fn new(text: &str) -> Self {
@@ -484,7 +492,7 @@ impl Sim {
         });
     }
 
-    /// `count` charts with one value, `before` seconds ago. Much faster than [`chart`](Self::chart) for thousands.
+    /// `count` charts with one value, of now. Much faster than [`chart`](Self::chart) for thousands.
     pub fn many_charts(&mut self, count: usize, value: f64) {
         let now = self.state.borrow().now;
         let mut state = self.state.borrow_mut();

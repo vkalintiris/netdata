@@ -7,9 +7,8 @@
 //! revision 5e09cda807 started on them; `expected-fresh.schema` of the files it makes in an empty directory. The
 //! expected rows come from runs of 6b3acfe8ab.
 
-use crate::support::{META, config, meta_schema, one, rows, script};
+use crate::support::{META, close, config, meta_schema, one, rows, script};
 use nd_sqlite::*;
-use std::time::Duration;
 
 const HOST: &str = "x'0a1b2c3d111122223333444455556666'";
 const HOST_TABLE: &str = "0a1b2c3d_1111_2222_3333_444455556666";
@@ -114,8 +113,7 @@ const VERSIONS: &[(u32, &str, &str)] = &[
 ];
 
 fn migrate(dir: &std::path::Path) {
-    let meta = open_meta(&config(dir)).unwrap();
-    assert!(meta.close(Duration::from_secs(1)));
+    close(open_meta(&config(dir)).unwrap());
 }
 
 #[test]

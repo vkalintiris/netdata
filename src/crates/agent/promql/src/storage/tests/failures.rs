@@ -3,8 +3,6 @@
 
 use super::*;
 
-// ---- failures
-
 const IO: ReadError = ReadError {
     cause: ReadCause::Io,
     system_errno: 5,
@@ -38,6 +36,8 @@ fn a_failed_cursor_stays_failed() {
     let error = cursor.error().expect("the cursor failed");
     assert_eq!((error.cause, error.slot), (ReadCause::Payload, 4));
     assert_eq!(cursor.next(9000, &stop), Err(CursorError::Read));
+    // also for a time that a working cursor must not be asked for
+    assert_eq!(cursor.next(-1000, &stop), Err(CursorError::Read));
     assert_eq!(cursor.release(3000, &stop), Err(CursorError::Read));
     assert_eq!(cursor.replay(1000, &stop), Err(CursorError::Read));
     assert_eq!(cursor.replay_next(9000, &stop), Err(CursorError::Read));
@@ -94,15 +94,4 @@ fn an_error_comes_at_its_sample() {
         assert_eq!(cursor.error().map(|error| error.slot), Some(24));
         assert_eq!(cursor.usage().points[0], 24);
     }
-}
-
-#[test]
-fn a_failed_cursor_repeats_its_error_whatever_it_is_asked() {
-    let fake = Fake::start();
-    forty(&fake, false);
-    let mut cursor = cursor(&fake, 99, false);
-    let stop = Stop::never();
-    fake.fail_read(Some(IO));
-    assert_eq!(cursor.next(99_000, &stop), Err(CursorError::Read));
-    assert_eq!(cursor.next(-1000, &stop), Err(CursorError::Read));
 }

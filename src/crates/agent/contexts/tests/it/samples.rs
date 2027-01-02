@@ -401,7 +401,10 @@ fn a_child_that_leaves_while_it_is_collected() {
     // Odd: the child leaves. Even: it left. A barrier would wake one of them only after the moment is over.
     let turn = AtomicU32::new(0);
     let wait_for = |wanted| {
+        let start = std::time::Instant::now();
         while turn.load(Ordering::Acquire) != wanted {
+            // the other thread may have failed
+            assert!(start.elapsed() < nd_test::LIMIT, "turn {wanted}");
             std::thread::yield_now();
         }
     };

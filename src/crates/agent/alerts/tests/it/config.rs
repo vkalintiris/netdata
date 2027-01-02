@@ -2,7 +2,7 @@
 // From tests/health-engine/test_alert_rules_config.py of the branch at 5e09cda807, played against the crate.
 //! What users do with the alerts in the dynamic configuration.
 
-use crate::sim::{BEGIN, LOCAL, Sim, usage};
+use crate::sim::{BEGIN, LOCAL, Sim, disk, usage};
 use nd_alerts::{
     OtherAlerts,
     page::{Answer, Command, ROOT},
@@ -13,13 +13,6 @@ const NEW: &str = r#"{"expr": "max(context_disk)", "warning": {"is": "above", "l
 
 fn disk_id() -> String {
     format!("{ROOT}:disk_usage")
-}
-
-fn disk(text: &str) -> Sim {
-    let mut sim = Sim::new(text);
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
-    sim
 }
 
 fn high(value: f64) -> [(&'static str, &'static str, f64); 1] {
@@ -51,7 +44,7 @@ fn listed(sim: &Sim, id: &str) -> Option<(String, bool)> {
 }
 
 #[test]
-fn what_the_page_has() {
+fn the_page_has_a_rule_with_its_form_and_its_schema() {
     let sim = disk(&usage());
     assert_eq!(listed(&sim, &disk_id()), Some(("User".into(), true)));
     let schema = sim.ask(Command::Schema, &disk_id(), "", "");
@@ -127,7 +120,7 @@ fn an_exception_for_some_labels() {
 }
 
 #[test]
-fn a_new_alert() {
+fn an_alert_that_is_added_on_the_page_runs_and_survives_a_restart() {
     let mut sim = disk(&usage());
     sim.run(1, &high(50.0));
     let name = "my alert: 50% \"full\"";
@@ -165,7 +158,7 @@ fn an_alert_that_is_switched_off() {
 }
 
 #[test]
-fn what_is_refused() {
+fn a_wrong_change_is_refused_with_its_reason() {
     let mut sim = disk(&usage());
     sim.state.borrow_mut().taken.insert("old_usage".into());
     sim.run(1, &high(10.0));
@@ -242,7 +235,7 @@ fn a_change_is_tried_before_it_is_made() {
 }
 
 #[test]
-fn while_the_daemon_ends() {
+fn a_daemon_that_ends_answers_and_decides_nothing_more() {
     let mut sim = disk(&usage());
     sim.run(15, &high(50.0));
     sim.alerts.stop();

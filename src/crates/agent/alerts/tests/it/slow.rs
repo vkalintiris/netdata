@@ -5,13 +5,18 @@ use nd_alerts::{Endpoint, OtherAlerts};
 
 use crate::sim::{LOCAL, Sim, WEB, usage};
 
-#[test]
-fn a_query_that_takes_long_runs_apart_from_the_others() {
-    let mut sim = Sim::new(&usage());
-    // every query takes too long
+/// A simulation in which every query takes too long.
+fn all_slow(rules: &str) -> Sim {
+    let mut sim = Sim::new(rules);
     sim.run_slow_apart();
     sim.chart(LOCAL, "disk.root", "/");
     sim.load();
+    sim
+}
+
+#[test]
+fn a_query_that_takes_long_runs_apart_from_the_others() {
+    let mut sim = all_slow(&usage());
     let values = [(LOCAL, "disk.root", 95.0)];
     sim.run(10, &values);
     let error = |sim: &Sim| {
@@ -37,23 +42,10 @@ fn a_query_that_takes_long_runs_apart_from_the_others() {
 
 #[test]
 fn a_rule_that_runs_seldom_waits_for_a_query_that_takes_long() {
-    let mut sim = Sim::new(&usage().replace("interval: 10s", "interval: 10m"));
-    // every query takes too long
-    sim.run_slow_apart();
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
+    let mut sim = all_slow(&usage().replace("interval: 10s", "interval: 10m"));
     sim.run(601, &[(LOCAL, "disk.root", 95.0)]);
     // at its first run, without the other threads
     assert_eq!(sim.statuses(), ["CRITICAL"]);
-}
-
-/// A simulation in which every query takes too long, loaded, and run until its queries are apart.
-fn all_slow(rules: &str) -> Sim {
-    let mut sim = Sim::new(rules);
-    sim.run_slow_apart();
-    sim.chart(LOCAL, "disk.root", "/");
-    sim.load();
-    sim
 }
 
 /// The fault: each run judged the last answer again, so one value that was too high for a moment satisfied `for`.
