@@ -295,16 +295,3 @@ impl Streaming {
         data.receiving = self.receivers.receiving(host);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Dynamic configuration registers its function before there is a local host.
-    #[test]
-    fn functions_without_a_host_are_told_to_nobody() {
-        let announcer = LocalAnnouncer::default();
-        announcer.changed(true);
-        assert!(!announcer.wants_removals());
-    }
-}

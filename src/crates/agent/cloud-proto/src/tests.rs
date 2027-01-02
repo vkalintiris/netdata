@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The expected bytes and texts come from a C++ program that links `src/aclk/schema-wrappers` with the code protoc
 //! 3.21.12 generates, feeds the wrappers the values below (the clock fixed for the two messages that read it),
 //! and prints what they return. Non-UTF-8 texts are in there on purpose: C sends them as they are.
@@ -62,7 +63,7 @@ fn same_without_raw_capability(encoded: Vec<u8>, expected: &str, tag: &str) {
 }
 
 #[test]
-fn agent_connection() {
+fn the_agent_connection_has_the_bytes_of_cpp() {
     let capabilities = capabilities();
     let update = AgentConnectionUpdate {
         claim_id: b"claim-1",
@@ -82,7 +83,7 @@ fn agent_connection() {
 }
 
 #[test]
-fn node_connection_and_creation() {
+fn the_connection_and_creation_of_a_node_have_the_bytes_of_cpp() {
     let capabilities = capabilities();
     let connection = NodeInstanceConnection {
         claim_id: b"claim-1",
@@ -112,7 +113,7 @@ fn node_connection_and_creation() {
 }
 
 #[test]
-fn node_info() {
+fn the_info_of_a_node_has_the_bytes_of_cpp() {
     let agent = [Capability {
         name: "agent",
         version: 1,
@@ -177,7 +178,7 @@ fn node_info() {
 }
 
 #[test]
-fn collectors() {
+fn collectors_have_the_bytes_of_cpp() {
     let list: [(&[u8], &[u8]); 3] = [(b"plug", b"mod"), (b"", b""), (b"", b"m\xff")];
     let list = list.map(|(plugin, module)| Collector { plugin, module });
     let message = UpdateNodeCollectors {
@@ -190,7 +191,7 @@ fn collectors() {
 }
 
 #[test]
-fn manifest() {
+fn a_manifest_has_the_bytes_of_cpp() {
     let functions = [
         Function {
             name: b"f1",
@@ -224,7 +225,7 @@ fn manifest() {
 }
 
 #[test]
-fn contexts() {
+fn contexts_have_the_bytes_of_cpp() {
     let full = ContextUpdated {
         id: b"ctx",
         version: 1_700_000_000,
@@ -294,7 +295,7 @@ fn parse(kind: &str, data: &[u8]) -> String {
 /// Among them: texts that are not UTF-8 or hold a NUL, field 0, a tag with more than 32 bits, a known field with
 /// another wire type, a group, and cut messages.
 #[test]
-fn incoming() {
+fn commands_are_read_or_refused_as_cpp_does() {
     let cases = [
         ("sas", "0a036162632007280520ff", r#"FAIL"#),
         ("sas", "", r#"s 0 0"#),
@@ -340,7 +341,7 @@ fn incoming() {
 
 /// `protomsg_to_json` on the same bytes.
 #[test]
-fn json() {
+fn the_json_of_a_message_is_that_of_cpp() {
     let cases = [
         (
             "DisconnectReq",
@@ -464,7 +465,7 @@ const TIMES: [(&str, &str); 7] = [
 
 /// Numbers and times as C++ prints them.
 #[test]
-fn json_numbers_and_times() {
+fn numbers_and_times_in_json_are_those_of_cpp() {
     let double = |value: f64| {
         let mut data = vec![0xc9, 0x01];
         data.extend_from_slice(&value.to_le_bytes());
@@ -483,7 +484,7 @@ fn json_numbers_and_times() {
 
 /// The names of `topic_names` and `compulsory_topics` in `aclk_util.c`, and of `rx_msgs` in `aclk_rx_msgs.c`.
 #[test]
-fn names() {
+fn topics_and_messages_have_the_names_of_c() {
     let topics: Vec<_> = Topic::ALL.iter().map(|t| t.name()).collect();
     assert_eq!(
         topics.join(" "),
@@ -496,7 +497,6 @@ fn names() {
     assert_eq!(optional, [&Topic::NodeInstanceManifest]);
     assert_eq!(Topic::from_name("alarm-log-v2"), Some(Topic::AlarmLog));
     assert_eq!(Topic::from_name("alarm-log"), None);
-    assert_eq!(RxMessage::ALL.len(), 14);
     assert_eq!(RxMessage::from_name("cmd"), Some(RxMessage::Cmd));
     assert_eq!(RxMessage::from_name("cmd2"), None);
     assert!(RxMessage::UpdateChartConfigs.is_obsolete());

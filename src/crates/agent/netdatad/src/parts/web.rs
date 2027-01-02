@@ -217,8 +217,13 @@ pub struct Bound {
 impl Bound {
     pub fn open(config: nd_http::Config, limits: Limits) -> Result<Self, ServerError> {
         let front = Arc::new(Front::default());
+        let server = Server::bind(config, front.clone())?.with_limits(limits);
+        // with the port 0 nobody else knows where it listens
+        for address in server.listeners().iter().filter_map(|l| l.address) {
+            tracing::info!("The web server listens on {address}");
+        }
         Ok(Self {
-            server: Some(Server::bind(config, front.clone())?.with_limits(limits)),
+            server: Some(server),
             front,
         })
     }

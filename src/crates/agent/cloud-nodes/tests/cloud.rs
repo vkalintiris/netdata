@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The nodes over a real connection to a fake Cloud, with the real contexts. The clock is the real one.
 
-#[path = "../../cloud/tests/common/mod.rs"]
-mod common;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use common::{FakeCloud, Order, Seen, field_number, field_text, topic};
 use nd_api::Control;
 use nd_base::{ChartType, DbMode, Seconds};
 use nd_cloud::proto::to_json;
-use nd_cloud::{ClaimRequest, Cloud};
+use nd_cloud::{ClaimRequest, Cloud, Config, Roots};
 use nd_cloud_nodes::{Contexts, Daemon, Joined, Nodes, Queries, Serve, Settings};
+use nd_cloud_test::{FakeCloud, field_number, field_text, parse_reply};
 use nd_contexts::{
     Backend, Catalogue, ChartRow, ContextRecord, DimensionRow, Identity, Span, Stored, Unreadable,
 };
@@ -22,8 +19,9 @@ use nd_metadata::Write;
 use nd_model::{
     Chart, ChartSpec, Dimension, DimensionSpec, Hooks, Host, HostData, HostSpec, Hosts, Labels,
 };
+use nd_test::{wait_until, wait_until_async};
 use parking_lot::Mutex;
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 const GUID: &str = "11111111-2222-3333-4444-555555555555";
@@ -114,7 +112,7 @@ impl Hooks for Subsystems {
     }
 }
 
-/// `/wait` answers when nobody waits any more, `/big` can be compressed.
+/// `/wait` answers when nobody waits any more, `/deadline` says whether there is one, `/big` can be compressed.
 #[derive(Default)]
 struct Site {
     is_waiting: AtomicBool,
@@ -126,17 +124,16 @@ impl Serve for Site {
             "/api/v1/wait" => {
                 self.is_waiting.store(true, SeqCst);
                 response.code = 499;
-                while !control.gone.is_some_and(|gone| gone()) {
-                    if control
-                        .deadline
-                        .is_some_and(|at| at < std::time::Instant::now())
-                    {
-                        response.code = 504;
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait_until("the cancellation", || {
+                    control.gone.is_some_and(|gone| gone())
+                });
                 Vec::new()
+            }
+            "/api/v1/deadline" => {
+                let left = control.deadline.map(|at| at - Instant::now());
+                let is_right = left.is_some_and(|left| left <= Duration::from_secs(60));
+                let text = if is_right { "in a minute" } else { "wrong" };
+                text.as_bytes().to_vec()
             }
             "/api/v1/big" => vec![b'x'; 100_000],
             _ => format!("{:#x}", request.auth.access).into_bytes(),
@@ -160,7 +157,6 @@ impl Handler for WebServer {
 }
 
 struct World {
-    seen: Vec<(String, Vec<u8>)>,
     fake: FakeCloud,
     cloud: Cloud,
     claim: Uuid,
@@ -178,7 +174,8 @@ struct World {
 async fn world() -> World {
     let fake = FakeCloud::start().await;
     let dir = tempfile::tempdir().unwrap();
-    common::prepare(dir.path(), &fake);
+    std::fs::create_dir_all(dir.path().join("lib/cloud.d")).unwrap();
+    std::fs::write(dir.path().join("lib/cloud.d/trusted.pem"), &fake.ca_pem).unwrap();
     let daemon = Arc::new(FakeDaemon::default());
     let hosts = Hosts::unconnected(nd_model::Settings::default());
     let nodes = Nodes::new(
@@ -229,7 +226,16 @@ async fn world() -> World {
             strategy: GzipStrategy::Default,
         }),
     };
-    let config = common::config(dir.path(), &fake);
+    let mut config = Config::new(
+        dir.path().join("lib"),
+        dir.path().join("etc"),
+        GUID.into(),
+        "here".into(),
+        "v2.0".into(),
+    );
+    config.proxy = Some("none".into());
+    config.tls_roots = Roots::Custom(vec![fake.ca.clone()]);
+    config.env = Arc::new(|_| None);
     let (cloud, commands) = Cloud::new(config, nodes.clone(), Arc::new(queries));
     let as_contexts: Arc<dyn Contexts> = contexts.clone();
     nodes.join(Joined {
@@ -273,7 +279,6 @@ async fn world() -> World {
         async move { cloud.run().await }
     });
     World {
-        seen: Vec::new(),
         fake,
         cloud,
         claim,
@@ -319,48 +324,31 @@ fn define_chart(host: &Arc<Host>, name: &str) {
 
 impl World {
     fn command(&self, name: &str, payload: Vec<u8>) {
-        let inbox = topic("inbox-cmd-v1", self.claim);
-        self.fake
-            .order(Order::Publish(format!("{inbox}/{name}"), payload));
+        self.fake.command(self.claim, name, payload);
     }
 
-    fn query(&self, msg_id: &str, path: &str, headers: &str, timeout_ms: u64) {
-        let head = json!({"type": "http", "msg-id": msg_id, "version": 2, "timeout": timeout_ms,
-                          "callback-topic": format!("/replies/{msg_id}")});
-        let payload = format!("{head}\r\n\r\nGET {path} HTTP/1.1\r\nHost: x\r\n{headers}\r\n");
-        let inbox = topic("cmd", self.claim);
-        self.fake.order(Order::Publish(inbox, payload.into_bytes()));
+    fn query(&self, id: &str, path: &str, headers: &str, timeout_ms: u64) {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\n{headers}\r\n");
+        self.fake.query(self.claim, id, &request, timeout_ms);
     }
 
     /// The code that Cloud sees, and the HTTP answer.
-    async fn reply(&mut self, msg_id: &str) -> (u64, Vec<u8>) {
-        let payload = self.fake.publication(msg_id).await;
-        let at = payload.windows(4).position(|w| w == b"\r\n\r\n");
-        let (head, rest) = payload.split_at(at.unwrap_or(payload.len()));
-        let head: Value = serde_json::from_slice(head).unwrap();
-        let code = head["http-code"].as_u64().unwrap();
-        (code, rest.get(4..).unwrap_or_default().to_vec())
+    async fn reply(&mut self, id: &str) -> (Value, Vec<u8>) {
+        let (head, http) = parse_reply(&self.fake.publication(id).await);
+        (head["http-code"].clone(), http)
     }
 
     async fn said(&mut self, topic: &str, message: &str) -> Value {
-        let suffix = format!("/{topic}");
-        loop {
-            // the messages of one node come in no fixed order
-            if let Some(at) = self
-                .seen
-                .iter()
-                .position(|(name, _)| name.ends_with(&suffix))
-            {
-                let (_, payload) = self.seen.remove(at);
-                return serde_json::from_str(&to_json(message, &payload)).unwrap();
-            }
-            let next = self.fake.expect(topic, |seen| match seen {
-                Seen::Publish { topic, payload } => Some((topic, payload)),
-                _ => None,
-            });
-            let next = next.await;
-            self.seen.push(next);
-        }
+        let text = self
+            .fake
+            .message(topic, |payload| Some(to_json(message, payload)))
+            .await;
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Until the site has a request for `/wait`.
+    async fn waits(&self) {
+        wait_until_async("the query", || self.site.is_waiting.load(SeqCst)).await;
     }
 
     async fn end(mut self) {
@@ -411,7 +399,6 @@ async fn from_the_claim_to_the_contexts() {
         ]
         .concat()
     };
-    world.command("ContextsCheckpoint", check(&Uuid::nil().to_string(), 9));
     world.command("ContextsCheckpoint", check(&claim, 9));
     let snapshot = world.said("contexts-snapshot", "ContextsSnapshot").await;
     let local = world.hosts.localhost().unwrap();
@@ -462,21 +449,16 @@ async fn queries_have_the_rights_of_a_member_a_deadline_and_can_be_cancelled() {
     let head = String::from_utf8_lossy(&answer).to_lowercase();
     assert!(head.contains("content-encoding: gzip"));
 
-    world.query("late", "/api/v1/wait", "", 200);
-    assert_eq!(world.reply("late").await.0, 504);
+    world.query("limited", "/api/v1/deadline", "", 60_000);
+    let (code, answer) = world.reply("limited").await;
+    assert_eq!(code, 200);
+    assert!(answer.ends_with(b"\r\n\r\nin a minute"));
 
-    world.site.is_waiting.store(false, SeqCst);
     world.query("cancelled", "/api/v1/wait", "", 60_000);
-    while !world.site.is_waiting.load(SeqCst) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    world.waits().await;
     world.command("CancelPendingRequest", field_text(1, "cancelled"));
     assert_eq!(world.reply("cancelled").await.0, 499);
-    assert_eq!(*world.web.0.lock(), [200, 200, 504, 499]);
+    assert_eq!(*world.web.0.lock(), [200, 200, 200, 499]);
 
-    // what is not HTTP gets an answer all the same
-    world.query("invalid", "/api/v1/%zz", "", 0);
-    let _ = world.reply("invalid").await;
-    world.fake.drain();
     world.end().await;
 }

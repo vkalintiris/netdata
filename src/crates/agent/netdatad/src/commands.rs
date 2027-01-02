@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn clients_get_answers() {
+    async fn each_client_gets_its_own_answer() {
         let dir = tempfile::tempdir().unwrap();
         let path = nd_cli::channel(None, dir.path());
         let commands = Arc::new(Commands::default());

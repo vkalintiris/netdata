@@ -221,7 +221,7 @@ fn the_send_buffer_grows_to_its_maximum_and_no_further() {
 }
 
 #[test]
-fn acknowledgements() {
+fn an_acknowledgement_is_for_a_written_packet_and_counts_once() {
     let (mut session, now) = connected();
     let id = session
         .publish("t", Bytes::from_static(b"abc"), now)
@@ -299,7 +299,7 @@ fn the_puback_wait_starts_when_the_packet_is_written() {
 }
 
 #[test]
-fn keepalive() {
+fn a_ping_is_due_before_the_keepalive_ends_and_expires_without_an_answer() {
     let (mut session, now) = connected();
     let due = now + secs(45);
     assert_eq!(
@@ -387,7 +387,7 @@ fn after_a_server_disconnect_nothing_moves() {
 }
 
 #[test]
-fn queue_statistics() {
+fn the_statistics_tell_what_waits_and_how_long() {
     let (mut session, now) = connected();
     session.publish("t", Bytes::from(vec![0; 50]), now).unwrap();
     session.next_piece();

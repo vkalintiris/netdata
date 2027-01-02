@@ -137,10 +137,10 @@ in the order of the reads. So read an option once, at one place, at each start, 
    `netdatad/src/settings/db.rs` -> `settings` in `parts/model.rs` -> `nd_model::Settings`; what is
    needed for each sample is copied to `Shared` in `model/src/points.rs`. Tests use `Settings::default()` and
    name only what they are about.
-4. Tests: one in the engine for the effect. `netdatad/tests/netdata_conf.rs` compares what the daemon reads of the main
+4. Tests: one in the engine for the effect. `netdatad/tests/it/netdata_conf_of_c.rs` compares what the daemon reads of the main
    sections with the file of C, and shows a new option there as `only ours`: make an exception for it. The test
    `netdata_conf_is_as_stored` keeps the whole file of the daemon. Store it again and read the difference:
-   `NETDATA_STORE_CONF=1 cargo test -p netdatad --test daemon netdata_conf_is_as_stored`. There is a second file for
+   `NETDATA_STORE_CONF=1 cargo test -p netdatad --test it netdata_conf_is_as_stored`. There is a second file for
    FreeBSD.
 5. Describe it in the user documentation, `src/daemon/config/README.md` or the page of the feature.
 
@@ -249,7 +249,7 @@ and `src/health/REFERENCE.md`.
 ```sh
 cd src/crates
 cargo test -p nd-ingest                     # one crate
-cargo test -p netdatad --test daemon        # starts the daemon, each time with directories of its own
+cargo test -p netdatad --test it            # starts the daemon, each time with directories of its own
 cargo clippy -p nd-ingest --all-targets
 cargo fmt --check
 ```

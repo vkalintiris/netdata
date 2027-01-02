@@ -137,7 +137,7 @@ fn text_and_pong_are_skipped() {
 }
 
 #[test]
-fn close() {
+fn a_close_ends_it_with_the_code_and_the_reason() {
     let closed = |code, reason: &str| {
         Err(WsError::Closed {
             code,
@@ -189,7 +189,7 @@ fn the_inbound_limit() {
 
 // the example of RFC 6455 1.3, which is what C computes
 #[test]
-fn accept() {
+fn the_accept_value_of_the_rfc() {
     assert_eq!(
         accept_value("dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
@@ -217,7 +217,7 @@ fn reply(text: &str, step: usize) -> (Result<bool, WsError>, BytesMut) {
 }
 
 #[test]
-fn handshake_replies() {
+fn only_a_whole_upgrade_with_our_key_is_accepted() {
     let good = "HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\nSec-WebSocket-Accept:  @ \r\n\r\n";
     for step in [1, 5, 200] {
         assert_eq!(reply(good, step).0, Ok(true));

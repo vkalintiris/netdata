@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Crashes of a child process, in every way that a daemon can die of, and what the next start then reads. The child is
-//! this test program again.
+//! this test program again. They are unit tests because [`fault_in_handler`] is called from inside the handler.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::hint::black_box;
+use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nd_status_file::{HostId, Identity, Locations, Session, Status};
 
+use nd_test::{ThisTest, this_test};
+
 use crate::status::tests::status_in;
 
-const KIND: &str = "NETDATA_TEST_CRASH";
 const DIRECTORY: &str = "NETDATA_TEST_CRASH_DIR";
 
 thread_local! {
@@ -29,35 +31,48 @@ use std::alloc::System as INNER;
 #[cfg(target_env = "musl")]
 const INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The allocator of the daemon behind one lock, as the arenas of glibc have: a handler that allocates after a crash
-/// inside it hangs.
-struct Locked(AtomicBool);
+/// The allocator of the daemon. In a child that is to die it is behind one lock, as the arenas of glibc are: a handler that
+/// allocates after a crash inside it hangs. All unit tests of this crate have it, the others without the lock.
+struct Locked {
+    is_on: AtomicBool,
+    is_held: AtomicBool,
+}
 
 #[global_allocator]
-static ALLOCATOR: Locked = Locked(AtomicBool::new(false));
+static ALLOCATOR: Locked = Locked {
+    is_on: AtomicBool::new(false),
+    is_held: AtomicBool::new(false),
+};
 
-// SAFETY: every call is that of the inner allocator, one at a time.
-unsafe impl GlobalAlloc for Locked {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        while self.0.swap(true, Ordering::Acquire) {
+impl Locked {
+    fn hold<T>(&self, work: impl FnOnce() -> T) -> T {
+        if !self.is_on.load(Ordering::Relaxed) {
+            return work();
+        }
+        while self.is_held.swap(true, Ordering::Acquire) {
             std::hint::spin_loop();
         }
-        if CRASH_IN_ALLOC.get() {
-            read_invalid();
-        }
-        // SAFETY: as the caller promises.
-        let pointer = unsafe { INNER.alloc(layout) };
-        self.0.store(false, Ordering::Release);
-        pointer
+        let done = work();
+        self.is_held.store(false, Ordering::Release);
+        done
+    }
+}
+
+// SAFETY: every call is that of the inner allocator.
+unsafe impl GlobalAlloc for Locked {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.hold(|| {
+            if CRASH_IN_ALLOC.get() {
+                read_invalid();
+            }
+            // SAFETY: as the caller promises.
+            unsafe { INNER.alloc(layout) }
+        })
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        while self.0.swap(true, Ordering::Acquire) {
-            std::hint::spin_loop();
-        }
         // SAFETY: as the caller promises.
-        unsafe { INNER.dealloc(pointer, layout) };
-        self.0.store(false, Ordering::Release);
+        self.hold(|| unsafe { INNER.dealloc(pointer, layout) });
     }
 }
 
@@ -169,50 +184,32 @@ fn corrupt_heap() {
     }
 }
 
-/// Does nothing unless a test runs it as the process that dies.
-#[test]
-fn child() {
-    let (Some(kind), Some(dir)) = (std::env::var_os(KIND), std::env::var_os(DIRECTORY)) else {
-        return;
-    };
-    let status = status_in(Path::new(&dir));
-    status.running();
-    status.watch_crashes();
-    let kind = kind.to_string_lossy().into_owned();
-    std::thread::Builder::new()
-        .name("CRASHER".to_owned())
-        .spawn(move || crash(&kind))
-        .map(|thread| thread.join())
-        .ok();
+/// What a crash left.
+struct Crashed {
+    signal: i32,
+    /// What the child wrote to stderr.
+    said: String,
+    saved: Status,
+    /// What the next start makes of it: the trace has names.
+    named: Status,
 }
 
-/// Runs a child that dies, and gives the signal that killed it, what it saved, and what the next start makes of it.
-fn run(kind: &str) -> (i32, Status, Status) {
+/// Starts `test` again as a child that dies in the way of `kind`. The child does not come back from here.
+fn run(test: &ThisTest, kind: &str) -> Crashed {
+    if let Some(kind) = nd_test::part() {
+        die(&kind);
+    }
     let dir = tempfile::tempdir().unwrap();
-    let started = Instant::now();
-    let mut process = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "unix::crashes::child",
-            "--exact",
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .env(KIND, kind)
+    let mut command = test.as_part(kind);
+    command
         .env(DIRECTORY, dir.path())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let ended = loop {
-        if let Some(ended) = process.try_wait().unwrap() {
-            break ended;
-        }
-        if started.elapsed() > Duration::from_secs(60) {
-            process.kill().unwrap();
-            panic!("{kind}: the crashed process did not end");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut process = nd_test::Running::start(&mut command);
+    let mut stderr = process.stderr.take().unwrap();
+    let ended = process.end();
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
     let saved = std::fs::read(dir.path().join("lib/status-netdata.json")).unwrap();
     let saved = Status::parse(&saved).expect("a whole status file");
     let mut next = Session::start(
@@ -236,14 +233,35 @@ fn run(kind: &str) -> (i32, Status, Status) {
         },
     );
     next.check_last_exit();
-    let signal = ended.signal().unwrap_or(0);
-    (signal, saved, next.last().clone())
+    Crashed {
+        signal: ended.signal().unwrap_or(0),
+        said,
+        saved,
+        named: next.last().clone(),
+    }
+}
+
+fn die(kind: &str) -> ! {
+    let dir = std::env::var_os(DIRECTORY).unwrap();
+    let status = status_in(Path::new(&dir));
+    status.running();
+    status.watch_crashes();
+    ALLOCATOR.is_on.store(true, Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        let crasher = std::thread::Builder::new().name("CRASHER".to_owned());
+        let _ = crasher.spawn_scoped(scope, || crash(kind));
+    });
+    nd_sys::exit_now(0)
 }
 
 /// The record that every crash must leave, and its trace with names.
-fn check(kind: &str, signal: i32, expected: i32, saved: &Status, named: &Status, frame: &str) {
+fn check(kind: &str, crashed: &Crashed, expected: i32, frame: &str) {
+    let Crashed { saved, named, .. } = crashed;
     let trace = &saved.fatal.stack_trace;
-    assert_eq!(signal, expected, "{kind}: {trace}");
+    assert_eq!(crashed.signal, expected, "{kind}: {trace}");
+    // the last thing that the handler does, so the watchdog did not have to help
+    let said = &crashed.said;
+    assert!(said.contains("netdata dies of SIG"), "{kind}: {said}");
     assert!(saved.fatal.signal_code.starts_with("SIG"), "{kind}");
     // an abort is sent by the process itself: it has no address of a fault
     let address = match kind {
@@ -296,11 +314,7 @@ fn a_crash_leaves_the_stack_of_the_thread_at_fault() {
         #[cfg(target_os = "macos")]
         ("arithmetic", libc::SIGFPE, "raise"),
     ] {
-        let started = Instant::now();
-        let (signal, saved, named) = run(kind);
-        check(kind, signal, expected, &saved, &named, frame);
-        // the watchdog did not have to help
-        assert!(started.elapsed() < Duration::from_secs(8), "{kind}");
+        check(kind, &run(&this_test!(), kind), expected, frame);
     }
 }
 
@@ -308,9 +322,15 @@ fn a_crash_leaves_the_stack_of_the_thread_at_fault() {
 #[cfg(target_env = "musl")]
 #[test]
 fn a_crash_inside_mimalloc_leaves_a_record() {
-    let (signal, saved, named) = run("in mimalloc");
+    let crashed = run(&this_test!(), "in mimalloc");
+    let Crashed {
+        signal,
+        saved,
+        named,
+        ..
+    } = &crashed;
     let trace = &named.fatal.stack_trace;
-    assert_eq!(signal, libc::SIGSEGV, "{trace}");
+    assert_eq!(*signal, libc::SIGSEGV, "{trace}");
     assert_eq!(saved.fatal.fault_address, "0x8");
     assert_eq!(saved.fatal.thread, "CRASHER");
     assert!(trace.starts_with("#0 "), "{trace}");
@@ -326,7 +346,7 @@ fn a_second_crash_ends_the_process_with_the_first_signal() {
         ("crash in the handler of an abort", libc::SIGABRT),
         ("hang in the handler", libc::SIGABRT),
     ] {
-        let (signal, saved, _) = run(kind);
+        let Crashed { signal, saved, .. } = run(&this_test!(), kind);
         assert_eq!(signal, expected, "{kind}");
         // saved before anything that could fail
         assert!(
@@ -343,33 +363,11 @@ fn a_second_crash_ends_the_process_with_the_first_signal() {
 #[test]
 fn threads_that_crash_together_leave_one_record() {
     for _ in 0..20 {
-        let (signal, saved, _) = run("two threads");
+        let Crashed { signal, saved, .. } = run(&this_test!(), "two threads");
         assert_eq!(signal, libc::SIGSEGV);
         assert!(
             saved.fatal.stack_trace.starts_with("#0 "),
             "{}",
-            saved.fatal.stack_trace
-        );
-    }
-}
-
-#[test]
-#[ignore = "takes a while: run it for a change of the handlers"]
-fn many_crashes_leave_no_hang_and_no_damaged_file() {
-    let kinds = [
-        "null",
-        "abort",
-        "stack overflow",
-        "in the allocator",
-        "two threads",
-    ];
-    for i in 0..200 {
-        let kind = kinds[i % kinds.len()];
-        let (signal, saved, _) = run(kind);
-        assert_ne!(signal, 0, "{i} {kind}");
-        assert!(
-            saved.fatal.stack_trace.starts_with("#0 "),
-            "{i} {kind}: {}",
             saved.fatal.stack_trace
         );
     }

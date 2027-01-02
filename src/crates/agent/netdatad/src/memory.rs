@@ -113,19 +113,22 @@ mod tests {
     #[test]
     #[cfg(target_env = "gnu")]
     fn free_pieces_between_used_ones_go_back() {
-        // each below the limit from which glibc maps a buffer
-        let mut kept: Vec<Vec<u8>> = (0..4096).map(|_| vec![1; 64 << 10]).collect();
-        let before = unused().unwrap();
-        let mut number = 0;
-        kept.retain(|_| {
-            number += 1;
-            number % 16 == 0
+        // the other tests use memory too
+        nd_test::alone!(|| {
+            // each below the limit from which glibc maps a buffer
+            let mut kept: Vec<Vec<u8>> = (0..4096).map(|_| vec![1; 64 << 10]).collect();
+            let before = unused().unwrap();
+            let mut number = 0;
+            kept.retain(|_| {
+                number += 1;
+                number % 16 == 0
+            });
+            let freed = unused().unwrap();
+            assert!(freed > before + 128 * MB, "{before} {freed}");
+            nd_sys::trim_malloc();
+            let left = unused().unwrap();
+            assert!(left < before + 32 * MB, "{before} {freed} {left}");
+            drop(kept);
         });
-        let freed = unused().unwrap();
-        assert!(freed > before + 128 * MB, "{before} {freed}");
-        nd_sys::trim_malloc();
-        let left = unused().unwrap();
-        assert!(left < before + 32 * MB, "{before} {freed} {left}");
-        drop(kept);
     }
 }

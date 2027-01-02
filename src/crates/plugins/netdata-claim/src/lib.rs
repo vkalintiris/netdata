@@ -64,6 +64,3 @@ pub fn claim(
         Err(_) => Exit::WriteFailed,
     }
 }
-
-#[cfg(test)]
-mod tests;

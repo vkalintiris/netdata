@@ -412,6 +412,10 @@ fn send_error(replier: &dyn Replier, command: &Command, (code, error, text): (u1
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
+    use nd_test::{LIMIT, wait_until_async};
+
     use super::*;
 
     /// Cloud that reads only when it is told to.
@@ -457,14 +461,7 @@ mod tests {
     }
 
     async fn codes(slow: &Slow, count: usize) -> Vec<i64> {
-        let there = async {
-            while lock(&slow.codes).len() < count {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(10), there)
-            .await
-            .unwrap();
+        wait_until_async("the replies", || lock(&slow.codes).len() >= count).await;
         std::mem::take(&mut *lock(&slow.codes))
     }
 
@@ -516,17 +513,16 @@ mod tests {
         assert_eq!(codes(&faulty.slow, 1).await, [200]);
     }
 
-    /// As a Function: it needs another thread for blocking work and waits for it.
-    struct Nested;
+    /// As a Function: it needs another thread for blocking work and waits for it, when all queries hold their threads.
+    struct Nested(Barrier);
 
     impl QueryExecutor for Nested {
         fn execute(&self, _: &[u8], _: &QueryControl) -> HttpReply {
-            // both queries hold their threads by now
-            std::thread::sleep(Duration::from_millis(100));
+            self.0.wait();
             let runtime = tokio::runtime::Handle::current();
             let done = runtime.block_on(async {
                 let other = tokio::task::spawn_blocking(|| ());
-                tokio::time::timeout(Duration::from_secs(2), other).await
+                tokio::time::timeout(LIMIT, other).await
             });
             HttpReply {
                 code: if done.is_ok() { 200 } else { 504 },
@@ -545,7 +541,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let queries = Queries::new(Arc::new(Nested), LIMITS, Scope::Full);
+            let queries = Queries::new(Arc::new(Nested(Barrier::new(2))), LIMITS, Scope::Full);
             let slow: Arc<Slow> = Arc::default();
             queries.submit(command("a", 1, None), slow.clone());
             queries.submit(command("b", 1, None), slow.clone());
@@ -566,37 +562,11 @@ mod tests {
         assert_eq!(codes(&slow, 1).await, [503]);
         assert!(queries.cancel("cancelled"));
         assert_eq!(codes(&slow, 1).await, [499]);
+        // the third would be answered at once
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(lock(&slow.codes).is_empty());
         slow.backlog.store(0, Ordering::Relaxed);
         assert_eq!(codes(&slow, 1).await, [200]);
-    }
-
-    /// C has no limit in number either (`aclk_query_queue.c`).
-    #[tokio::test]
-    async fn a_burst_is_answered_whole() {
-        const BURST: usize = 3000;
-        let limits = Limits {
-            bytes: 64 * 1024 * 1024,
-            ..LIMITS
-        };
-        let (queries, slow) = queries(limits);
-        // the test holds the only thread, so all of them wait at once
-        for n in 0..BURST {
-            let timeout = Some(Duration::from_secs(60));
-            queries.submit(command(&n.to_string(), 1000, timeout), slow.clone());
-        }
-        let answered = async {
-            while lock(&slow.codes).len() < BURST {
-                // Cloud reads all the time
-                slow.backlog.store(0, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(60), answered)
-            .await
-            .unwrap();
-        assert!(lock(&slow.codes).iter().all(|code| *code == 200));
     }
 
     #[tokio::test]

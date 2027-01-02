@@ -1,0 +1,25 @@
+[package]
+name = "nd-cloud-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "A pretended Netdata Cloud, for the tests of what connects to it"
+
+[lints]
+workspace = true
+
+# Of our crates only `nd-test`: the unit tests of every crate can use this one, and nothing here shares a fault with what
+# it tests.
+[dependencies]
+# encrypts the challenge, as Cloud does
+aws-lc-rs = "1"
+base64 = { workspace = true }
+nd-test = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std", "tls12"] }
+serde_json = { workspace = true }
+sha1 = "0.10"
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }

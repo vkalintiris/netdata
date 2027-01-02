@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! `src/generated` is checked in, so that building needs neither protoc nor the submodule. This test writes it
 //! again from `src/aclk/aclk-schemas/proto` and compares. It needs protoc, so it runs only when asked for:
 //! `cargo test -p nd-cloud-proto --test generated -- --ignored`, with `UPDATE_GENERATED=1` to rewrite the files.

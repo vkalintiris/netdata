@@ -3360,21 +3360,20 @@ dependencies = [
  "base64 0.22.1",
  "nd-base",
  "nd-cloud-proto",
+ "nd-cloud-test",
  "nd-files",
  "nd-log",
  "nd-mqtt",
  "nd-sys",
+ "nd-test",
  "nd-text",
  "nd-tls",
- "rcgen",
  "reqwest",
  "rustls",
  "serde_json",
- "sha1 0.10.7",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
- "tokio-rustls",
  "tracing",
  "uuid",
  "zeroize",
@@ -3384,11 +3383,10 @@ dependencies = [
 name = "nd-cloud-nodes"
 version = "0.1.3"
 dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
  "nd-api",
  "nd-base",
  "nd-cloud",
+ "nd-cloud-test",
  "nd-contexts",
  "nd-functions",
  "nd-health",
@@ -3396,15 +3394,12 @@ dependencies = [
  "nd-metadata",
  "nd-model",
  "nd-storage",
+ "nd-test",
  "netdata-health-engine",
  "parking_lot",
- "rcgen",
- "rustls",
  "serde_json",
- "sha1 0.10.7",
  "tempfile",
  "tokio",
- "tokio-rustls",
  "tracing",
  "uuid",
 ]
@@ -3417,6 +3412,22 @@ dependencies = [
  "prost",
  "prost-build",
  "prost-types",
+]
+
+[[package]]
+name = "nd-cloud-test"
+version = "0.1.3"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "nd-test",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sha1 0.10.7",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
 ]
 
 [[package]]
@@ -3818,8 +3829,9 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "getrandom 0.3.4",
+ "nd-cloud-test",
+ "nd-test",
  "nd-tls",
- "rcgen",
  "rustls",
  "sha1 0.10.7",
  "thiserror 2.0.20",
@@ -4312,8 +4324,6 @@ dependencies = [
 name = "netdatad"
 version = "0.1.3"
 dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
  "flate2",
  "libc",
  "mimalloc",
@@ -4323,6 +4333,7 @@ dependencies = [
  "nd-cli",
  "nd-cloud",
  "nd-cloud-nodes",
+ "nd-cloud-test",
  "nd-collect",
  "nd-config",
  "nd-contexts",
@@ -4357,17 +4368,15 @@ dependencies = [
  "nd-streaming",
  "nd-sys",
  "nd-system-info",
+ "nd-test",
  "nd-text",
  "nix",
  "parking_lot",
  "rcgen",
  "reqwest",
- "rustls",
  "serde_json",
- "sha1 0.10.7",
  "tempfile",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "tracing",
  "uuid",

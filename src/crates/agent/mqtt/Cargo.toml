@@ -24,5 +24,6 @@ x509-parser = "0.18"
 zeroize = "1"
 
 [dev-dependencies]
+nd-cloud-test = { workspace = true }
+nd-test = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
-rcgen = { workspace = true }

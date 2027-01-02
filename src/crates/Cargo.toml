@@ -76,6 +76,7 @@ members = [
     "agent/cloud",
     "agent/cloud-nodes",
     "agent/cloud-proto",
+    "agent/cloud-test",
     "agent/config",
     "agent/collect",
     "agent/collect-framework",
@@ -242,6 +243,7 @@ nd-cli = { path = "agent/cli" }
 nd-cloud = { path = "agent/cloud" }
 nd-cloud-nodes = { path = "agent/cloud-nodes" }
 nd-cloud-proto = { path = "agent/cloud-proto" }
+nd-cloud-test = { path = "agent/cloud-test" }
 nd-config = { path = "agent/config" }
 nd-collect = { path = "agent/collect" }
 nd-collect-framework = { path = "agent/collect-framework" }

@@ -134,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn random_values_have_the_range_and_differ() {
+    fn random_values_fill_their_range() {
         let mut random = Random(1);
         let values: Vec<i64> = (0..1000).map(|_| random.next()).collect();
         assert_eq!(values.iter().min(), Some(&-16));

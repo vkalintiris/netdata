@@ -181,7 +181,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_ipv6_address_connects() {
-        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let listener = std::net::TcpListener::bind("[::1]:0");
+        if !nd_test::has("IPv6", listener.is_ok()) {
+            return;
+        }
+        let listener = listener.unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut ipv4_only = false;
         let stream = connect("::1", port, Duration::from_secs(5), &mut ipv4_only)
