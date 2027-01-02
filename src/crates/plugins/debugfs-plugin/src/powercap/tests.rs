@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use nd_plugin::{PluginSink, Rig};
+use nd_plugin::{PluginSink, Recorded, Rig};
 use nd_plugin_test::TestDaemon;
 use nd_test::write_files;
 
@@ -11,6 +11,12 @@ const PACKAGE: &str = "intel-rapl/intel-rapl:0";
 fn write(host: &Path, zone: &str, file: &str, line: &str) {
     let directory = host.join(DIRECTORY.trim_start_matches('/')).join(zone);
     write_files(&directory, &[(file, &format!("{line}\n"))]);
+}
+
+/// The chart of the package's own zone.
+fn package(rig: &Rig<Shared>) -> Recorded {
+    let chart = rig.recorder.chart("cpu.powercap_intel_rapl_zone_package-0");
+    chart.unwrap()
 }
 
 fn zone(host: &Path, path: &str, name: &str, energy: u64) {
@@ -40,10 +46,7 @@ fn zones_subzones_and_the_end_of_a_counter() {
             "cpu.powercap_intel_rapl_zone_psys",
         ]
     );
-    let chart = rig
-        .recorder
-        .chart("cpu.powercap_intel_rapl_zone_package-0")
-        .unwrap();
+    let chart = package(&rig);
     assert_eq!(chart.context, "cpu.powercap_intel_rapl_zone");
     assert_eq!(
         (chart.priority, chart.module.as_str()),
@@ -62,10 +65,7 @@ fn zones_subzones_and_the_end_of_a_counter() {
 
     zone(host, PACKAGE, "package-0", 40);
     rig.after(1).unwrap();
-    let chart = rig
-        .recorder
-        .chart("cpu.powercap_intel_rapl_zone_package-0")
-        .unwrap();
+    let chart = package(&rig);
     assert_eq!(chart.value("power"), Some(1040));
 }
 
@@ -79,10 +79,7 @@ fn a_counter_that_holds_no_number_gives_a_gap() {
     rig.after(1).unwrap();
     write(dir.path(), PACKAGE, "energy_uj", "950");
     rig.after(1).unwrap();
-    let chart = rig
-        .recorder
-        .chart("cpu.powercap_intel_rapl_zone_package-0")
-        .unwrap();
+    let chart = package(&rig);
     assert_eq!((chart.value("power"), chart.updates), (Some(950), 2));
 }
 
@@ -94,10 +91,7 @@ fn a_reset_is_no_spike() {
     let mut rig = Rig::start(&MODULE, dir.path(), []).unwrap();
     rig.collect().unwrap();
     let power = |rig: &Rig<Shared>| {
-        let chart = rig
-            .recorder
-            .chart("cpu.powercap_intel_rapl_zone_package-0")
-            .unwrap();
+        let chart = package(rig);
         (chart.value("power"), chart.updates)
     };
     write(dir.path(), PACKAGE, "energy_uj", "5");

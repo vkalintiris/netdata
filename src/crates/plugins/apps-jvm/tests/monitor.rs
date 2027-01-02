@@ -334,7 +334,7 @@ fn the_function_wants_a_user_with_access() {
     assert_eq!(body.get("data"), None);
 }
 
-/// The reader state and failures of a report.
+/// The state that a report gives for the readers.
 fn state(report: &Report) -> &'static str {
     let states = values(report, "reader");
     states.iter().find(|s| s.1 == 1).map_or("", |s| s.0)

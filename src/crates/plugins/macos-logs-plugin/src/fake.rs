@@ -40,7 +40,6 @@ pub fn entry(milliseconds: u64) -> FakeRecord {
 pub struct Seen {
     /// The entries that the store looked at, whether it gave them or not.
     pub looked_at: AtomicUsize,
-    pub reads: AtomicUsize,
     pub backward_reads: AtomicUsize,
     pub texts_made: AtomicUsize,
 }
@@ -110,7 +109,6 @@ impl Snapshot for FakeSnapshot {
     type Reader = FakeReader;
 
     fn read(&self, order: &Order<'_>) -> Result<FakeReader, String> {
-        self.seen.reads.fetch_add(1, Relaxed);
         if self.refuses_conditions && !order.conditions.is_empty() {
             return Err("unknown key".into());
         }

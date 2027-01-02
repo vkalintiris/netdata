@@ -73,6 +73,7 @@ fn a_processor_that_went_offline_is_skipped() {
     fake.refused.push(((CYCLES, 1), false, libc::ENODEV));
     let (sampler, refusals) = Sampler::open(&mut fake, &wanted(&[Event::CpuCycles]), &[0, 1]);
     assert_eq!(refusals.len(), 1);
+    assert!(refusals[0].elsewhere);
     assert_eq!(sampler.events().len(), 1);
 
     let mut fake = Fake::default();
@@ -209,15 +210,6 @@ fn a_sum_without_a_processor_that_did_not_run_is_left_out() {
     sampler.collect();
     assert!(sampler.collect().counts.is_empty());
     assert_eq!(sampler.collect().counts[&Event::CpuCycles], 4 + 7);
-}
-
-#[test]
-fn a_processor_without_the_event_is_noted() {
-    let mut fake = Fake::default();
-    fake.refused.push(((CYCLES, 1), false, libc::ENODEV));
-    let (_sampler, refusals) = Sampler::open(&mut fake, &wanted(&[Event::CpuCycles]), &[0, 1]);
-    assert_eq!(refusals.len(), 1);
-    assert!(refusals[0].elsewhere);
 }
 
 #[test]

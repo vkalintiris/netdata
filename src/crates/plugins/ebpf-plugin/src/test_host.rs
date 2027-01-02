@@ -60,7 +60,8 @@ pub fn write_process(proc: &Path, id: u32, name: &str, command_line: &str) {
     fs::write(directory.join("status"), format!("Tgid:\t{id}\n")).unwrap();
 }
 
-fn never(_: &Env<Shared>) -> Result<Box<dyn Module>, Failure> {
+/// The start of a module that no test starts by itself.
+fn never<T>(_: &Env<T>) -> Result<Box<dyn Module>, Failure> {
     Err(Failure::disable("the test starts it"))
 }
 
@@ -126,11 +127,9 @@ impl TestHost {
 
     /// Runs a module that `start` makes.
     pub fn rig(&self, start: impl FnOnce(&Env<Shared>) -> Result<Box<dyn Module>, Failure>) -> Rig {
-        fn unused(_: &Env) -> Result<Box<dyn Module>, Failure> {
-            Err(Failure::disable("the test starts it"))
-        }
-        let other = ModuleDef::new("ebpf.plugin", self.module.name, Start::Module(unused));
+        // a `Rig` is without the shared state, so `start` gets the environment that has it
+        let bare = ModuleDef::new("ebpf.plugin", self.module.name, Start::Module(never));
         let env = self.setup.env(&self.module);
-        Rig::start_with(&other, self.proc(), [], |_| start(&env)).unwrap()
+        Rig::start_with(&bare, self.proc(), [], |_| start(&env)).unwrap()
     }
 }

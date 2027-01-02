@@ -46,7 +46,7 @@ fn arguments(name: &str) -> Vec<String> {
     let config = if source().join(&yaml).exists() {
         yaml
     } else {
-        format!("log2journal.d/{}.yaml", name.trim_end_matches("-errors"))
+        format!("log2journal.d/{name}.yaml")
     };
     let mut args = vec!["-f".to_owned(), config];
     args.extend(extra.iter().map(|&a| a.to_owned()));
@@ -55,12 +55,10 @@ fn arguments(name: &str) -> Vec<String> {
 
 fn check(name: &str) -> Result<(), String> {
     let file = |extension: &str| source().join(format!("tests.d/{name}.{extension}"));
-    let mut args = arguments(name);
-    let mut input = file("input");
-    if name == "json-long-key-path-errors" {
-        args = arguments("json-long-key-path");
-        input = source().join("tests.d/json-long-key-path.input");
-    }
+    // a case of errors has only its output: it runs what the case without `-errors` runs
+    let runs = name.trim_end_matches("-errors");
+    let args = arguments(runs);
+    let input = source().join(format!("tests.d/{runs}.input"));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = run(&args, &input);
     let stdout = String::from_utf8_lossy(&output.stdout);

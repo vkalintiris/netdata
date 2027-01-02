@@ -159,10 +159,6 @@ mod tests {
         test_host::{TestHost, settings},
     };
 
-    fn rig(host: &TestHost, numbers: &Numbers<4, 4>) -> Rig {
-        host.rig(|env| SHM.with_source(env, "shm", Box::new(numbers.clone())))
-    }
-
     /// A host with one application in a cgroup and one in a service, which made the same calls.
     fn started(settings: Settings) -> (TestHost, Rig) {
         let host = TestHost::new("shm", settings, "sql: sqld\n");
@@ -173,7 +169,7 @@ mod tests {
         numbers.set_totals([1, 2, 3, 4]);
         numbers.set_row(10, "sqld", [5, 6, 7, 8]);
         numbers.set_row(11, "sshd", [5, 6, 7, 8]);
-        let mut rig = rig(&host, &numbers);
+        let mut rig = host.rig(|env| SHM.with_source(env, "shm", Box::new(numbers.clone())));
         rig.collect().unwrap();
         (host, rig)
     }

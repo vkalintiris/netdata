@@ -51,22 +51,32 @@ fn reading() -> Reading {
     }
 }
 
-struct Host(Histories, Duration);
+struct Host {
+    histories: Histories,
+    now: Duration,
+}
 
 impl Host {
     fn new() -> Host {
-        Host(Histories::new("boot".into(), 100), Duration::from_secs(1))
+        Host {
+            histories: Histories::new("boot".into(), 100),
+            now: Duration::from_secs(1),
+        }
     }
 
     /// One complete collection in which every JVM is readable.
     fn collect(&mut self, jvms: &[Candidate]) -> (Vec<Chart>, Vec<(Admission, Option<Key>)>) {
-        let mut charts = self.0.retire(jvms);
+        let mut charts = self.histories.retire(jvms);
         let mut selections = Vec::new();
         for index in 0..jvms.len() {
-            let selection = self.0.select(jvms, index, true, true, self.1);
+            let selection = self.histories.select(jvms, index, true, true, self.now);
             if selection.admission == Admission::Admitted {
                 let labels = jvms[index].role.labels(17);
-                charts.extend(self.0.publish(&selection, &reading(), labels).charts);
+                charts.extend(
+                    self.histories
+                        .publish(&selection, &reading(), labels)
+                        .charts,
+                );
             }
             selections.push((selection.admission, selection.key));
         }
@@ -156,10 +166,10 @@ fn a_move_to_another_service_ends_the_old_charts() {
 fn nothing_is_created_without_a_reading() {
     let mut host = Host::new();
     let jvms = [jvm(10, Some("a.service"), 3)];
-    let selection = host.0.select(&jvms, 0, true, false, host.1);
+    let selection = host.histories.select(&jvms, 0, true, false, host.now);
     assert_eq!(selection.admission, Admission::AwaitingRead);
-    assert!(host.0.contexts(&selection.key.unwrap()).is_empty());
-    assert!(!host.0.holds(&jvms[0]));
+    assert!(host.histories.contexts(&selection.key.unwrap()).is_empty());
+    assert!(!host.histories.holds(&jvms[0]));
 }
 
 #[test]
@@ -171,7 +181,7 @@ fn new_keys_are_limited_per_hour() {
     }
     let late = [jvm(1000, None, 3)];
     assert_eq!(host.collect(&late).1[0].0, Admission::Limited);
-    host.1 += HOUR;
+    host.now += HOUR;
     assert_eq!(host.collect(&late).1[0].0, Admission::Admitted);
 }
 

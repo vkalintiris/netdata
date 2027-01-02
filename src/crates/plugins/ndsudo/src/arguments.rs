@@ -189,6 +189,7 @@ mod tests {
                 path,
             ],
             &[probe, "--deviceName", path, "--deviceName", "/dev/disk0"],
+            &[probe, "--deviceName"],
         ] {
             assert!(!refused(good), "{good:?}");
         }
@@ -198,14 +199,12 @@ mod tests {
             &[probe, "--powerMode", path],
             &[probe, "--deviceName", "disk(Example)@0"],
             &[probe, "--deviceName", "IOService:/Example;Controller@0"],
-            &[probe, "--deviceName"],
             &["nvme-smart-log", "--device", path],
             &["smartctl-json-scan", "--deviceName", path],
             &["no-such-command", "--deviceName", path],
             &[path],
         ] {
-            let has_path = bad.contains(&path) || bad.len() > 2;
-            assert_eq!(refused(bad), has_path, "{bad:?}");
+            assert!(refused(bad), "{bad:?}");
         }
         let given = ["--deviceName", path, "--powerMode", "never"];
         let arguments = filled(probe, &given).expect("accepted");

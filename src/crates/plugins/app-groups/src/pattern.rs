@@ -241,10 +241,10 @@ mod tests {
         }
     }
 
-    /// The simple patterns of the daemon, which these words were first. The two differ only in odd words: with two stars
-    /// side by side, with `!` before them, or with a backslash.
+    /// To its simple patterns. The two differ only in odd words: with two stars side by side, with `!` before them, or with
+    /// a backslash.
     #[test]
-    fn stars_mean_what_they_mean_elsewhere() {
+    fn stars_mean_what_they_mean_to_the_daemon() {
         use nd_text::pattern::{PrefixMode, Separators, SimplePattern};
         let letters = ["", "a", "b", "ab", "ba", "aB"];
         let mut texts = Vec::new();
