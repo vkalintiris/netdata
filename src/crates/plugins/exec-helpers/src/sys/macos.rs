@@ -165,7 +165,7 @@ pub fn is_filesystem_of_root(file: impl AsFd) -> nix::Result<bool> {
 mod tests {
     use super::*;
     use nix::unistd::{getegid, geteuid, getgid, getuid};
-    use std::fs::{self, File};
+    use std::fs::File;
     use std::process::Command;
 
     #[test]

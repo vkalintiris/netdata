@@ -3,6 +3,8 @@
 //! of its own. Each system has its own way to look.
 
 use std::os::fd::AsRawFd as _;
+#[cfg(target_os = "macos")]
+use std::os::unix::process::ExitStatusExt as _;
 
 use nd_process::{Command, Signal};
 
