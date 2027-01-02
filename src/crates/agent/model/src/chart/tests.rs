@@ -238,17 +238,17 @@ fn renames_keep_the_id() {
     }
 }
 
-/// Charts store their points of higher tiers at different times.
+/// Charts store their points of higher tiers at different times, and the first ones soon.
 #[test]
-fn charts_made_one_after_the_other_have_different_turns() {
+fn charts_get_their_turns_in_the_order_they_are_made() {
     let (_hosts, host, _) = daemon(Arc::new(()));
     let turn = |id: u32| {
         let id = id.to_string();
         let chart = host.define_chart(&chart("t", &id, ""), 1).unwrap();
         chart.lock_collection().modulo
     };
-    let turns: std::collections::HashSet<_> = (0..10).map(turn).collect();
-    assert_eq!(turns.len(), 10);
+    let turns: Vec<_> = (0..10).map(turn).collect();
+    assert!(turns.is_sorted_by(|a, b| a < b), "{turns:?}");
 }
 
 #[test]

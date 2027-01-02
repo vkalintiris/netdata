@@ -10,7 +10,7 @@ use std::{
 };
 
 use nd_cli::Answer;
-use nd_test::{LIMIT, wait_until, write_files};
+use nd_test::{LIMIT, in_time, wait_until, write_files};
 use serde_json::Value;
 
 #[cfg(windows)]
@@ -215,7 +215,11 @@ impl Agent {
 
     /// Sends a command, as `netdatacli` does.
     pub fn ask(&self, command: &str) -> Answer {
-        nd_cli::ask(&nd_cli::channel(None, &self.at("run")), command)
+        let (channel, command) = (nd_cli::channel(None, &self.at("run")), command.to_owned());
+        // the client waits for the answer without a limit
+        in_time("an answer of the daemon", move || {
+            nd_cli::ask(&channel, &command)
+        })
     }
 
     /// The status file.

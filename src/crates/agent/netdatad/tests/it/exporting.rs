@@ -3,11 +3,11 @@
 
 use std::{
     collections::BTreeSet,
-    io::{BufRead, BufReader},
-    net::TcpListener,
+    io::{BufRead, BufReader, Lines},
+    net::{TcpListener, TcpStream},
 };
 
-use nd_test::LIMIT;
+use nd_test::in_time;
 
 use crate::agent::{Agent, PLUGIN};
 
@@ -24,11 +24,15 @@ fn with_exporter(kind: &str, options: &str) -> (Agent, TcpListener) {
     (agent, database)
 }
 
-/// The lines that the exporter sends, without an end.
-fn lines(database: &TcpListener) -> impl Iterator<Item = String> + use<> {
-    let (stream, _) = database.accept().unwrap();
-    stream.set_read_timeout(Some(LIMIT)).unwrap();
-    BufReader::new(stream).lines().map(Result::unwrap)
+/// Gives `look` the lines that the exporter sends. They have no end, so there is a limit for all of it.
+fn lines<T: Send + 'static>(
+    database: TcpListener,
+    look: impl FnOnce(Lines<BufReader<TcpStream>>) -> T + Send + 'static,
+) -> T {
+    in_time("what the exporter has to send", move || {
+        let (stream, _) = database.accept().unwrap();
+        look(BufReader::new(stream).lines())
+    })
 }
 
 #[test]
@@ -36,8 +40,10 @@ fn graphite_gets_what_a_plugin_collects() {
     let (agent, database) = with_exporter("graphite", " send charts matching = test.*\n");
     agent.program("test.plugin", PLUGIN);
     let running = agent.start();
-    let sent = lines(&database).find(|line| line.contains("test.chart.one"));
-    assert!(sent.is_some());
+    let is_sent = lines(database, |mut lines| {
+        lines.any(|line| line.unwrap().contains("test.chart.one"))
+    });
+    assert!(is_sent);
     let info = agent.json("/api/v1/info");
     assert_eq!(info["exporting-connectors"], "Graphite", "{info}");
     running.stop();
@@ -49,15 +55,16 @@ fn charts_of_exporting(pulse: &str) -> BTreeSet<String> {
     agent.configure(&format!("[plugins]\n netdata pulse = {pulse}\n"));
     let running = agent.start();
     // two rounds, and the charts of the first are there at the second
-    let mut times = BTreeSet::new();
-    for line in lines(&database) {
-        let time = line.split("\"timestamp\":").nth(1);
-        times.extend(time.map(str::to_owned));
-        if times.len() == 4 {
-            break;
-        }
-    }
-    assert_eq!(times.len(), 4);
+    let are_there = lines(database, |mut lines| {
+        let mut times = BTreeSet::new();
+        lines.any(|line| {
+            let line = line.unwrap();
+            let time = line.split("\"timestamp\":").nth(1);
+            times.extend(time.map(str::to_owned));
+            times.len() == 4
+        })
+    });
+    assert!(are_there);
     let charts = agent.json("/api/v1/charts");
     let ids = charts["charts"].as_object().unwrap().keys();
     let ids = ids.filter(|id| id.starts_with("netdata.exporting_"));

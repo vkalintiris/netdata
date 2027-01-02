@@ -37,16 +37,6 @@ fn a_reader_that_stops_reading_does_not_hold_the_daemon() {
     });
 }
 
-/// Runs `work` on a thread of its own, and fails instead of hanging with it.
-fn within(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        work();
-        let _ = done.send(());
-    });
-    finished.recv_timeout(limit).is_ok()
-}
-
 #[test]
 fn a_terminal_that_nobody_reads_does_not_hold_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
@@ -60,7 +50,7 @@ fn a_terminal_that_nobody_reads_does_not_hold_the_daemon() {
     logger.configure(&s);
 
     let child_stderr = logger.child_stderr().unwrap();
-    let finished = within(nd_test::LIMIT, move || {
+    nd_test::in_time("the lines to be logged", move || {
         tracing::subscriber::with_default(logger.subscriber(), || {
             let line = "y".repeat(10_000);
             for _ in 0..100 {
@@ -68,7 +58,6 @@ fn a_terminal_that_nobody_reads_does_not_hold_the_daemon() {
             }
         });
     });
-    assert!(finished);
     // what other processes share is left as it was
     let flags = nix::fcntl::fcntl(&child_stderr, nix::fcntl::FcntlArg::F_GETFL).unwrap();
     assert_eq!(flags & libc::O_NONBLOCK, 0);
@@ -150,6 +139,8 @@ fn a_terminal_that_cannot_be_opened_by_name() {
         .status()
         .unwrap();
     assert!(status.success(), "{status:?}");
+    // or the read would wait for ever when nothing was written
+    drop(pty.slave);
     let mut buf = [0; 4096];
     let n = nix::unistd::read(&pty.master, &mut buf).unwrap();
     let text = String::from_utf8_lossy(&buf[..n]);

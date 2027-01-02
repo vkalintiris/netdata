@@ -76,6 +76,7 @@ async fn a_signal_to_a_child_that_has_just_ended_is_no_error() {
 
 #[tokio::test]
 async fn a_child_that_was_gone_at_once_is_not_waited_for() {
+    let _turn = crate::SPAWNING.lock().await;
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
     let stdin = Stdin::new(write.into()).unwrap();

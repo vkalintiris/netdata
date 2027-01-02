@@ -201,12 +201,14 @@ fn a_tier_that_hangs_does_not_slow_the_others() {
 
 #[test]
 fn a_counter_does_not_wait_for_a_disk_that_hangs() {
+    // so many that the test hangs when each of them waits for the disk
+    const COUNTERS: u128 = 1000;
     in_time("collection", move || {
         let temp = tempfile::tempdir().unwrap();
         let start = now_s() - 10_000;
         {
             let (_engine, tier, _) = open(temp.path());
-            for metric in 0..20 {
+            for metric in 0..COUNTERS {
                 let mut collector = collect(&tier, metric);
                 for time in start..start + 10 {
                     collector.store(rate(time, 1.0));
@@ -215,7 +217,7 @@ fn a_counter_does_not_wait_for_a_disk_that_hangs() {
         }
         let (engine, tier, dir) = open(temp.path());
         let broken = Broken::new(&dir, Fault::HangRead);
-        let mut collectors: Vec<_> = (0..20).map(|n| collect(&tier, n)).collect();
+        let mut collectors: Vec<_> = (0..COUNTERS).map(|n| collect(&tier, n)).collect();
         for time in start + 10..start + 20 {
             for collector in &mut collectors {
                 collector.store(rate(time, 1.0));
@@ -234,10 +236,10 @@ fn a_counter_does_not_wait_for_a_disk_that_hangs() {
                 let last = points(&tier, metric).pop().unwrap();
                 last.flags.contains(SnFlags::COUNTER_VALUE_VALID)
             };
-            (0..20).all(is_known)
+            (0..COUNTERS).all(is_known)
         });
         // the counters go on as if nothing had been
-        for metric in 0..20 {
+        for metric in 0..COUNTERS {
             let points = points(&tier, metric);
             assert_eq!(points.len() as Seconds, time - start);
             let counter = points.last().unwrap().counter;

@@ -34,16 +34,10 @@ fn a_long_line_comes_in_pieces_and_nothing_is_lost() {
     assert_eq!(size, 20000);
 }
 
-/// Linux only, for the `/proc` that tells whether a process is still there.
-#[cfg(target_os = "linux")]
 #[test]
-fn a_wait_ends_at_its_time_or_the_stop_and_what_was_started_ends_too() {
+fn a_wait_ends_at_its_time_or_at_the_stop() {
     let stop = Stop::default();
-    let mut helper = Helper::spawn(shell("sleep 1000 & echo $!; wait"), &stop).unwrap();
-    let Line::Is(pid) = helper.line(None).unwrap() else {
-        panic!("no line");
-    };
-    let sleeper = format!("/proc/{pid}/stat");
+    let mut helper = Helper::spawn(shell("exec sleep 1000"), &stop).unwrap();
     let soon = Some(std::time::Instant::now() + Duration::from_millis(30));
     assert_eq!(helper.line(soon).unwrap(), Line::TimedOut);
     std::thread::scope(|scope| {
@@ -54,6 +48,18 @@ fn a_wait_ends_at_its_time_or_the_stop_and_what_was_started_ends_too() {
         });
         assert_eq!(helper.line(None).unwrap(), Line::Stopped);
     });
+}
+
+/// Linux only, for the `/proc` that tells whether a process is still there.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_helper_started_ends_with_it() {
+    let stop = Stop::default();
+    let mut helper = Helper::spawn(shell("sleep 1000 & echo $!; wait"), &stop).unwrap();
+    let Line::Is(pid) = helper.line(None).unwrap() else {
+        panic!("no line");
+    };
+    let sleeper = format!("/proc/{pid}/stat");
     drop(helper);
     nd_test::wait_until("the end of what the shell started", || {
         // a zombie waits for its new parent

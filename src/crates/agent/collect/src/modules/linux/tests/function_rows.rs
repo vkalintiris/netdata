@@ -95,13 +95,9 @@ fn definition(name: &str) -> &'static ModuleDef {
     modules::ALL.iter().find(|def| def.name == name).unwrap()
 }
 
-/// The module and its threads are over. The rows are not watched for this: read one after the other while they are being
-/// published, they can look as if one was already taken away.
-fn ended(running: &Running) -> bool {
-    running.is_over()
-}
-
 /// Runs the module `name` of the daemon until `done`, with a start of the test in place of its own. Returns what has rows after the stop.
+/// `done` does not look at the rows: read one after the other while they are published, they can look as if one was already
+/// taken away.
 fn rows_after(name: &str, start_it: Start, done: impl Fn(&Running) -> bool) -> [bool; 4] {
     let setup = Setup::bare(MemoryOptions::new([]), "/nonexistent".into(), 1);
     let def = definition(name);
@@ -135,7 +131,11 @@ fn each_module_takes_its_own_rows_away_when_it_ends() {
             scope.spawn(move || {
                 let others = WITH_ROWS.map(|other| other != name);
                 let start_it = Start::Module(module::<1>);
-                assert_eq!(rows_after(name, start_it, ended), others, "{name}");
+                assert_eq!(
+                    rows_after(name, start_it, Running::is_over),
+                    others,
+                    "{name}"
+                );
             });
         }
     });
@@ -157,7 +157,7 @@ fn rows_go_however_a_module_ends_and_stay_at_the_stop() {
             Start::Loop(looping::<true>),
         ];
         for start_it in ends {
-            scope.spawn(move || assert_eq!(rows_after(name, start_it, ended), OTHERS));
+            scope.spawn(move || assert_eq!(rows_after(name, start_it, Running::is_over), OTHERS));
         }
     });
 }

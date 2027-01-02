@@ -291,11 +291,16 @@ fn a_mount_point_that_hangs_costs_one_call_and_comes_back() {
     host.wait_for_answers(CALM);
     host.fake.hang("/hang", true);
     let asked = host.fake.calls("/hang");
-    for _ in 0..3 {
+    host.after(1);
+    // from here on it is not waited for again
+    host.wait_for_answers(nd_test::LIMIT * 2);
+    let started = Instant::now();
+    host.slow_pass();
+    for _ in 0..2 {
         host.after(1);
         host.slow_pass();
     }
-    // it is asked once, so it is waited for once
+    assert!(started.elapsed() < nd_test::LIMIT);
     assert_eq!(host.fake.calls("/hang"), asked + 1);
     assert_eq!(host.updates("disk_space./"), 4);
     assert_eq!(host.updates("disk_space./hang"), 1);
@@ -352,38 +357,37 @@ fn a_mount_point_that_is_always_late_is_charted_all_the_same() {
 
 #[test]
 fn the_slow_thread_waits_for_its_mount_points_together() {
-    let lines = [
-        ("0:41", "/", "/a", "rw", "nfs4", "server:/a"),
-        ("0:42", "/", "/b", "rw", "nfs4", "server:/b"),
-        ("0:43", "/", "/c", "rw", "nfs4", "server:/c"),
-    ];
+    // so many that waiting for one after the other takes longer than the limit
+    let many = nd_test::LIMIT.as_millis() / CALM.as_millis() * 2;
+    let line = |number| -> Line {
+        let device = format!("0:{}", 41 + number).leak();
+        let point = format!("/mount{number}").leak();
+        (device, "/", point, "rw", "nfs4", "server:/data")
+    };
+    let lines: Vec<Line> = (0..many).map(line).collect();
     let mut host = host(&lines, []);
-    host.wait_for_answers(CALM);
-    let points = ["/a", "/b", "/c"];
-    points.iter().for_each(|p| host.fake.hang(p, true));
+    let hang = |host: &Host, hangs| lines.iter().for_each(|l| host.fake.hang(l.2, hangs));
+
+    // they are late, so the slow thread gets them
+    host.main.patience = Duration::from_millis(1);
+    hang(&host, true);
     host.after(0);
     host.after(1);
-    points.iter().for_each(|p| host.fake.hang(p, false));
+    hang(&host, false);
     // the directory answers, then the sizes
-    host.pass_until(|host| host.live().len() == 6);
+    host.pass_until(|host| host.live().len() == 2 * lines.len());
     // a late answer has the next call sent at once: none of those may be left, so that the next pass asks
     host.pass_until(|host| {
         let slow = lock(&host.main.both.slow);
         slow.iter().all(|(_, entry)| lock(entry).pending.is_none())
     });
-    points.iter().for_each(|p| host.fake.hang(p, true));
-    // a pass that waited for one before it asked the next would never ask all of them
-    host.wait_for_answers(nd_test::LIMIT * 2);
-    let fake = host.fake.clone();
-    let asked = points.map(|p| fake.calls(p));
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let all_asked = || points.iter().zip(asked).all(|(p, n)| fake.calls(p) > n);
-            nd_test::wait_until("all of them to be asked", all_asked);
-            points.iter().for_each(|p| fake.hang(p, false));
-        });
-        host.slow_pass();
-    });
+
+    host.slow.patience = CALM;
+    hang(&host, true);
+    let started = Instant::now();
+    host.slow_pass();
+    assert!(started.elapsed() < nd_test::LIMIT);
+    hang(&host, false);
 }
 
 #[test]
@@ -533,7 +537,7 @@ fn one_of_several_that_hang_comes_back_alone() {
 fn a_mount_point_that_hangs_does_not_keep_the_stop_waiting() {
     let mut host = five();
     // only the stop can end the wait
-    host.main.patience = nd_test::LIMIT * 10;
+    host.main.patience = nd_test::LIMIT * 2;
     host.fake.hang("/b", true);
     let fake = host.fake.clone();
     let stop = host.main.env.stop().clone();
@@ -542,7 +546,9 @@ fn a_mount_point_that_hangs_does_not_keep_the_stop_waiting() {
             nd_test::wait_until("the call that hangs", || fake.calls("/b") >= 3);
             stop.set();
         });
+        let started = Instant::now();
         host.after(1);
+        assert!(started.elapsed() < nd_test::LIMIT);
     });
     // what was answered before is charted, and nothing is asked any more
     assert_eq!(space_updates(&host, "/a"), 2);

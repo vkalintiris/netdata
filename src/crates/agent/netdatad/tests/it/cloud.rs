@@ -415,6 +415,8 @@ fn a_cloud_that_does_not_answer_holds_neither_the_start_nor_the_end_up() {
     assert_eq!(state["agent-claimed"], false, "{state}");
     running.stop();
     let log = agent.log();
+    // its limit for Cloud is over, and the start went on
+    assert!(log.contains("the start goes on without it"), "{log}");
     assert!(!log.contains("giving up"), "{log}");
 }
 

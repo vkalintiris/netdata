@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use nd_process::{Command, Limits, Pool, RunError, Signal};
-use nd_test::wait_until_async;
+use nd_test::{LIMIT, wait_until_async};
 
 use crate::support::{alive, exists, limits, spawner};
 
@@ -119,8 +119,14 @@ async fn a_script_may_leave_a_sender_in_the_background() {
     );
     let mut command = Command::shell(&script);
     command.keep_background();
-    // the run ends, although the sender does not before it is told to
-    let out = spawner().run(command, limits()).await.unwrap();
+    // the run ends long before its own time is up, although the sender does not before it is told to
+    let limits = Limits {
+        timeout: LIMIT * 2,
+        ..limits()
+    };
+    let spawner = spawner();
+    let run = tokio::time::timeout(LIMIT, spawner.run(command, limits));
+    let out = run.await.expect("the run waits for the sender").unwrap();
     assert!(out.ended.success());
     assert_eq!(out.stdout, b"started\n");
     std::fs::write(go, "").unwrap();

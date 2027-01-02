@@ -25,10 +25,15 @@ impl<'a> Background<'a> {
 
 impl Drop for Background<'_> {
     fn drop(&mut self) {
-        self.0.ask("shutdown-agent");
+        // without a pid file it has ended
+        let Ok(pid) = self.0.text("run/netdata.pid").trim().parse() else {
+            return;
+        };
+        let pid = Pid::from_raw(pid);
+        let _ = kill(pid, Signal::SIGKILL);
         // not `wait_until`: the test may be failing already
         let begun = std::time::Instant::now();
-        while self.0.at("run/netdata.pid").exists() && begun.elapsed() < LIMIT {
+        while kill(pid, None).is_ok() && begun.elapsed() < LIMIT {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }

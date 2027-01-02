@@ -156,6 +156,7 @@ mod tests {
                 .arg("--test-threads=1")
                 .env("RUST_MIN_STACK", (1_u64 << 55).to_string());
         };
+        let _turn = crate::SPAWNING.blocking_lock();
         nd_test::this_test!().alone(no_threads, || {
             let shell = Shell::start().unwrap();
             let pid = shell.pid;

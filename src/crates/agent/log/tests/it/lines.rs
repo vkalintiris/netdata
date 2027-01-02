@@ -113,6 +113,25 @@ fn only_the_daemon_log_has_flood_protection_and_it_can_be_off() {
     assert_eq!(lines(dir.path().join("health.log")).len(), 6);
 }
 
+#[test]
+fn the_daemon_log_tells_how_many_lines_were_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let logger = logger();
+    logger.configure(&settings(dir.path(), "protection=3/1"));
+    tracing::subscriber::with_default(logger.subscriber(), || {
+        for _ in 0..6 {
+            tracing::info!("many");
+        }
+        nd_test::wait_until("the end of the protection", || {
+            tracing::info!("more");
+            let daemon = lines(dir.path().join("daemon.log"));
+            daemon
+                .iter()
+                .any(|line| line.contains("resuming logging (prevented "))
+        });
+    });
+}
+
 /// The lines of plugins (`nd_process::TracingLog`): somebody may be debugging one.
 #[test]
 fn an_unlimited_event_is_outside_the_flood_protection() {
