@@ -179,6 +179,6 @@ mod tests {
         let answer = units_answer(&address, || started.elapsed() >= limit);
         assert_eq!(answer.status, 504);
         assert!(started.elapsed() >= limit);
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < nd_test::LIMIT);
     }
 }

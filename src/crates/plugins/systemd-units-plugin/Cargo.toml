@@ -26,6 +26,7 @@ tracing = { workspace = true }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }

@@ -5,9 +5,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Output;
 
-use common::{nd_run, output_of};
-
-mod common;
+use crate::{ND_RUN, nd_run, output_of};
 
 fn read(arguments: &[&str]) -> Output {
     output_of(nd_run(&["--file-reader"]).args(arguments))
@@ -69,7 +67,8 @@ fn errors_do_not_name_the_file() {
         b"",
     );
     check(&read(&["stat", name]), &format!("2 {}", libc::ENOENT), b"");
-    if !nix::unistd::geteuid().is_root() {
+    let is_user = !nix::unistd::geteuid().is_root();
+    if nd_test::has("user other than root", is_user) {
         fs::write(&path, "x").expect("a file");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("a mode");
         check(
@@ -109,6 +108,6 @@ fn files_that_the_caller_left_open_are_closed() {
         ("/dev/fd/7", libc::EBADF)
     };
     let script = format!("exec \"$0\" --file-reader read stream 100000 {path} 7</etc/passwd");
-    let output = output_of(std::process::Command::new("sh").args(["-c", &script, common::ND_RUN]));
+    let output = output_of(std::process::Command::new("sh").args(["-c", &script, ND_RUN]));
     check(&output, &format!("1 {error}"), b"");
 }

@@ -15,4 +15,5 @@ nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 
 [dev-dependencies]
 libc = { workspace = true }
+nd-test = { workspace = true }
 tempfile = { workspace = true }

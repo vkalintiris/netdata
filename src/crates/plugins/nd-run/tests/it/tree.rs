@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `nd-run --supervise-tree` as its caller sees it: when the command is stopped, and that nothing is left of it.
-#![cfg(target_os = "linux")]
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
-const ND_RUN: &str = env!("CARGO_BIN_EXE_nd-run");
+use crate::ND_RUN;
 
 /// Leaves an orphan in a session of its own, names it and itself, and then does what follows.
 const WITH_ORPHAN: &str =
@@ -50,11 +48,7 @@ impl Tree {
     }
 
     fn wait_until_ready(&self) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !self.path("ready").exists() {
-            assert!(Instant::now() < deadline, "the command did not start");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        nd_test::wait_until("the command to start", || self.path("ready").exists());
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -156,7 +150,8 @@ fn the_supervisor_keeps_no_other_descriptor_and_is_private() {
     assert!(fs::metadata(tree.path("environ")).is_ok_and(|file| file.len() > 0));
     // The end of the file says that nobody has the writing end any more.
     assert_eq!(reader.read(&mut [0]).expect("the end"), 0);
-    if !nix::unistd::geteuid().is_root() {
+    let is_user = !nix::unistd::geteuid().is_root();
+    if nd_test::has("user other than root", is_user) {
         let descriptors = format!("/proc/{}/fd", tree.supervisor.id());
         let error = fs::read_dir(descriptors).expect_err("refused");
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);

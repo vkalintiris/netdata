@@ -12,3 +12,7 @@ workspace = true
 [dependencies]
 libc = { workspace = true }
 nix = { workspace = true, features = ["fs", "poll", "process", "resource", "signal", "user"] }
+
+[dev-dependencies]
+nd-test = { workspace = true }
+tempfile = { workspace = true }

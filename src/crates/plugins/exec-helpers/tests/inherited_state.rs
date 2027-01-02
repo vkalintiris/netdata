@@ -107,13 +107,15 @@ fn signals_timers_and_limits_of_the_caller_go() {
         Resource::RLIMIT_AS,
         Resource::RLIMIT_DATA,
     ];
+    let no_hard_limit = unlimited
+        .iter()
+        .all(|resource| getrlimit(*resource).expect("a limit").1 == RLIM_INFINITY);
+    let what = "session without hard limits for processor time, file size and memory";
+    if !nd_test::has(what, no_hard_limit) {
+        return;
+    }
     for resource in unlimited {
-        let (_, hard) = getrlimit(resource).expect("a limit");
-        if hard != RLIM_INFINITY {
-            eprintln!("not tested: this session has a hard limit for {resource:?}");
-            return;
-        }
-        setrlimit(resource, 1 << 40, hard).expect("a soft limit");
+        setrlimit(resource, 1 << 40, RLIM_INFINITY).expect("a soft limit");
     }
     limits::set_fixed().expect("the limits");
     for resource in unlimited {

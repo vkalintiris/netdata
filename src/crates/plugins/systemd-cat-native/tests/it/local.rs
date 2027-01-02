@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The program sending to a journal of this host.
-// a journal is of Unix: `windows.rs` has what is tested there
-#![cfg(unix)]
 
-#[allow(dead_code)]
-mod support;
-
-use support::{Journal, run};
+use crate::support::{Journal, run};
 
 #[test]
 fn each_entry_is_one_datagram() {

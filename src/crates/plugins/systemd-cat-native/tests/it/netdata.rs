@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The program logging as Netdata does, fed like the shell scripts feed it.
-// a journal is of Unix: `windows.rs` has what is tested there
-#![cfg(unix)]
 
-#[allow(dead_code)]
-mod support;
-
-use support::{Journal, run};
+use crate::support::{Journal, run};
 
 /// What `alarm-notify.sh` sends, with invented values.
 const NOTIFICATION: &[u8] = b"INVOCATION_ID=00000000000000000000000000000001
@@ -52,7 +47,7 @@ fn a_notification_reaches_the_journal_with_its_fields() {
 /// Reads the log of the machine, which takes seconds and an administrator, and which `log` does
 /// not do inside a sandbox: run it with `--ignored`.
 #[test]
-#[ignore = "reads the log of this Mac"]
+#[ignore = "needs an administrator: reads the log of this Mac"]
 #[cfg(target_os = "macos")]
 fn syslog_reaches_the_log_of_macos() {
     let marker = format!("netdata-test-{}", std::process::id());
@@ -66,15 +61,13 @@ fn syslog_reaches_the_log_of_macos() {
         "{output:?}"
     );
     let predicate = format!("process == 'systemd-cat-native' AND eventMessage CONTAINS '{marker}'");
-    let found = (0..10).any(|_| {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+    nd_test::wait_until("the entry in the log of the Mac", || {
         let log = std::process::Command::new("/usr/bin/log")
             .args(["show", "--info", "--last", "1m", "--predicate", &predicate])
             .output()
             .expect("log runs");
         String::from_utf8_lossy(&log.stdout).contains(&marker)
     });
-    assert!(found, "{marker} is not in the log");
 }
 
 #[test]

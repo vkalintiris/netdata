@@ -117,7 +117,8 @@ fn a_kept_connection_that_closes_is_replaced_once() {
             }
         }
     });
-    let client = client(url, SHORT);
+    // not about silence: the server answers, however busy the machine is
+    let client = client(url, nd_test::LIMIT);
     client.upload(b"A=1\n\n").unwrap();
     client.upload(b"A=2\n\n").unwrap();
     assert_eq!(requests.try_iter().collect::<Vec<_>>(), [0, 0, 1]);

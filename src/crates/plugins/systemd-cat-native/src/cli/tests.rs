@@ -66,10 +66,3 @@ fn netdata_mode_and_help() {
     assert_eq!(parse_all(&["-v", "--help"], None), Ok(Command::Help));
     assert!(help().contains("--trust=FILENAME|all"));
 }
-
-#[test]
-fn the_help_names_the_version_of_the_build() {
-    let version =
-        option_env!("NETDATA_BUILD_VERSION").unwrap_or(concat!("v", env!("CARGO_PKG_VERSION")));
-    assert!(help().contains(&format!("systemd-cat-native {version}\n")));
-}

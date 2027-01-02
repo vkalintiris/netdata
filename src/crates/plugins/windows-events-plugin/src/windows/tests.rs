@@ -105,7 +105,9 @@ fn a_reader_goes_to_any_position() {
     for position in [30, 3, 0] {
         assert!(reader.go_to(position).unwrap());
         for (expected, _) in events.iter().skip(position as usize).take(5) {
-            while reader.next(&mut event).is_err() {}
+            while let Err(error) = reader.next(&mut event) {
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            }
             assert_eq!(event.record, expected.record);
         }
     }

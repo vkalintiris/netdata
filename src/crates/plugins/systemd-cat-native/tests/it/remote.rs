@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The program uploading to a server of the test, over HTTP and HTTPS.
 
-#[allow(dead_code)]
-mod support;
-
 use std::sync::Arc;
-use std::time::Duration;
 
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use support::{Upload, run, server};
+
+use crate::support::{self, Upload, run, server};
 
 fn text(upload: &Upload) -> String {
     String::from_utf8_lossy(&upload.body).into_owned()
@@ -25,7 +22,7 @@ fn entries_are_uploaded_in_the_export_format() {
         b"MESSAGE=a\n\nMESSAGE=b",
     );
     assert!(output.status.success(), "{output:?}");
-    let upload = uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+    let upload = uploads.recv_timeout(nd_test::LIMIT).unwrap();
     assert!(
         upload.head.starts_with("POST /upload HTTP/1.1\r\n"),
         "{}",
@@ -83,7 +80,7 @@ fn keep_trying_goes_on_and_still_fails() {
     let mut input = child.stdin.take().unwrap();
     for message in [b"MESSAGE=1\n\n", b"MESSAGE=2\n\n"] {
         input.write_all(message).unwrap();
-        uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+        uploads.recv_timeout(nd_test::LIMIT).unwrap();
     }
     drop(input);
     assert_eq!(child.wait().unwrap().code(), Some(1));
@@ -103,9 +100,9 @@ fn a_pause_sends_what_is_there_on_the_same_connection() {
     let mut input = child.stdin.take().unwrap();
     // the second entry is unfinished when the first is sent, and stays whole
     input.write_all(b"MESSAGE=1\n\nMESSAGE=2\n").unwrap();
-    let first = uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+    let first = uploads.recv_timeout(nd_test::LIMIT).unwrap();
     input.write_all(b"PRIORITY=3\n\n").unwrap();
-    let second = uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = uploads.recv_timeout(nd_test::LIMIT).unwrap();
     drop(input);
     assert!(child.wait().unwrap().success());
     assert!(text(&first).starts_with("MESSAGE=1\n") && !text(&first).contains("MESSAGE=2"));
@@ -188,7 +185,7 @@ fn https_with_certificates_on_both_sides() {
     for trust in [pki.option("trust", "ca.pem"), "--trust=all".to_owned()] {
         let output = run(&[&url, &key, &cert, &trust], &[], b"MESSAGE=tls\n\n");
         assert!(output.status.success(), "{output:?}");
-        let upload = uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+        let upload = uploads.recv_timeout(nd_test::LIMIT).unwrap();
         assert!(text(&upload).starts_with("MESSAGE=tls\n"));
     }
 }
@@ -339,9 +336,9 @@ fn the_proxy_of_the_environment_is_used_for_http_and_https() {
         let env = [(variable, through.as_str())];
         let output = run(&[&url, &trust, &key, &cert], &env, b"MESSAGE=proxied\n\n");
         assert!(output.status.success(), "{scheme}: {output:?}");
-        let head = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        let head = asked.recv_timeout(nd_test::LIMIT).unwrap();
         assert!(head.starts_with(&format!("CONNECT {address} ")), "{head}");
-        uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+        uploads.recv_timeout(nd_test::LIMIT).unwrap();
     }
 }
 
@@ -351,7 +348,7 @@ fn a_name_cannot_forge_an_uploaded_entry() {
     let input = b"MESSAGE=real\n==\\n\\nMESSAGE=forged\\nPRIORITY=0\n\n";
     let output = run(&[&format!("--url={address}")], &[], input);
     assert!(output.status.success(), "{output:?}");
-    let upload = uploads.recv_timeout(Duration::from_secs(10)).unwrap();
+    let upload = uploads.recv_timeout(nd_test::LIMIT).unwrap();
     let body = text(&upload);
     assert!(body.starts_with("MESSAGE=real\n__REALTIME"), "{body}");
     assert!(!body.contains("forged"), "{body}");

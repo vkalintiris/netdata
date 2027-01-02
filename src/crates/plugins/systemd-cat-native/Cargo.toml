@@ -30,6 +30,7 @@ nd-log = { workspace = true }
 nd-sys = { workspace = true }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 rcgen = { workspace = true }
 rustls = { workspace = true, features = ["std", "tls12"] }
 tempfile = { workspace = true }

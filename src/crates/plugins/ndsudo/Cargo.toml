@@ -14,4 +14,5 @@ exec-helpers = { workspace = true }
 nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 
 [dev-dependencies]
+nd-test = { workspace = true }
 tempfile = { workspace = true }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The program run with a clean environment, and the journals it can talk to.
+//! The program run with a clean environment, a journal and a server for it.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io::Seek;
@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-#[cfg(unix)]
-use std::time::Duration;
 
 /// The program, with nothing in its environment.
 pub fn program() -> Command {
@@ -59,7 +57,7 @@ impl Journal {
         let path = directory.join("journal.sock");
         let socket = UnixDatagram::bind(&path).expect("bind");
         socket
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(nd_test::LIMIT))
             .expect("timeout");
         Self { socket, path }
     }

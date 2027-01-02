@@ -274,19 +274,20 @@ mod tests {
         }
     }
 
+    /// Which values have a rule of their own, and so which may look like an option. A change here is a change of what a
+    /// caller can make root run.
     #[test]
-    fn values_with_a_list_of_what_is_known_are_these() {
+    fn the_rules_of_values_are_these() {
         let rules: Vec<_> = COMMANDS
             .iter()
             .flat_map(|command| command.rules.iter().map(|rule| (command.name, rule)))
-            .filter(|(_, (_, rule))| {
-                !matches!(rule, Rule::LeadingDashAllowed | Rule::VarnishInstance)
-            })
             .map(|(command, (variable, rule))| (command, *variable, *rule))
             .collect();
         assert_eq!(
             rules,
             [
+                ("ethtool-module-info", "devname", Rule::LeadingDashAllowed),
+                ("varnishstat-stats", "instanceName", Rule::VarnishInstance),
                 (
                     "smartctl-json-sat-probe",
                     "deviceName",
@@ -302,31 +303,20 @@ mod tests {
                     "deviceType",
                     Rule::SmartctlType
                 ),
+                (
+                    "fail2ban-client-status-jail",
+                    "jail",
+                    Rule::LeadingDashAllowed
+                ),
+                (
+                    "fail2ban-client-status-jail-socket",
+                    "jail",
+                    Rule::LeadingDashAllowed
+                ),
+                ("lvs-report-json", "options", Rule::LeadingDashAllowed),
                 ("igt-device-json", "interval", Rule::IgtInterval),
                 ("igt-json", "interval", Rule::IgtInterval),
                 ("nvme-smart-log", "device", Rule::NvmeDevice),
-            ]
-        );
-    }
-
-    #[test]
-    fn values_that_may_look_like_options_are_these() {
-        let allowed: Vec<_> = COMMANDS
-            .iter()
-            .flat_map(|command| command.rules.iter().map(|rule| (command.name, rule)))
-            .filter(|(_, (_, rule))| {
-                matches!(rule, Rule::LeadingDashAllowed | Rule::VarnishInstance)
-            })
-            .map(|(command, (variable, _))| (command, *variable))
-            .collect();
-        assert_eq!(
-            allowed,
-            [
-                ("ethtool-module-info", "devname"),
-                ("varnishstat-stats", "instanceName"),
-                ("fail2ban-client-status-jail", "jail"),
-                ("fail2ban-client-status-jail-socket", "jail"),
-                ("lvs-report-json", "options"),
             ]
         );
     }

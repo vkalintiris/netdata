@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What a command gets from `nd-run`, seen as a user that cannot switch to another one.
+//! What a command gets from `nd-run`.
 
 use std::os::unix::process::ExitStatusExt;
 
-use common::{nd_run, output_of};
-
-mod common;
+use crate::{ND_RUN, nd_run, output_of};
 
 /// Has SIGPIPE ignored, as Netdata does, and then runs the program that follows.
 const IGNORE_SIGPIPE: &str = "trap '' PIPE; exec \"$@\"";
@@ -70,7 +68,7 @@ fn the_command_can_die_of_sigpipe() {
         "-c",
         IGNORE_SIGPIPE,
         "sh",
-        common::ND_RUN,
+        ND_RUN,
         "/bin/sh",
         "-c",
         "kill -PIPE $$; echo alive",
@@ -113,7 +111,7 @@ fn files_that_the_caller_left_open_are_closed() {
         "/dev/fd"
     };
     let script = format!("exec \"$0\" ls {directory} 3</etc/passwd 9</etc/passwd");
-    let output = output_of(command.args(["-c", &script, common::ND_RUN]));
+    let output = output_of(command.args(["-c", &script, ND_RUN]));
     // The last one is that of `ls`, for the listing.
     assert_eq!(output.stdout, b"0\n1\n2\n3\n");
 }

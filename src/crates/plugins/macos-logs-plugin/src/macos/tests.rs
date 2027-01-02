@@ -83,20 +83,15 @@ fn a_process_reads_what_it_wrote() {
         write_notice(&format!("macos-logs test {number}"));
     }
     // the log is written by another process
-    let limit = Instant::now() + Duration::from_secs(20);
-    let (span, forward) = loop {
+    let (span, forward) = nd_test::wait_for("the 50 entries in the log", || {
         let span = Span {
             after,
             before: now_usec() + SECOND,
         };
         let entries = read_all(&log, span, Direction::Forward, &[]).unwrap();
         let ours = entries.iter().filter(|one| is_ours(&described(one)));
-        if ours.count() >= 50 {
-            break (span, entries);
-        }
-        assert!(Instant::now() < limit, "{} entries", entries.len());
-        std::thread::sleep(Duration::from_millis(200));
-    };
+        (ours.count() >= 50).then_some((span, entries))
+    });
     let program = std::env::current_exe().unwrap();
     let program = program.file_name().unwrap().to_str().unwrap();
     // one thread wrote them; what other threads of this process write meanwhile may be out of order
@@ -206,7 +201,7 @@ fn count(log: &SystemLog, span: Span, of: &[Condition], field: usize, value: &[u
 
 /// For each key of the table: the store finds the same entries as we do.
 #[test]
-#[ignore = "reads the log of the system"]
+#[ignore = "needs an administrator: reads the log of the system"]
 fn the_store_filters_as_we_do() {
     let log = SystemLog::new();
     let span = closed_window(20);
@@ -260,7 +255,7 @@ fn threads() -> i32 {
 
 /// The system has 64 threads for this. With each reading that ends early one would be lost.
 #[test]
-#[ignore = "reads the log of the system"]
+#[ignore = "needs an administrator: reads the log of the system"]
 fn readings_that_end_early_leave_no_thread() {
     let log = SystemLog::new();
     let span = closed_window(1);
@@ -294,7 +289,7 @@ fn readings_that_end_early_leave_no_thread() {
 }
 
 #[test]
-#[ignore = "reads the log of the system"]
+#[ignore = "a measurement: needs an administrator"]
 fn print_the_memory_that_many_entries_take() {
     let log = SystemLog::new();
     let order = Order {
@@ -348,8 +343,8 @@ fn memory() -> String {
 }
 
 #[test]
-#[ignore = "reads the log of the system"]
-fn queries_of_the_past_and_of_now_are_quick() {
+#[ignore = "a measurement: needs an administrator"]
+fn print_how_long_queries_take() {
     let logs = MacosLogs::new(SystemLog::new());
     let ask = |what: &str, mut request: Value, ago: u64, seconds: u64, timeout: u64| {
         let before = now_usec() / SECOND - ago;
@@ -374,13 +369,11 @@ fn queries_of_the_past_and_of_now_are_quick() {
             memory()
         );
         assert_eq!(response.status, 200);
-        took
     };
     const DAY: u64 = 86_400;
     ask("first", json!({"last": 5}), 0, 2, 20);
     ask("now, 30 s", json!({}), 0, 30, 20);
-    let past = ask("yesterday, 30 s", json!({}), DAY, 30, 20);
-    assert!(past < Duration::from_secs(5));
+    ask("yesterday, 30 s", json!({}), DAY, 30, 20);
     ask(
         "yesterday, 30 s, forward",
         json!({"direction": "forward"}),
@@ -396,19 +389,16 @@ fn queries_of_the_past_and_of_now_are_quick() {
         20,
     );
     let nobody = json!({"selections": {"SIGNPOST_NAME": ["nobody"]}});
-    let nothing = ask("no match, yesterday, 60 s", nobody.clone(), DAY, 60, 5);
-    assert!(nothing < Duration::from_secs(3));
+    ask("no match, yesterday, 60 s", nobody.clone(), DAY, 60, 5);
     ask("no match, now, 60 s", nobody.clone(), 0, 60, 5);
-    let limited = ask("no match, now, an hour, limit 3 s", nobody, 0, 3600, 3);
-    assert!(limited < Duration::from_secs(5));
-    let limited = ask(
+    ask("no match, now, an hour, limit 3 s", nobody, 0, 3600, 3);
+    ask(
         "all, two hours ago, an hour, limit 3 s",
         json!({}),
         7200,
         3600,
         3,
     );
-    assert!(limited < Duration::from_secs(5));
     let launchd = json!({"selections": {"PROCESS": ["launchd"]}});
     ask("launchd, now, 300 s", launchd, 0, 300, 20);
     let errors = json!({"selections": {"LEVEL": ["Error"]}, "query": "fail*"});

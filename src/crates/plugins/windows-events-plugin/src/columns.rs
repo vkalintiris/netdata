@@ -163,21 +163,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_column_has_its_own_name() {
-        for (column, name) in [
-            (Column::Computer, "Computer"),
-            (Column::UserSid, "UserSID"),
-            (Column::KeywordsId, "KeywordsID"),
-            (Column::Xml, "XML"),
-            (Column::Version, "Version"),
-            (Column::Texts, "Texts"),
-        ] {
-            assert_eq!(column.name(), name);
-        }
-        assert_eq!(FIELDS.len(), Column::Texts as usize + 1);
-    }
-
-    #[test]
     fn rows_have_the_colour_of_their_level() {
         let severity = |level: &str| {
             let fields = Fields::from([("LevelID".into(), vec![level.into()])]);

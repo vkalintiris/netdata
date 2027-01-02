@@ -79,7 +79,7 @@ async fn units_of(manager: Manager) -> Vec<Unit> {
     let (server, client) = tokio::join!(server, client);
     let server = tokio::spawn(serve(server.unwrap(), manager));
     let units = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
+        nd_test::LIMIT,
         units(&client.unwrap(), &table::properties()),
     )
     .await

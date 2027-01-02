@@ -19,8 +19,9 @@ fn ndsudo(arguments: &[&str]) -> Output {
     command.output().expect("ndsudo runs")
 }
 
-fn runs_as_root() -> bool {
-    nix::unistd::geteuid().is_root()
+/// Whether what is refused to a user without root can be seen here.
+fn is_without_root() -> bool {
+    nd_test::has("user other than root", !nix::unistd::geteuid().is_root())
 }
 
 #[test]
@@ -114,21 +115,19 @@ fn messages_that_the_documentation_quotes() {
     for (arguments, message) in cases {
         assert_eq!(String::from_utf8_lossy(&ndsudo(arguments).stderr), message);
     }
-    if !runs_as_root() {
-        let output = ndsudo(&["nvme-list"]);
-        let message = "ndsudo: failed to acquire root privileges (is the binary setuid-root?): ";
-        assert!(String::from_utf8_lossy(&output.stderr).starts_with(message));
-    }
 }
 
 #[test]
 fn without_root_nothing_runs() {
-    if runs_as_root() {
+    if !is_without_root() {
         return;
     }
     let output = ndsudo(&["nvme-list"]);
     assert_eq!(output.status.code(), Some(7));
     assert!(output.stdout.is_empty());
+    // the documentation quotes this one too
+    let message = "ndsudo: failed to acquire root privileges (is the binary setuid-root?): ";
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with(message));
 }
 
 #[test]
@@ -182,7 +181,7 @@ mod tegrastats {
         let output = supervised("", &["--interval", "10"]);
         assert_eq!(output.stdout, b"NDSUP1 refused arguments\n");
         assert_eq!(output.status.code(), Some(126));
-        if !runs_as_root() {
+        if is_without_root() {
             let output = supervised("", &[]);
             assert_eq!(output.stdout, b"NDSUP1 refused privilege\n");
             assert_eq!(output.status.code(), Some(126));

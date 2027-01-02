@@ -120,9 +120,9 @@ mod tests {
     fn a_store_that_is_worn_out_ends_the_plugin_once() {
         let logs = Arc::new(MacosLogs::new(FakeLog::new([entry(1)])));
         let ended = wear_out(&logs, Duration::from_secs(600));
-        assert_eq!(ended.recv_timeout(Duration::from_secs(20)).unwrap(), WHY);
+        assert_eq!(ended.recv_timeout(nd_test::LIMIT).unwrap(), WHY);
         // all senders are gone: nobody else ends it
-        assert!(ended.recv_timeout(Duration::from_secs(20)).is_err());
+        assert!(ended.recv_timeout(nd_test::LIMIT).is_err());
         let refused = String::from_utf8(ask(&logs).body).unwrap();
         assert!(refused.contains("starts again"), "{refused}");
     }
@@ -134,11 +134,11 @@ mod tests {
         let ended = wear_out(&logs, Duration::from_secs(600));
         assert!(ended.recv_timeout(TO_WRITE * 2).is_err());
         drop(query);
-        assert!(ended.recv_timeout(Duration::from_secs(20)).is_ok());
+        assert!(ended.recv_timeout(nd_test::LIMIT).is_ok());
 
         let logs = Arc::new(MacosLogs::new(FakeLog::new([entry(1)])));
         let _hangs = logs.calls.enter();
         let ended = wear_out(&logs, Duration::from_millis(100));
-        assert!(ended.recv_timeout(Duration::from_secs(20)).is_ok());
+        assert!(ended.recv_timeout(nd_test::LIMIT).is_ok());
     }
 }

@@ -43,7 +43,7 @@ async fn connect_to(answers: [String; 2]) -> (zbus::Result<Connection>, Option<S
         header.member().map(ToString::to_string)
     });
     let address = format!("unix:path={}", socket.display());
-    let connected = tokio::time::timeout(Duration::from_secs(10), connect(&address))
+    let connected = tokio::time::timeout(nd_test::LIMIT, connect(&address))
         .await
         .unwrap();
     (connected, bus.await.unwrap())

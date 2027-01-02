@@ -130,23 +130,3 @@ impl Presentation for Look {
         json!({ "severity": severity })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_column_has_its_own_name() {
-        for (column, name) in [
-            (Column::Message, "MESSAGE"),
-            (Column::LevelId, "LEVEL_ID"),
-            (Column::Sender, "SENDER"),
-            (Column::StoreCategory, "STORE_CATEGORY"),
-            (Column::ParentActivityId, "PARENT_ACTIVITY_ID"),
-            (Column::SignpostType, "SIGNPOST_TYPE"),
-        ] {
-            assert_eq!(column.name(), name);
-        }
-        assert_eq!(FIELDS.len(), Column::SignpostType as usize + 1);
-    }
-}

@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_program_of_a_user_is_refused_with_the_reason() {
-        if nix::unistd::getuid().is_root() {
+        if !nd_test::has("user other than root", !nix::unistd::getuid().is_root()) {
             return;
         }
         let directory = tempfile::tempdir().expect("a directory");

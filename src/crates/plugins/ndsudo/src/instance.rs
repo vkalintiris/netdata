@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn directories_of_the_caller_are_refused() {
-        if getuid().is_root() {
+        if !nd_test::has("user other than root", !getuid().is_root()) {
             return;
         }
         let directory = tempfile::tempdir().expect("a directory");
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn the_directory_nearest_to_the_root_is_named() {
-        if getuid().is_root() {
+        if !nd_test::has("user other than root", !getuid().is_root()) {
             return;
         }
         let directory = tempfile::tempdir().expect("a directory");
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn directories_that_a_third_user_can_exchange_are_refused() {
-        if getuid().is_root() {
+        if !nd_test::has("user other than root", !getuid().is_root()) {
             return;
         }
         // The user of the tests is the third user here: it may write, but only by the bits of the group and the owner.

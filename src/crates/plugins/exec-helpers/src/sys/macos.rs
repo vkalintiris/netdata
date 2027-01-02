@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn without_root_only_the_own_identity_can_be_set() {
         let (user, group) = (getuid(), getgid());
-        if user.is_root() {
+        if !nd_test::has("user other than root", !user.is_root()) {
             return;
         }
         assert_eq!(set_group(group), Ok(()));
@@ -203,8 +203,8 @@ mod tests {
 
     #[test]
     fn any_access_control_list_is_seen() {
-        let directory = std::env::temp_dir().join(format!("exec-helpers.{}", std::process::id()));
-        fs::create_dir(&directory).expect("a directory");
+        let temporary = tempfile::tempdir().expect("a directory");
+        let directory = temporary.path().to_owned();
         let link = directory.join("link");
         std::os::unix::fs::symlink(&directory, &link).expect("a link");
         let chmod = |arguments: &[&str]| {
@@ -218,7 +218,6 @@ mod tests {
         let of_link = has_extended_acl(&link).expect("an answer");
         chmod(&["-N"]);
         let after = has_extended_acl(&directory).expect("an answer");
-        fs::remove_dir_all(&directory).expect("removed");
         assert_eq!([before, with, of_link, after], [false, true, false, false]);
     }
 

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the program does on Windows where it differs. Uploads are in `remote.rs`.
-#![cfg(windows)]
 
-#[allow(dead_code)]
-mod support;
-
-use support::run;
+use crate::support::{self, run};
 
 fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
@@ -63,9 +59,7 @@ fn lines_of_windows_end_their_entries() {
     let url = format!("--url={address}");
     let output = run(&[&url], &[], b"MESSAGE=one\r\n\r\nMESSAGE=two\r\n");
     assert!(output.status.success(), "{output:?}");
-    let upload = uploads
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("an upload");
+    let upload = uploads.recv_timeout(nd_test::LIMIT).expect("an upload");
     let body = String::from_utf8_lossy(&upload.body).into_owned();
     assert!(!body.contains('\r'), "{body:?}");
     let entries: Vec<&str> = body.split_terminator("\n\n").collect();

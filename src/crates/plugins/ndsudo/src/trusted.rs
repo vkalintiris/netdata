@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_link_of_a_user_is_named_before_it_is_followed() {
-        if nix::unistd::getuid().is_root() {
+        if !nd_test::has("user other than root", !nix::unistd::getuid().is_root()) {
             return;
         }
         let directory = tempfile::tempdir().expect("a directory");

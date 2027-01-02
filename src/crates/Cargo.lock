@@ -1473,7 +1473,9 @@ name = "exec-helpers"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "nd-test",
  "nix",
+ "tempfile",
 ]
 
 [[package]]
@@ -2890,6 +2892,7 @@ version = "0.1.3"
 dependencies = [
  "memchr",
  "nd-config",
+ "nd-test",
  "nd-text",
  "nix",
  "pcre2",
@@ -2958,6 +2961,7 @@ version = "0.1.3"
 dependencies = [
  "logs-query",
  "nd-plugin",
+ "nd-test",
  "objc2",
  "objc2-foundation",
  "objc2-os-log",
@@ -3946,6 +3950,7 @@ version = "0.1.3"
 dependencies = [
  "exec-helpers",
  "libc",
+ "nd-test",
  "nix",
  "tempfile",
 ]
@@ -4153,6 +4158,7 @@ name = "ndsudo"
 version = "0.1.3"
 dependencies = [
  "exec-helpers",
+ "nd-test",
  "nix",
  "tempfile",
 ]
@@ -6911,6 +6917,7 @@ dependencies = [
  "nd-config",
  "nd-log",
  "nd-sys",
+ "nd-test",
  "nd-text",
  "nd-tls",
  "nix",
@@ -6952,6 +6959,7 @@ dependencies = [
  "futures",
  "nd-base",
  "nd-plugin",
+ "nd-test",
  "serde_json",
  "tempfile",
  "tokio",
