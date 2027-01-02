@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The methods of time grouping and their conditions, against C.
+//
 // Expected values were printed by a C program linked against `query-group-over-time.c` and `statistical.c`,
 // which fed the registry the same input through `time_grouping_add()`, `time_grouping_add_point()` and
 // `time_grouping_flush()`, and parsed the same texts with `tg_expression_parse()`.
@@ -39,7 +41,7 @@ fn check(table: &[(&str, &str, [Option<f64>; 4])]) {
 }
 
 #[test]
-fn every_method() {
+fn every_method_answers_as_c_does() {
     check(&[
         (
             "average",
@@ -287,7 +289,7 @@ fn every_method() {
 }
 
 #[test]
-fn options() {
+fn options_change_what_a_method_answers() {
     check(&[
         ("median", "10", [Some(2.0), Some(6.0), None, Some(1.0)]),
         ("median", "150", [Some(2.0), Some(9.0), None, Some(1.0)]),
@@ -350,7 +352,7 @@ fn options() {
 }
 
 #[test]
-fn condition_grammar() {
+fn conditions_are_read_as_c_reads_them() {
     use Comparison::*;
     use Operand::*;
     let table: &[(&str, Option<(Comparison, Operand)>)] = &[
@@ -455,7 +457,7 @@ fn points() -> [Vec<Point>; 6] {
 }
 
 #[test]
-fn condition_methods() {
+fn condition_methods_count_as_c_does() {
     #[rustfmt::skip]
     let table: &[(&str, &str, bool, [Option<f64>; 6])] = &[
         ("percentage-of-samples", "", false, [Some(0.0), Some(0.0), Some(0.0), Some(0.0), None, Some(0.0)]),
@@ -518,7 +520,7 @@ fn condition_methods() {
 }
 
 #[test]
-fn resampling_and_smoothing_windows() {
+fn resampling_and_smoothing_follow_the_window() {
     let values = [1.0, 5.0, 2.0, 8.0];
     let resampled = RowShape {
         points: 3,
@@ -597,7 +599,7 @@ fn reset_forgets_the_metric() {
 
 /// The case of `query_plan_unittest()` for series that outgrow their first allocation.
 #[test]
-fn series_grow() {
+fn a_series_grows_past_its_first_room() {
     for (name, options) in [
         ("median", "0"),
         ("percentile", "100"),
@@ -620,7 +622,7 @@ fn trimmed_median_of_an_infinite_range() {
 }
 
 #[test]
-fn registry() {
+fn names_find_methods_and_each_method_has_its_traits() {
     use TimeGrouping as G;
     assert_eq!(G::default(), G::Average);
     assert_eq!(G::from_name("Average"), None);

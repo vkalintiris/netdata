@@ -80,15 +80,17 @@ mod tests {
 
     #[test]
     fn everybody_can_become_only_themselves() {
-        let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-        if uid.is_root() {
-            eprintln!("SKIPPED: root would really change");
-            return;
-        }
-        become_user(uid.as_raw(), gid.as_raw(), &[]).unwrap();
-        let refused = become_user(0, gid.as_raw(), &[]).unwrap_err();
-        assert_eq!(refused.what, Identity::User);
-        assert_eq!(refused.error.kind(), io::ErrorKind::PermissionDenied);
+        nd_test::alone!(|| {
+            // root would really change, so it becomes somebody else first
+            if nix::unistd::getuid().is_root() {
+                become_user(65534, 65534, &[]).unwrap();
+            }
+            let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
+            become_user(uid.as_raw(), gid.as_raw(), &[]).unwrap();
+            let refused = become_user(0, gid.as_raw(), &[]).unwrap_err();
+            assert_eq!(refused.what, Identity::User);
+            assert_eq!(refused.error.kind(), io::ErrorKind::PermissionDenied);
+        });
     }
 
     #[test]

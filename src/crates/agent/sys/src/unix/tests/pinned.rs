@@ -25,6 +25,10 @@ fn make(kind: &str, path: &Path) {
 /// A group of this user that new files do not get, so that everybody can see a change of the owner.
 fn other_group(dir: &Path) -> Option<u32> {
     let usual = fs::metadata(dir).unwrap().gid();
+    // root can give a file any group
+    if nix::unistd::geteuid().is_root() {
+        return Some(usual + 1);
+    }
     let name = nix::unistd::User::from_uid(nix::unistd::getuid())
         .ok()??
         .name;
@@ -36,10 +40,11 @@ fn other_group(dir: &Path) -> Option<u32> {
 #[test]
 fn a_swap_of_the_name_changes_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
-    let Some(group) = other_group(dir.path()) else {
-        eprintln!("SKIPPED: this user has one group");
+    let group = other_group(dir.path());
+    if !nd_test::has("second group of this user", group.is_some()) {
         return;
-    };
+    }
+    let group = group.unwrap();
     let at = |name: &str| dir.path().join(name);
     let group_of = |name: &str| fs::symlink_metadata(at(name)).unwrap().gid();
     let open = fs::File::open(dir.path()).unwrap();

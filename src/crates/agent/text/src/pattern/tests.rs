@@ -16,7 +16,7 @@ type Case = (
 );
 
 #[test]
-fn c_unittest() {
+fn the_verdicts_are_those_of_c() {
     let cases: &[Case] = &[
         ("abc*DEF", Exact, true, "abcDEF", Positive, None),
         ("abc*DEF", Exact, true, "abcdef", NotMatched, None),

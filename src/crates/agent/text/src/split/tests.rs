@@ -5,7 +5,7 @@ use super::*;
 use Delimiters::{Config, DyncfgId, GroupByLabel, Pluginsd, Whitespace, WindowsPaths};
 
 #[test]
-fn words() {
+fn lines_are_split_into_words_as_c_does() {
     let cases: &[(Delimiters, usize, &str, &[&str])] = &[
         (
             Whitespace,
@@ -48,20 +48,17 @@ fn a_backslash_of_windows_paths_escapes_nothing() {
 
 // The iterator against the splitter that edits the line as C does.
 #[test]
-fn words_match_split() {
+fn the_iterator_gives_the_words_of_the_splitter() {
     let parts: [&[u8]; 10] = [
         b"a", b" ", b"=", b"\"", b"'", b"\\", b"\t", b"\0", b"\xff", b"c d",
     ];
-    let mut state = 0x2545_f491_4f6c_dd1du64;
+    const SEED: u64 = 1;
+    let mut random = nd_test::Random::new(SEED);
     for _ in 0..20_000 {
         let mut line = Vec::new();
-        for _ in 0..state % 40 {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            line.extend_from_slice(parts[(state % parts.len() as u64) as usize]);
+        for _ in 0..random.of(0..40) {
+            line.extend_from_slice(parts[random.of(0..parts.len() as u64) as usize]);
         }
-        state = state.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for (delimiters, words) in [
             (Delimiters::Whitespace, Words::whitespace(&line)),
             (Delimiters::Pluginsd, Words::pluginsd(&line)),
@@ -70,7 +67,7 @@ fn words_match_split() {
             assert_eq!(
                 words.collect::<Vec<_>>(),
                 split(&mut edited, delimiters, PLUGINSD_MAX_WORDS),
-                "{delimiters:?} {line:?}"
+                "seed {SEED}: {delimiters:?} {line:?}"
             );
         }
     }

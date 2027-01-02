@@ -12,3 +12,6 @@ workspace = true
 [dependencies]
 chrono = { workspace = true }
 twox-hash = { workspace = true, features = ["xxhash3_128", "xxhash3_64"] }
+
+[dev-dependencies]
+nd-test = { workspace = true }

@@ -20,7 +20,9 @@ pub(crate) mod malloc;
 #[cfg(not(target_os = "macos"))]
 pub(crate) mod not_apple;
 #[cfg(test)]
-mod pinned_tests;
+mod tests {
+    mod pinned;
+}
 pub(crate) mod process;
 pub(crate) mod sched;
 pub(crate) mod semaphore;

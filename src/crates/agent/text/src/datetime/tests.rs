@@ -6,7 +6,7 @@ use super::*;
 const T: u64 = 1_714_979_289_123_456;
 
 #[test]
-fn printing() {
+fn times_and_dates_are_printed_as_c_prints_them() {
     assert_eq!(rfc3339(T, 2, true), "2024-05-06T07:08:09.12Z");
     assert_eq!(rfc3339(T, 9, true), "2024-05-06T07:08:09.123456000Z");
     assert_eq!(rfc3339(T - 123_456, 9, true), "2024-05-06T07:08:09Z");
@@ -17,7 +17,7 @@ fn printing() {
 }
 
 #[test]
-fn parsing() {
+fn rfc3339_is_read_as_c_reads_it() {
     let cases: &[(&str, Option<(u64, usize)>)] = &[
         ("2024-05-06T07:08:09Z", Some((1_714_979_289_000_000, 20))),
         (
@@ -67,8 +67,7 @@ fn parsing_skips_spaces_before_numbers() {
 /// process, so the test runs itself again for each POSIX zone string, which needs no zone database.
 #[cfg(unix)] // Windows takes the zone of the computer, whatever `TZ` says
 #[test]
-fn local_time() {
-    const CHILD: &str = "ND_TEXT_TZ_TEST";
+fn local_time_is_printed_in_the_zone_of_tz() {
     let zones = [
         ("IST-5:30", "2024-05-06T12:38:09.12+05:30"),
         ("NST3:30", "2024-05-06T03:38:09.12-03:30"),
@@ -76,19 +75,15 @@ fn local_time() {
         ("UTC0", "2024-05-06T07:08:09.12Z"),
     ];
 
-    if let Ok(zone) = std::env::var(CHILD) {
+    if let Some(zone) = nd_test::part() {
         let &(_, with_colon) = zones.iter().find(|z| z.0 == zone).unwrap();
         assert_eq!(rfc3339(T, 2, false), with_colon);
         return;
     }
 
     for (zone, ..) in zones {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["datetime::tests::local_time", "--exact"])
-            .env("TZ", zone)
-            .env(CHILD, zone)
-            .output()
-            .unwrap();
+        let mut command = nd_test::this_test!().as_part(zone);
+        let output = command.env("TZ", zone).output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),

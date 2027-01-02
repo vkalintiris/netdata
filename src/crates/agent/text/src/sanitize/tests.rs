@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn tables() {
+fn each_sanitizer_answers_as_c_does() {
     assert_eq!(label_name("  my label=name:x ", 200), b"my_label_name_x");
     assert_eq!(label_value("a;b=c,  d\\e\x01", 200), b"a:b:c. d/e");
     assert_eq!(label_value("", 200), b"[none]");
@@ -21,7 +21,7 @@ fn tables() {
 }
 
 #[test]
-fn utf8() {
+fn bad_utf8_is_spelled_out_and_no_character_is_cut() {
     let r = text_sanitize(b"a\"b\\c\xff\xc3 d\xc3\xa9", 200, &RRD_STRING, true, "em");
     assert_eq!(
         (r.text.as_slice(), r.characters),
@@ -32,7 +32,7 @@ fn utf8() {
 }
 
 #[test]
-fn escapes() {
+fn json_strings_are_escaped_as_c_does() {
     assert_eq!(
         json_string(b"a\"\\\x01\x1f\xc3\xa9", 100),
         b"a\\\"\\\\_\x1f__"

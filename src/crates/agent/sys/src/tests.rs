@@ -115,26 +115,20 @@ extern "C" fn leave_a_file() {
     }
 }
 
-/// Does something only as the child of the next one.
-#[test]
-fn ends_as_the_parent_wants() {
-    let Some(ending) = std::env::var_os("ND_SYS_TEST_ENDS") else {
-        return;
-    };
-    assert!(at_exit(leave_a_file));
-    if ending == "now" {
-        exit_now(7);
-    }
-}
-
 #[test]
 fn handlers_are_called_unless_it_ends_at_once() {
+    if let Some(ending) = nd_test::part() {
+        assert!(at_exit(leave_a_file));
+        if ending == "now" {
+            exit_now(7);
+        }
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     for (ending, code) in [("usual", 0), ("now", 7)] {
         let left = dir.path().join(ending);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::ends_as_the_parent_wants"])
-            .env("ND_SYS_TEST_ENDS", ending)
+        let status = nd_test::this_test!()
+            .as_part(ending)
             .env("ND_SYS_TEST_LEAVES", &left)
             .stdout(std::process::Stdio::null())
             .status()

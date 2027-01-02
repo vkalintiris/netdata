@@ -161,22 +161,19 @@ mod tests {
 
     #[test]
     fn memory_is_near_what_ps_reads() {
-        crate::macos::alone(
-            "macos::process::tests::memory_is_near_what_ps_reads",
-            || {
-                let ps: libc::proc_taskinfo =
-                    proc::info(proc::this(), libc::PROC_PIDTASKINFO, 0).unwrap();
-                let memory = memory_of_process();
-                let resident = memory.resident.unwrap();
-                assert!(resident.abs_diff(ps.pti_resident_size) < 1 << 20);
-                assert!(
-                    memory
-                        .anonymous
-                        .is_some_and(|bytes| bytes > 0 && bytes <= resident)
-                );
-                assert!(peak_memory() >= resident / 2);
-            },
-        );
+        nd_test::alone!(|| {
+            let ps: libc::proc_taskinfo =
+                proc::info(proc::this(), libc::PROC_PIDTASKINFO, 0).unwrap();
+            let memory = memory_of_process();
+            let resident = memory.resident.unwrap();
+            assert!(resident.abs_diff(ps.pti_resident_size) < 1 << 20);
+            assert!(
+                memory
+                    .anonymous
+                    .is_some_and(|bytes| bytes > 0 && bytes <= resident)
+            );
+            assert!(peak_memory() >= resident / 2);
+        });
     }
 
     #[test]

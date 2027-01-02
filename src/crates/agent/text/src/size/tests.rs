@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn parsing() {
+fn sizes_are_read_as_c_reads_them() {
     let value = |s, unit| parse(s, unit).map(|p| p.value);
     assert_eq!(
         parse("50GiBs", "B"),
@@ -24,7 +24,7 @@ fn parsing() {
 }
 
 #[test]
-fn printing() {
+fn sizes_are_printed_as_c_prints_them() {
     let cases: &[(u64, &str, bool, &str)] = &[
         (1536, "B", true, "1.5KiB"),
         (1537, "B", true, "1537B"),

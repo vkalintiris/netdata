@@ -89,10 +89,13 @@ mod tests {
     use super::*;
     use crate::unix::{close_from, close_range_on_exec};
 
-    /// Does something only as the child of the next one: it closes what belongs to the test harness.
     #[test]
-    fn closes_as_the_parent_wants() {
-        if std::env::var_os("ND_SYS_TEST_CLOSES").is_none() {
+    fn a_range_is_marked_or_closed() {
+        // it closes what belongs to the test harness, so it does that in a process of its own
+        if nd_test::part().is_none() {
+            let mut command = nd_test::this_test!().as_part("closes");
+            let child = command.output().unwrap();
+            assert_eq!(child.status.code(), Some(42), "{child:?}");
             return;
         }
         let null = || std::fs::File::open("/dev/null").unwrap();
@@ -112,15 +115,5 @@ mod tests {
         let left = open_descriptors();
         let gone = flags(low) == -1 && flags(high) == -1 && left.iter().all(|fd| *fd < 3);
         crate::exit_now(if gone { 42 } else { 1 });
-    }
-
-    #[test]
-    fn a_range_is_marked_or_closed() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "macos::files::tests::closes_as_the_parent_wants"])
-            .env("ND_SYS_TEST_CLOSES", "1")
-            .output()
-            .unwrap();
-        assert_eq!(child.status.code(), Some(42), "{child:?}");
     }
 }

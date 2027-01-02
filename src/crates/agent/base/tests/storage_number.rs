@@ -35,7 +35,6 @@ fn bits(value: f64) -> u64 {
 }
 
 #[test]
-#[ignore = "compares 200 million numbers with a digest from the C code"]
 fn matches_the_c_implementation() {
     let mut state = 0x9E37_79B9_7F4A_7C15;
     let mut digest = 0xcbf2_9ce4_8422_2325;

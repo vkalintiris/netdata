@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn values() {
+fn a_value_with_its_unit_is_shown_as_c_shows_it() {
     let cases: &[(f64, &str, Option<usize>, &str)] = &[
         (0.0, "seconds", None, "now"),
         (90061.0, "seconds", None, "1 day 01:01:01"),

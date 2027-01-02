@@ -144,7 +144,6 @@ mod tests {
                 vec!["/default".into()],
             )
         };
-        // `:` on Unix, `;` on Windows
         let joined = std::env::join_paths(["/a", "", "/b"])
             .unwrap()
             .into_string()
@@ -204,19 +203,19 @@ mod tests {
 
     #[test]
     fn a_static_build_looks_in_its_openssl_directory() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("nd-openssldir-{}", std::process::id()));
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
         let certs = dir.join("certs");
-        std::fs::create_dir_all(&certs)?;
+        std::fs::create_dir(&certs)?;
         // nothing there yet: OpenSSL skips a missing file in silence
-        assert_eq!(default_locations(Some(&dir)), (None, vec![certs.clone()]));
+        assert_eq!(default_locations(Some(dir)), (None, vec![certs.clone()]));
 
         let of_file = rcgen::generate_simple_self_signed(["file.test".to_string()])?.cert;
         let of_dir = rcgen::generate_simple_self_signed(["dir.test".to_string()])?.cert;
         std::fs::write(dir.join("cert.pem"), of_file.pem())?;
         std::fs::write(certs.join("ca-certificates.crt"), of_dir.pem())?;
-        let (file, dirs) = default_locations(Some(&dir));
+        let (file, dirs) = default_locations(Some(dir));
         let loaded = load_roots(file.as_deref(), &dirs);
-        std::fs::remove_dir_all(&dir)?;
 
         assert_eq!(loaded.len(), 2);
         assert!(loaded.contains(of_file.der()) && loaded.contains(of_dir.der()));

@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn text_forms() {
+fn uuids_are_read_and_written_as_c_does() {
     let lower = "550e8400-e29b-41d4-a716-446655440000";
     let uuid = parse(lower).unwrap();
     assert_eq!(unparse_lower(&uuid), lower);
@@ -25,7 +25,7 @@ fn text_forms() {
 }
 
 #[test]
-fn derived_from_content() {
+fn the_same_content_gives_the_uuid_of_c() {
     assert_eq!(
         unparse_lower(&from_hash(lower_bytes())),
         "95fb7f18-60ff-46a6-86d4-257f1e3ae47f"

@@ -8,7 +8,7 @@ fn done(wb: JsonWriter) -> String {
 }
 
 #[test]
-fn layout() {
+fn objects_are_indented_as_c_does() {
     assert_eq!(done(JsonWriter::new(JsonOptions::default())), "{\n}\n");
 
     let mut wb = JsonWriter::new(JsonOptions::default());
@@ -24,7 +24,7 @@ fn layout() {
 }
 
 #[test]
-fn arrays() {
+fn arrays_are_laid_out_as_c_does() {
     let mut wb = JsonWriter::new(JsonOptions::default());
     wb.member_add_array("a");
     wb.add_array_item_int64(-1);
@@ -79,7 +79,7 @@ fn fragments_close_only_what_they_opened() {
 }
 
 #[test]
-fn values() {
+fn each_kind_of_value_is_written_as_c_does() {
     let mut wb = JsonWriter::with(b"x=".to_vec(), "'", "'", 0, true, JsonOptions::MINIFY);
     wb.member_add_string("k\x01\x08\x1f/", b"\t\r\n\x0c\\\xff\0cut");
     wb.member_add_string_opt("n", None::<&str>);
@@ -99,36 +99,6 @@ fn values() {
         't0':null,'rel':-600,'abs':'2024-05-06T07:08:09Z',\
         'd':'2024-05-06T07:08:09.12Z','dur':'3s 599ms 999us','raw':[]}";
     assert_eq!(out, expected);
-}
-
-#[test]
-fn table_field() {
-    use crate::fields::*;
-
-    let mut wb = JsonWriter::new(JsonOptions::MINIFY);
-    table_begin(&mut wb, Some("h"), 1, "help");
-    wb.member_add_object("columns");
-    let field = Field {
-        key: "k",
-        name: "n",
-        max: Some(f64::NAN),
-        sort: FieldSort {
-            descending: true,
-            fixed: true,
-        },
-        ..Field::default()
-    };
-    add_field(&mut wb, 0, &field);
-    wb.object_close();
-    assert_eq!(
-        String::from_utf8(finalize_with_expiry(wb, 5)).unwrap(),
-        "{\"hostname\":\"h\",\"status\":200,\"type\":\"table\",\"update_every\":1,\"has_history\":false,\
-         \"help\":\"help\",\"columns\":{\"k\":{\"index\":0,\"unique_key\":false,\"name\":\"n\",\"visible\":false,\
-         \"type\":\"none\",\"visualization\":\"value\",\"value_options\":{\"transform\":\"none\",\
-         \"decimal_points\":0,\"default_value\":null},\"sort\":\"ascending\",\"sortable\":false,\"sticky\":false,\
-         \"summary\":\"uniqueCount\",\"filter\":\"none\",\"full_width\":false,\"wrap\":false,\
-         \"default_expanded_filter\":false}},\"expires\":5}"
-    );
 }
 
 #[test]

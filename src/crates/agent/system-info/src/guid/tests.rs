@@ -112,18 +112,20 @@ fn the_lock_is_not_made_through_a_link() {
 #[cfg(unix)]
 #[test]
 fn the_directory_may_be_a_link_to_one_of_the_same_user() {
-    if nix::unistd::geteuid().is_root() {
-        // a link below /tmp is not one of root alone; as-root.sh tests the links that root follows
-        eprintln!("SKIPPED: not for root");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("disk")).unwrap();
-    std::os::unix::fs::symlink("disk", dir.path().join("registry")).unwrap();
-    let made = machine_guid(dir.path(), None, None);
-    let file = dir.path().join("disk").join(FILE_NAME);
-    assert_eq!(fs::read_to_string(file).unwrap(), made.text);
-    assert_eq!(machine_guid(dir.path(), None, None), made);
+    nd_test::alone!(|| {
+        // a link below /tmp is not one of root alone, so root gives up its rights; as-root.sh tests the links that
+        // root follows
+        if nix::unistd::geteuid().is_root() {
+            nd_sys::unix::become_user(65534, 65534, &[]).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("disk")).unwrap();
+        std::os::unix::fs::symlink("disk", dir.path().join("registry")).unwrap();
+        let made = machine_guid(dir.path(), None, None);
+        let file = dir.path().join("disk").join(FILE_NAME);
+        assert_eq!(fs::read_to_string(file).unwrap(), made.text);
+        assert_eq!(machine_guid(dir.path(), None, None), made);
+    });
 }
 
 #[test]

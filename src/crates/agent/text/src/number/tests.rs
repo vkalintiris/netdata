@@ -10,7 +10,7 @@ fn text(f: impl FnOnce(&mut Vec<u8>)) -> String {
 }
 
 #[test]
-fn doubles() {
+fn doubles_are_printed_as_c_prints_them() {
     use NumberEncoding::{Base64, Decimal, Hex};
     let cases: &[(f64, &str, &str, &str, &str)] = &[
         (0.0, "0", "0.0000000", "%0", "@A"),
@@ -88,7 +88,7 @@ fn doubles() {
 }
 
 #[test]
-fn integers_and_round_trips() {
+fn encoded_integers_are_read_back() {
     use NumberEncoding::{Base64, Decimal, Hex};
     assert_eq!(
         text(|o| print_u64_encoded(o, Base64, 1_676_071_986)),

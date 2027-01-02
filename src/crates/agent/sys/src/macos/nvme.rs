@@ -308,24 +308,21 @@ mod tests {
     /// On a virtual machine there is none, and then there is nothing to show.
     #[test]
     fn the_drives_of_this_mac_answer_and_nothing_is_left() {
-        crate::macos::alone(
-            "macos::nvme::tests::the_drives_of_this_mac_answer_and_nothing_is_left",
-            || {
-                let found = drives().unwrap();
-                let Some(drive) = found.first() else { return };
-                assert!(!when_free(|| model(drive)).is_empty());
-                let smart = when_free(|| read(drive));
-                assert!((250..400).contains(&smart.temperature_kelvin), "{smart:?}");
-                let used = || crate::anonymous_memory().unwrap();
-                let round = || {
-                    when_free(|| read(drive));
-                };
-                (0..20).for_each(|_| round());
-                let before = used();
-                (0..300).for_each(|_| round());
-                let more = used().saturating_sub(before);
-                assert!(more < 1 << 20, "{more} bytes more");
-            },
-        );
+        nd_test::alone!(|| {
+            let found = drives().unwrap();
+            let Some(drive) = found.first() else { return };
+            assert!(!when_free(|| model(drive)).is_empty());
+            let smart = when_free(|| read(drive));
+            assert!((250..400).contains(&smart.temperature_kelvin), "{smart:?}");
+            let used = || crate::anonymous_memory().unwrap();
+            let round = || {
+                when_free(|| read(drive));
+            };
+            (0..20).for_each(|_| round());
+            let before = used();
+            (0..300).for_each(|_| round());
+            let more = used().saturating_sub(before);
+            assert!(more < 1 << 20, "{more} bytes more");
+        });
     }
 }

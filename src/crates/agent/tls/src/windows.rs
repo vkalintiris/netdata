@@ -101,10 +101,9 @@ mod tests {
             now: UnixTime::now(),
         };
         assert!(ask(&shown).is_err());
-        let begin = Instant::now();
-        assert!(ask(&shown).is_err());
-        // remembered
-        assert!(begin.elapsed() < Duration::from_millis(100));
+        // remembered, so that Windows is not asked again
+        let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(refused.iter().any(|(known, _)| known == nobody.der()));
         Ok(())
     }
 }

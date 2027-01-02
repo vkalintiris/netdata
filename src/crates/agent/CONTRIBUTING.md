@@ -209,7 +209,7 @@ The lists that are written by hand have tests that name what is missing:
 | alerts: `TIME_GROUPS` in `health-engine/src/definition/lookup.rs`, and there `has_condition`, `has_operand` | `health/src/rules/groupings.rs` |
 | the configuration page of alerts: `src/health/schema.d/health%3Aalert%3Aprototype.json` | the same |
 | MCP: `TIME_GROUPS` and `NUMERIC` in `mcp/src/tools/query.rs`, the `enum` in `mcp/src/tools/tools.json` | the tests of `mcp/src/tools/query.rs` |
-| what each grouping reads and answers | `registry` in `timegroup/tests/c_values.rs` |
+| what each grouping reads and answers | `names_find_methods_and_each_method_has_its_traits` in `timegroup/tests/grouping.rs` |
 
 Describe it for users where the others are: `src/web/api/queries/README.md`, `src/web/api/netdata-swagger.yaml`
 and `src/health/REFERENCE.md`.

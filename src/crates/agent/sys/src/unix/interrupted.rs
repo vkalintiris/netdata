@@ -59,13 +59,11 @@ mod tests {
     use std::ffi::c_int;
     use std::io::Write as _;
     use std::os::unix::process::ExitStatusExt as _;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 
     use super::*;
-
-    const FAULT: &str = "ND_SYS_TEST_FAULT";
 
     extern "C" fn tell(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
         // SAFETY: these are the arguments, and the result is used here only
@@ -119,10 +117,9 @@ mod tests {
         std::hint::black_box(middle(std::hint::black_box(fault)) + 1)
     }
 
-    /// Does something only as the child of the next ones.
-    #[test]
-    fn faults_as_the_parent_wants() {
-        let Some(fault) = std::env::var(FAULT).ok().and_then(|f| f.parse().ok()) else {
+    /// In the process that [`of_child`] starts: faults in the asked way, and the handler ends the process.
+    fn fault_if_asked() {
+        let Some(fault) = nd_test::part().and_then(|f| f.parse().ok()) else {
             return;
         };
         for signal in [Signal::SIGSEGV, Signal::SIGBUS, Signal::SIGILL] {
@@ -138,14 +135,9 @@ mod tests {
     }
 
     /// The signal and the address, and where the three functions of ours are in the trace.
-    fn of_child(fault: u32) -> (i64, i64, [Option<usize>; 3]) {
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "unix::interrupted::tests::faults_as_the_parent_wants",
-            ])
-            .arg("--nocapture")
-            .env(FAULT, fault.to_string())
+    fn of_child(test: &nd_test::ThisTest, fault: u32) -> (i64, i64, [Option<usize>; 3]) {
+        let child = test
+            .as_part(&fault.to_string())
             .stderr(Stdio::inherit())
             .output()
             .unwrap();
@@ -173,7 +165,8 @@ mod tests {
 
     #[test]
     fn a_fault_has_its_address_and_its_callers() {
-        let (signal, address, places) = of_child(0);
+        fault_if_asked();
+        let (signal, address, places) = of_child(&nd_test::this_test!(), 0);
         assert_eq!((signal, address), (libc::SIGSEGV.into(), 0x10));
         let [Some(first), Some(second), Some(third)] = places else {
             panic!("{places:?}");
@@ -184,8 +177,10 @@ mod tests {
 
     #[test]
     fn a_signal_that_was_sent_has_no_address_but_callers() {
+        fault_if_asked();
+        let test = nd_test::this_test!();
         for (fault, signal) in [(1, libc::SIGSEGV), (2, libc::SIGBUS)] {
-            let (found, address, places) = of_child(fault);
+            let (found, address, places) = of_child(&test, fault);
             assert_eq!((found, address), (signal.into(), -1));
             assert!(places[1] < places[2] && places[1].is_some(), "{places:?}");
         }
@@ -193,7 +188,8 @@ mod tests {
 
     #[test]
     fn an_instruction_that_does_not_exist_has_its_own_address() {
-        let (signal, address, places) = of_child(3);
+        fault_if_asked();
+        let (signal, address, places) = of_child(&nd_test::this_test!(), 3);
         assert_eq!(signal, libc::SIGILL.into());
         assert!(address > 0);
         assert_eq!(places[0], Some(0));

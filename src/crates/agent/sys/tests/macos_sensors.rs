@@ -59,31 +59,34 @@ static NONE: [Wanted; 1] = [Wanted {
 
 #[test]
 fn a_channel_counts_and_samples_leave_nothing() {
-    ioreport::check().unwrap();
-    assert!(Subscription::open(&NONE).is_err());
-    let mut subscription = match Subscription::open(&ENERGY) {
-        Ok(subscription) => subscription,
-        Err(error) => {
-            assert_eq!(error.kind(), io::ErrorKind::NotFound);
-            return;
-        }
-    };
-    assert!(subscription.since_last().unwrap().is_none());
-    std::thread::sleep(Duration::from_millis(50));
-    let (time, channels) = subscription.since_last().unwrap().unwrap();
-    assert!(time >= Duration::from_millis(50));
-    let [channel] = &channels[..] else {
-        panic!("{channels:?}");
-    };
-    assert_eq!((channel.name, &*channel.unit), ("GPU Energy", "nJ"));
-    assert!(matches!(channel.data, Data::Number(0..)));
+    // the memory is that of the whole process, and the other tests take some
+    nd_test::alone!(|| {
+        ioreport::check().unwrap();
+        assert!(Subscription::open(&NONE).is_err());
+        let mut subscription = match Subscription::open(&ENERGY) {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::NotFound);
+                return;
+            }
+        };
+        assert!(subscription.since_last().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        let (time, channels) = subscription.since_last().unwrap().unwrap();
+        assert!(time >= Duration::from_millis(50));
+        let [channel] = &channels[..] else {
+            panic!("{channels:?}");
+        };
+        assert_eq!((channel.name, &*channel.unit), ("GPU Energy", "nJ"));
+        assert!(matches!(channel.data, Data::Number(0..)));
 
-    let used = || nd_sys::anonymous_memory().unwrap();
-    let mut round = || assert!(subscription.since_last().is_ok());
-    (0..100).for_each(|_| round());
-    let before = used();
-    (0..5000).for_each(|_| round());
-    let more = used().saturating_sub(before);
-    // a sample that stays each time would be 5 MB and more
-    assert!(more < 4 << 20, "{more} bytes more");
+        let used = || nd_sys::anonymous_memory().unwrap();
+        let mut round = || assert!(subscription.since_last().is_ok());
+        (0..100).for_each(|_| round());
+        let before = used();
+        (0..5000).for_each(|_| round());
+        let more = used().saturating_sub(before);
+        // a sample that stays each time would be 5 MB and more
+        assert!(more < 4 << 20, "{more} bytes more");
+    });
 }

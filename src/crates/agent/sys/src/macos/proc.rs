@@ -130,24 +130,18 @@ mod tests {
     #[test]
     fn a_process_without_open_files_has_an_empty_list() {
         let script = "use POSIX; POSIX::close($_) for 0..255; sleep 1000";
-        let mut child = std::process::Command::new("/usr/bin/perl")
-            .args(["-e", script])
-            .spawn()
-            .unwrap();
+        let mut command = std::process::Command::new("/usr/bin/perl");
+        let child = nd_test::Running::start(command.args(["-e", script]));
         let pid = child.id().cast_signed();
-        let begin = std::time::Instant::now();
-        let open = loop {
+        // it has some until the script runs
+        let open = nd_test::wait_for("a script that closed all its files", || {
             Errno::EPERM.set();
-            let open = list::<libc::proc_fdinfo>(pid, libc::PROC_PIDLISTFDS, 0);
-            // it has some until the script runs
-            let ready = !matches!(&open, Ok(open) if !open.is_empty());
-            if ready || begin.elapsed().as_secs() > 60 {
-                break open;
+            match list::<libc::proc_fdinfo>(pid, libc::PROC_PIDLISTFDS, 0) {
+                Ok(open) if !open.is_empty() => None,
+                answer => Some(answer),
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
-        child.kill().unwrap();
-        child.wait().unwrap();
+        });
+        drop(child);
         assert!(open.unwrap().is_empty());
         assert!(list::<libc::proc_fdinfo>(-1, libc::PROC_PIDLISTFDS, 0).is_err());
     }

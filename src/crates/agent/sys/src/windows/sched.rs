@@ -43,12 +43,15 @@ mod tests {
 
     #[test]
     fn a_level_becomes_a_class() {
-        let before = nice_level();
-        set_nice_level(before + 9).unwrap();
-        assert_eq!(nice_level(), if before == 0 { 8 } else { 16 });
-        set_nice_level(19).unwrap();
-        assert_eq!(nice_level(), 16);
-        set_nice_level(before).unwrap();
-        assert_eq!(nice_level(), before);
+        // the priority is that of the whole process
+        nd_test::alone!(|| {
+            let before = nice_level();
+            set_nice_level(before + 9).unwrap();
+            assert_eq!(nice_level(), if before == 0 { 8 } else { 16 });
+            set_nice_level(19).unwrap();
+            assert_eq!(nice_level(), 16);
+            set_nice_level(before).unwrap();
+            assert_eq!(nice_level(), before);
+        });
     }
 }

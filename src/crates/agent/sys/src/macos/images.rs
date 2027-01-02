@@ -131,7 +131,8 @@ mod tests {
             .arg(&own)
             .output();
         let Some(said) = tool.ok().filter(|tool| tool.status.success()) else {
-            eprintln!("SKIPPED: there is no dwarfdump");
+            // says so, or fails where all is to be there
+            let _ = nd_test::has("dwarfdump", false);
             return;
         };
         let said = String::from_utf8(said.stdout).unwrap().replace('-', "");

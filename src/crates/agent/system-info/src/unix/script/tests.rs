@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::time::Instant;
-
 use super::*;
 use crate::info::SystemField;
 
@@ -36,14 +34,12 @@ async fn runs_within_the_limits_of_c() {
         Err(ScriptError::Nul)
     ));
 
-    let started = Instant::now();
     assert!(matches!(
         shell("sleep 10", Duration::from_millis(50)).await,
         Err(ScriptError::Deadline)
     ));
-    // what the script leaves behind is killed with it
+    // what the script leaves behind is killed with it: it would hold the pipe open past the limit
     assert_eq!(shell("sleep 10 & exit 0", limit).await.unwrap(), b"");
-    assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 #[tokio::test]

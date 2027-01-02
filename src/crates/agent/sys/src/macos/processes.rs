@@ -205,32 +205,22 @@ pub fn arguments(pid: i32) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     use super::*;
 
-    /// Kills its process in the end.
-    struct Running(Child);
+    use nd_test::{Running, wait_until};
 
-    impl Running {
-        /// Waits for its input, which does not come.
-        fn cat(arguments: &[&str], name: &str) -> Self {
-            let mut command = Command::new("/bin/cat");
-            command.arg0(name).args(arguments).env("ND_SECRET", "s");
-            Self(command.stdin(Stdio::piped()).spawn().unwrap())
-        }
-
-        fn pid(&self) -> i32 {
-            self.0.id().cast_signed()
-        }
+    /// `cat`, which waits for its input, and that does not come.
+    fn cat(arguments: &[&str], name: &str) -> Running {
+        let mut command = Command::new("/bin/cat");
+        command.arg0(name).args(arguments).env("ND_SECRET", "s");
+        Running::start(command.stdin(Stdio::piped()))
     }
 
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
+    fn pid_of(child: &Running) -> i32 {
+        child.id().cast_signed()
     }
 
     fn find(pid: i32) -> Option<Process> {
@@ -269,22 +259,19 @@ mod tests {
 
     #[test]
     fn usage_is_what_this_process_knows_of_itself() {
-        crate::macos::alone(
-            "macos::processes::tests::usage_is_what_this_process_knows_of_itself",
-            || {
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_millis(50) {
-                    std::hint::black_box(0);
-                }
-                let (user, _) = crate::processor_time().unwrap();
-                let usage = usage(proc::this()).unwrap();
-                // microseconds there
-                assert!((user..user + 10_000).contains(&(usage.user / 1000)));
-                assert!(usage.running > 0 && usage.threads >= usage.running);
-                assert!(usage.resident > 1 << 20 && usage.virtual_size > usage.resident);
-                assert!(usage.faults > 0 && usage.switches > 0);
-            },
-        );
+        nd_test::alone!(|| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(50) {
+                std::hint::black_box(0);
+            }
+            let (user, _) = crate::processor_time().unwrap();
+            let usage = usage(proc::this()).unwrap();
+            // microseconds there
+            assert!((user..user + 10_000).contains(&(usage.user / 1000)));
+            assert!(usage.running > 0 && usage.threads >= usage.running);
+            assert!(usage.resident > 1 << 20 && usage.virtual_size > usage.resident);
+            assert!(usage.faults > 0 && usage.switches > 0);
+        });
     }
 
     #[test]
@@ -294,12 +281,12 @@ mod tests {
             "/bin/sh -c 'i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done'; echo; read line";
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", script]);
-        let shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
-        let mut shell = Running(shell.unwrap());
+        shell.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut shell = Running::start(&mut shell);
         let mut line = [0];
-        let out = shell.0.stdout.as_mut().unwrap();
+        let out = shell.stdout.as_mut().unwrap();
         std::io::Read::read_exact(out, &mut line).unwrap();
-        let usage = usage(shell.pid()).unwrap();
+        let usage = usage(pid_of(&shell)).unwrap();
         let children = usage.children_user + usage.children_system;
         assert!(
             (1_000_000..60_000_000_000).contains(&children),
@@ -317,49 +304,44 @@ mod tests {
             ("another: title", &["-"]),
         ];
         for (name, more) in given {
-            let child = Running::cat(more, name);
+            let child = cat(more, name);
+            let pid = pid_of(&child);
             let mut expected = format!("{name}\0");
             more.iter().for_each(|one| expected += &format!("{one}\0"));
             // it is this program until it is `cat`
-            let start = Instant::now();
-            while !path(child.pid()).is_ok_and(|path| path.ends_with("cat")) {
-                assert!(start.elapsed() < Duration::from_secs(20));
-            }
-            let found = arguments(child.pid()).unwrap();
+            wait_until("the start of cat", || {
+                path(pid).is_ok_and(|path| path.ends_with("cat"))
+            });
+            let found = arguments(pid).unwrap();
             assert_eq!(String::from_utf8(found).unwrap(), expected);
-            let path = with_arguments(child.pid(), |found| found.path.to_vec());
+            let path = with_arguments(pid, |found| found.path.to_vec());
             assert_eq!(path.unwrap(), b"/bin/cat");
-        }
-    }
-
-    /// Does something only as the child of the next one.
-    #[test]
-    fn waits_for_its_input() {
-        if std::env::var_os("ND_SYS_TEST_WAITS").is_some() {
-            let _ = std::io::stdin().read_line(&mut String::new());
         }
     }
 
     /// Of programs of the system the kernel does not even tell it, but of all others it does.
     #[test]
     fn the_environment_that_the_kernel_tells_does_not_get_out() {
+        if nd_test::part().is_some() {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            return;
+        }
         let own = std::env::current_exe().unwrap();
-        for more in [&[][..], &["--nocapture"], &["--skip", ""]] {
-            let mut command = Command::new(&own);
-            command.args(["--exact", "macos::processes::tests::waits_for_its_input"]);
-            command.args(more).env("ND_SYS_TEST_WAITS", "secret");
-            let child = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn();
-            let child = Running(child.unwrap());
+        for more in [&[][..], &["--quiet"], &["--skip", ""]] {
+            let mut command = nd_test::this_test!().as_part("waits");
+            command.args(more).env("ND_SECRET", "secret");
+            command.stdin(Stdio::piped()).stdout(Stdio::null());
+            let child = Running::start(&mut command);
+            let pid = pid_of(&child);
             let has = |text: &[u8]| text.windows(6).any(|part| part == b"secret");
             let mut room = vec![0; 1 << 20];
-            let start = Instant::now();
-            while !answer(child.pid(), &mut room).is_ok_and(has) {
-                assert!(start.elapsed() < Duration::from_secs(20));
-            }
+            wait_until("the environment of the child", || {
+                answer(pid, &mut room).is_ok_and(has)
+            });
             // with too little room the environment would be in the place of the arguments
-            let whole = answer(child.pid(), &mut room).unwrap().to_vec();
+            let whole = answer(pid, &mut room).unwrap().to_vec();
             for size in 0..whole.len() + 64 {
-                match answer(child.pid(), &mut vec![0; size]) {
+                match answer(pid, &mut vec![0; size]) {
                     // it runs, and writes behind its arguments
                     Ok(answer) => {
                         assert_eq!(answer.len(), whole.len());
@@ -368,10 +350,11 @@ mod tests {
                     Err(_) => assert!(size <= whole.len(), "{size}"),
                 }
             }
-            let found = arguments(child.pid()).unwrap();
+            let found = arguments(pid).unwrap();
+            // the program, and the four of [`nd_test::ThisTest::as_part`]
             assert_eq!(
                 found.iter().filter(|byte| **byte == 0).count(),
-                3 + more.len()
+                5 + more.len()
             );
             assert!(found.starts_with(own.as_os_str().as_encoded_bytes()) && !has(&found));
         }
@@ -379,17 +362,15 @@ mod tests {
 
     #[test]
     fn a_zombie_is_listed_and_has_no_usage() {
-        let mut child = Running::cat(&[], "cat");
-        drop(child.0.stdin.take());
-        let start = Instant::now();
-        while find(child.pid()).unwrap().state != State::Zombie {
-            assert!(start.elapsed() < Duration::from_secs(20));
-        }
-        assert!(usage(child.pid()).is_err());
-        let gone = arguments(child.pid()).unwrap_err();
+        let mut child = cat(&[], "cat");
+        let pid = pid_of(&child);
+        drop(child.stdin.take());
+        wait_until("the zombie", || find(pid).unwrap().state == State::Zombie);
+        assert!(usage(pid).is_err());
+        let gone = arguments(pid).unwrap_err();
         assert_eq!(gone.kind(), io::ErrorKind::NotFound);
         assert_eq!(
-            super::super::parent_and_is_zombie(child.pid()),
+            super::super::parent_and_is_zombie(pid),
             Some((std::process::id(), true))
         );
     }

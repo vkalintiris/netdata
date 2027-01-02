@@ -83,9 +83,7 @@ mod tests {
         let pid = i32::try_from(child.id()).unwrap();
         assert!(!has_exited(pid).unwrap());
         drop(child.stdin.take());
-        while !has_exited(pid).unwrap() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        nd_test::wait_until("the end of cat", || has_exited(pid).unwrap());
         assert!(has_exited(pid).unwrap(), "it was only looked at");
         assert!(child.wait().unwrap().success());
         assert!(has_exited(pid).is_err());

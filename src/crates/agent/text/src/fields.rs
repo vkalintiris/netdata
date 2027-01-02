@@ -172,3 +172,6 @@ pub fn finalize_with_expiry(mut wb: JsonWriter, expires: i64) -> Vec<u8> {
     wb.member_add_time_t("expires", expires);
     wb.finalize()
 }
+
+#[cfg(test)]
+mod tests;

@@ -114,8 +114,8 @@ fn check_points(points: &[StoragePoint], expected: &[&str], step: Seconds, line:
 }
 
 #[test]
-fn answers_like_c() {
-    let script = include_str!("fixtures/c-ring.txt");
+fn random_operations_are_answered_as_c_answers_them() {
+    let script = include_str!("../fixtures/c-ring.txt");
     let mut lines = script.lines().enumerate();
     let mut run: Option<Run> = None;
     let mut answers = 0;
