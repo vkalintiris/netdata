@@ -2,9 +2,10 @@
 use std::fs;
 use std::sync::Arc;
 
-use nd_base::{SnFlags, now_s};
+use nd_base::{SnFlags, StoragePoint, now_s};
 use nd_dbengine::{Engine, EngineConfig};
-use nd_storage::{Priority, Sample, Tier};
+use nd_storage::{Collector, Priority, Sample, Tier};
+use nd_test::wait_for;
 
 use crate::support::*;
 
@@ -159,27 +160,45 @@ fn a_query_can_be_extended_to_the_end_of_its_page() {
 fn counters_go_on_after_a_restart() {
     let temp = tempfile::tempdir().unwrap();
     let start = now_s() - 9000;
+    // The engine waits a moment for the disk to tell the counter. On a slow disk the first samples are stored without it.
+    let mut known_at_once = 0;
+    let until_known = |tier: &Arc<dyn Tier>, collector: &mut dyn Collector, time: &mut i64| {
+        let from = *time + 1;
+        wait_for("the counter from before the restart", || {
+            *time += 1;
+            collector.store(rate(*time, 2.0));
+            let stored = points(tier, 1, *time, *time);
+            let is_known = stored[0].flags.contains(SnFlags::COUNTER_VALUE_VALID);
+            is_known.then_some(*time == from)
+        })
+    };
     for raw_pages in [false, true] {
         let dir = temp.path().join(format!("raw-{raw_pages}"));
         fs::create_dir(&dir).unwrap();
         let mut time = start;
+        let mut stored = 0;
         for run in 0..3 {
             let (engine, tier) = open(EngineConfig {
                 raw_pages,
                 ..config(&dir, &[quota(0)])
             });
             let mut collector = collect(&tier, 1, 1);
-            for _ in 0..1500 {
+            let before = time;
+            let is_at_once = until_known(&tier, &mut *collector, &mut time);
+            known_at_once += usize::from(run > 0 && is_at_once);
+            for _ in 1..1500 {
                 time += 1;
                 collector.store(rate(time, 2.0));
             }
+            stored += (time - before) as usize;
             // the hole of a restart
             time += 5;
             engine.flush();
             let points = points(&tier, 1, 0, i64::MAX);
-            assert_eq!(points.len(), 1500 * (run + 1));
-            for (i, point) in points.iter().enumerate() {
-                assert!(point.flags.contains(SnFlags::COUNTER_VALUE_VALID));
+            assert_eq!(points.len(), stored);
+            let is_known = |p: &StoragePoint| p.flags.contains(SnFlags::COUNTER_VALUE_VALID);
+            assert!(points.iter().filter(|p| is_known(p)).count() >= 1500 * (run + 1));
+            for (i, point) in points.iter().enumerate().filter(|(_, p)| is_known(p)) {
                 assert_eq!(point.counter, 2.0 * (i + 1) as f64);
             }
         }
@@ -189,6 +208,7 @@ fn counters_go_on_after_a_restart() {
             ..config(&dir, &[quota(0)])
         });
         let mut collector = collect(&tier, 1, 1);
+        known_at_once += usize::from(until_known(&tier, &mut *collector, &mut time));
         let mut reset = rate(time + 1, 3.0);
         reset.flags = reset.flags.with(SnFlags::RESET);
         collector.store(reset);
@@ -200,6 +220,7 @@ fn counters_go_on_after_a_restart() {
         // the counter also passed over the second of the other kind
         assert_eq!(last[2].counter, 9.0);
     }
+    assert!(known_at_once > 0, "it never waits for the counter");
 }
 
 #[test]

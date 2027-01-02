@@ -171,8 +171,9 @@ pub fn start(config: Config, dir: tempfile::TempDir) -> Daemon {
 }
 
 impl Daemon {
+    /// With the separators of the system, as the agent shows its paths.
     pub fn at(&self, path: &str) -> PathBuf {
-        self.dir.path().join(path)
+        self.dir.path().join(path).components().collect()
     }
 
     pub fn put(&self, path: &str, content: &str) {

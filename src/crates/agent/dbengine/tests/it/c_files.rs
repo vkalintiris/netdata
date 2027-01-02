@@ -10,6 +10,7 @@ use nd_dbengine::format::extent::{DecodedExtent, LoadedPage};
 use nd_dbengine::format::{Compression, Extents, FileKind, JournalV2, TierDir};
 use nd_dbengine::page::{Cursor, Page, PageType, Sample};
 use nd_storage::Priority;
+use nd_test::wait_for;
 
 use crate::fixtures::*;
 use crate::support::{config, page_bytes, quota, rate};
@@ -342,15 +343,18 @@ fn files_of_c_are_served_and_continued() {
             }
             counters += 1;
             let update_every = metric.update_every();
-            let time = retention.last_time_s + i64::from(update_every);
+            let mut time = retention.last_time_s;
             let mut collector = metric.collect(update_every, &tier.group(0));
-            collector.store(rate(time, 1.0));
-            let next = metric.query(time, time, Priority::Normal).next().unwrap();
-            assert_eq!(
-                next.counter,
-                last.counter + f64::from(update_every),
-                "{fixture}"
-            );
+            // while the disk is slow to tell the counter, the samples are stored without it
+            let next = wait_for("the counter of C", || {
+                time += i64::from(update_every);
+                collector.store(rate(time, 1.0));
+                let stored = metric.query(time, time, Priority::Normal).next().unwrap();
+                let is_known = stored.flags.contains(SnFlags::COUNTER_VALUE_VALID);
+                is_known.then_some(stored)
+            });
+            let grown = (time - retention.last_time_s) as f64;
+            assert_eq!(next.counter, last.counter + grown, "{fixture}");
         }
         assert!(counters > 0, "{fixture}");
     }

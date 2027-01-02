@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lines per second on one core, over a storage engine that keeps nothing.
 //!
-//! `cargo run --release -p nd-ingest --example measure`
+//! `cargo run --release -p nd-ingest --example measure_ingest`
 
 #![allow(clippy::unwrap_used)]
 

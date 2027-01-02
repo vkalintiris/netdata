@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the catalogue costs: memory for each metric, and the time of what is done often.
-//! `cargo run --release -p nd-contexts --example measure [charts per host] [hosts]`
+//! `cargo run --release -p nd-contexts --example measure_contexts [charts per host] [hosts]`
 
 use std::{
     hint::black_box,

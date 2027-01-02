@@ -202,11 +202,19 @@ fn new_charts(dimensions: u128) -> Vec<Write> {
 
 #[test]
 fn a_large_batch_lets_others_have_the_database() {
+    // it has to take longer than one turn: on a slow machine the first does, and an M2 stores 100 000 in one
+    let mut sizes = [25_000, 100_000, 400_000].into_iter();
+    assert!(
+        sizes.any(others_come_before_its_end),
+        "they waited for the whole batch"
+    );
+}
+
+/// Whether somebody else can write while a batch of so many new dimensions is stored.
+fn others_come_before_its_end(dimensions: u32) -> bool {
     let daemon = empty();
     let writer = writer(&daemon, 1 << 20);
-    // it has to take much longer than one turn, also on a fast machine: an M2 stores 100 000 of them in one
-    const DIMENSIONS: u32 = 400_000;
-    let batch = new_charts(DIMENSIONS.into());
+    let batch = new_charts(dimensions.into());
     let changes = batch.len() as u64;
     writer.submit(batch, |_| ()).unwrap();
     nd_test::wait_until("the first change of the batch", || writer.made() > 0);
@@ -217,11 +225,12 @@ fn a_large_batch_lets_others_have_the_database() {
         .unwrap()
         .execute_batch("INSERT INTO health_log (health_log_id) VALUES (1)")
         .unwrap();
-    assert!(writer.made() < changes, "it waited for the whole batch");
+    let is_before_its_end = writer.made() < changes;
     finish(&writer);
     let stored = daemon.count("SELECT count(*) FROM dimension");
-    assert_eq!(stored, DIMENSIONS.into());
+    assert_eq!(stored, dimensions.into());
     assert_eq!(daemon.count("SELECT count(*) FROM health_log"), 1);
+    is_before_its_end
 }
 
 #[test]

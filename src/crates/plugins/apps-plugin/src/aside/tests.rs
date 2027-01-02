@@ -33,6 +33,24 @@ fn a_silent_one_costs_the_others_nothing() {
     assert!(aside.held.is_empty());
 }
 
+/// Answers that come in the moment when the waiting ends.
+#[test]
+fn a_question_that_was_answered_late_is_asked_again() {
+    let patience = Duration::from_millis(10);
+    let look = move |number: &u32| {
+        std::thread::sleep(patience + Duration::from_micros(u64::from(*number)));
+        *number
+    };
+    let mut aside = Aside::new("test", "a test", look).with_patience(patience);
+    for round in 0..300 {
+        aside.ask(vec![round % 50 * 20, 10_000]);
+    }
+    nd_test::wait_until("no thread waits", || {
+        aside.forget_answered();
+        aside.held.is_empty()
+    });
+}
+
 #[test]
 fn the_limit_is_on_silence_and_not_on_all_the_work() {
     let look = |number: &u32| {

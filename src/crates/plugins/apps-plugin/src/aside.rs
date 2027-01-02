@@ -51,8 +51,8 @@ struct Page<A> {
     at: usize,
     /// When it was asked.
     since: Instant,
-    /// How many threads were given up and still have no answer.
-    late: usize,
+    /// The places whose threads were given up and still wait.
+    late: Vec<usize>,
 }
 
 impl<Q, A> List<Q, A> {
@@ -69,7 +69,7 @@ impl<Q, A> List<Q, A> {
                 *reply = answer;
             }
             if page.at != place {
-                page.late -= 1;
+                page.late.retain(|&late| late != place);
                 self.changed.notify_one();
                 return;
             }
@@ -89,7 +89,7 @@ impl<Q, A> List<Q, A> {
                 let place = page.at;
                 page.at += 1;
                 page.since = Instant::now();
-                page.late += 1;
+                page.late.push(place);
                 return Some(place);
             }
             page = self.wait(page, silence - passed);
@@ -97,10 +97,14 @@ impl<Q, A> List<Q, A> {
         None
     }
 
+    fn is_late(&self, place: usize) -> bool {
+        self.page().late.contains(&place)
+    }
+
     fn wait_for_late(&self, patience: Duration) {
         let end = Instant::now() + patience;
         let mut page = self.page();
-        while page.late > 0 && Instant::now() < end {
+        while !page.late.is_empty() && Instant::now() < end {
             page = self.wait(page, end.saturating_duration_since(Instant::now()));
         }
     }
@@ -132,11 +136,7 @@ impl<Q: PartialEq + Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
     #[cfg(test)]
     pub fn waiting(&self) -> usize {
         let held = self.held.iter();
-        let silent = held.filter(|(list, place)| {
-            let page = list.page();
-            page.answers.get(*place).is_some_and(Option::is_none)
-        });
-        silent.count()
+        held.filter(|(list, place)| list.is_late(*place)).count()
     }
 
     /// For questions that a system that works needs longer for.
@@ -163,7 +163,7 @@ impl<Q: PartialEq + Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
                 answers: (0..count).map(|_| None).collect(),
                 at: 0,
                 since: Instant::now(),
-                late: 0,
+                late: Vec::new(),
             }),
             changed: Condvar::new(),
         });
@@ -177,16 +177,14 @@ impl<Q: PartialEq + Send + Sync + 'static, A: Send + 'static> Aside<Q, A> {
             place = silent + 1;
         }
         list.wait_for_late(self.patience);
-        self.forget_answered();
         // the places stay, for those that are late
-        list.page().answers.iter_mut().map(Option::take).collect()
+        let answers = list.page().answers.iter_mut().map(Option::take).collect();
+        self.forget_answered();
+        answers
     }
 
     fn forget_answered(&mut self) {
-        self.held.retain(|(list, place)| {
-            let page = list.page();
-            page.answers.get(*place).is_none_or(Option::is_none)
-        });
+        self.held.retain(|(list, place)| list.is_late(*place));
     }
 
     /// Lets a new thread answer from one place on.

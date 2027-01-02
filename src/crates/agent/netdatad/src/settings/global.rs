@@ -213,7 +213,7 @@ mod tests {
     use crate::built;
 
     // only where the daemon has arenas of its own
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     #[test]
     fn the_daemon_has_an_arena_for_each_thread_that_works() {
         let arenas = |setting: Option<&str>, profile: Profile| {

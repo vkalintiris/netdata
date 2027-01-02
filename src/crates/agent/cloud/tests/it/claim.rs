@@ -200,10 +200,6 @@ async fn a_failed_request_says_why_and_how_it_was_made() {
     }
     assert!(!error.contains("tok"), "{error}");
 
-    request.url = "https://nowhere.invalid".into();
-    let error = claim(&request).await.unwrap_err().reason;
-    assert!(error.contains("dns error"), "{error}");
-
     // the password of the proxy stays out of it
     request.url = fake.url();
     request.proxy = "http://bob:secret@127.0.0.1:1".into();

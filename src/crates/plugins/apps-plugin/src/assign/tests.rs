@@ -310,7 +310,11 @@ fn a_group_of_the_system_comes_before_the_own_name() {
     // the script says more than where the interpreter is
     let script = rig.system.start(50, 1, "python3");
     script.group = Some("system".into());
-    script.command_line = "python3\0/etc/hosts\0".into();
+    let path = match cfg!(windows) {
+        true => r"C:\Windows\System32\drivers\etc\hosts",
+        false => "/etc/hosts",
+    };
+    script.command_line = format!("python3\0{path}\0");
     rig.scan();
     assert_eq!((rig.name(10), rig.name(11)), ("Maker", "Maker"));
     assert_eq!((rig.name(20), rig.name(30)), ("sql", "plain"));
