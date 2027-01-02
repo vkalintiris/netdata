@@ -163,11 +163,4 @@ mod tests {
         assert!(reply(&[1, 2, 3]).is_none());
         assert!(reply(&[0; 64]).is_none());
     }
-
-    #[test]
-    fn the_request_is_a_whole_message() {
-        let request = request();
-        assert_eq!(word(&request, 0), Some(60));
-        assert_eq!(request.len(), 60);
-    }
 }

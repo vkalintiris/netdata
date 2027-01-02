@@ -45,7 +45,7 @@ pub mod testing {
 
     use super::{Kernel, Query};
 
-    /// The sequence number of the requests whose answers are in `testdata`.
+    /// The sequence number of the requests whose answers are in `tests/fixtures`.
     pub const RECORDED_SEQ: u32 = 7;
 
     /// Answers each query with the datagrams recorded or built for it.

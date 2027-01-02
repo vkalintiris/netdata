@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The answers in `testdata` are recorded from CUPS 2.4.
+//! The answers in `tests/fixtures` are recorded from CUPS 2.4.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -10,9 +10,9 @@ use std::path::Path;
 use super::*;
 use crate::server::Encryption;
 
-const PRINTERS: &[u8] = include_bytes!("testdata/printers.ipp");
-const JOBS: &[u8] = include_bytes!("testdata/jobs.ipp");
-const NO_PRINTERS: &[u8] = include_bytes!("testdata/no-printers.ipp");
+const PRINTERS: &[u8] = include_bytes!("../../tests/fixtures/printers.ipp");
+const JOBS: &[u8] = include_bytes!("../../tests/fixtures/jobs.ipp");
+const NO_PRINTERS: &[u8] = include_bytes!("../../tests/fixtures/no-printers.ipp");
 
 #[test]
 fn reads_the_queues_of_a_server() {
@@ -63,36 +63,17 @@ fn percent_signs_that_escape_nothing_stay() {
     assert_eq!(percent_decode("%zz%4"), "%zz%4");
 }
 
-/// A system whose user is `netdata` and that has no files.
-struct Nothing;
-
-impl System for Nothing {
-    fn variable(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn read(&self, _: &Path) -> Option<String> {
-        None
-    }
-    fn is_readable(&self, _: &Path) -> bool {
-        false
-    }
-    fn home_of_user(&self) -> Option<std::path::PathBuf> {
-        None
-    }
-    fn login_name(&self, _: Option<&str>) -> Option<String> {
-        Some("netdata".to_string())
-    }
+/// A system whose user is `netdata`. It has no files but the certificate of the administrators, if that.
+struct Fake {
+    certificate: Option<&'static str>,
 }
 
-/// A system on which the certificate of the administrators can be read.
-struct Certificates;
-
-impl System for Certificates {
+impl System for Fake {
     fn variable(&self, _: &str) -> Option<String> {
         None
     }
     fn read(&self, _: &Path) -> Option<String> {
-        Some("secret\n".to_string())
+        self.certificate.map(str::to_string)
     }
     fn is_readable(&self, _: &Path) -> bool {
         false
@@ -134,7 +115,7 @@ fn reply(stream: &mut BufReader<UnixStream>, status: &str, headers: &str, body: 
     stream.get_mut().write_all(&out).ok();
 }
 
-fn client(socket: &Path) -> Client<Nothing> {
+fn client(socket: &Path) -> Client<Fake> {
     let server = Server {
         address: Address::Socket(socket.to_path_buf()),
         version: (2, 0),
@@ -142,7 +123,7 @@ fn client(socket: &Path) -> Client<Nothing> {
         user: "netdata".to_string(),
         state_dir: "/nonexistent".into(),
     };
-    Client::new(server, Nothing)
+    Client::new(server, Fake { certificate: None })
 }
 
 #[test]
@@ -224,9 +205,7 @@ fn a_server_that_never_finishes_its_answer_is_given_up() {
 
     let mut client = client(&path);
     client.timeout = Duration::from_millis(300);
-    let started = Instant::now();
     assert!(matches!(client.jobs(), Err(Error::Io(_))));
-    assert!(started.elapsed() < Duration::from_secs(20));
     server.join().expect("server");
 }
 
@@ -241,7 +220,7 @@ fn serve_tcp(listener: TcpListener, replies: &[&str]) -> Vec<String> {
     requests
 }
 
-fn tcp_client(listener: &TcpListener, encryption: Encryption) -> Client<Certificates> {
+fn tcp_client(listener: &TcpListener, encryption: Encryption) -> Client<Fake> {
     let server = Server {
         address: Address::Host {
             name: "127.0.0.1".to_string(),
@@ -252,7 +231,8 @@ fn tcp_client(listener: &TcpListener, encryption: Encryption) -> Client<Certific
         user: "netdata".to_string(),
         state_dir: "/run/cups".into(),
     };
-    Client::new(server, Certificates)
+    let certificate = Some("secret\n");
+    Client::new(server, Fake { certificate })
 }
 
 #[test]

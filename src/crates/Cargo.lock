@@ -1188,6 +1188,7 @@ dependencies = [
  "hwmon",
  "nd-plugin",
  "nd-plugin-test",
+ "nd-test",
  "nd-text",
  "nix",
  "serde_json",
@@ -3815,6 +3816,7 @@ dependencies = [
  "nd-plugin-proto",
  "nd-plugin-test",
  "nd-sys",
+ "nd-test",
  "nd-text",
  "netdata-plugin-protocol",
  "netdata-plugin-rt",
@@ -3840,6 +3842,7 @@ name = "nd-plugin-test"
 version = "0.1.3"
 dependencies = [
  "nd-base",
+ "nd-collect-framework",
  "nd-functions",
  "nd-ingest",
  "nd-memdb",

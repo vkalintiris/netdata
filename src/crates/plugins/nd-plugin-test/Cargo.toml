@@ -4,13 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "GPL-3.0-or-later"
-description = "The daemon's reader of plugins, for the tests of plugins"
+description = "For the tests of plugins: the daemon's reader, and a bench for charts"
 
 [lints]
 workspace = true
 
 [dependencies]
 nd-base = { workspace = true }
+nd-collect-framework = { workspace = true }
 nd-functions = { workspace = true }
 nd-ingest = { workspace = true }
 nd-memdb = { workspace = true }

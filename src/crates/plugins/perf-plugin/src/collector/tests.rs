@@ -1,50 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use nd_plugin::{MemoryOptions, Recorded, Recorder, Setup, Sink, Tick};
-use nd_plugin_test::TestDaemon;
+use nd_plugin::{PluginSink, Recorded, Recorder};
+use nd_plugin_test::{Bench, TestDaemon};
 use tempfile::TempDir;
 
 use super::*;
 use crate::args;
 use crate::fake::{Fake, reading};
 
-/// Runs the module over a fake kernel: a baseline, then one interval.
+/// The charts after a baseline and one interval.
 fn collected(words: &[&str], update_every: u32, fake: Fake) -> Result<Arc<Recorder>, Failure> {
-    let (mut perf, recorder, _dir) = started(words, update_every, fake)?;
-    let cx = Cx {
-        sink: &*recorder,
-        tick: Tick::read(update_every),
-    };
-    perf.collect(&cx)?;
-    assert!(recorder.live().is_empty(), "there is no interval yet");
-    perf.collect(&cx)?;
-    Ok(recorder)
+    let (mut bench, _dir) = started(words, update_every, fake)?;
+    bench.run(Perf::collect)?;
+    assert!(bench.recorder.live().is_empty(), "there is no interval yet");
+    bench.run(Perf::collect)?;
+    Ok(bench.recorder)
 }
 
-type Started = (Perf<Fake>, Arc<Recorder>, TempDir);
-
-/// The module over a fake kernel with one processor, listed in a file of the directory.
-fn started(words: &[&str], update_every: u32, fake: Fake) -> Result<Started, Failure> {
+/// The module over a fake kernel with one processor, listed in the file `online` of the directory.
+fn started(
+    words: &[&str],
+    update_every: u32,
+    fake: Fake,
+) -> Result<(Bench<Perf<Fake>>, TempDir), Failure> {
     let mut events = BTreeSet::new();
     for word in words {
         assert!(args::select(word, &mut events));
     }
-    let setup = Setup::new(
-        MemoryOptions::new([]),
-        PathBuf::new(),
-        update_every,
-        Arc::default(),
-        events,
-        Arc::default(),
-    );
     let dir = tempfile::tempdir().unwrap();
     let online = dir.path().join("online");
     std::fs::write(&online, "0\n").unwrap();
-    let perf = Perf::open(&setup.env(&MODULE), fake, online)?;
-    Ok((perf, Recorder::new(), dir))
+    let env = nd_plugin_test::env(&MODULE, update_every, events);
+    let perf = Perf::open(&env, fake, online)?;
+    Ok((Bench::new(&env, perf), dir))
 }
 
 /// A counter that counted `count` events in an interval that it ran in full.
@@ -146,30 +136,26 @@ fn without_any_counter_the_module_is_disabled() {
 fn the_counters_are_opened_again_when_processors_change() {
     let mut fake = Fake::default();
     counting(&mut fake, Event::CpuMigrations, 7);
-    let (mut perf, recorder, dir) = started(&["migrations"], 1, fake).unwrap();
-    let cx = Cx {
-        sink: &*recorder,
-        tick: Tick::read(1),
-    };
+    let (mut bench, dir) = started(&["migrations"], 1, fake).unwrap();
     let config = Event::CpuMigrations.spec().config;
     for (cpu, count) in [(0, 3), (2, 4)] {
-        perf.kernel.readings.insert(
+        bench.part.kernel.readings.insert(
             (config, cpu),
             [Some(reading(0, 1, 1)), Some(reading(count, 2, 2))].into(),
         );
     }
     std::fs::write(dir.path().join("online"), "0,2\n").unwrap();
 
-    perf.collect(&cx).unwrap();
+    bench.run(Perf::collect).unwrap();
     assert!(
-        recorder.live().is_empty(),
+        bench.recorder.live().is_empty(),
         "no interval of the new counters yet"
     );
-    perf.collect(&cx).unwrap();
+    bench.run(Perf::collect).unwrap();
 
-    let chart = recorder.chart("perf.migrations").unwrap();
+    let chart = bench.recorder.chart("perf.migrations").unwrap();
     assert_eq!(chart.value("migrations"), Some(7));
-    assert_eq!(perf.kernel.log.borrow().closed, [(config, 0)]);
+    assert_eq!(bench.part.kernel.log.borrow().closed, [(config, 0)]);
 }
 
 /// What the daemon refuses would disable the plugin.
@@ -179,15 +165,10 @@ fn the_daemon_takes_it() {
     let mut fake = Fake::default();
     counting(&mut fake, Event::CpuCycles, 1000);
     counting(&mut fake, Event::Instructions, 2500);
-    let (mut perf, _, _dir) = started(&["cycles", "instructions"], 1, fake).unwrap();
-    let sink = nd_plugin::PluginSink::to(daemon.clone());
+    let (bench, _dir) = started(&["cycles", "instructions"], 1, fake).unwrap();
+    let mut bench = bench.with_sink(PluginSink::to(daemon.clone()));
     for _ in 0..2 {
-        let cx = Cx {
-            sink: &*sink,
-            tick: Tick::read(1),
-        };
-        perf.collect(&cx).unwrap();
-        sink.end_of_tick();
+        bench.run(Perf::collect).unwrap();
     }
     assert!(daemon.charts().contains(&"perf.cpu_cycles".to_owned()));
 }

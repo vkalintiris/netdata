@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The part of the daemon that reads plugins, for their tests. What it refuses, the daemon refuses too, and then it does not
-//! start the plugin again.
+//! For the tests of plugins. Most need only the `Rig` of `nd-plugin`, which runs a module and records its charts, also with
+//! something made for the test in place of a device (`Rig::start_with`). Here is what it does not have:
 //!
-//! In a plugin, with the `Rig` of `nd-plugin`:
+//! - [`TestDaemon`]: the part of the daemon that reads plugins. What it refuses, the daemon refuses too, and then it does not
+//!   start the plugin again. So each plugin has one test with it.
+//! - [`Bench`]: for charts without their module.
+//!
+//! This crate does not use `nd-plugin`, whose own tests use it.
+//!
+//! The daemon, with the `Rig`:
 //!
 //! ```ignore
 //! let daemon = TestDaemon::new();
@@ -10,6 +16,15 @@
 //! rig.collect().unwrap();
 //! rig.after(1).unwrap();
 //! assert_eq!(daemon.charts(), ["mem.pools"]);
+//! ```
+//!
+//! Charts that the test fills:
+//!
+//! ```ignore
+//! let env = nd_plugin_test::env(&MODULE, 1, ());
+//! let mut bench = Bench::new(&env, PoolCharts::new(&env));
+//! bench.run(|charts, cx| charts.update(cx, &sample));
+//! assert_eq!(bench.recorder.chart("mem.pools").unwrap().value("used"), Some(3));
 //! ```
 
 use std::{
@@ -24,6 +39,10 @@ use nd_memdb::{MemTier, MemoryMode};
 use nd_model::{Backfill, Chart, DimensionFlags, Host, HostSpec, HostTier, Hosts, Settings};
 use nd_plugin_proto::command::Config;
 use nd_system_info::SystemInfo;
+
+mod bench;
+
+pub use bench::{Bench, env};
 
 /// Nobody asks this daemon, so nobody waits for answers.
 struct Nobody;

@@ -218,27 +218,17 @@ impl Module for Zswap {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use nd_plugin::{ChartType, Rig};
+    use nd_test::write_files;
 
     use super::*;
 
-    fn write(host: &Path, path: &str, content: &str) {
-        let path = host.join(path.trim_start_matches('/'));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
-
     fn host(enabled: &str, files: &[(&str, u64)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), ENABLED, enabled);
+        write_files(dir.path(), &[(ENABLED.trim_start_matches('/'), enabled)]);
+        let counters = dir.path().join(DIRECTORY.trim_start_matches('/'));
         for (name, value) in files {
-            write(
-                dir.path(),
-                &format!("{DIRECTORY}/{name}"),
-                &format!("{value}\n"),
-            );
+            write_files(&counters, &[(name, &format!("{value}\n"))]);
         }
         dir
     }

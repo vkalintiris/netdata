@@ -157,5 +157,4 @@ impl Charts {
 }
 
 #[cfg(test)]
-#[path = "charts_tests.rs"]
 mod tests;

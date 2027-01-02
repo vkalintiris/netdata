@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::RefCell, path::Path, rc::Rc};
 
-use nd_plugin::{Algorithm, ChartType, MemoryOptions, Recorded, Recorder, Setup, Sink, Tick};
+use nd_plugin::{Algorithm, ChartType, PluginSink, Recorded, Rig};
 use nd_plugin_test::TestDaemon;
 use netlink::testing::{attribute, done, error, record};
 
@@ -65,42 +65,21 @@ fn counters(types: u16) -> Vec<u8> {
         .collect()
 }
 
-struct Bench {
-    kernel: Scripted,
-    module: Netfilter,
-    recorder: Arc<Recorder>,
-    /// The recorder, unless the test wants another one.
-    sink: Arc<dyn Sink>,
+/// The module over a kernel that counts connections and has no accounting objects.
+fn started() -> (Scripted, Rig) {
+    let kernel = Scripted(Rc::new(RefCell::new(Replay(Vec::new()))));
+    kernel.answer(OBJECTS, &[]);
+    kernel.answer(CONNECTIONS, &[counters(13), counters(13)]);
+    kernel.answer(EXPECTATIONS, &[counters(3)]);
+    let asked = Box::new(kernel.clone());
+    let rig = Rig::start_with(&MODULE, Path::new(""), [], |env| {
+        Ok(Box::new(Netfilter::new(env, asked)))
+    });
+    (kernel, rig.unwrap())
 }
 
-impl Bench {
-    fn new() -> Self {
-        let kernel = Scripted(Rc::new(RefCell::new(Replay(Vec::new()))));
-        kernel.answer(OBJECTS, &[]);
-        kernel.answer(CONNECTIONS, &[counters(13), counters(13)]);
-        kernel.answer(EXPECTATIONS, &[counters(3)]);
-        let setup = Setup::bare(MemoryOptions::new([]), PathBuf::new(), 1);
-        let recorder = Recorder::new();
-        Self {
-            module: Netfilter::new(&setup.env(&MODULE), Box::new(kernel.clone())),
-            kernel,
-            sink: recorder.clone(),
-            recorder,
-        }
-    }
-
-    fn collect(&mut self) -> Result<(), Failure> {
-        let result = self.module.collect(&Cx {
-            sink: &*self.sink,
-            tick: Tick::read(1),
-        });
-        self.sink.end_of_tick();
-        result
-    }
-
-    fn chart(&self, id: &str) -> Option<Recorded> {
-        self.recorder.chart(&format!("netfilter.{id}"))
-    }
+fn chart(rig: &Rig, id: &str) -> Option<Recorded> {
+    rig.recorder.chart(&format!("netfilter.{id}"))
 }
 
 /// The dimensions of a chart as `(id, multiplier, divisor, value)`.
@@ -117,8 +96,8 @@ fn dimensions_of(chart: &Recorded) -> Vec<(&str, i32, i32, Option<i64>)> {
 
 #[test]
 fn the_charts_of_connection_tracking() {
-    let mut bench = Bench::new();
-    bench.collect().unwrap();
+    let (_kernel, mut rig) = started();
+    rig.collect().unwrap();
 
     let expected = [
         (
@@ -172,7 +151,7 @@ fn the_charts_of_connection_tracking() {
         ),
     ];
     for (id, title, units, priority, dimensions) in expected {
-        let chart = bench.chart(id).unwrap();
+        let chart = chart(&rig, id).unwrap();
         assert_eq!(
             (&*chart.title, &*chart.units, chart.priority),
             (title, units, priority)
@@ -186,19 +165,17 @@ fn the_charts_of_connection_tracking() {
             .collect();
         assert_eq!(dimensions_of(&chart), dimensions, "{id}");
     }
-    assert!(bench.chart("nfacct_packets").is_none());
+    assert!(chart(&rig, "nfacct_packets").is_none());
 }
 
 #[test]
 fn objects_are_dimensions_that_come_and_go() {
-    let mut bench = Bench::new();
-    bench.collect().unwrap();
-    bench
-        .kernel
-        .answer(OBJECTS, &[object("web in", 5, 4000), object("dns", 1, 60)]);
-    bench.collect().unwrap();
+    let (kernel, mut rig) = started();
+    rig.collect().unwrap();
+    kernel.answer(OBJECTS, &[object("web in", 5, 4000), object("dns", 1, 60)]);
+    rig.collect().unwrap();
 
-    let packets = bench.chart("nfacct_packets").unwrap();
+    let packets = chart(&rig, "nfacct_packets").unwrap();
     assert_eq!(
         (&*packets.title, &*packets.units, packets.priority),
         ("Netfilter Accounting Packets", "packets/s", 8906)
@@ -211,7 +188,7 @@ fn objects_are_dimensions_that_come_and_go() {
         dimensions_of(&packets),
         [("web in", 1, 1, Some(5)), ("dns", 1, 1, Some(1))]
     );
-    let bytes = bench.chart("nfacct_bytes").unwrap();
+    let bytes = chart(&rig, "nfacct_bytes").unwrap();
     assert_eq!(
         (&*bytes.title, &*bytes.units, bytes.priority),
         ("Netfilter Accounting Bandwidth", "kilobytes/s", 8907)
@@ -221,35 +198,35 @@ fn objects_are_dimensions_that_come_and_go() {
         [("web in", 1, 1000, Some(4000)), ("dns", 1, 1000, Some(60))]
     );
 
-    bench.kernel.answer(OBJECTS, &[object("dns", 2, 120)]);
-    bench.collect().unwrap();
-    let packets = bench.chart("nfacct_packets").unwrap();
+    kernel.answer(OBJECTS, &[object("dns", 2, 120)]);
+    rig.collect().unwrap();
+    let packets = chart(&rig, "nfacct_packets").unwrap();
     assert_eq!(dimensions_of(&packets), [("dns", 1, 1, Some(2))]);
 }
 
 #[test]
 fn what_is_refused_leaves_the_rest() {
-    let mut bench = Bench::new();
-    bench.kernel.refuse(OBJECTS);
-    bench.kernel.refuse(EXPECTATIONS);
-    bench.collect().unwrap();
-    assert!(bench.chart("netlink_new").is_some());
-    assert!(bench.chart("netlink_expect").is_none());
+    let (kernel, mut rig) = started();
+    kernel.refuse(OBJECTS);
+    kernel.refuse(EXPECTATIONS);
+    rig.collect().unwrap();
+    assert!(chart(&rig, "netlink_new").is_some());
+    assert!(chart(&rig, "netlink_expect").is_none());
 
-    bench.kernel.refuse(CONNECTIONS);
-    assert!(matches!(bench.collect(), Err(Failure::Disable(_))));
+    kernel.refuse(CONNECTIONS);
+    assert!(matches!(rig.collect(), Err(Failure::Disable(_))));
 }
 
 /// What the daemon refuses would disable the plugin.
 #[test]
 fn the_daemon_takes_it() {
     let daemon = TestDaemon::new();
-    let mut bench = Bench::new();
-    bench.sink = nd_plugin::PluginSink::to(daemon.clone());
-    bench.kernel.answer(OBJECTS, &[object("web \"in\"", 1, 2)]);
-    bench.collect().unwrap();
-    bench.collect().unwrap();
-    bench.kernel.answer(OBJECTS, &[]);
-    bench.collect().unwrap();
+    let (kernel, rig) = started();
+    let mut rig = rig.with_sink(PluginSink::to(daemon.clone()));
+    kernel.answer(OBJECTS, &[object("web \"in\"", 1, 2)]);
+    rig.collect().unwrap();
+    rig.collect().unwrap();
+    kernel.answer(OBJECTS, &[]);
+    rig.collect().unwrap();
     assert!(daemon.charts().len() > 3, "{:?}", daemon.charts());
 }

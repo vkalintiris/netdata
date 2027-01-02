@@ -464,5 +464,4 @@ impl<S: Source> Module for Collector<S> {
 }
 
 #[cfg(test)]
-#[path = "charts_tests.rs"]
 mod tests;

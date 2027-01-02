@@ -310,6 +310,9 @@
 //! Give one test the reader of the daemon too: `rig.with_sink(PluginSink::to(TestDaemon::new()))`, from the crate
 //! `nd-plugin-test`. What the daemon would refuse, and then disable the plugin for, panics there.
 //!
+//! [`Rig::start_with`] gives the module something made for the test in place of a device or a library. Charts that are to be
+//! filled without their module have the `Bench` of `nd-plugin-test`.
+//!
 //! What a Function answers needs no program either: `answer(&known, &Call::of("pools", &["none"], None))`.
 //!
 //! # What not to do

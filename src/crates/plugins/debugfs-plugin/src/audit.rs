@@ -147,20 +147,24 @@ impl Module for Audit {
 
 #[cfg(test)]
 mod tests {
-    use nd_plugin::{ChartType, Recorder, Setup, Tick};
+    use std::path::Path;
+
+    use nd_plugin::{ChartType, PluginSink, Rig};
+    use nd_plugin_test::TestDaemon;
 
     use super::*;
 
-    fn audit(query: fn() -> io::Result<Status>) -> Audit {
-        let options = nd_plugin::MemoryOptions::new([]);
-        let setup = Setup::<Shared>::bare(options, "".into(), 1);
-        Audit::new(&setup.env(&MODULE), query)
+    /// The module over a kernel that answers like this.
+    fn audit(query: fn() -> io::Result<Status>) -> Rig<Shared> {
+        let rig = Rig::start_with(&MODULE, Path::new(""), [], |env| {
+            Ok(Box::new(Audit::new(env, query)))
+        });
+        rig.unwrap()
     }
 
     #[test]
     fn the_status_as_charts() {
-        let recorder = Recorder::new();
-        let mut module = audit(|| {
+        let mut rig = audit(|| {
             Ok(Status {
                 enabled: 2,
                 failure: 1,
@@ -169,12 +173,8 @@ mod tests {
                 backlog: 1,
             })
         });
-        let cx = Cx {
-            sink: &*recorder,
-            tick: Tick::read(1),
-        };
-        module.collect(&cx).unwrap();
-        let chart = |id: &str| recorder.chart(&format!("audit.{id}")).unwrap();
+        rig.collect().unwrap();
+        let chart = |id: &str| rig.recorder.chart(&format!("audit.{id}")).unwrap();
         assert_eq!(chart("backlog").value("used"), Some(1));
         assert_eq!(chart("backlog").value("free"), Some(8191));
         assert!(chart("backlog").dimension("free").unwrap().hidden);
@@ -191,24 +191,18 @@ mod tests {
 
     #[test]
     fn a_kernel_that_does_not_answer_is_asked_three_times() {
-        let recorder = Recorder::new();
-        let mut module = audit(|| Err(io::ErrorKind::PermissionDenied.into()));
-        let cx = Cx {
-            sink: &*recorder,
-            tick: Tick::read(1),
-        };
-        assert!(module.collect(&cx).is_ok());
-        assert!(module.collect(&cx).is_ok());
-        assert!(matches!(module.collect(&cx), Err(Failure::Disable(_))));
-        assert!(recorder.live().is_empty());
+        let mut rig = audit(|| Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(rig.collect().is_ok());
+        assert!(rig.collect().is_ok());
+        assert!(matches!(rig.collect(), Err(Failure::Disable(_))));
+        assert!(rig.recorder.live().is_empty());
     }
 
     /// What the daemon refuses would disable the plugin.
     #[test]
     fn the_daemon_takes_it() {
-        let daemon = nd_plugin_test::TestDaemon::new();
-        let sink = nd_plugin::PluginSink::to(daemon.clone());
-        let mut module = audit(|| {
+        let daemon = TestDaemon::new();
+        let rig = audit(|| {
             Ok(Status {
                 enabled: 1,
                 failure: 1,
@@ -217,14 +211,9 @@ mod tests {
                 backlog: 0,
             })
         });
-        for _ in 0..2 {
-            let cx = Cx {
-                sink: &*sink,
-                tick: Tick::read(1),
-            };
-            module.collect(&cx).unwrap();
-            nd_plugin::Sink::end_of_tick(&*sink);
-        }
+        let mut rig = rig.with_sink(PluginSink::to(daemon.clone()));
+        rig.collect().unwrap();
+        rig.after(1).unwrap();
         assert_eq!(daemon.charts().len(), 5, "{:?}", daemon.charts());
     }
 }

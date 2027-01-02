@@ -18,5 +18,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 nd-plugin-test = { workspace = true }
+nd-test = { workspace = true }
 tempfile = { workspace = true }
 serde_json = { workspace = true }

@@ -51,7 +51,7 @@ A build with `ENABLE_RUST_PLUGINS=On` for Windows has `apps.plugin`, `network-vi
 | Crate | What it is |
 |---|---|
 | `nd-plugin` | what makes a program a plugin: start, output, stop, options, Functions |
-| `nd-plugin-test` | the daemon's reader of plugin lines, for tests |
+| `nd-plugin-test` | the daemon's reader of plugin lines, and a bench for charts, for tests |
 | `exec-helpers` | what `nd-run` and `ndsudo` share; a security boundary, keep it small |
 | `netlink` | netlink dumps |
 | `local-sockets` | sockets with their processes, also of containers |

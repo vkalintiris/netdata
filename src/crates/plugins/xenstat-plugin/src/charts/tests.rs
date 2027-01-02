@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, path::Path, rc::Rc};
 
-use nd_plugin::{
-    Algorithm, ChartType, MemoryOptions, ModuleDef, Recorded, Recorder, Setup, Sink, Start, Tick,
-};
+use nd_plugin::{Algorithm, ChartType, ModuleDef, PluginSink, Recorded, Rig, Start};
 use nd_plugin_test::TestDaemon;
 
 use super::*;
@@ -22,25 +20,21 @@ impl Source for Fake {
 
 struct Run {
     host: Fake,
-    recorder: Arc<Recorder>,
-    /// The recorder, unless the test wants another one.
-    sink: Arc<dyn Sink>,
-    collector: Collector<Fake>,
+    rig: Rig,
 }
 
 impl Run {
     fn new() -> Self {
         const MODULE: ModuleDef =
             ModuleDef::new("xenstat.plugin", "", Start::Module(|_| unreachable!()));
-        let setup: Arc<Setup> = Setup::bare(MemoryOptions::new([]), "".into(), 1);
         let host = Fake::default();
-        let collector = Collector::new(&setup.env(&MODULE), host.clone());
-        let recorder = Recorder::new();
+        let source = host.clone();
+        let rig = Rig::start_with(&MODULE, Path::new(""), [], |env| {
+            Ok(Box::new(Collector::new(env, source)))
+        });
         Self {
             host,
-            sink: recorder.clone(),
-            recorder,
-            collector,
+            rig: rig.unwrap(),
         }
     }
 
@@ -55,22 +49,14 @@ impl Run {
             host,
             domains: domains.to_vec(),
         });
-        self.tick().unwrap();
-    }
-
-    fn tick(&mut self) -> Result<(), Failure> {
-        let result = self.collector.collect(&Cx {
-            sink: &*self.sink,
-            tick: Tick::read(1),
-        });
-        self.sink.end_of_tick();
-        result
+        self.rig.collect().unwrap();
     }
 
     fn chart(&self, id: &str) -> Recorded {
-        self.recorder
+        let recorder = &self.rig.recorder;
+        recorder
             .chart(id)
-            .unwrap_or_else(|| panic!("no chart {id}: {:?}", self.recorder.live()))
+            .unwrap_or_else(|| panic!("no chart {id}: {:?}", recorder.live()))
     }
 }
 
@@ -296,12 +282,12 @@ fn a_domain_without_a_limit_has_no_maximum() {
 fn what_is_gone_is_obsolete_also_for_disks_and_interfaces() {
     let mut run = Run::new();
     run.collect(&[guest()]);
-    let all = run.recorder.live();
+    let all = run.rig.recorder.live();
     assert_eq!(all.len(), 4 + 4 + 2 * 3 + 2 * 4);
 
     run.collect(&[]);
     assert_eq!(
-        run.recorder.live(),
+        run.rig.recorder.live(),
         [
             "xenstat.cpu_freq",
             "xenstat.cpus",
@@ -312,7 +298,7 @@ fn what_is_gone_is_obsolete_also_for_disks_and_interfaces() {
 
     // and it comes back
     run.collect(&[guest()]);
-    assert_eq!(run.recorder.live(), all);
+    assert_eq!(run.rig.recorder.live(), all);
 }
 
 #[test]
@@ -394,10 +380,10 @@ fn a_renamed_domain_gets_new_charts() {
 fn a_failed_look_changes_nothing() {
     let mut run = Run::new();
     run.collect(&[guest()]);
-    let before = run.recorder.charts();
+    let before = run.rig.recorder.charts();
     *run.host.0.borrow_mut() = None;
-    assert!(matches!(run.tick(), Err(Failure::Skip(_))));
-    assert_eq!(run.recorder.charts(), before);
+    assert!(matches!(run.rig.collect(), Err(Failure::Skip(_))));
+    assert_eq!(run.rig.recorder.charts(), before);
 }
 
 #[test]
@@ -423,7 +409,7 @@ fn a_domain_without_a_uuid_is_counted_and_has_no_charts() {
     run.collect(&[domain]);
 
     assert_eq!(run.chart("xenstat.domains").value("domains"), Some(1));
-    assert_eq!(run.recorder.live().len(), 4);
+    assert_eq!(run.rig.recorder.live().len(), 4);
 }
 
 #[test]
@@ -460,7 +446,7 @@ fn a_position_that_another_device_takes_starts_its_rates_again() {
 fn the_daemon_takes_it() {
     let daemon = TestDaemon::new();
     let mut run = Run::new();
-    run.sink = nd_plugin::PluginSink::to(daemon.clone());
+    run.rig = run.rig.with_sink(PluginSink::to(daemon.clone()));
     run.collect(&[guest()]);
     run.collect(&[guest()]);
     run.collect(&[]);

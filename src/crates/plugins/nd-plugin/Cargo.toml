@@ -6,6 +6,13 @@ rust-version.workspace = true
 license = "GPL-3.0-or-later"
 description = "What an external program needs to be a plugin of the daemon: start, output, end, options and Functions"
 
+# only for `tests/it`, which starts it
+[[bin]]
+name = "test-plugin"
+path = "src/bin/test-plugin.rs"
+test = false
+doc = false
+
 [lints]
 workspace = true
 
@@ -39,10 +46,6 @@ exec-helpers = { workspace = true }
 
 [dev-dependencies]
 nd-plugin-test = { workspace = true }
+nd-test = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
-
-# it runs itself as a plugin
-[[test]]
-name = "program"
-harness = false

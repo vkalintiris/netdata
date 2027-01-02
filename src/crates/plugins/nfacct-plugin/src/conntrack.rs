@@ -102,15 +102,15 @@ mod tests {
             (
                 CONNECTIONS,
                 answer(
-                    include_bytes!("testdata/conntrack-stats-records.nl"),
-                    include_bytes!("testdata/conntrack-stats-done.nl"),
+                    include_bytes!("../tests/fixtures/conntrack-stats-records.nl"),
+                    include_bytes!("../tests/fixtures/conntrack-stats-done.nl"),
                 ),
             ),
             (
                 EXPECTATIONS,
                 answer(
-                    include_bytes!("testdata/expectation-stats-records.nl"),
-                    include_bytes!("testdata/expectation-stats-done.nl"),
+                    include_bytes!("../tests/fixtures/expectation-stats-records.nl"),
+                    include_bytes!("../tests/fixtures/expectation-stats-done.nl"),
                 ),
             ),
         ])

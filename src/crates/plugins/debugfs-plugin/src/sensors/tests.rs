@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nd_plugin::{ChartType, PluginSink, Rig};
 use nd_plugin_test::TestDaemon;
+use nd_test::write_files;
 
 use super::*;
 
 const CHIP: &str = "sys/class/hwmon/hwmon0";
 
 fn write(host: &Path, file: &str, content: &str) {
-    let path = host.join(CHIP).join(file);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("{content}\n")).unwrap();
+    write_files(&host.join(CHIP), &[(file, &format!("{content}\n"))]);
 }
 
 fn host(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -29,6 +28,42 @@ fn started(dir: &Path) -> Rig<Shared> {
     let mut rig = Rig::start(&MODULE, dir, []).unwrap();
     rig.collect().unwrap();
     rig
+}
+
+/// A `/sys` with platform devices that have a `coretemp` chip with one voltage each.
+struct Platform {
+    dir: tempfile::TempDir,
+}
+
+impl Platform {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["sys/class/hwmon", "sys/bus/platform"] {
+            fs::create_dir_all(dir.path().join(name)).unwrap();
+        }
+        Self { dir }
+    }
+    fn device(&self, name: &str) -> PathBuf {
+        self.dir.path().join("sys/devices/platform").join(name)
+    }
+    fn link(&self, number: u32) -> PathBuf {
+        let class = self.dir.path().join("sys/class/hwmon");
+        class.join(format!("hwmon{number}"))
+    }
+    /// `number` is the one that the kernel gives to the chip, `value` its reading in millivolts.
+    fn add(&self, number: u32, device: &str, value: &str) {
+        let device = self.device(device);
+        let chip = device.join(format!("hwmon/hwmon{number}"));
+        let value = format!("{value}\n");
+        write_files(&chip, &[("name", "coretemp\n"), ("in0_input", &value)]);
+        symlink("../..", chip.join("device")).unwrap();
+        symlink("../../../bus/platform", device.join("subsystem")).unwrap();
+        symlink(&chip, self.link(number)).unwrap();
+    }
+    fn remove(&self, number: u32, device: &str) {
+        fs::remove_dir_all(self.device(device)).unwrap();
+        fs::remove_file(self.link(number)).unwrap();
+    }
 }
 
 const TEMP: &str = "sensors.temperature_nct6775-virtual-0_temp1_CPU_Package";
@@ -139,36 +174,19 @@ fn a_chip_that_comes_back_is_taken_up_again() {
 
 #[test]
 fn a_chip_that_comes_back_under_another_number_is_known_by_its_device() {
-    let dir = tempfile::tempdir().unwrap();
-    let sys = dir.path().join("sys");
-    fs::create_dir_all(sys.join("class/hwmon")).unwrap();
-    fs::create_dir_all(sys.join("bus/platform")).unwrap();
-    let add = |number: u32, device: &str, value: &str| {
-        let device = sys.join("devices/platform").join(device);
-        let chip = device.join(format!("hwmon/hwmon{number}"));
-        fs::create_dir_all(&chip).unwrap();
-        fs::write(chip.join("name"), "coretemp\n").unwrap();
-        fs::write(chip.join("in0_input"), format!("{value}\n")).unwrap();
-        symlink("../..", chip.join("device")).unwrap();
-        let _ = symlink("../../../bus/platform", device.join("subsystem"));
-        symlink(&chip, sys.join(format!("class/hwmon/hwmon{number}"))).unwrap();
-    };
-    let remove = |number: u32, device: &str| {
-        fs::remove_dir_all(sys.join("devices/platform").join(device)).unwrap();
-        fs::remove_file(sys.join(format!("class/hwmon/hwmon{number}"))).unwrap();
-    };
-    add(0, "first", "1000");
-    let mut rig = started(dir.path());
+    let platform = Platform::new();
+    platform.add(0, "first", "1000");
+    let mut rig = started(platform.dir.path());
     let id = "sensors.voltage_coretemp-isa-0000_in0_input";
     let value = |rig: &Rig<Shared>| rig.recorder.chart(id).unwrap().value("input");
 
-    remove(0, "first");
-    add(0, "second", "2000");
+    platform.remove(0, "first");
+    platform.add(0, "second", "2000");
     rig.after(10).unwrap();
     rig.after(10).unwrap();
     assert_eq!(value(&rig), Some(10_000));
 
-    add(1, "first", "3000");
+    platform.add(1, "first", "3000");
     rig.after(10).unwrap();
     assert_eq!(value(&rig), Some(30_000));
 }
@@ -225,11 +243,8 @@ fn temperatures_are_counted_by_band() {
 #[test]
 fn two_chips_of_one_name_have_charts_of_their_own() {
     let dir = host(&[("in0_input", "1000")]);
-    for (file, content) in [("name", "nct6775\n"), ("in0_input", "2000\n")] {
-        let path = dir.path().join("sys/class/hwmon/hwmon1").join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
+    let second = dir.path().join("sys/class/hwmon/hwmon1");
+    write_files(&second, &[("name", "nct6775\n"), ("in0_input", "2000\n")]);
     let rig = started(dir.path());
     let value = |id: &str| rig.recorder.chart(id).unwrap().value("input");
     assert_eq!(
@@ -262,22 +277,11 @@ fn a_faulty_sensor_sends_no_reading_and_is_not_counted() {
 
 #[test]
 fn the_suffix_follows_the_device_not_the_number_of_this_boot() {
-    let dir = tempfile::tempdir().unwrap();
-    let sys = dir.path().join("sys");
-    fs::create_dir_all(sys.join("class/hwmon")).unwrap();
-    fs::create_dir_all(sys.join("bus/platform")).unwrap();
+    let platform = Platform::new();
     // the second device was found first
-    for (number, device, value) in [(0, "second", "2000"), (1, "first", "1000")] {
-        let device = sys.join("devices/platform").join(device);
-        let chip = device.join(format!("hwmon/hwmon{number}"));
-        fs::create_dir_all(&chip).unwrap();
-        fs::write(chip.join("name"), "coretemp\n").unwrap();
-        fs::write(chip.join("in0_input"), format!("{value}\n")).unwrap();
-        symlink("../..", chip.join("device")).unwrap();
-        symlink("../../../bus/platform", device.join("subsystem")).unwrap();
-        symlink(&chip, sys.join(format!("class/hwmon/hwmon{number}"))).unwrap();
-    }
-    let rig = started(dir.path());
+    platform.add(0, "second", "2000");
+    platform.add(1, "first", "1000");
+    let rig = started(platform.dir.path());
     let value = |id: &str| rig.recorder.chart(id).unwrap().value("input");
     assert_eq!(
         value("sensors.voltage_coretemp-isa-0000_in0_input"),

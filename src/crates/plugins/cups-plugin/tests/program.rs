@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 
-const PRINTERS: &[u8] = include_bytes!("../src/testdata/printers.ipp");
-const JOBS: &[u8] = include_bytes!("../src/testdata/jobs.ipp");
+const PRINTERS: &[u8] = include_bytes!("fixtures/printers.ipp");
+const JOBS: &[u8] = include_bytes!("fixtures/jobs.ipp");
 
 fn program(server: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cups-plugin"));

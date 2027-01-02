@@ -277,5 +277,4 @@ fn user_by_id() -> Option<nix::unistd::User> {
 }
 
 #[cfg(test)]
-#[path = "server_tests.rs"]
 mod tests;

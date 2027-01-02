@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use nd_plugin::{ChartType, MemoryOptions, ModuleDef, Recorder, Setup, Sink, Start, Tick};
-use nd_plugin_test::TestDaemon;
+use nd_plugin::{ChartType, ModuleDef, PluginSink, Start};
+use nd_plugin_test::{Bench, TestDaemon};
 
 use super::*;
 use crate::model::{Job, Printer};
@@ -30,55 +27,34 @@ fn snapshot(queues: &[&str], jobs: &[(&str, i32, i32)]) -> Snapshot {
     Snapshot::new(&printers, Some(&jobs))
 }
 
-struct Shown {
-    charts: Charts,
-    recorder: Arc<Recorder>,
-    /// The recorder, unless the test wants another one.
-    sink: Arc<dyn Sink>,
+const MODULE: ModuleDef = ModuleDef {
+    module: "",
+    ..ModuleDef::new("cups.plugin", "cups", Start::Module(|_| unreachable!()))
+};
+
+fn bench() -> Bench<Charts> {
+    let env = nd_plugin_test::env(&MODULE, 1, ());
+    Bench::new(&env, Charts::new(&env))
 }
 
-impl Shown {
-    fn new() -> Self {
-        let module: ModuleDef = ModuleDef {
-            module: "",
-            ..ModuleDef::new(
-                "cups.plugin",
-                "cups",
-                Start::Module(|_| Err(nd::Failure::disable("unused"))),
-            )
-        };
-        let setup = Setup::bare(MemoryOptions::new([]), "".into(), 1);
-        let recorder = Recorder::new();
-        Self {
-            charts: Charts::new(&setup.env(&module)),
-            sink: recorder.clone(),
-            recorder,
-        }
-    }
+fn show(bench: &mut Bench<Charts>, snapshot: &Snapshot) {
+    bench.run(|charts, cx| charts.update(cx, snapshot));
+}
 
-    fn update(&mut self, snapshot: &Snapshot) {
-        let cx = Cx {
-            sink: &*self.sink,
-            tick: Tick::read(1),
-        };
-        self.charts.update(&cx, snapshot);
-        self.sink.end_of_tick();
-    }
-
-    fn priorities(&self) -> BTreeMap<String, (i32, bool)> {
-        let charts = self.recorder.charts();
-        charts
-            .iter()
-            .map(|(id, chart)| (id.clone(), (chart.priority, chart.obsolete)))
-            .collect()
-    }
+/// The priority of a chart, and whether it is obsolete.
+fn place(bench: &Bench<Charts>, id: &str) -> Option<(i32, bool)> {
+    let chart = bench.recorder.chart(id)?;
+    Some((chart.priority, chart.obsolete))
 }
 
 #[test]
 fn charts_of_the_server_and_of_a_destination() {
-    let mut shown = Shown::new();
-    shown.update(&snapshot(&["laser"], &[("laser", 3, 12), ("laser", 5, 7)]));
-    let charts = shown.recorder.charts();
+    let mut bench = bench();
+    show(
+        &mut bench,
+        &snapshot(&["laser"], &[("laser", 3, 12), ("laser", 5, 7)]),
+    );
+    let charts = bench.recorder.charts();
 
     let described: Vec<_> = charts
         .iter()
@@ -120,35 +96,33 @@ fn charts_of_the_server_and_of_a_destination() {
 
 #[test]
 fn a_destination_that_goes_ends_its_charts_and_counts_anew_when_it_returns() {
-    let mut shown = Shown::new();
-    shown.update(&snapshot(&["a", "b"], &[]));
-    let of = |shown: &Shown, id: &str| shown.priorities().get(id).copied();
-    assert_eq!(of(&shown, "cups.job_num_a"), Some((100005, false)));
-    assert_eq!(of(&shown, "cups.job_size_a"), Some((100006, false)));
-    assert_eq!(of(&shown, "cups.job_num_b"), Some((100006, false)));
-    assert_eq!(of(&shown, "cups.job_size"), Some((100003, false)));
+    let mut bench = bench();
+    show(&mut bench, &snapshot(&["a", "b"], &[]));
+    assert_eq!(place(&bench, "cups.job_num_a"), Some((100005, false)));
+    assert_eq!(place(&bench, "cups.job_size_a"), Some((100006, false)));
+    assert_eq!(place(&bench, "cups.job_num_b"), Some((100006, false)));
+    assert_eq!(place(&bench, "cups.job_size"), Some((100003, false)));
 
     // a job keeps a destination that is no queue any more
-    shown.update(&snapshot(&["b"], &[("a", 4, 1)]));
-    assert_eq!(of(&shown, "cups.job_num_a"), Some((100005, false)));
+    show(&mut bench, &snapshot(&["b"], &[("a", 4, 1)]));
+    assert_eq!(place(&bench, "cups.job_num_a"), Some((100005, false)));
 
-    shown.update(&snapshot(&["b"], &[]));
-    assert_eq!(of(&shown, "cups.job_num_a"), Some((100005, true)));
-    assert_eq!(of(&shown, "cups.job_size_a"), Some((100006, true)));
+    show(&mut bench, &snapshot(&["b"], &[]));
+    assert_eq!(place(&bench, "cups.job_num_a"), Some((100005, true)));
+    assert_eq!(place(&bench, "cups.job_size_a"), Some((100006, true)));
 
-    shown.update(&snapshot(&["a", "b"], &[]));
-    assert_eq!(of(&shown, "cups.job_num_a"), Some((100007, false)));
+    show(&mut bench, &snapshot(&["a", "b"], &[]));
+    assert_eq!(place(&bench, "cups.job_num_a"), Some((100007, false)));
 }
 
 /// What the daemon refuses would disable the plugin.
 #[test]
 fn the_daemon_takes_it() {
     let daemon = TestDaemon::new();
-    let mut shown = Shown::new();
-    shown.sink = nd_plugin::PluginSink::to(daemon.clone());
+    let mut bench = bench().with_sink(PluginSink::to(daemon.clone()));
     let jobs = [("laser \"2\"", 3, 12)];
-    shown.update(&snapshot(&["laser \"2\""], &jobs));
-    shown.update(&snapshot(&["laser \"2\""], &jobs));
-    shown.update(&snapshot(&[], &[]));
+    show(&mut bench, &snapshot(&["laser \"2\""], &jobs));
+    show(&mut bench, &snapshot(&["laser \"2\""], &jobs));
+    show(&mut bench, &snapshot(&[], &[]));
     assert_eq!(daemon.charts().len(), 6, "{:?}", daemon.charts());
 }

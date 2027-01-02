@@ -98,6 +98,7 @@ impl Module for Fragmentation {
 #[cfg(test)]
 mod tests {
     use nd_plugin::Rig;
+    use nd_test::write_files;
 
     use super::*;
 
@@ -109,9 +110,7 @@ Node 1, zone   Normal -1.000 -1.000 -1.000 -1.000 -1.000 -1.000 -1.000 -1.000 -1
 
     fn host(content: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE.trim_start_matches('/'));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
+        write_files(dir.path(), &[(FILE.trim_start_matches('/'), content)]);
         dir
     }
 

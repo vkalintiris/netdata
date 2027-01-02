@@ -250,5 +250,4 @@ fn percent_decode(text: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "client_tests.rs"]
 mod tests;
