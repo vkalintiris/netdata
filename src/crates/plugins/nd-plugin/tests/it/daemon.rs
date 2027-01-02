@@ -4,6 +4,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{ChildStdin, Command, Stdio},
     sync::mpsc,
+    time::Instant,
 };
 
 use nd_plugin_test::TestDaemon;
@@ -98,8 +99,11 @@ impl Daemon {
     /// The lines up to the first one with `text`.
     pub fn until(&self, text: &str) -> Vec<String> {
         let mut seen = Vec::new();
+        // for all lines together: a plugin that collects never stops writing
+        let end = Instant::now() + LIMIT;
         loop {
-            let Ok(line) = self.lines.recv_timeout(LIMIT) else {
+            let left = end.saturating_duration_since(Instant::now());
+            let Ok(line) = self.lines.recv_timeout(left) else {
                 panic!("no {text} after {seen:#?}");
             };
             assert_ne!(line, "noise");
