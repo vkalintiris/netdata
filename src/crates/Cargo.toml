@@ -115,6 +115,7 @@ members = [
     "agent/streaming",
     "agent/sys",
     "agent/system-info",
+    "agent/test",
     "agent/text",
     "agent/tls",
     "agent/timegroup",
@@ -278,6 +279,7 @@ nd-stream-proto = { path = "agent/stream-proto" }
 nd-streaming = { path = "agent/streaming" }
 nd-sys = { path = "agent/sys" }
 nd-system-info = { path = "agent/system-info" }
+nd-test = { path = "agent/test" }
 nd-text = { path = "agent/text" }
 nd-tls = { path = "agent/tls" }
 nd-timegroup = { path = "agent/timegroup" }

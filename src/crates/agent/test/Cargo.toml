@@ -1,0 +1,18 @@
+[package]
+name = "nd-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "What the tests of many crates need: waiting, a process for one test, files, random numbers"
+
+[lints]
+workspace = true
+
+# None of our crates may stand here: then the unit tests of every crate can use this one.
+[dependencies]
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
